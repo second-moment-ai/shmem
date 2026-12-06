@@ -9,11 +9,10 @@ import (
 )
 
 // TestMain lifts the per-recall embedding budget and the ranking index's
-// budgets: a benchmark measures a fully embedded and indexed store, not
-// whatever a first recall managed to cover in its budget.
+// write budget: a benchmark measures a fully embedded and indexed store,
+// not whatever a first recall or a write managed to cover in its budget.
 func TestMain(m *testing.M) {
 	db.RecallEmbedBudget = 0
 	store.RankIndexWriteBudget = 0
-	store.RankIndexReadBudget = 0
 	os.Exit(m.Run())
 }

@@ -73,11 +73,10 @@ SHMEM_EMBED_MODEL=off turns embeddings off.`,
 // if needed, then embeds every fact in the store at dbPath that has no
 // vector.
 func runEmbed(w io.Writer, dbPath string) error {
-	// Best effort, as on every write and ask: a ranking-index failure
-	// must not keep the model from downloading or the store from being
-	// embedded.
+	// Best effort, as on every write: a ranking-index failure must not
+	// keep the model from downloading or the store from being embedded.
 	if err := runRankIndex(w, dbPath); err != nil {
-		fmt.Fprintf(w, "Indexing facts for ranking failed (each write and ask retries it): %v\n", err)
+		fmt.Fprintf(w, "Indexing facts for ranking failed (a running MCP server or dashboard retries it while idle): %v\n", err)
 	}
 	cfg := llm.EmbedConfigFromEnv()
 	if cfg.Off {
@@ -123,8 +122,8 @@ func runEmbed(w io.Writer, dbPath string) error {
 
 // runRankIndex indexes every fact of the store at dbPath that the ranking
 // index (identifiers and word statistics) does not cover yet. Each write
-// and ask does part of this; a store that predates the index is otherwise
-// covered over several asks.
+// indexes its own facts; the rest is otherwise left to the idle backfill
+// of a long-running process (store.StartRankBackfill).
 func runRankIndex(w io.Writer, dbPath string) error {
 	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
 	if err != nil {

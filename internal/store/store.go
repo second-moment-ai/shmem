@@ -63,7 +63,9 @@ const factInsertPlaceholders = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
 
 // FactStore is an append-only fact store backed by SQLite.
 type FactStore struct {
-	mu   sync.RWMutex
+	// mu also records, for the idle ranking backfill, when the store is
+	// in use in this process (see storeMutex).
+	mu   storeMutex
 	db   *sql.DB
 	path string
 
@@ -257,6 +259,15 @@ func newerSchemaErr(dir string, onDisk int) error {
 // Open opens or creates a FactStore at the given directory.
 // Creates shmem.db inside the directory.
 func Open(dir string) (*FactStore, error) {
+	s, err := openStore(dir)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.act = activityFor(dir)
+	return s, nil
+}
+
+func openStore(dir string) (*FactStore, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("create store dir: %w", err)
 	}
@@ -1412,7 +1423,7 @@ func (s *FactStore) Add(fact types.Fact) error {
 			return fmt.Errorf("insert membership: %w", err)
 		}
 	}
-	s.indexRankingAfterWrite()
+	s.indexRankingAfterWrite(1)
 	return nil
 }
 
@@ -1503,7 +1514,7 @@ func (s *FactStore) AddBatch(facts []types.Fact) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit transaction: %w", err)
 	}
-	s.indexRankingAfterWrite()
+	s.indexRankingAfterWrite(len(facts))
 	return nil
 }
 

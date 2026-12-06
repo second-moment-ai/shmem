@@ -35,12 +35,19 @@ import (
 // rank_index:
 //
 //   - "high": facts that arrived after the index was created are indexed
-//     through this seq. Every write indexes what arrived since, within
-//     RankIndexWriteBudget, and so does every ask (see IndexRanking);
-//     facts an older binary wrote are picked up the same way.
+//     through this seq. Each write indexes as many arrivals as it added,
+//     within RankIndexWriteBudget, which in the usual case are its own
+//     facts (see indexRankingAfterWrite).
 //   - "low": facts that were already in the store are backfilled newest
-//     first, down from this seq to 0, a budget at a time, so the recent
-//     facts questions most often ask about are covered first.
+//     first, down from this seq to 0, so the recent facts questions most
+//     often ask about are covered first.
+//
+// What a write leaves (a large import past its budget, facts an older
+// binary wrote, the whole store when it predates the index) is the
+// backlog. Asks never index it: ranking reads whatever is indexed. The
+// idle backfiller of a long-running process works through it while
+// nothing else uses the store (rank_backfill.go), and shmem admin embed
+// does it all at once (IndexRanking).
 //
 // fact_idents loses a fact's rows when the fact is deleted, by trigger, so
 // links never lead to a deleted fact. An identifier stays in ident_common
@@ -49,15 +56,10 @@ import (
 // the reranker uses frequencies only as ratios to the count of facts, so
 // a store keeps close enough statistics without re-reading deleted text.
 
-// RankIndexWriteBudget bounds how long one write spends indexing facts
-// for ranking, and RankIndexReadBudget how long one ask does. A store with
-// a backlog (one that predates the index, or a large import) is indexed
-// over several calls; 0 means no bound, for benchmarks that need a fully
-// indexed store before they measure.
-var (
-	RankIndexWriteBudget = 100 * time.Millisecond
-	RankIndexReadBudget  = 250 * time.Millisecond
-)
+// RankIndexWriteBudget bounds how long one write spends indexing the facts
+// it added; what does not fit is left to the idle backfiller. 0 means no
+// bound, for benchmarks that need every write indexed before they measure.
+var RankIndexWriteBudget = 100 * time.Millisecond
 
 // One indexing transaction reads between rankIndexMinBatch and
 // rankIndexBatch facts. It holds the store's write lock, so under a budget
@@ -147,28 +149,35 @@ func rankIndexMissing(db *sql.DB) (bool, error) {
 // existed, newest first. Under a budget (0 is no bound) it runs small
 // batches and stops before one that is not expected to fit what is left,
 // so a call overruns its budget by at most one batch of the smallest
-// size; it reports whether facts are left. A read-only
-// store, or one without the index, has nothing to do.
+// size; it reports whether facts are left. A read-only store, or one
+// without the index, has nothing to do. shmem admin embed calls it with
+// no bound; a long-running process leaves the backlog to its idle
+// backfiller instead (StartRankBackfill).
 func (s *FactStore) IndexRanking(budget time.Duration) (more bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.indexRankingLocked(budget)
+	return s.indexRankingLocked(budget, 0, false)
 }
 
-func (s *FactStore) indexRankingLocked(budget time.Duration) (bool, error) {
+// indexRankingLocked indexes arrivals above the "high" cursor and then,
+// unless arrivalsOnly, the backlog below "low", stopping after limit
+// facts (0 is no limit) or when the budget is spent (see IndexRanking).
+// It reports whether it stopped with facts possibly left.
+func (s *FactStore) indexRankingLocked(budget time.Duration, limit int, arrivalsOnly bool) (bool, error) {
 	if s.readOnly || s.noRankIndex {
 		return false, nil
 	}
 	// A read-only probe first: with nothing to index, a call takes no
 	// write lock and writes nothing, so it never invalidates another
 	// process's cache of the store.
-	var pending bool
-	if err := s.db.QueryRow(`SELECT (SELECT value FROM rank_index WHERE name = 'low') > 0
-		OR EXISTS (SELECT 1 FROM fact_arrivals WHERE seq > (SELECT value FROM rank_index WHERE name = 'high'))`,
-	).Scan(&pending); err != nil {
+	high, low, err := s.rankPending()
+	if err != nil {
 		return false, fmt.Errorf("index facts for ranking: %w", err)
 	}
-	if !pending {
+	if arrivalsOnly {
+		low = false
+	}
+	if !high && !low {
 		return false, nil
 	}
 	var deadline time.Time
@@ -177,23 +186,39 @@ func (s *FactStore) indexRankingLocked(budget time.Duration) (bool, error) {
 		deadline = time.Now().Add(budget)
 		size = rankIndexMinBatch
 	}
-	progressed := false
-	for _, newer := range []bool{true, false} {
+	done := 0
+	for _, pass := range []struct{ newer, pending bool }{{true, high}, {false, low}} {
+		if !pass.pending {
+			continue
+		}
 		for {
 			// The first batch that indexes facts always runs, so a call
 			// makes progress however small its budget; after it, a batch
 			// runs only if one of the smallest size is expected to fit.
-			if progressed && (size < rankIndexMinBatch || (!deadline.IsZero() && time.Now().After(deadline))) {
+			if done > 0 && (size < rankIndexMinBatch || (!deadline.IsZero() && time.Now().After(deadline))) {
 				return true, nil
 			}
+			// At the limit, say whether facts are left: a write that
+			// indexed exactly its own facts leaves none.
+			if limit > 0 && done >= limit {
+				if !pass.newer {
+					return true, nil
+				}
+				h, _, err := s.rankPending()
+				return h || low, err
+			}
 			size = max(size, rankIndexMinBatch)
+			want := size
+			if limit > 0 {
+				want = min(want, limit-done)
+			}
 			start := time.Now()
-			n, err := s.indexRankBatch(newer, size)
+			n, err := s.indexRankBatch(pass.newer, want, false)
 			if err != nil {
 				return false, err
 			}
-			progressed = progressed || n > 0
-			if n < size {
+			done += n
+			if n < want {
 				break
 			}
 			if !deadline.IsZero() {
@@ -209,21 +234,48 @@ func (s *FactStore) indexRankingLocked(budget time.Duration) (bool, error) {
 	return false, nil
 }
 
-// indexRankingAfterWrite indexes what a write just added, within
-// RankIndexWriteBudget. A failure leaves the facts to the next call and
-// does not fail the write.
-func (s *FactStore) indexRankingAfterWrite() {
-	if _, err := s.indexRankingLocked(RankIndexWriteBudget); err != nil {
-		warn.Warnf("store", "indexing new facts for ranking failed (retried on the next write or ask): %v", err)
+// rankPending reports, reading only, whether arrivals above the "high"
+// cursor and facts at or below the "low" one are waiting to be indexed.
+func (s *FactStore) rankPending() (high, low bool, err error) {
+	err = s.db.QueryRow(`SELECT
+		EXISTS (SELECT 1 FROM fact_arrivals WHERE seq > (SELECT value FROM rank_index WHERE name = 'high')),
+		(SELECT value FROM rank_index WHERE name = 'low') > 0`,
+	).Scan(&high, &low)
+	return high, low, err
+}
+
+// indexRankingAfterWrite indexes, within RankIndexWriteBudget, as many
+// arrivals above the "high" cursor as the write added. Those are the
+// write's own facts unless arrivals were already waiting (an import past
+// its budget, an older binary's writes), in which case it indexes as many
+// of those instead, oldest first: a write's cost stays proportional to
+// its own size and never takes on the backlog. Anything left, like a
+// failure, is left to the idle backfiller and does not fail the write.
+func (s *FactStore) indexRankingAfterWrite(added int) {
+	if added <= 0 {
+		return
+	}
+	more, err := s.indexRankingLocked(RankIndexWriteBudget, added, true)
+	if err != nil {
+		warn.Warnf("store", "indexing new facts for ranking failed (left to the idle backfill): %v", err)
+	}
+	if more || err != nil {
+		s.mu.act.wake()
 	}
 }
 
 // indexRankBatch indexes the next batch of facts above the "high" cursor
 // (newer) or at and below the "low" one, moves the cursor past them, and
-// returns how many facts it read.
-func (s *FactStore) indexRankBatch(newer bool, limit int) (int, error) {
+// returns how many facts it read. With failFast it does not wait for
+// another connection's write lock: it returns an error that isBusy
+// recognizes at once (see tryImmediateTx).
+func (s *FactStore) indexRankBatch(newer bool, limit int, failFast bool) (int, error) {
 	var read int
-	err := withImmediateTx(s.db, func(c *sql.Conn) error {
+	tx := withImmediateTx
+	if failFast {
+		tx = tryImmediateTx
+	}
+	err := tx(s.db, func(c *sql.Conn) error {
 		ctx := context.Background()
 		cursor := "low"
 		q := `SELECT a.seq, a.rid, f.content,

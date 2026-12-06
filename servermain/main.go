@@ -150,6 +150,7 @@ func Main(o Options) {
 				stopSync()
 				<-tickerDone
 				disableSync()
+				mcpserver.StopRankBackfills()
 			})
 		}
 		err := mcpserver.RunSTDIO(ctx, server, mcpserver.StdioOptions{BeforeReplace: stopBackground})
@@ -201,7 +202,9 @@ func Main(o Options) {
 	}()
 
 	log.Printf("Listening on %s", addr)
-	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	err = httpServer.ListenAndServe()
+	mcpserver.StopRankBackfills()
+	if err != nil && err != http.ErrServerClosed {
 		log.Fatalf("Server error: %v", err)
 	}
 }

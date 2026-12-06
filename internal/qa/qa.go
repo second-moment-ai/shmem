@@ -471,14 +471,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	}
 
 	t0 := time.Now()
-	// The reranker and the links read the store's ranking index: bring it
-	// up to date with what arrived since the last write, and spend a
-	// bounded time on any backlog.
-	if ranking.Rerank != nil || ranking.IdentLinks != nil {
-		if _, err := p.DB.Store.IndexRanking(store.RankIndexReadBudget); err != nil {
-			warn.Warnf("retrieval", "indexing facts for ranking failed; ranking with the index as it is: %v", err)
-		}
-	}
+	// The reranker and the links read the store's ranking index as it
+	// is: an ask never indexes (writes index their own facts, and the
+	// idle backfill of a long-running process the rest; store/ranking.go).
 	var recallResult types.RecallResult
 
 	usedWindow := false

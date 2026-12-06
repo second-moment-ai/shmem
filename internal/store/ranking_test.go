@@ -86,10 +86,10 @@ func TestRankIndex_WriteAndDelete(t *testing.T) {
 	}
 }
 
-// A store written before the index existed is backfilled newest first, a
-// budget at a time, while new writes are indexed at once; once the
-// backfill is done every fact is counted exactly once.
-func TestRankIndex_BackfillOlderStore(t *testing.T) {
+// olderStore returns the directory of a store whose n facts were written
+// before the ranking index existed, as "old-000" (oldest) onwards.
+func olderStore(t *testing.T, n int) string {
+	t.Helper()
 	dir := tempDir(t)
 	s, err := Open(dir)
 	if err != nil {
@@ -102,10 +102,9 @@ func TestRankIndex_BackfillOlderStore(t *testing.T) {
 	}
 	// What an older binary writes: no ranking index to keep.
 	s.noRankIndex = true
-	const old = 2*rankIndexBatch + 7
 	ts := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	var facts []types.Fact
-	for i := range old {
+	for i := range n {
 		facts = append(facts, types.Fact{
 			ID: types.FactID(fmt.Sprintf("old-%03d", i)), Source: types.SourceLLM, Timestamp: ts,
 			Content: fmt.Sprintf("step %d touched file_%03d and shared_name", i, i),
@@ -115,8 +114,17 @@ func TestRankIndex_BackfillOlderStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
+	return dir
+}
 
-	s, err = Open(dir)
+// A store written before the index existed is backfilled newest first, a
+// budget at a time, while new writes are indexed at once; once the
+// backfill is done every fact is counted exactly once.
+func TestRankIndex_BackfillOlderStore(t *testing.T) {
+	const old = 2*rankIndexBatch + 7
+	dir := olderStore(t, old)
+	ts := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	s, err := Open(dir)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -176,29 +184,81 @@ func TestRankIndex_BackfillOlderStore(t *testing.T) {
 	}
 }
 
+// rawWrite inserts a fact the way an older binary does, knowing nothing
+// of the ranking index: it arrives, but is not indexed.
+func rawWrite(t *testing.T, db *sql.DB, id, content, metadata string) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO facts (id, content, source, timestamp, metadata) VALUES (?, ?, 'llm', '2026-03-01T12:00:00Z', NULLIF(?, ''))`, id, content, metadata); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Facts an older binary writes into an upgraded store (the tables and
-// triggers exist, but it knows nothing of them) are indexed on the next
-// write or ask, and bookkeeping is never indexed.
+// triggers exist, but it knows nothing of them) wait for the backfill: a
+// later write indexes only as many arrivals as it added, so it never
+// takes on the backlog. Bookkeeping is never indexed.
 func TestRankIndex_OlderBinaryWrites(t *testing.T) {
 	s, err := Open(tempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if _, err := s.db.Exec(`INSERT INTO facts (id, content, source, timestamp) VALUES ('raw', 'raw write of fact_idents', 'llm', '2026-03-01T12:00:00Z')`); err != nil {
-		t.Fatal(err)
+	rawWrite(t, s.db, "raw", "raw write of fact_idents", "")
+	rawWrite(t, s.db, "ev", "shared fact_idents", `{"kind":"share-event"}`)
+	rawWrite(t, s.db, "raw2", "second raw write of fact_idents", "")
+	if n := backlog(t, s); n != 3 {
+		t.Fatalf("backlog = %d, want the 3 raw writes", n)
 	}
-	if _, err := s.db.Exec(`INSERT INTO facts (id, content, source, timestamp, metadata) VALUES ('ev', 'shared fact_idents', 'llm', '2026-03-01T12:00:00Z', '{"kind":"share-event"}')`); err != nil {
-		t.Fatal(err)
-	}
-	if n := backlog(t, s); n != 2 {
-		t.Fatalf("backlog = %d, want the 2 raw writes", n)
-	}
-	if _, err := s.IndexRanking(RankIndexReadBudget); err != nil {
-		t.Fatal(err)
+	// One fact written, one arrival indexed: the oldest waiting.
+	addFactAt(t, s, "new", "a note", time.Now())
+	if n := backlog(t, s); n != 3 {
+		t.Fatalf("backlog after a one-fact write = %d, want 3: the write indexes one arrival", n)
 	}
 	if got := identIDs(t, s, "fact idents"); !slices.Equal(got, []string{"raw"}) {
-		t.Errorf("fact_idents facts = %v, want [raw] (no share event)", got)
+		t.Errorf("fact_idents facts = %v, want [raw]", got)
+	}
+	// The write left a backlog, so it wakes this process's backfill.
+	select {
+	case <-s.mu.act.wakeC:
+	default:
+		t.Error("a write that left a backlog did not wake the backfill")
+	}
+	if _, err := s.IndexRanking(0); err != nil {
+		t.Fatal(err)
+	}
+	if got := identIDs(t, s, "fact idents"); !slices.Equal(got, []string{"raw", "raw2"}) {
+		t.Errorf("fact_idents facts = %v, want [raw raw2] (no share event)", got)
+	}
+	// A write that indexes exactly its own facts leaves nothing to wake for.
+	addFactAt(t, s, "new2", "another note", time.Now())
+	select {
+	case <-s.mu.act.wakeC:
+		t.Error("a write with no backlog woke the backfill")
+	default:
+	}
+}
+
+// A write on a store that predates the index indexes its own facts and
+// leaves the old ones alone.
+func TestRankIndex_WriteLeavesOldBacklog(t *testing.T) {
+	const old = 40
+	s, err := Open(olderStore(t, old))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ts := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	if err := s.AddBatch([]types.Fact{
+		{ID: "n1", Content: "new one", Source: types.SourceLLM, Timestamp: ts},
+		{ID: "n2", Content: "new two", Source: types.SourceLLM, Timestamp: ts},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := backlog(t, s); n != old {
+		t.Errorf("backlog = %d, want the %d old facts untouched", n, old)
+	}
+	if st, _ := s.TermStats(nil); st.Docs != 2 {
+		t.Errorf("indexed %d facts, want the write's 2", st.Docs)
 	}
 }
 

@@ -190,10 +190,15 @@ store, and repeat folding 0.2. Each stage has its own setting
 The reranker and the links read a **ranking index** kept in side tables of
 the store: each fact's identifiers (`fact_idents`), and how many facts
 each word appears in (`term_df`), so no question has to scan the store.
-Every write indexes the facts it adds. A store written before the index
-existed is indexed newest first, a bounded slice at each write and each
-`ask`, or all at once by `shmem admin embed`; until then the reranker and
-the links use what is indexed so far. An identifier found in more than 64
+Every write indexes the facts it adds, within 100 ms. Whatever is left
+(a store written before the index existed, a large import, facts an older
+shmem wrote) is indexed in the background by the long-running processes,
+the MCP server, the dashboard, and `shmem gateway serve`, only while the
+store is idle: once nothing has used it for 2 seconds, in batches of
+about 25 ms, newest facts first, stepping aside whenever this or another
+process needs to write. `shmem admin embed` indexes it all at once. An
+`ask` never indexes: until the backlog is done, the reranker and the
+links use what is indexed so far. An identifier found in more than 64
 facts is recorded as common and keeps no per-fact rows. Word counts are
 not reduced when a fact is deleted. The `facts` table itself is unchanged,
 so an older shmem keeps working on the same store.

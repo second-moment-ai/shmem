@@ -2,8 +2,10 @@ package qa
 
 import (
 	"bytes"
+	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -455,5 +457,33 @@ func TestBM25CountsOverScannedBytes(t *testing.T) {
 	within := "zebracorn " + strings.Repeat("filler ", 2*rankterms.ScanChars/7)
 	if got := bm25(st, q, within); got <= 0 {
 		t.Errorf("bm25 = %v for a word within them, want > 0", got)
+	}
+}
+
+// An ask never indexes: with the reranker and links on, a fact another
+// binary wrote without indexing stays in the backlog, left to the idle
+// backfill.
+func TestAsk_DoesNotIndex(t *testing.T) {
+	clearRankingEnv(t) // every stage at its default, so ranking reads the index
+	ts := time.Date(2026, 5, 27, 10, 0, 0, 0, time.UTC)
+	p, _ := newTestPipeline(t, []types.Fact{
+		{ID: "a", Content: "retry_backoff_ms raised to 400", Source: types.SourceLLM, Timestamp: ts, Metadata: map[string]string{}},
+	}, "raised")
+	raw, err := sql.Open("sqlite", filepath.Join(p.DB.Path(), "facts", "shmem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`INSERT INTO facts (id, content, source, timestamp) VALUES ('b', 'retry_backoff_ms lowered to 100', 'llm', '2026-05-27T11:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := p.DB.Store.RankBacklog(); err != nil || n != 1 {
+		t.Fatalf("backlog = %d (%v), want the raw write", n, err)
+	}
+	if _, err := p.Ask("what is retry_backoff_ms?", 10, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := p.DB.Store.RankBacklog(); err != nil || n != 1 {
+		t.Errorf("backlog after an ask = %d (%v), want 1: asks do not index", n, err)
 	}
 }
