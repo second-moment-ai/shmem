@@ -144,3 +144,41 @@ func TestDueIsGeometric(t *testing.T) {
 		t.Error("a flush rewrites any row that grew")
 	}
 }
+
+// synonyms routes each session to its own task key, then merges them.
+type synonyms struct{ dreamer }
+
+func (s *synonyms) Generate(prompt string) (string, error) {
+	switch {
+	case strings.Contains(prompt, "SESSIONS (records"):
+		id := sessionHeadRe.FindStringSubmatch(prompt)[1]
+		return `{"sessions":[{"session":"` + id + `","outcome":"","keys":["task:fix-` + id + `"],"digest":"d"}]}`, nil
+	case strings.Contains(prompt, "NEW KEYS were just proposed"):
+		return `{"map":{"task:fix-s2":"task:fix-s1","task:fix-s1":"task:fix-s1","project:nope":"task:fix-s1"}}`, nil
+	}
+	return s.dreamer.Generate(prompt)
+}
+
+func TestUpdateV2MergesSynonymKeys(t *testing.T) {
+	st := openStore(t)
+	seed(t, st)
+	m, err := NewMaintainer(st, &synonyms{}, Options{Settle: -1, Flush: true, EpisodeChars: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.UpdateV2(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	eps, _ := st.ViewEpisodes("")
+	for _, e := range eps {
+		if len(e.Keys) != 1 || e.Keys[0] != "task:fix-s1" {
+			t.Fatalf("episode %s keys %v, want the merged key", e.Session, e.Keys)
+		}
+	}
+	rows, _ := st.ViewRows("")
+	for _, r := range rows {
+		if r.Key == "task:fix-s2" {
+			t.Fatal("the synonym got a row")
+		}
+	}
+}

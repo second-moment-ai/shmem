@@ -145,3 +145,17 @@ func normalizeOutcome(s string) string {
 	}
 	return ""
 }
+
+// keysPrompt folds new keys into existing ones, or into each other, when
+// they name the same subject.
+const keysPrompt = `You maintain the keys of a memory view. Each key names a row that gathers past sessions about one subject (task: a kind of work, project:, person:, org:, scope:). Rows should be broad: sessions of the same kind of work belong on one task: row, the same repo or product on one project: row.
+
+NEW KEYS were just proposed, each with an example of a session routed to it. For each new key, give the key it should be: an EXISTING KEY that names the same subject, else another new key that names the same subject (pick one per group, the clearest), else itself. Only merge keys of the same kind that mean the same thing; a narrower subject that deserves its own row keeps its key.
+
+EXISTING KEYS:
+%s
+
+NEW KEYS:
+%s
+
+Reply with JSON only: {"map":{"<new key>":"<key it should be>"}}`

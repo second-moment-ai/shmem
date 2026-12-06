@@ -2,6 +2,7 @@ package view
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -142,6 +143,7 @@ func (m *Maintainer) UpdateV2(ctx context.Context) (st Stats, err error) {
 		eps, updates, calls, failed := m.digest(ctx, groupSessions(window), keys)
 		st.Batches += calls
 		st.Failed += failed
+		eps, updates = m.consolidateKeys(eps, updates, keys)
 		for _, u := range updates {
 			st.Exceptions += len(u.Exceptions)
 			touched[[2]string{u.Project, u.Key}] = true
@@ -907,4 +909,117 @@ func (m *Maintainer) writeLessons(project string) error {
 	}
 	m.Opt.Log("view: wrote lessons for %q from %d rows in %d groups", project, len(entries), len(groups))
 	return m.Store.SetViewSummary(project, lessonKey, partial[0], nil, true)
+}
+
+// consolidateKeys maps the keys a window's episodes created onto
+// existing keys, or onto each other, when they name the same subject:
+// episode calls run in parallel and each sees only the keys that existed
+// when the window began, so two calls can coin synonyms. One cheap call
+// per project with new keys; on failure the keys stay as proposed.
+func (m *Maintainer) consolidateKeys(eps []store.ViewEpisode, updates []store.ViewUpdate, keys map[string][]string) ([]store.ViewEpisode, []store.ViewUpdate) {
+	if !m.LLM.CanGenerate() {
+		return eps, updates
+	}
+	type example struct{ key, text string }
+	fresh := map[string][]example{}
+	seen := map[[2]string]bool{}
+	for _, e := range eps {
+		for _, k := range e.Keys {
+			if containsKey(keys[e.Project], k) || seen[[2]string{e.Project, k}] {
+				continue
+			}
+			seen[[2]string{e.Project, k}] = true
+			first, _, _ := strings.Cut(strings.TrimSpace(e.Digest), "\n")
+			fresh[e.Project] = append(fresh[e.Project], example{k, clip(first, 300)})
+		}
+	}
+	maps := map[string]map[string]string{}
+	for project, ex := range fresh {
+		var nb strings.Builder
+		for _, x := range ex {
+			fmt.Fprintf(&nb, "%s  (e.g. %s)\n", x.key, oneLine(x.text))
+		}
+		existing := sortedCopy(keys[project])
+		list := "(none)"
+		if len(existing) > 0 {
+			list = strings.Join(existing, "\n")
+		}
+		c, err := llm.CompleteOrGenerate(m.LLM, fmt.Sprintf(keysPrompt, list, nb.String()))
+		if err != nil || c.Truncated {
+			m.Opt.Log("view: key consolidation skipped: %v", err)
+			continue
+		}
+		var reply struct {
+			Map map[string]string `json:"map"`
+		}
+		if err := json.Unmarshal([]byte(jsonObject(c.Text)), &reply); err != nil {
+			m.Opt.Log("view: key consolidation skipped: %v", err)
+			continue
+		}
+		mp := map[string]string{}
+		for from, to := range reply.Map {
+			from, to = normalizeKey(from), normalizeKey(to)
+			if from == "" || to == "" || from == to || !seen[[2]string{project, from}] {
+				continue
+			}
+			fk, _, _ := strings.Cut(from, ":")
+			tk, _, _ := strings.Cut(to, ":")
+			if fk != tk || (!containsKey(keys[project], to) && !seen[[2]string{project, to}]) {
+				continue
+			}
+			mp[from] = to
+		}
+		// Resolve chains (a -> b -> c), ignoring cycles.
+		for from := range mp {
+			to := mp[from]
+			for i := 0; i < 5; i++ {
+				next, ok := mp[to]
+				if !ok || next == from {
+					break
+				}
+				to = next
+			}
+			if to != from {
+				mp[from] = to
+			} else {
+				delete(mp, from)
+			}
+		}
+		if len(mp) > 0 {
+			m.Opt.Log("view: merged %d new keys into others", len(mp))
+			maps[project] = mp
+		}
+	}
+	if len(maps) == 0 {
+		return eps, updates
+	}
+	for i := range eps {
+		mp := maps[eps[i].Project]
+		var ks []string
+		for _, k := range eps[i].Keys {
+			if to, ok := mp[k]; ok {
+				k = to
+			}
+			if !contains(ks, k) {
+				ks = append(ks, k)
+			}
+		}
+		eps[i].Keys = ks
+	}
+	var out []store.ViewUpdate
+	at := map[[2]string]int{}
+	for _, u := range updates {
+		if to, ok := maps[u.Project][u.Key]; ok {
+			u.Key = to
+		}
+		k := [2]string{u.Project, u.Key}
+		if j, ok := at[k]; ok {
+			out[j].Exceptions = append(out[j].Exceptions, u.Exceptions...)
+			out[j].Sources = append(out[j].Sources, u.Sources...)
+			continue
+		}
+		at[k] = len(out)
+		out = append(out, u)
+	}
+	return eps, out
 }
