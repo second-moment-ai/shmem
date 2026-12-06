@@ -113,7 +113,7 @@ FAMILIES (key: what it covers):
 SESSIONS (id: opening records):
 %s
 
-Assign every session to a family. Use an existing family whenever its description fits. Create a new family only when none fits: key task:<name> in lowercase with hyphens, and a one-line description of the requests and setting it covers, in words such requests use, broad enough for future variants. Never rename or redefine an existing family.
+Assign every session to a family. Use an existing family when the session is the kind of request its description names, not merely work in the same setting or with the same tools (a feature request is not a bug fix; a question is not an implementation). Never create a catch-all family named for an environment, tool or format (task:terminal-task, task:mcp-tasks, task:misc): name the kind of request. Create a new family only when none fits: key task:<name> in lowercase with hyphens, and a one-line description of the requests and setting it covers, in words such requests use, broad enough for future variants. Never rename or redefine an existing family.
 
 Reply with JSON only: {"new":[{"key":"task:<name>","description":"..."}],"assign":{"<session id>":"task:<name>"}}`
 
