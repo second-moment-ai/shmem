@@ -206,6 +206,12 @@ type Experiment struct {
 	// the draft missed (reader_verify.go). false is production.
 	ReaderVerify bool `json:"reader_verify,omitempty"`
 
+	// ReaderShort removes per-record boilerplate metadata (identifier keys
+	// and values, false flags) from what the reader is shown; references,
+	// times, grouping and content are unchanged (reader_short.go). false
+	// is production.
+	ReaderShort bool `json:"reader_short,omitempty"`
+
 	// NoAntiRefusal removes antiRefusalClause, both paragraphs, from the
 	// reader prompt. Nothing else in the prompt changes.
 	NoAntiRefusal bool `json:"no_anti_refusal,omitempty"`

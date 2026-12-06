@@ -935,7 +935,14 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// A teammate's capture provenance never reaches the model.
 	own := newOwnership(asker, trustOwner)
 	recallResult.Facts = fenceForeign(recallResult.Facts, own, foreignMetadata)
-	context, records := formatContext(recallResult.Facts, 0, asker, names, own, true)
+	shown := recallResult.Facts
+	if exp.readerShort() {
+		shown = shortFacts(shown)
+	}
+	context, records := formatContext(shown, 0, asker, names, own, true)
+	if exp.readerShort() {
+		records = originalRecords(records, recallResult.Facts)
+	}
 	today := now.Format("2006/01/02")
 
 	// Build prompt and generate. Chat path uses concise=false to preserve
