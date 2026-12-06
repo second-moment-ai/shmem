@@ -8,8 +8,8 @@ import (
 )
 
 // assembleEnv sets qa.Experiment.Assemble in the asked replay and the
-// replay-env arm: "narrow" swaps the reader prompt's unsupported-premise
-// exception for a narrower one, "drop" removes it. Unset is production.
+// replay-env arm: "narrow" and "scoped" swap the reader prompt's
+// unsupported-premise exception for a narrower one, "drop" removes it. Unset is production.
 const assembleEnv = "SHMEM_EXP_ASSEMBLE"
 
 func assembleFromEnv(t *testing.T) string {
@@ -32,7 +32,7 @@ func applyAssemble(t *testing.T, exp *qa.Experiment, v string) {
 }
 
 func TestAssembleFromEnv(t *testing.T) {
-	for v, want := range map[string]string{"": "", "narrow": qa.AssembleNarrow, "drop": qa.AssembleDrop} {
+	for v, want := range map[string]string{"": "", "narrow": qa.AssembleNarrow, "drop": qa.AssembleDrop, "scoped": qa.AssembleScoped} {
 		t.Setenv(assembleEnv, v)
 		if got := assembleFromEnv(t); got != want {
 			t.Fatalf("%q: got %q", v, got)

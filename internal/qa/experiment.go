@@ -218,8 +218,10 @@ type Experiment struct {
 	// unsupported-premise exception that tells the reader not to assemble a
 	// count, total, duration, date or name from records: AssembleNarrow
 	// replaces it with a narrower exception (only an input the user never
-	// stated is missing; stated inputs are combined), AssembleDrop removes
-	// it. "" is production. Not combined with NoDoesSay or NoAntiRefusal.
+	// stated is missing; stated inputs are combined), AssembleScoped
+	// replaces it with a premise check first (if the thing asked about is
+	// absent, say so and stop; if present, combine stated inputs), and
+	// AssembleDrop removes it. "" is production. Not combined with NoDoesSay or NoAntiRefusal.
 	Assemble string `json:"assemble,omitempty"`
 
 	// ScopeInIndex, when non-nil, is the caller's project scope applied
@@ -549,6 +551,7 @@ const (
 const (
 	AssembleNarrow = "narrow"
 	AssembleDrop   = "drop"
+	AssembleScoped = "scoped"
 )
 
 // assembleParagraph is antiRefusalClause's second paragraph, the text
@@ -557,16 +560,17 @@ const (
 const (
 	assembleParagraph       = "The exception is a question about the user's own history whose premise the context does not support. If it asks for a specific detail about them that they never stated — a count, a total, a duration, a date, a name — do not assemble one by adding up, averaging, or combining records that were not presented as parts of it. Say plainly that the information was not mentioned, then state what the context DOES say about the topic. This applies only to facts that would have had to come from the user; a question answerable from general knowledge is not an unsupported premise, and you should simply answer it."
 	assembleNarrowParagraph = "The exception is a question about the user's own history that needs something the context never gives: a thing, event or person the user never mentioned, or a number the answer depends on that the user never stated. Then say plainly that it was not mentioned, and state what the context does say. When the records do state every input the answer needs, even across different conversations, combine them: add, subtract, multiply or count, and show the parts. This applies only to facts that would have had to come from the user; a question answerable from general knowledge is not an unsupported premise, and you should simply answer it."
+	assembleScopedParagraph = "First check whether the thing the question asks about (the event, item, person, or number) appears in the context. If it does not, the question rests on a premise the context does not support: say plainly that it was not mentioned, state what the context does say, and stop. Do not answer about a similar or nearby thing instead, and do not compute a value for it. If the thing does appear, and the records state every input the answer needs, even across different conversations, combine them: add, subtract, multiply or count, and show the parts. This applies only to facts that would have had to come from the user; a question answerable from general knowledge is not an unsupported premise, and you should simply answer it."
 )
 
 // ParseAssemble checks an Assemble setting: "", AssembleNarrow or
 // AssembleDrop.
 func ParseAssemble(v string) (string, error) {
 	switch v = strings.TrimSpace(v); v {
-	case "", AssembleNarrow, AssembleDrop:
+	case "", AssembleNarrow, AssembleDrop, AssembleScoped:
 		return v, nil
 	}
-	return "", fmt.Errorf("assemble %q: want %q or %q", v, AssembleNarrow, AssembleDrop)
+	return "", fmt.Errorf("assemble %q: want %q, %q or %q", v, AssembleNarrow, AssembleDrop, AssembleScoped)
 }
 
 // assembleRewrite applies an Assemble setting to a reader prompt:
@@ -576,6 +580,8 @@ func assembleRewrite(prompt, mode string) string {
 	switch mode {
 	case AssembleNarrow:
 		return strings.Replace(prompt, assembleParagraph, assembleNarrowParagraph, 1)
+	case AssembleScoped:
+		return strings.Replace(prompt, assembleParagraph, assembleScopedParagraph, 1)
 	case AssembleDrop:
 		return strings.Replace(prompt, "\n\n"+assembleParagraph, "", 1)
 	}

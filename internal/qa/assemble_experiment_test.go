@@ -54,6 +54,10 @@ func TestAssembleRewrite(t *testing.T) {
 		if strings.Replace(narrow, assembleNarrowParagraph, assembleParagraph, 1) != full {
 			t.Errorf("%s narrow: changed more than the paragraph", qt)
 		}
+		scoped := (&Experiment{Assemble: AssembleScoped}).stripAntiRefusal(full)
+		if strings.Replace(scoped, assembleScopedParagraph, assembleParagraph, 1) != full || strings.Contains(scoped, assembleParagraph) {
+			t.Errorf("%s scoped: paragraph not swapped, or more changed", qt)
+		}
 		drop := (&Experiment{Assemble: AssembleDrop}).stripAntiRefusal(full)
 		if strings.Contains(drop, "The exception is") || !strings.Contains(drop, first) {
 			t.Errorf("%s drop: paragraph not removed", qt)
@@ -62,7 +66,7 @@ func TestAssembleRewrite(t *testing.T) {
 			t.Errorf("%s drop: removed %d bytes, want %d", qt, len(full)-len(drop), len(assembleParagraph)+2)
 		}
 	}
-	for _, v := range []string{"", "narrow", "drop", " narrow "} {
+	for _, v := range []string{"", "narrow", "drop", "scoped", " narrow "} {
 		if _, err := ParseAssemble(v); err != nil {
 			t.Errorf("ParseAssemble(%q): %v", v, err)
 		}
