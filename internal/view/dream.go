@@ -55,6 +55,16 @@ const (
 	defaultDreamGrowth  = 0.5
 	defaultRowWords     = 350
 	defaultLessonWords  = 900
+	defaultDrillChars   = 80000
+)
+
+// Drilling: how many of a row's passing and failing sessions a rewrite
+// quotes raw records from, and the shortest a quoted record is clipped to.
+const (
+	drillPasses    = 3
+	drillFailures  = 5
+	drillMinRecord = 1200
+	evidenceCap    = 6
 )
 
 func (o Options) v2Defaults() Options {
@@ -72,6 +82,9 @@ func (o Options) v2Defaults() Options {
 	}
 	if o.LessonWords <= 0 {
 		o.LessonWords = defaultLessonWords
+	}
+	if o.DrillChars == 0 {
+		o.DrillChars = defaultDrillChars
 	}
 	return o
 }
@@ -143,7 +156,9 @@ func (m *Maintainer) UpdateV2(ctx context.Context) (st Stats, err error) {
 			windowEnd = cursor
 		}
 		st.Facts += len(window)
-		eps, updates, calls, failed := m.digest(ctx, groupSessions(window), keys)
+		groups := groupSessions(window)
+		st.Batches += m.assignFamilies(groups, keys)
+		eps, updates, calls, failed := m.digest(ctx, groups, keys)
 		st.Batches += calls
 		st.Failed += failed
 		eps, updates = m.consolidateKeys(eps, updates, keys)
@@ -408,16 +423,23 @@ func (m *Maintainer) digestCall(project string, part []*sessionGroup, prior map[
 	var b strings.Builder
 	var recs []batchRecord
 	cont := false
+	span := map[string][2]int{} // session -> its records' index range
 	for _, g := range part {
-		fmt.Fprintf(&b, "\n=== SESSION %s ===\n", g.session)
+		if fam := m.assigned[[2]string{project, g.session}]; fam != "" {
+			fmt.Fprintf(&b, "\n=== SESSION %s (task family: %s) ===\n", g.session, fam)
+		} else {
+			fmt.Fprintf(&b, "\n=== SESSION %s ===\n", g.session)
+		}
 		if e := prior[g.session]; e != nil {
 			cont = true
 			fmt.Fprintf(&b, "EARLIER DIGEST (keys %s; outcome %q):\n%s\nNEW RECORDS:\n", strings.Join(e.Keys, ", "), e.Outcome, e.Digest)
 		}
+		start := len(recs)
 		for _, r := range g.recs {
 			b.WriteString(formatEpisodeRecord(len(recs), r))
 			recs = append(recs, r)
 		}
+		span[g.session] = [2]int{start, len(recs)}
 	}
 	offered := m.shortlist(keys, b.String())
 	list := "(none yet)"
@@ -463,9 +485,13 @@ func (m *Maintainer) digestCall(project string, part []*sessionGroup, prior map[
 		if g == nil || strings.TrimSpace(string(s.Digest)) == "" {
 			continue
 		}
+		fam := m.assigned[[2]string{project, g.session}]
 		var ks []string
+		if fam != "" {
+			ks = append(ks, fam)
+		}
 		for _, k := range s.Keys {
-			if k = normalizeKey(k); k != "" && !contains(ks, k) {
+			if k = normalizeKey(k); k != "" && !contains(ks, k) && (fam == "" || !strings.HasPrefix(k, "task:")) {
 				ks = append(ks, k)
 			}
 		}
@@ -474,7 +500,22 @@ func (m *Maintainer) digestCall(project string, part []*sessionGroup, prior map[
 			Digest: strings.TrimSpace(string(s.Digest)), Keys: ks, Facts: len(g.recs),
 			First: g.recs[0].fact.Timestamp, Last: g.recs[len(g.recs)-1].fact.Timestamp,
 		}
+		pick := func(idx []int) []types.FactID {
+			var out []types.FactID
+			sp := span[g.session]
+			for _, i := range idx {
+				if i >= sp[0] && i < sp[1] && !containsID(out, recs[i].fact.ID) {
+					out = append(out, recs[i].fact.ID)
+				}
+			}
+			return out
+		}
+		e.Evidence = store.EpisodeEvidence{Deliverable: pick(s.Evidence.Deliverable), Sources: pick(s.Evidence.Sources)}
 		if p := prior[g.session]; p != nil {
+			// A later part's deliverable supersedes an earlier one's;
+			// sources accumulate.
+			e.Evidence.Deliverable = mergeIDs(p.Evidence.Deliverable, e.Evidence.Deliverable)
+			e.Evidence.Sources = mergeIDs(p.Evidence.Sources, e.Evidence.Sources)
 			e.First = p.First
 			e.Facts += p.Facts
 			if len(ks) == 0 {
@@ -503,7 +544,7 @@ func (m *Maintainer) digestCall(project string, part []*sessionGroup, prior map[
 			}
 			f := recs[x.Fact].fact
 			key := normalizeKey(x.Key)
-			if key == "" {
+			if key == "" || (fam != "" && strings.HasPrefix(key, "task:")) {
 				key = e.Keys[0]
 			}
 			kind := strings.ToLower(strings.TrimSpace(x.Kind))
@@ -773,6 +814,17 @@ func (m *Maintainer) dreamRow(h *rowHistory) error {
 	var text string
 	if hist.Len()+min(exBudget, len(exceptionsBlock(row.Exceptions, exBudget))) <= budget {
 		ex := exceptionsBlock(row.Exceptions, budget-hist.Len())
+		if m.Opt.DrillChars > 0 && strings.HasPrefix(h.key, "task:") && fail > 0 && succ+fail >= 2 {
+			// Digests paraphrase; when a task family has failures, the
+			// rewrite also reads what selected sessions delivered and the
+			// sources their outcome turned on, verbatim.
+			if room := min(m.Opt.DrillChars, budget-hist.Len()-len(ex)); room >= 4*drillMinRecord {
+				if raw := m.drillRecords(h.episodes, room); raw != "" {
+					ex += fmt.Sprintf(drillNote, raw)
+					sections = strings.Replace(fmt.Sprintf(rowSections, 2*m.Opt.RowWords), rowFactsLine, rowFactsLine+drillSections, 1)
+				}
+			}
+		}
 		n := len(h.episodes)
 		text, err = dl.Generate(fmt.Sprintf(dreamPrompt, h.key, sections, n, succ, fail, n-succ-fail, hist.String(), ex))
 		if err != nil {
@@ -1171,4 +1223,72 @@ func (m *Maintainer) generateAll(l llm.LLM, prompts []string) ([]string, error) 
 		}
 	}
 	return out, nil
+}
+
+// drillRecords quotes, within maxChars, the evidence records of a row's
+// most recent passing and failing sessions: the sources first, then the
+// deliverable, each record clipped to its share of the budget.
+func (m *Maintainer) drillRecords(eps []store.ViewEpisode, maxChars int) string {
+	var passes, fails []store.ViewEpisode
+	for i := len(eps) - 1; i >= 0; i-- {
+		e := eps[i]
+		if e.Evidence.Empty() {
+			continue
+		}
+		switch {
+		case e.Outcome == "success" && len(passes) < drillPasses:
+			passes = append(passes, e)
+		case e.Outcome == "failure" && len(fails) < drillFailures:
+			fails = append(fails, e)
+		}
+	}
+	picked := append(passes, fails...)
+	if len(picked) == 0 {
+		return ""
+	}
+	per := maxChars / len(picked)
+	var b strings.Builder
+	for _, e := range picked {
+		ids := append(append([]types.FactID{}, e.Evidence.Sources...), e.Evidence.Deliverable...)
+		facts, err := m.Store.GetMany(ids)
+		if err != nil || len(facts) == 0 {
+			continue
+		}
+		role := map[types.FactID]string{}
+		for _, id := range e.Evidence.Sources {
+			role[id] = "source"
+		}
+		for _, id := range e.Evidence.Deliverable {
+			role[id] = "deliverable"
+		}
+		fmt.Fprintf(&b, "\n=== session %s (%s, %s)\n", shortSession(e.Session), e.Outcome, e.First.UTC().Format("2006-01-02"))
+		clipAt := max(drillMinRecord, (per-100)/len(facts))
+		for _, f := range facts {
+			fmt.Fprintf(&b, "[%s] (%s) %s\n", role[f.ID], types.Speaker(f), clip(strings.TrimSpace(f.Content), clipAt))
+		}
+	}
+	return b.String()
+}
+
+func containsID(ids []types.FactID, id types.FactID) bool {
+	for _, x := range ids {
+		if x == id {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeIDs appends b's new ids to a, keeping the last evidenceCap.
+func mergeIDs(a, b []types.FactID) []types.FactID {
+	out := append([]types.FactID{}, a...)
+	for _, id := range b {
+		if !containsID(out, id) {
+			out = append(out, id)
+		}
+	}
+	if len(out) > evidenceCap {
+		out = out[len(out)-evidenceCap:]
+	}
+	return out
 }

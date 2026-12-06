@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -236,5 +237,110 @@ func TestGroupSessionsBatchesSessionlessNotes(t *testing.T) {
 	gs := groupSessions(facts)
 	if len(gs) != 2 || len(gs[0].recs) != notesPerEpisode || gs[0].session != "notes-"+t0.Format("2006-01-02")+"-n0" {
 		t.Fatalf("groups: %d, first %q with %d", len(gs), gs[0].session, len(gs[0].recs))
+	}
+}
+
+// familyDreamer assigns families, names evidence, and records prompts.
+type familyDreamer struct {
+	dreamer
+}
+
+var familyHeadRe = regexp.MustCompile(`=== SESSION (\S+) \(task family: (\S+)\) ===`)
+
+func (d *familyDreamer) Generate(prompt string) (string, error) {
+	switch {
+	case strings.Contains(prompt, "task families of a memory view"):
+		d.mu.Lock()
+		if d.prompts == nil {
+			d.prompts = map[string][]string{}
+		}
+		d.prompts["families"] = append(d.prompts["families"], prompt)
+		d.mu.Unlock()
+		return `{"new":[{"key":"task:webapp-merge","description":"merging webapp branches"}],"assign":{"s1":"task:webapp-merge","s2":"task:webapp-merge"}}`, nil
+	case strings.Contains(prompt, "SESSIONS (records"):
+		d.mu.Lock()
+		if d.prompts == nil {
+			d.prompts = map[string][]string{}
+		}
+		d.prompts["episode"] = append(d.prompts["episode"], prompt)
+		d.mu.Unlock()
+		var parts []string
+		for i, m := range familyHeadRe.FindAllStringSubmatch(prompt, -1) {
+			outcome := "success"
+			if m[1] == "s2" {
+				outcome = "failure"
+			}
+			// Records are numbered across the call: s1 has 0-1, s2 2-3.
+			// s1 also names s2's record 2, which must be dropped.
+			ev := `{"deliverable":[1],"sources":[0,2]}`
+			if i == 1 {
+				ev = `{"deliverable":[3],"sources":[2]}`
+			}
+			parts = append(parts, `{"session":"`+m[1]+`","outcome":"`+outcome+`","keys":["task:something-else","project:webapp"],"digest":"digest of `+m[1]+`","evidence":`+ev+`,"exceptions":[]}`)
+		}
+		return `{"sessions":[` + strings.Join(parts, ",") + `]}`, nil
+	}
+	return d.dreamer.Generate(prompt)
+}
+
+func TestUpdateV2AssignsFamiliesAndDrills(t *testing.T) {
+	st := openStore(t)
+	seed(t, st)
+	d := &familyDreamer{}
+	m, err := NewMaintainer(st, d, Options{Settle: -1, Flush: true, Families: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.UpdateV2(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.prompts["families"]) != 1 || !strings.Contains(d.prompts["families"][0], "s1: Please never squash") {
+		t.Fatalf("family prompts = %q", d.prompts["families"])
+	}
+	eps, err := st.ViewEpisodes("")
+	if err != nil || len(eps) != 2 {
+		t.Fatalf("episodes = %v, %v", eps, err)
+	}
+	for _, e := range eps {
+		if e.Keys[0] != "task:webapp-merge" || contains(e.Keys, "task:something-else") {
+			t.Fatalf("%s keys = %v, want only the assigned family", e.Session, e.Keys)
+		}
+	}
+	if got := eps[0].Evidence; len(got.Deliverable) != 1 || got.Deliverable[0] != "f2" || len(got.Sources) != 1 || got.Sources[0] != "f1" {
+		t.Fatalf("s1 evidence = %+v, want deliverable f2 and source f1 only", got)
+	}
+	fs, err := m.families(eps[0].Project)
+	if err != nil || len(fs) != 1 || fs[0].Description != "merging webapp branches" {
+		t.Fatalf("registry = %+v, %v", fs, err)
+	}
+	// The family row has a failure, so its rewrite quotes the raw records.
+	var drilled string
+	for _, p := range d.prompts["dream"] {
+		if strings.Contains(p, "keyed task:webapp-merge") && strings.Contains(p, "RAW RECORDS") {
+			drilled = p
+		}
+	}
+	if !strings.Contains(drilled, "[deliverable] (llm) Merged the branch") || !strings.Contains(drilled, "Decisive differences:") {
+		t.Fatalf("no drilled rewrite of the family row:\n%s", drilled)
+	}
+	// A second window keeps the registry: s3 continues nothing, and its
+	// assignment call sees the registered family.
+	addFact(t, st, "f5", "Merge the release branch too.", types.SourceUser, "s3", t0.Add(2*time.Hour))
+	if _, err := m.UpdateV2(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(d.prompts["families"]); n != 2 || !strings.Contains(d.prompts["families"][1], "task:webapp-merge: merging webapp branches") {
+		t.Fatalf("second family prompt lacks the registry: %q", d.prompts["families"][n-1])
+	}
+}
+
+func TestMergeIDsKeepsTheLatest(t *testing.T) {
+	var a []types.FactID
+	for i := 0; i < evidenceCap; i++ {
+		a = append(a, types.FactID(fmt.Sprint(i)))
+	}
+	got := mergeIDs(a, []types.FactID{"0", "new"})
+	if len(got) != evidenceCap || got[len(got)-1] != "new" || got[0] != "1" {
+		t.Fatalf("mergeIDs = %v", got)
 	}
 }

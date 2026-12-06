@@ -27,9 +27,13 @@ DIGEST: 8 to 20 terse lines for a future agent doing similar work:
 - the outcome (a verifier or test result, the requester's acceptance or complaint) and, when the records show it, the decisive reason it passed or failed.
 Generalize routine activity; keep names, paths, commands and versions exactly.
 
+When a session's header names its task family, that is its task: key; don't give it another.
+
 A "session" whose id starts with notes- is a batch of separate notes, not one conversation: digest it as what each note says, grouped by subject, keeping every name; give it the keys of all the subjects it covers (a person:, org: or project: key per requester or repo named), and the most common task: key.
 
-OUTCOME: "success" or "failure" when the records show how the session ended, else "".
+OUTCOME: "success" or "failure" only when a party other than the agent reports the result: a verifier or grader, a test or CI run, or the requester accepting, rejecting or complaining. The agent's own claims ("done", "saved and verified", a read-back it did itself) are not an outcome. Else "".
+
+EVIDENCE: the indexes of the records a later agent comparing sessions of this kind would want to read verbatim. "deliverable": the records that produced the final result (the last write, save, send, create or call of each object or file, the final answer or reply), at most 4. "sources": the records that decided what the right result was (a policy, a message, a spec, a schema, an error, the verifier's report), at most 4.
 
 EXCEPTIONS are rules, preferences and decisions a future agent must follow: something the user or another person asked for, forbade, preferred, corrected, or decided, including standing instructions ("going forward", "always", "by default"). Copy each VERBATIM from its record: the exact words, one sentence or clause. In "who", name whom it applies to or who stated it when the record says, else "". In "key", give the narrowest row it applies to (a scope:, person: or org: key, or the session's task: key). The agent's own plans and ordinary activity are not exceptions.
 %s
@@ -40,7 +44,7 @@ SESSIONS (records: [index] (speaker) time; content):
 %s
 
 Reply with JSON only, no prose, in this shape:
-{"sessions":[{"session":"<id as given>","outcome":"failure","keys":["task:release","project:api"],"digest":"...","exceptions":[{"fact":3,"key":"scope:changelog","kind":"preference","who":"","text":"<exact words from record 3>"}]}]}
+{"sessions":[{"session":"<id as given>","outcome":"failure","keys":["task:release","project:api"],"digest":"...","evidence":{"deliverable":[41],"sources":[7,12]},"exceptions":[{"fact":3,"key":"scope:changelog","kind":"preference","who":"","text":"<exact words from record 3>"}]}]}
 One entry per session given, in order. "kind" is preference, rule, or decision.`
 
 // earlierPartsNote introduces digests of sessions whose earlier records
@@ -71,6 +75,9 @@ NEW SESSIONS (%d):
 %s
 Reply with the updated row only.`
 
+// rowFactsLine is rowSections' last section; drilled rows add theirs after it.
+const rowFactsLine = "Facts: names, paths, commands, versions and current state worth knowing.\n"
+
 // rowSections is the shape of a row, shared by dream and fold.
 const rowSections = `Write these sections, as short plain lines under each label, skipping a section with nothing to say:
 Recognize: what requests and settings this row covers, in the words such requests use.
@@ -83,6 +90,32 @@ Facts: names, paths, commands, versions and current state worth knowing.
 - Keep names, paths, commands, versions and short quotes exactly.
 - At most %d words. No heading, no preamble.
 `
+
+// drillNote introduces the raw records a task row's rewrite sees when its
+// history has failures: what selected sessions delivered and the sources
+// their outcome turned on, verbatim.
+const drillNote = `
+RAW RECORDS of selected sessions, verbatim (clipped): for each, what it delivered and the sources its outcome turned on. Digests paraphrase; these show the exact payloads, fields, values, recipients and wording. Use them to find what decided pass or fail: compare passing deliverables with failing ones field by field, and each deliverable with the sources it followed or ignored. When no session passed, compare the failures with each other and with the sources, and give the likely causes, marked inferred.
+%s
+`
+
+// drillSections are the extra sections of a row rewritten with raw records.
+const drillSections = `Decisive differences: what separated passing from failing sessions, from the raw records: the exact fields, values, payload shapes, recipients and wording; when none passed, the likely causes, marked inferred, with how many sessions show each.
+Procedure: the steps, exact calls, commands and checks the evidence supports, in order, for the next attempt; each step's source in brackets.
+`
+
+// familiesPrompt assigns sessions to the registry of task families.
+const familiesPrompt = `You maintain the task families of a memory view over an AI agent's past work sessions. A family is a kind of work and the setting it arrives in, named so that sessions of the same kind share it across repos, customers and datasets (task:release, task:bugfix-with-hidden-tests, task:crm-workflow, task:data-room-analysis). A family is one kind of request: sessions whose deliverable would be judged the same way. Variants of the same request (another customer, repo, file or value) belong to one family; different workflows that happen to use the same tools (drafting a proposal and processing a contract in the same CRM) are different families. A family should gather many sessions over time.
+
+FAMILIES (key: what it covers):
+%s
+
+SESSIONS (id: opening records):
+%s
+
+Assign every session to a family. Use an existing family whenever its description fits. Create a new family only when none fits: key task:<name> in lowercase with hyphens, and a one-line description of the requests and setting it covers, in words such requests use, broad enough for future variants. Never rename or redefine an existing family.
+
+Reply with JSON only: {"new":[{"key":"task:<name>","description":"..."}],"assign":{"<session id>":"task:<name>"}}`
 
 // lessonPrompt writes the cross-row lesson layer from the rows.
 const lessonPrompt = `Below are the rows of a memory view, each synthesized from past sessions about one subject: a task family, project, person, organization, or scope. Write the view's cross-cutting lessons for a future agent starting ANY task: what recurs across rows or applies beyond the row it was learned on.
@@ -111,10 +144,14 @@ Reply with the combined lessons only.`
 // episodeReply is the episode call's JSON.
 type episodeReply struct {
 	Sessions []struct {
-		Session    string   `json:"session"`
-		Outcome    string   `json:"outcome"`
-		Keys       []string `json:"keys"`
-		Digest     flexText `json:"digest"`
+		Session  string   `json:"session"`
+		Outcome  string   `json:"outcome"`
+		Keys     []string `json:"keys"`
+		Digest   flexText `json:"digest"`
+		Evidence struct {
+			Deliverable []int `json:"deliverable"`
+			Sources     []int `json:"sources"`
+		} `json:"evidence"`
 		Exceptions []struct {
 			Fact int    `json:"fact"`
 			Key  string `json:"key"`

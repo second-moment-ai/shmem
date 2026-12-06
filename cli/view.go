@@ -114,6 +114,7 @@ func newViewUpdateCmd() *cobra.Command {
 			if v2 {
 				opt.EpisodeChars, opt.DreamChars, opt.DreamGrowth = v2opt.EpisodeChars, v2opt.DreamChars, v2opt.DreamGrowth
 				opt.RowWords, opt.LessonWords = v2opt.RowWords, v2opt.LessonWords
+				opt.DrillChars, opt.Families = v2opt.DrillChars, v2opt.Families
 				if opt.DreamLLM, err = view.DreamLLMFromEnv(); err != nil {
 					return err
 				}
@@ -166,6 +167,8 @@ func newViewUpdateCmd() *cobra.Command {
 	cmd.Flags().IntVar(&v2opt.RowWords, "row-words", 0, "v2: words per row (default 350)")
 	cmd.Flags().IntVar(&redream, "redream", 0, "v2: read no facts; rebuild rows and lessons from the existing episodes, replaying this many episodes per step")
 	cmd.Flags().IntVar(&v2opt.LessonWords, "lesson-words", 0, "v2: words in the lesson layer (default 700)")
+	cmd.Flags().IntVar(&v2opt.DrillChars, "drill-chars", 0, "v2: raw-record characters a task row's rewrite sees when its history has failures (default 80000; negative: off)")
+	cmd.Flags().BoolVar(&v2opt.Families, "families", true, "v2: assign task families against a persistent registry")
 	return cmd
 }
 

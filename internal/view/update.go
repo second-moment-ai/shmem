@@ -62,6 +62,15 @@ type Options struct {
 	// RowWords and LessonWords cap a row's text and the lesson layer's.
 	RowWords    int
 	LessonWords int
+	// DrillChars caps the raw records (the deliverables and decisive
+	// sources of selected sessions) a task row's rewrite sees when its
+	// history has failures. Default 80,000; negative turns drilling off.
+	DrillChars int
+	// Families assigns each new session's task: key against a persistent
+	// registry of task families with descriptions, in one call per window
+	// that sees the window's sessions side by side, rather than letting
+	// each episode call coin a key and merging synonyms afterwards.
+	Families bool
 }
 
 func (o Options) withDefaults() Options {
@@ -112,6 +121,10 @@ type Maintainer struct {
 	// fact time among them (unix seconds; 0 when not replaying).
 	replaySeen  map[string]bool
 	replayUntil int64
+
+	// assigned holds the task family of each session in the window being
+	// digested (project, session), when Families is on.
+	assigned map[[2]string]string
 }
 
 // NewMaintainer returns a maintainer over st using l, creating the view's
