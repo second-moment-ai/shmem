@@ -157,7 +157,7 @@ func jsonObject(s string) string {
 
 var (
 	keyPartRe = regexp.MustCompile(`[^a-z0-9._/-]+`)
-	knownKind = map[string]bool{"project": true, "person": true, "task": true, "scope": true}
+	knownKind = map[string]bool{"project": true, "person": true, "org": true, "task": true, "scope": true, "lesson": true}
 )
 
 // normalizeKey makes a model-written key canonical: lowercase, a known

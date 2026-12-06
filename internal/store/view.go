@@ -141,6 +141,9 @@ func migrateView(db *sql.DB) error {
 			return fmt.Errorf("migrate view: %w", err)
 		}
 	}
+	if err := migrateViewEpisodes(db); err != nil {
+		return err
+	}
 	return migrateViewFTS(db)
 }
 
@@ -488,7 +491,7 @@ func (s *FactStore) ViewSourceIDs(project, key string) ([]types.FactID, error) {
 func (s *FactStore) ResetView() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, t := range []string{"view_rows", "view_notes", "view_exceptions", "view_sources", "view_state"} {
+	for _, t := range []string{"view_rows", "view_notes", "view_exceptions", "view_sources", "view_state", "view_episodes"} {
 		// Deleting view_exceptions empties view_exceptions_fts through its trigger.
 		if _, err := s.db.Exec(`DELETE FROM ` + t); err != nil {
 			if strings.Contains(err.Error(), "no such table") {

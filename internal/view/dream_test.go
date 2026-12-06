@@ -1,0 +1,146 @@
+package view
+
+import (
+	"context"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/store"
+)
+
+// dreamer answers episode, rewrite, fold and lesson prompts, recording
+// what it was asked.
+type dreamer struct {
+	llm.MockLLM
+	mu      sync.Mutex
+	prompts map[string][]string
+}
+
+func (d *dreamer) CanGenerate() bool { return true }
+
+var sessionHeadRe = regexp.MustCompile(`=== SESSION (\S+) ===`)
+
+func (d *dreamer) Generate(prompt string) (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.prompts == nil {
+		d.prompts = map[string][]string{}
+	}
+	switch {
+	case strings.Contains(prompt, "SESSIONS (records"):
+		d.prompts["episode"] = append(d.prompts["episode"], prompt)
+		var parts []string
+		for _, m := range sessionHeadRe.FindAllStringSubmatch(prompt, -1) {
+			outcome := "success"
+			if m[1] == "s2" {
+				outcome = "failure"
+			}
+			ex := ""
+			if m[1] == "s1" {
+				ex = `{"fact":0,"key":"scope:git","kind":"preference","who":"","text":"never squash commits when merging"}`
+			}
+			parts = append(parts, `{"session":"`+m[1]+`","outcome":"`+outcome+`","keys":["task:webapp-maintenance","project:webapp"],"digest":"digest of `+m[1]+`","exceptions":[`+ex+`]}`)
+		}
+		return `{"sessions":[` + strings.Join(parts, ",") + `]}`, nil
+	case strings.Contains(prompt, "CURRENT ROW:"):
+		d.prompts["fold"] = append(d.prompts["fold"], prompt)
+		return "folded row", nil
+	case strings.Contains(prompt, "HISTORY ("):
+		d.prompts["dream"] = append(d.prompts["dream"], prompt)
+		return "Recognize: webapp work\nWhat fails: s2", nil
+	case strings.Contains(prompt, "cross-cutting lessons"):
+		d.prompts["lesson"] = append(d.prompts["lesson"], prompt)
+		return "Standing preferences: user: no squash", nil
+	}
+	d.prompts["other"] = append(d.prompts["other"], prompt)
+	return "", nil
+}
+
+func TestUpdateV2EpisodesDreamsLessons(t *testing.T) {
+	st := openStore(t)
+	seed(t, st)
+	d := &dreamer{}
+	m, err := NewMaintainer(st, d, Options{Settle: -1, Flush: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stats, err := m.UpdateV2(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Facts != 4 || stats.Notes != 2 {
+		t.Fatalf("stats = %+v", stats)
+	}
+	eps, err := st.ViewEpisodes("")
+	if err != nil || len(eps) != 2 {
+		t.Fatalf("episodes = %v, %v", eps, err)
+	}
+	if eps[0].Session != "s1" || eps[0].Outcome != "success" || eps[1].Outcome != "failure" {
+		t.Fatalf("episodes = %+v", eps)
+	}
+	if len(d.prompts["episode"]) != 1 {
+		t.Fatalf("episode calls = %d, want both sessions packed in one", len(d.prompts["episode"]))
+	}
+	// Both rows were rewritten from the full history, which carries both
+	// sessions and their outcomes.
+	dreams := d.prompts["dream"]
+	if len(dreams) < 2 {
+		t.Fatalf("dream calls = %d", len(dreams))
+	}
+	last := dreams[len(dreams)-1]
+	if !strings.Contains(last, "digest of s1") || !strings.Contains(last, "(failure)") {
+		t.Fatalf("dream prompt lacks history:\n%s", last)
+	}
+	res, err := Read(st, "webapp merge", ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Lessons) != 1 || !strings.Contains(res.Lessons[0].Summary, "no squash") {
+		t.Fatalf("lessons = %+v", res.Lessons)
+	}
+	for _, h := range res.Rows {
+		if strings.HasPrefix(h.Row.Key, "lesson:") {
+			t.Fatalf("lesson row ranked among rows")
+		}
+	}
+	if len(res.Exceptions) == 0 || res.Exceptions[0].Key != "scope:git" {
+		t.Fatalf("exceptions = %+v", res.Exceptions)
+	}
+	if !strings.Contains(Format(res, FormatOptions{}), "Lessons across past sessions") {
+		t.Fatal("Format omits the lessons")
+	}
+}
+
+func TestUpdateV2FoldsWhenHistoryExceedsBudget(t *testing.T) {
+	st := openStore(t)
+	seed(t, st)
+	d := &dreamer{}
+	m, err := NewMaintainer(st, d, Options{Settle: -1, Flush: true, DreamChars: 10, WindowFacts: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.UpdateV2(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.prompts["dream"]) != 0 || len(d.prompts["fold"]) == 0 {
+		t.Fatalf("dream %d, fold %d: a tiny budget should fold", len(d.prompts["dream"]), len(d.prompts["fold"]))
+	}
+}
+
+func TestDueIsGeometric(t *testing.T) {
+	m := &Maintainer{Opt: Options{}.v2Defaults()}
+	h := &rowHistory{dreamed: 10}
+	for n, want := range map[int]bool{10: false, 14: false, 15: true} {
+		h.episodes = make([]store.ViewEpisode, n)
+		if got := m.due(h, false); got != want {
+			t.Errorf("n=%d dreamed=10: due=%v, want %v", n, got, want)
+		}
+	}
+	h.episodes = make([]store.ViewEpisode, 11)
+	if !m.due(h, true) {
+		t.Error("a flush rewrites any row that grew")
+	}
+}

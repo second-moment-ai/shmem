@@ -36,7 +36,36 @@ const (
 	// the QA pair).
 	EnvProvider = "SHMEM_VIEW_PROVIDER"
 	EnvModel    = "SHMEM_VIEW_MODEL"
+	// EnvDreamProvider and EnvDreamModel pick the model that rewrites
+	// rows from their history in the history-aware view. Unset, it is the
+	// view model.
+	EnvDreamProvider = "SHMEM_VIEW_DREAM_PROVIDER"
+	EnvDreamModel    = "SHMEM_VIEW_DREAM_MODEL"
 )
+
+// dreamMaxTokens is the dream model's output limit: a row of a few
+// hundred words, with room for thinking.
+const dreamMaxTokens = 32000
+
+// DreamLLMFromEnv returns the model that rewrites rows, or nil to use
+// the view model.
+func DreamLLMFromEnv() (llm.LLM, error) {
+	model := os.Getenv(EnvDreamModel)
+	if model == "" {
+		return nil, nil
+	}
+	provider := os.Getenv(EnvDreamProvider)
+	if provider == "" {
+		provider = os.Getenv(EnvProvider)
+	}
+	return llm.NewLLM(llm.ProviderConfig{
+		Provider:  provider,
+		Model:     model,
+		BaseURL:   os.Getenv("SHMEM_OPENAI_BASE_URL"),
+		MaxTokens: dreamMaxTokens,
+		Role:      llm.RoleRouting,
+	})
+}
 
 // Enabled reports whether SHMEM_VIEW turns the view on.
 func Enabled() bool {

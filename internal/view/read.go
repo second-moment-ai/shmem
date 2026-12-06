@@ -67,6 +67,9 @@ type Result struct {
 	// Omitted counts, per group, the relevant exceptions cut by the cap.
 	Omitted map[string]int
 	Rows    []Hit
+	// Lessons are the lesson-layer rows (lesson:*), returned with every
+	// result rather than ranked.
+	Lessons []store.ViewRow `json:",omitempty"`
 }
 
 // genericWho are words in an exception's who that don't identify anyone.
@@ -434,6 +437,13 @@ func Read(st *store.FactStore, query string, opt ReadOptions) (*Result, error) {
 	}
 
 	for _, r := range rows {
+		if strings.HasPrefix(r.Key, "lesson:") {
+			if strings.TrimSpace(r.Summary) != "" {
+				r.Exceptions = nil
+				res.Lessons = append(res.Lessons, r)
+			}
+			continue
+		}
 		h := Hit{Row: r}
 		h.Row.Exceptions = nil
 		if empty {
@@ -600,7 +610,7 @@ type FormatOptions struct {
 // a bound, it stops at the last line that fits, so what is cut is the
 // least decisive content.
 func Format(res *Result, opt FormatOptions) string {
-	if res == nil || (len(res.Rows) == 0 && len(res.Exceptions) == 0) {
+	if res == nil || (len(res.Rows) == 0 && len(res.Exceptions) == 0 && len(res.Lessons) == 0) {
 		return "No view rows match.\n"
 	}
 	if opt.MaxSummary == 0 {
@@ -630,6 +640,11 @@ func Format(res *Result, opt FormatOptions) string {
 		if n := res.Omitted[group]; n > 0 {
 			add(fmt.Sprintf("- … %d more", n))
 		}
+	}
+	for _, r := range res.Lessons {
+		add("## Lessons across past sessions (" + r.Key + ")")
+		add(strings.TrimSpace(r.Summary))
+		add("")
 	}
 	if len(res.Requester) > 0 {
 		section(AppliesRequester, "Applies to the requester ("+strings.Join(res.Requester, ", ")+")",

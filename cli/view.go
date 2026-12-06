@@ -61,6 +61,8 @@ func newViewUpdateCmd() *cobra.Command {
 		concurrency int
 		batchChars  int
 		window      int
+		v2          bool
+		v2opt       view.Options
 	)
 	cmd := &cobra.Command{
 		Use:   "update",
@@ -105,6 +107,13 @@ func newViewUpdateCmd() *cobra.Command {
 				Flush:       !background && !noFlush,
 				Embedder:    llm.EmbedderFromEnv(),
 			}
+			if v2 {
+				opt.EpisodeChars, opt.DreamChars, opt.DreamGrowth = v2opt.EpisodeChars, v2opt.DreamChars, v2opt.DreamGrowth
+				opt.RowWords, opt.LessonWords = v2opt.RowWords, v2opt.LessonWords
+				if opt.DreamLLM, err = view.DreamLLMFromEnv(); err != nil {
+					return err
+				}
+			}
 			if !background {
 				opt.Log = func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
 			}
@@ -115,7 +124,11 @@ func newViewUpdateCmd() *cobra.Command {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
 			start := time.Now()
-			stats, err := m.Update(ctx)
+			update := m.Update
+			if v2 {
+				update = m.UpdateV2
+			}
+			stats, err := update(ctx)
 			if background {
 				return nil
 			}
@@ -136,6 +149,12 @@ func newViewUpdateCmd() *cobra.Command {
 	cmd.Flags().IntVar(&concurrency, "concurrency", 0, "Model calls to run at once (default 4)")
 	cmd.Flags().IntVar(&batchChars, "batch-chars", 0, "Characters of records per routing call (default 16000)")
 	cmd.Flags().IntVar(&window, "window", 0, "Facts read per window; the cursor moves once per window (default 1000)")
+	cmd.Flags().BoolVar(&v2, "v2", false, "History-aware view (experimental): digest sessions into episodes, rewrite rows from their history, and write a lesson layer")
+	cmd.Flags().IntVar(&v2opt.EpisodeChars, "episode-chars", 0, "v2: characters of records per episode call (default 60000)")
+	cmd.Flags().IntVar(&v2opt.DreamChars, "dream-chars", 0, "v2: history characters one rewrite sees; longer histories are folded (default 400000)")
+	cmd.Flags().Float64Var(&v2opt.DreamGrowth, "dream-growth", 0, "v2: rewrite a row when its history grows by this fraction (default 0.5)")
+	cmd.Flags().IntVar(&v2opt.RowWords, "row-words", 0, "v2: words per row (default 350)")
+	cmd.Flags().IntVar(&v2opt.LessonWords, "lesson-words", 0, "v2: words in the lesson layer (default 700)")
 	return cmd
 }
 

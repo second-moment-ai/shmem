@@ -46,6 +46,22 @@ type Options struct {
 	Now func() time.Time
 	// Log receives progress lines.
 	Log func(format string, args ...any)
+
+	// The history-aware view (UpdateV2) only:
+
+	// DreamLLM rewrites rows and the lesson layer (default: LLM).
+	DreamLLM llm.LLM
+	// EpisodeChars caps the records in one episode call. Default 60,000.
+	EpisodeChars int
+	// DreamChars caps the history one rewrite call sees; a row whose
+	// history is longer is folded instead. Default 400,000.
+	DreamChars int
+	// DreamGrowth rewrites a row once its episodes have grown by this
+	// fraction since its last rewrite. Default 0.5.
+	DreamGrowth float64
+	// RowWords and LessonWords cap a row's text and the lesson layer's.
+	RowWords    int
+	LessonWords int
 }
 
 func (o Options) withDefaults() Options {
