@@ -65,7 +65,26 @@ const (
 	drillFailures  = 5
 	drillMinRecord = 1200
 	evidenceCap    = 6
+	// drillMaxEpisodes bounds the project: and org: rows drilled: those
+	// that gather one kind of work, not a whole workspace.
+	drillMaxEpisodes = 80
 )
+
+// drillable reports whether a row's rewrite may quote raw records: a task
+// family, or a project or organization small enough to be one line of
+// work. Project and org rows gather the same sessions whatever family
+// they were assigned, so a comparison split across two families still
+// happens on them.
+func drillable(h *rowHistory) bool {
+	kind, _, _ := strings.Cut(h.key, ":")
+	switch kind {
+	case "task":
+		return true
+	case "project", "org":
+		return len(h.episodes) <= drillMaxEpisodes
+	}
+	return false
+}
 
 func (o Options) v2Defaults() Options {
 	if o.EpisodeChars <= 0 {
@@ -817,7 +836,7 @@ func (m *Maintainer) dreamRow(h *rowHistory) error {
 	var text string
 	if hist.Len()+min(exBudget, len(exceptionsBlock(row.Exceptions, exBudget))) <= budget {
 		ex := exceptionsBlock(row.Exceptions, budget-hist.Len())
-		if m.Opt.DrillChars > 0 && strings.HasPrefix(h.key, "task:") && fail > 0 && succ+fail >= 2 {
+		if m.Opt.DrillChars > 0 && drillable(h) && fail > 0 && succ+fail >= 2 {
 			// Digests paraphrase; when a task family has failures, the
 			// rewrite also reads what selected sessions delivered and the
 			// sources their outcome turned on, verbatim.

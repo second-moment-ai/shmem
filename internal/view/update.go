@@ -63,8 +63,9 @@ type Options struct {
 	RowWords    int
 	LessonWords int
 	// DrillChars caps the raw records (the deliverables and decisive
-	// sources of selected sessions) a task row's rewrite sees when its
-	// history has failures. Default 80,000; negative turns drilling off.
+	// sources of selected sessions) the rewrite of a task row, or of a
+	// project or org row of up to 80 sessions, sees when its history has
+	// failures. Default 80,000; negative turns drilling off.
 	DrillChars int
 	// Families assigns each new session's task: key against a persistent
 	// registry of task families with descriptions, in one call per window

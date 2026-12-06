@@ -178,7 +178,7 @@ func newViewUpdateCmd() *cobra.Command {
 	cmd.Flags().IntVar(&v2opt.RowWords, "row-words", 0, "v2: words per row (default 350)")
 	cmd.Flags().IntVar(&redream, "redream", 0, "v2: read no facts; rebuild rows and lessons from the existing episodes, replaying this many episodes per step")
 	cmd.Flags().IntVar(&v2opt.LessonWords, "lesson-words", 0, "v2: words in the lesson layer (default 700)")
-	cmd.Flags().IntVar(&v2opt.DrillChars, "drill-chars", 0, "v2: raw-record characters a task row's rewrite sees when its history has failures (default 80000; negative: off)")
+	cmd.Flags().IntVar(&v2opt.DrillChars, "drill-chars", 0, "v2: raw-record characters the rewrite of a task row (or a project or org row of up to 80 sessions) sees when its history has failures (default 80000; negative: off)")
 	cmd.Flags().StringVar(&redreamKeys, "redream-keys", "", "v2: with --redream, rebuild only the rows whose keys this file lists (one per line); the others keep their text")
 	cmd.Flags().BoolVar(&v2opt.Families, "families", true, "v2: assign task families against a persistent registry")
 	return cmd
