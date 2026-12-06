@@ -37,3 +37,13 @@ const MetaNarrated = "narrated"
 
 // IsNarrated reports whether f is marked MetaNarrated.
 func IsNarrated(f Fact) bool { return f.Metadata[MetaNarrated] == "true" }
+
+// MetaSubagentID is the subagent a captured fact came from, when the
+// harness says (Claude Code's agent_id on a hook fired inside a subagent).
+// A subagent shares its parent's session_id, so this is what tells the two
+// apart.
+const MetaSubagentID = "subagent_id"
+
+// MetaTranscriptPath is the harness's transcript file for the session a
+// fact was captured in, home-relative.
+const MetaTranscriptPath = "transcript_path"
