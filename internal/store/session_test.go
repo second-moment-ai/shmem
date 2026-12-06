@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -77,11 +78,15 @@ func TestNeighbors_NoSessionUsesTime(t *testing.T) {
 // Capture order is the capturing machine's clock, not the order this store
 // received the facts: a fact pulled late from another machine still sorts
 // into its place in the session.
+//
+// The other session's fact sits between them in time, so this fails if the
+// answer came from the time-based fallback rather than the session index.
 func TestNeighbors_CaptureOrderNotArrivalOrder(t *testing.T) {
 	s := newTestStore(t)
-	addSessionFact(t, s, "third", "A", 3)
-	addSessionFact(t, s, "first", "A", 1)
-	addSessionFact(t, s, "second", "A", 2)
+	addSessionFact(t, s, "third", "A", 6)
+	addSessionFact(t, s, "first", "A", 2)
+	addSessionFact(t, s, "other", "B", 5)
+	addSessionFact(t, s, "second", "A", 4)
 	if got, want := neighborIDs(t, s, "second", 5), []string{"first", "second", "third"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("session order = %v, want %v", got, want)
 	}
@@ -160,8 +165,8 @@ func TestFactSession_BackfillWithoutVersionBump(t *testing.T) {
 	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
 		t.Fatal(err)
 	}
-	if v != 4 {
-		t.Errorf("user_version = %d, want 4: fact_session must not need a schema bump", v)
+	if v != CurrentSchemaVersion {
+		t.Errorf("user_version = %d, want %d: fact_session must not need a schema bump", v, CurrentSchemaVersion)
 	}
 }
 
@@ -256,8 +261,8 @@ func TestFactSession_BackfillInBatches(t *testing.T) {
 	if pending != 0 {
 		t.Errorf("resume point still set after the backfill finished")
 	}
-	if need, err := factSessionMissing(s.db); err != nil || need {
-		t.Errorf("factSessionMissing after backfill = %v, %v; want false", need, err)
+	if missing, pending, err := factSessionState(s.db); err != nil || missing || pending {
+		t.Errorf("factSessionState after backfill = %v, %v, %v; want false, false, nil", missing, pending, err)
 	}
 }
 
@@ -355,8 +360,8 @@ func TestFactSession_BackfillBudgetPerOpen(t *testing.T) {
 	if got, want := sessionRows(t, s), []string{"f1", "f2", "f3"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("rows after later opens = %v, want %v", got, want)
 	}
-	if need, err := factSessionMissing(s.db); err != nil || need {
-		t.Errorf("backfill still pending after later opens: %v, %v", need, err)
+	if missing, pending, err := factSessionState(s.db); err != nil || missing || pending {
+		t.Errorf("backfill unfinished after later opens: %v, %v, %v", missing, pending, err)
 	}
 }
 
@@ -373,7 +378,7 @@ func TestFactSession_BackfillLetsWritersIn(t *testing.T) {
 	dir := storeWithPendingBackfill(t, ids)
 	pace(t, 1, 150*time.Millisecond, time.Minute)
 	// Each batch holds the lock 80 ms, as a batch over large facts does.
-	factSessionBatchHook = func() { time.Sleep(80 * time.Millisecond) }
+	factSessionBatchHook = func() error { time.Sleep(80 * time.Millisecond); return nil }
 	t.Cleanup(func() { factSessionBatchHook = nil })
 
 	other, err := sql.Open("sqlite", filepath.Join(dir, "shmem.db")+"?_busy_timeout=500")
@@ -435,5 +440,98 @@ func TestFactSession_NonStringSessionIgnored(t *testing.T) {
 	}
 	if got, want := sessionRows(t, s), []string{"str"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("rows = %v, want %v", got, want)
+	}
+}
+
+// A store whose fact_session is complete stays on the session path when it
+// is opened read-only.
+func TestFactSession_ReadOnlyFinishedStore(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	dir := makeReadOnlyStore(t, func(st *FactStore) {
+		addSessionFact(t, st, "a1", "A", 0)
+		addSessionFact(t, st, "b1", "B", 1)
+		addSessionFact(t, st, "a2", "A", 2)
+	})
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if !st.ReadOnly() {
+		t.Fatal("store should be read-only")
+	}
+	if got, want := neighborIDs(t, st, "a1", 5), []string{"a1", "a2"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("neighbours on a read-only store = %v, want %v", got, want)
+	}
+}
+
+// A backfill that fails (another process holding the lock past
+// busy_timeout, say) does not fail the open: neighbours come from time until
+// a later open finishes the backfill, and then from the session.
+func TestFactSession_BackfillErrorDoesNotFailOpen(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "facts")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addSessionFact(t, s, "a1", "A", 0)
+	addSessionFact(t, s, "b1", "B", 1)
+	addSessionFact(t, s, "a2", "A", 2)
+	dropFactSession(t, s)
+	s.Close()
+
+	factSessionBatchHook = func() error { return errors.New("database is locked") }
+	t.Cleanup(func() { factSessionBatchHook = nil })
+	for range 2 { // the first open creates the schema, the second only resumes
+		s, err = Open(dir)
+		if err != nil {
+			t.Fatalf("open with a failing backfill: %v", err)
+		}
+		if got, want := neighborIDs(t, s, "a1", 5), []string{"a1", "b1", "a2"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("neighbours while the backfill is pending = %v, want time-based %v", got, want)
+		}
+		s.Close()
+	}
+
+	factSessionBatchHook = nil
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got, want := neighborIDs(t, s, "a1", 5), []string{"a1", "a2"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("neighbours after the backfill = %v, want same-session %v", got, want)
+	}
+}
+
+// A store whose fact_session schema is incomplete gets its triggers
+// recreated, so triggers of an older shape do not survive the migration.
+func TestFactSession_IncompleteSchemaRecreatesTriggers(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "facts")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`DROP TRIGGER fact_session_ai`,
+		`CREATE TRIGGER fact_session_ai AFTER INSERT ON facts BEGIN SELECT 1; END`,
+		`DROP TABLE fact_session_backfill`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	addSessionFact(t, s, "a1", "A", 0)
+	if got, want := sessionRows(t, s), []string{"a1"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("rows after insert = %v, want %v: the old trigger survived", got, want)
 	}
 }

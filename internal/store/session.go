@@ -39,11 +39,17 @@ import (
 // finishes, which may take several opens on a large store, Neighbors uses
 // time for every fact, since a session's older facts may have no row yet.
 func migrateFactSession(db *sql.DB) error {
-	// Probe before taking any lock, so every open after the first only
-	// reads here.
-	need, err := factSessionMissing(db)
-	if err != nil || !need {
+	// Probe before taking any lock, so once the backfill is done every open
+	// only reads here.
+	schemaMissing, pending, err := factSessionState(db)
+	if err != nil {
 		return err
+	}
+	if !schemaMissing {
+		if !pending {
+			return nil
+		}
+		return backfillBestEffort(db)
 	}
 	if err := withImmediateTx(db, func(c *sql.Conn) error {
 		ctx := context.Background()
@@ -60,19 +66,25 @@ func migrateFactSession(db *sql.DB) error {
 				ts_ms   INTEGER NOT NULL
 			)`,
 			`CREATE INDEX IF NOT EXISTS idx_fact_session_order ON fact_session(session, ts_ms, rid)`,
+			// Recreated, not kept: a store whose schema was left incomplete
+			// may carry triggers of an older shape, and they would survive
+			// CREATE TRIGGER IF NOT EXISTS.
+			`DROP TRIGGER IF EXISTS fact_session_ai`,
+			`DROP TRIGGER IF EXISTS fact_session_ad`,
+			`DROP TRIGGER IF EXISTS fact_session_au`,
 			// Unconditional, unlike fact_times_ai: a REPLACE conflict on
 			// facts frees a rowid without firing the delete trigger, and the
 			// fact that reuses it may have no session, so any row left for
 			// that rowid is cleared first.
-			`CREATE TRIGGER IF NOT EXISTS fact_session_ai AFTER INSERT ON facts BEGIN
+			`CREATE TRIGGER fact_session_ai AFTER INSERT ON facts BEGIN
 				DELETE FROM fact_session WHERE rid = new.rowid;
 				INSERT INTO fact_session(rid, session, ts_ms) SELECT ` + fmt.Sprintf(sessionRow, "new") + `
 					WHERE ` + fmt.Sprintf(sessionWhen, "new") + `;
 			END`,
-			`CREATE TRIGGER IF NOT EXISTS fact_session_ad AFTER DELETE ON facts BEGIN
+			`CREATE TRIGGER fact_session_ad AFTER DELETE ON facts BEGIN
 				DELETE FROM fact_session WHERE rid = old.rowid;
 			END`,
-			`CREATE TRIGGER IF NOT EXISTS fact_session_au AFTER UPDATE OF timestamp, metadata ON facts BEGIN
+			`CREATE TRIGGER fact_session_au AFTER UPDATE OF timestamp, metadata ON facts BEGIN
 				DELETE FROM fact_session WHERE rid = old.rowid;
 				INSERT INTO fact_session(rid, session, ts_ms) SELECT ` + fmt.Sprintf(sessionRow, "new") + `
 					WHERE ` + fmt.Sprintf(sessionWhen, "new") + `;
@@ -96,7 +108,20 @@ func migrateFactSession(db *sql.DB) error {
 	}); err != nil {
 		return err
 	}
-	return backfillFactSession(db)
+	return backfillBestEffort(db)
+}
+
+// backfillBestEffort runs backfillFactSession and drops any error except a
+// read-only one, which the caller needs in order to reopen the store
+// read-only. The backfill is never worth failing an open over: until it
+// finishes, Neighbors uses time, and the next open resumes it. A read that
+// meets a long writer (a sync pull, an import) would otherwise fail at
+// busy_timeout over work it does not need.
+func backfillBestEffort(db *sql.DB) error {
+	if err := backfillFactSession(db); err != nil && isReadOnlyErr(err) {
+		return err
+	}
+	return nil
 }
 
 // The outer CASE keeps json_type and json_extract off metadata that is not
@@ -129,8 +154,9 @@ var (
 )
 
 // factSessionBatchHook, when set, runs inside each backfill batch's
-// transaction. Tests use it to make a batch hold the lock longer.
-var factSessionBatchHook func()
+// transaction, and an error from it fails the batch. Tests use it to make a
+// batch hold the lock longer, or fail.
+var factSessionBatchHook func() error
 
 // backfillFactSession indexes the facts that were in the store before
 // fact_session existed, batch by batch from the resume point in
@@ -164,7 +190,9 @@ func backfillFactSession(db *sql.DB) error {
 			}
 			to := from + factSessionBatch
 			if factSessionBatchHook != nil {
-				factSessionBatchHook()
+				if err := factSessionBatchHook(); err != nil {
+					return err
+				}
 			}
 			if _, err := c.ExecContext(ctx, `INSERT OR IGNORE INTO fact_session(rid, session, ts_ms)
 				SELECT `+fmt.Sprintf(sessionRow, "f")+` FROM facts f
@@ -194,26 +222,26 @@ func backfillFactSession(db *sql.DB) error {
 	}
 }
 
-// factSessionMissing reports whether the store lacks fact_session, its
-// index, any of its triggers, or its resume table, or has a backfill still
-// to finish, reading only.
-func factSessionMissing(db *sql.DB) (bool, error) {
+// factSessionState reports, reading only, whether the store lacks
+// fact_session, its index, any of its triggers, or its resume table, and
+// whether a backfill is still to finish.
+func factSessionState(db *sql.DB) (schemaMissing, pending bool, err error) {
 	var n int
 	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE
 		(type='table' AND name IN ('fact_session', 'fact_session_backfill')) OR
 		(type='index' AND name='idx_fact_session_order') OR
 		(type='trigger' AND name IN ('fact_session_ai', 'fact_session_ad', 'fact_session_au'))`,
 	).Scan(&n); err != nil {
-		return false, fmt.Errorf("migrate fact_session: probe: %w", err)
+		return false, false, fmt.Errorf("migrate fact_session: probe: %w", err)
 	}
 	if n < 6 {
-		return true, nil
+		return true, false, nil
 	}
-	var pending int
-	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM fact_session_backfill)`).Scan(&pending); err != nil {
-		return false, fmt.Errorf("migrate fact_session: probe backfill: %w", err)
+	var p int
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM fact_session_backfill)`).Scan(&p); err != nil {
+		return false, false, fmt.Errorf("migrate fact_session: probe backfill: %w", err)
 	}
-	return pending == 1, nil
+	return false, p == 1, nil
 }
 
 // sessionNeighbors returns the facts around the fact at rid within its own
