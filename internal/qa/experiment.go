@@ -191,6 +191,10 @@ type Experiment struct {
 	//	"full-default"  the default and knowledge-update types return the
 	//	                whole reply; the other types are unchanged.
 	//	"off"           every type returns the whole reply.
+	//	"bullets"       as production, except that a default-rule reply
+	//	                whose answer opens with a "- ", "* " or "• "
+	//	                bullet list is kept whole (ExtractAnswerBullets);
+	//	                production keeps only its first bullet.
 	Extract string `json:"extract,omitempty"`
 
 	// PromptWriter "reader" replaces the type-specific reader prompt: the
@@ -551,10 +555,12 @@ func (e *Experiment) stripAntiRefusal(prompt string) string {
 
 // Extract values. ExtractFullDefault changes only the default rule, which
 // keeps one line of a multi-line answer; ExtractOff skips extraction for
-// every type.
+// every type; ExtractListBullets keeps a bullet-list answer whole under the
+// default rule.
 const (
 	ExtractFullDefault = "full-default"
 	ExtractOff         = "off"
+	ExtractListBullets = "bullets"
 )
 
 // PromptWriterReader has the reader model write its own instructions.

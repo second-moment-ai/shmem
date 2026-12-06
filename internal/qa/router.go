@@ -27,6 +27,9 @@ const (
 	ExtractByType ExtractRule = "by-type"
 	// ExtractWhole is the whole reply, trimmed of surrounding space.
 	ExtractWhole ExtractRule = "whole"
+	// ExtractBulletsWhole is ExtractAnswerBullets under
+	// QuestionTarget.ExtractType (Experiment.Extract "bullets").
+	ExtractBulletsWhole ExtractRule = "bullets"
 )
 
 // QuestionTarget is a router's decision for one question, one field per
@@ -84,6 +87,9 @@ func (t QuestionTarget) extractAnswer(response string) string {
 	if t.Extract == ExtractWhole {
 		return strings.TrimSpace(response)
 	}
+	if t.Extract == ExtractBulletsWhole {
+		return ExtractAnswerBullets(response, t.ExtractType)
+	}
 	return ExtractAnswer(response, t.ExtractType)
 }
 
@@ -97,6 +103,8 @@ func (t QuestionTarget) Summary() string {
 	}
 	if t.Extract == ExtractWhole {
 		s += " extract=whole"
+	} else if t.Extract == ExtractBulletsWhole {
+		s += " extract=bullets"
 	} else if t.ExtractType != t.PromptType {
 		s += fmt.Sprintf(" extract=%s", t.ExtractType)
 	}
@@ -167,9 +175,10 @@ func (r promptsFromRouter) Route(question string) QuestionTarget {
 }
 
 // extractModeRouter applies Experiment.Extract to another router's
-// targets: "off" extracts nothing for any question, and "full-default"
+// targets: "off" extracts nothing for any question, "full-default"
 // returns the whole reply unless the prompt type is preference, temporal
-// or aggregative.
+// or aggregative, and "bullets" keeps a bullet-list answer whole where the
+// by-type rule applies.
 type extractModeRouter struct {
 	inner Router
 	mode  string
@@ -181,6 +190,8 @@ func (r extractModeRouter) Route(question string) QuestionTarget {
 	case r.mode == ExtractOff,
 		r.mode == ExtractFullDefault && t.PromptType != QuestionPreference && t.PromptType != QuestionTemporal && t.PromptType != QuestionAggregative:
 		t.Extract = ExtractWhole
+	case r.mode == ExtractListBullets && t.Extract == ExtractByType:
+		t.Extract = ExtractBulletsWhole
 	}
 	return t
 }
@@ -217,7 +228,7 @@ func (e *Experiment) router() Router {
 	if e.KeepPrompts {
 		r = promptsFromRouter{retrieval: r, prompts: DefaultRouter}
 	}
-	if e.Extract == ExtractOff || e.Extract == ExtractFullDefault {
+	if e.Extract == ExtractOff || e.Extract == ExtractFullDefault || e.Extract == ExtractListBullets {
 		r = extractModeRouter{inner: r, mode: e.Extract}
 	}
 	if e.RecencyDetect {

@@ -109,6 +109,39 @@ func extractDefault(response string) string {
 	return cleanAnswer(lines[0])
 }
 
+// ExtractAnswerBullets is ExtractAnswer except under the default rule
+// (every type but preference, temporal and aggregative): when the answer
+// opens with a bullet list ("- ", "* " or "• " items, after any preamble
+// lines ending in ':'), the whole reply is kept, flattened to one line, as
+// a numbered list's items are. The default rule keeps only the first line,
+// which for a bullet list is its first item, and drops any total or summary
+// line after the list. Other replies extract as ExtractAnswer does.
+// Experiment.Extract "bullets" selects it; production does not.
+func ExtractAnswerBullets(response string, questionType QuestionType) string {
+	switch questionType {
+	case QuestionPreference, QuestionTemporal, QuestionAggregative:
+		return ExtractAnswer(response, questionType)
+	}
+	if opensWithBulletList(response) {
+		return cleanAnswer(strings.Join(filterLines(strings.TrimSpace(response)), " "))
+	}
+	return ExtractAnswer(response, questionType)
+}
+
+var bulletLineRe = regexp.MustCompile(`^(?:[-*•])\s`)
+
+// opensWithBulletList reports whether the first answer line, after
+// extractDefault's preamble lines (ending in ':'), is a bullet item.
+func opensWithBulletList(response string) bool {
+	for _, line := range filterLines(strings.TrimSpace(response)) {
+		if strings.HasSuffix(line, ":") {
+			continue
+		}
+		return bulletLineRe.MatchString(line)
+	}
+	return false
+}
+
 func cleanAnswer(answer string) string {
 	prefixes := []string{
 		"The answer is ", "Answer: ", "Based on the context, ",
