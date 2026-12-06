@@ -26,6 +26,8 @@ DIGEST: 6 to 15 terse lines for a future agent doing similar work:
 - the outcome (a verifier or test result, the requester's acceptance or complaint) and, when the records show it, the decisive reason it passed or failed.
 Generalize routine activity; keep names, paths, commands and versions exactly.
 
+A "session" whose id starts with notes- is a batch of separate notes, not one conversation: digest it as what each note says, grouped by subject, keeping every name; give it the keys of all the subjects it covers (a person:, org: or project: key per requester or repo named), and the most common task: key.
+
 OUTCOME: "success" or "failure" when the records show how the session ended, else "".
 
 EXCEPTIONS are rules, preferences and decisions a future agent must follow: something the user or another person asked for, forbade, preferred, corrected, or decided, including standing instructions ("going forward", "always", "by default"). Copy each VERBATIM from its record: the exact words, one sentence or clause. In "who", name whom it applies to or who stated it when the record says, else "". In "key", give the narrowest row it applies to (a scope:, person: or org: key, or the session's task: key). The agent's own plans and ordinary activity are not exceptions.

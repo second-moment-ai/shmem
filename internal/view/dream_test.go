@@ -2,6 +2,7 @@ package view
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"sync"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // dreamer answers episode, rewrite, fold and lesson prompts, recording
@@ -223,5 +225,16 @@ func TestEpisodeReplyAcceptsDigestLines(t *testing.T) {
 	r, err := parseEpisodeReply(`{"sessions":[{"session":"s1","digest":["a","b"]}]}`)
 	if err != nil || string(r.Sessions[0].Digest) != "a\nb" {
 		t.Fatalf("%+v %v", r, err)
+	}
+}
+
+func TestGroupSessionsBatchesSessionlessNotes(t *testing.T) {
+	var facts []types.Fact
+	for i := 0; i < notesPerEpisode+5; i++ {
+		facts = append(facts, types.Fact{ID: types.FactID(fmt.Sprintf("n%d", i)), Content: "a note", Project: "p", Timestamp: t0})
+	}
+	gs := groupSessions(facts)
+	if len(gs) != 2 || len(gs[0].recs) != notesPerEpisode || gs[0].session != "notes-"+t0.Format("2006-01-02")+"-n0" {
+		t.Fatalf("groups: %d, first %q with %d", len(gs), gs[0].session, len(gs[0].recs))
 	}
 }

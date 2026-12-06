@@ -35,6 +35,9 @@ import (
 //     and organizations across projects, and lessons that recur across
 //     task families. Read returns lesson rows with every result.
 
+// notesPerEpisode caps the sessionless facts batched into one episode.
+const notesPerEpisode = 20
+
 // lessonKey is the lesson layer's row.
 const lessonKey = "lesson:global"
 
@@ -182,14 +185,30 @@ func (m *Maintainer) UpdateV2(ctx context.Context) (st Stats, err error) {
 func groupSessions(facts []types.Fact) []*sessionGroup {
 	var out []*sessionGroup
 	index := map[[2]string]*sessionGroup{}
+	noteCount := map[[2]string]int{}
+	noteID := map[[2]string]string{}
 	for _, f := range facts {
 		if f.Metadata["kind"] == "share-event" || strings.TrimSpace(f.Content) == "" {
 			continue
 		}
 		session := f.Metadata["session_id"]
 		if session == "" {
-			// Facts outside a session are grouped by day.
-			session = "day-" + f.Timestamp.UTC().Format("2006-01-02")
+			// Facts outside a session (added notes, imports) are
+			// separate notes, not a conversation: batch consecutive
+			// ones of the same source in small groups.
+			src := f.Metadata["project"]
+			if src == "" {
+				src = f.Timestamp.UTC().Format("2006-01-02")
+			}
+			nk := [2]string{f.Project, src}
+			if noteCount[nk] == 0 || noteCount[nk] >= notesPerEpisode {
+				// Named by its first fact, so a batch in a later
+				// window never continues this one.
+				noteID[nk] = fmt.Sprintf("notes-%s-%s", src, f.ID)
+				noteCount[nk] = 0
+			}
+			noteCount[nk]++
+			session = noteID[nk]
 		}
 		k := [2]string{f.Project, session}
 		g, ok := index[k]
