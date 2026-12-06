@@ -884,42 +884,39 @@ func (m *Maintainer) writeLessons(project string) error {
 	if cur.Len() > 0 {
 		groups = append(groups, cur.String())
 	}
-	var partial []string
-	for _, g := range groups {
-		out, err := dl.Generate(fmt.Sprintf(lessonPrompt, m.Opt.LessonWords, g))
-		if err != nil {
-			return err
-		}
-		partial = append(partial, cleanSummary(out))
+	prompts := make([]string, len(groups))
+	for i, g := range groups {
+		prompts[i] = fmt.Sprintf(lessonPrompt, m.Opt.LessonWords, g)
+	}
+	partial, err := m.generateAll(dl, prompts)
+	if err != nil {
+		return err
 	}
 	for len(partial) > 1 {
-		var next []string
+		// Combine partial sets, as many per call as fit, all calls of a
+		// round at once.
+		var merges []string
 		var b strings.Builder
 		k := 0
-		flush := func() error {
-			if k == 0 {
-				return nil
-			}
-			out, err := dl.Generate(fmt.Sprintf(lessonMergePrompt, m.Opt.LessonWords, b.String()))
-			if err != nil {
-				return err
-			}
-			next = append(next, cleanSummary(out))
-			b.Reset()
-			k = 0
-			return nil
-		}
 		for i, p := range partial {
 			s := fmt.Sprintf("--- set %d\n%s\n\n", i+1, p)
 			if k >= 2 && b.Len()+len(s) > budget {
-				if err := flush(); err != nil {
-					return err
-				}
+				merges = append(merges, fmt.Sprintf(lessonMergePrompt, m.Opt.LessonWords, b.String()))
+				b.Reset()
+				k = 0
 			}
 			b.WriteString(s)
 			k++
 		}
-		if err := flush(); err != nil {
+		if k == 1 && len(merges) > 0 {
+			// A lone set left over joins the last call.
+			last := merges[len(merges)-1]
+			merges[len(merges)-1] = strings.Replace(last, "\n\nReply with the combined lessons only.", "\n"+b.String()+"\nReply with the combined lessons only.", 1)
+		} else {
+			merges = append(merges, fmt.Sprintf(lessonMergePrompt, m.Opt.LessonWords, b.String()))
+		}
+		next, err := m.generateAll(dl, merges)
+		if err != nil {
 			return err
 		}
 		if len(next) >= len(partial) {
@@ -1106,4 +1103,30 @@ func (m *Maintainer) Redream(ctx context.Context, step int) (int, error) {
 	}
 	n, err := m.dreamDue(ctx, true)
 	return total + n, err
+}
+
+// generateAll runs prompts on l, Concurrency at a time, and returns the
+// cleaned replies in order.
+func (m *Maintainer) generateAll(l llm.LLM, prompts []string) ([]string, error) {
+	out := make([]string, len(prompts))
+	errs := make([]error, len(prompts))
+	sem := make(chan struct{}, m.Opt.Concurrency)
+	var wg sync.WaitGroup
+	for i, p := range prompts {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int, p string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			text, err := l.Generate(p)
+			out[i], errs[i] = cleanSummary(text), err
+		}(i, p)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
