@@ -95,6 +95,9 @@ type AskTrace struct {
 	// NearDupCollapsed lists the facts Experiment.NearDup folded into a
 	// similar, kept fact; nil when the experiment is off.
 	NearDupCollapsed []NearDupCollapsed `json:"near_dup_collapsed,omitempty"`
+	// ReaderDedupCollapsed lists the records Experiment.ReaderDedup took
+	// out of the reader's context, each with the record shown for it.
+	ReaderDedupCollapsed []NearDupCollapsed `json:"reader_dedup_collapsed,omitempty"`
 
 	// QueryRewrites is the number of rewrites Experiment.QueryExpansion
 	// searched alongside the question.

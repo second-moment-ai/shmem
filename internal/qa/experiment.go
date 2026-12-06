@@ -206,6 +206,12 @@ type Experiment struct {
 	// the draft missed (reader_verify.go). false is production.
 	ReaderVerify bool `json:"reader_verify,omitempty"`
 
+	// ReaderDedup groups near-identical records in the reader's context
+	// after the budget is filled and shows only the newest of each group,
+	// with a note of how many it stands for (reader_dedup.go). Nothing
+	// takes the freed places. false is production.
+	ReaderDedup bool `json:"reader_dedup,omitempty"`
+
 	// NoAntiRefusal removes antiRefusalClause, both paragraphs, from the
 	// reader prompt. Nothing else in the prompt changes.
 	NoAntiRefusal bool `json:"no_anti_refusal,omitempty"`

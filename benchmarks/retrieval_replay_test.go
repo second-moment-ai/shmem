@@ -565,6 +565,10 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		t.Logf("%s=1", qa.ReaderVerifyEnv)
 		e.ReaderVerify, set = true, true
 	}
+	if readerDedupFromEnv(t) {
+		t.Logf("%s=1", qa.ReaderDedupEnv)
+		e.ReaderDedup, set = true, true
+	}
 	if !set {
 		return nil, arm
 	}
