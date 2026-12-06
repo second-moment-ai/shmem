@@ -344,3 +344,42 @@ func TestMergeIDsKeepsTheLatest(t *testing.T) {
 		t.Fatalf("mergeIDs = %v", got)
 	}
 }
+
+func TestRedreamOnlyKeysKeepsOtherRows(t *testing.T) {
+	st := openStore(t)
+	seed(t, st)
+	d := &dreamer{}
+	m, err := NewMaintainer(st, d, Options{Settle: -1, Flush: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.UpdateV2(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	eps, err := st.ViewEpisodes("")
+	if err != nil || len(eps) == 0 {
+		t.Fatalf("episodes = %v, %v", eps, err)
+	}
+	if err := st.SetViewSummary(eps[0].Project, "project:webapp", "kept text", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	d.prompts["dream"] = nil
+	m.Opt.OnlyKeys = map[string]bool{"task:webapp-maintenance": true}
+	if _, err := m.Redream(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range d.prompts["dream"] {
+		if !strings.Contains(p, "keyed task:webapp-maintenance") {
+			t.Fatalf("redream rewrote a row outside OnlyKeys:\n%s", p)
+		}
+	}
+	rows, err := st.ViewRows("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.Key == "project:webapp" && r.Summary != "kept text" {
+			t.Fatalf("project:webapp = %q, want its text kept", r.Summary)
+		}
+	}
+}

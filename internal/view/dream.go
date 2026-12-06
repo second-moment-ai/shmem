@@ -646,6 +646,9 @@ func (m *Maintainer) dreamDue(ctx context.Context, all bool) (int, error) {
 	}
 	var jobs []*rowHistory
 	for _, h := range hs {
+		if m.Opt.OnlyKeys != nil && !m.Opt.OnlyKeys[h.key] {
+			continue
+		}
 		if m.due(h, all) {
 			jobs = append(jobs, h)
 		}
@@ -1161,6 +1164,9 @@ func (m *Maintainer) Redream(ctx context.Context, step int) (int, error) {
 	projects := map[string]bool{}
 	for _, r := range rows {
 		projects[r.Project] = true
+		if m.Opt.OnlyKeys != nil && !m.Opt.OnlyKeys[r.Key] {
+			continue
+		}
 		if err := m.Store.SetViewSummary(r.Project, r.Key, "", nil, true); err != nil {
 			return 0, err
 		}

@@ -71,6 +71,9 @@ type Options struct {
 	// that sees the window's sessions side by side, rather than letting
 	// each episode call coin a key and merging synonyms afterwards.
 	Families bool
+	// OnlyKeys, when set, limits Redream to these rows: the others keep
+	// their text. The lesson layer is still written from every row.
+	OnlyKeys map[string]bool
 }
 
 func (o Options) withDefaults() Options {

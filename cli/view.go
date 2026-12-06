@@ -64,6 +64,7 @@ func newViewUpdateCmd() *cobra.Command {
 		v2          bool
 		v2opt       view.Options
 		redream     int
+		redreamKeys string
 	)
 	cmd := &cobra.Command{
 		Use:   "update",
@@ -115,6 +116,16 @@ func newViewUpdateCmd() *cobra.Command {
 				opt.EpisodeChars, opt.DreamChars, opt.DreamGrowth = v2opt.EpisodeChars, v2opt.DreamChars, v2opt.DreamGrowth
 				opt.RowWords, opt.LessonWords = v2opt.RowWords, v2opt.LessonWords
 				opt.DrillChars, opt.Families = v2opt.DrillChars, v2opt.Families
+				if redreamKeys != "" {
+					b, err := os.ReadFile(redreamKeys)
+					if err != nil {
+						return err
+					}
+					opt.OnlyKeys = map[string]bool{}
+					for _, k := range strings.Fields(string(b)) {
+						opt.OnlyKeys[k] = true
+					}
+				}
 				if opt.DreamLLM, err = view.DreamLLMFromEnv(); err != nil {
 					return err
 				}
@@ -168,6 +179,7 @@ func newViewUpdateCmd() *cobra.Command {
 	cmd.Flags().IntVar(&redream, "redream", 0, "v2: read no facts; rebuild rows and lessons from the existing episodes, replaying this many episodes per step")
 	cmd.Flags().IntVar(&v2opt.LessonWords, "lesson-words", 0, "v2: words in the lesson layer (default 700)")
 	cmd.Flags().IntVar(&v2opt.DrillChars, "drill-chars", 0, "v2: raw-record characters a task row's rewrite sees when its history has failures (default 80000; negative: off)")
+	cmd.Flags().StringVar(&redreamKeys, "redream-keys", "", "v2: with --redream, rebuild only the rows whose keys this file lists (one per line); the others keep their text")
 	cmd.Flags().BoolVar(&v2opt.Families, "families", true, "v2: assign task families against a persistent registry")
 	return cmd
 }
