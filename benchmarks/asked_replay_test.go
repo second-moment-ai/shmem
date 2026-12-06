@@ -1936,6 +1936,12 @@ func askedRun(t *testing.T, dir string, rec askedRecord, scope askedScope, asker
 			}
 			applyExtractBullets(t, exp)
 		}
+		if v := assembleFromEnv(t); v != "" {
+			if exp == nil {
+				exp = &qa.Experiment{}
+			}
+			applyAssemble(t, exp, v)
+		}
 		// The CLI passes its --max-facts default (150), not explicit, so the
 		// question's shape sets the budget.
 		res, err := p.Ask(rec.Question, 150, filter, qa.AskOptions{

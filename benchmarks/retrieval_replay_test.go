@@ -566,6 +566,11 @@ func replayExperiment(t *testing.T) (*qa.Experiment, replayArm) {
 		applyExtractBullets(t, &e)
 		set = true
 	}
+	if v := assembleFromEnv(t); v != "" {
+		t.Logf("%s=%s", assembleEnv, v)
+		applyAssemble(t, &e, v)
+		set = true
+	}
 	if !set {
 		return nil, arm
 	}

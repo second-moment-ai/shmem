@@ -214,6 +214,14 @@ type Experiment struct {
 	// mentioned. The reader still says the detail was not mentioned.
 	NoDoesSay bool `json:"no_does_say,omitempty"`
 
+	// Assemble rewrites the second paragraph of antiRefusalClause, the
+	// unsupported-premise exception that tells the reader not to assemble a
+	// count, total, duration, date or name from records: AssembleNarrow
+	// replaces it with a narrower exception (only an input the user never
+	// stated is missing; stated inputs are combined), AssembleDrop removes
+	// it. "" is production. Not combined with NoDoesSay or NoAntiRefusal.
+	Assemble string `json:"assemble,omitempty"`
+
 	// ScopeInIndex, when non-nil, is the caller's project scope applied
 	// inside retrieval: every Recall Ask makes takes its candidates and its
 	// top-N cut from facts with a membership in one of these projects only
@@ -537,10 +545,50 @@ const (
 	doesSayReplacement = "Say plainly that the information was not mentioned."
 )
 
+// Assemble values.
+const (
+	AssembleNarrow = "narrow"
+	AssembleDrop   = "drop"
+)
+
+// assembleParagraph is antiRefusalClause's second paragraph, the text
+// Assemble rewrites; assembleNarrowParagraph replaces it under
+// AssembleNarrow.
+const (
+	assembleParagraph       = "The exception is a question about the user's own history whose premise the context does not support. If it asks for a specific detail about them that they never stated — a count, a total, a duration, a date, a name — do not assemble one by adding up, averaging, or combining records that were not presented as parts of it. Say plainly that the information was not mentioned, then state what the context DOES say about the topic. This applies only to facts that would have had to come from the user; a question answerable from general knowledge is not an unsupported premise, and you should simply answer it."
+	assembleNarrowParagraph = "The exception is a question about the user's own history that needs something the context never gives: a thing, event or person the user never mentioned, or a number the answer depends on that the user never stated. Then say plainly that it was not mentioned, and state what the context does say. When the records do state every input the answer needs, even across different conversations, combine them: add, subtract, multiply or count, and show the parts. This applies only to facts that would have had to come from the user; a question answerable from general knowledge is not an unsupported premise, and you should simply answer it."
+)
+
+// ParseAssemble checks an Assemble setting: "", AssembleNarrow or
+// AssembleDrop.
+func ParseAssemble(v string) (string, error) {
+	switch v = strings.TrimSpace(v); v {
+	case "", AssembleNarrow, AssembleDrop:
+		return v, nil
+	}
+	return "", fmt.Errorf("assemble %q: want %q or %q", v, AssembleNarrow, AssembleDrop)
+}
+
+// assembleRewrite applies an Assemble setting to a reader prompt:
+// AssembleNarrow swaps the exception paragraph, AssembleDrop removes it with
+// the blank line before it. A prompt without the paragraph is unchanged.
+func assembleRewrite(prompt, mode string) string {
+	switch mode {
+	case AssembleNarrow:
+		return strings.Replace(prompt, assembleParagraph, assembleNarrowParagraph, 1)
+	case AssembleDrop:
+		return strings.Replace(prompt, "\n\n"+assembleParagraph, "", 1)
+	}
+	return prompt
+}
+
 // stripAntiRefusal returns the reader prompt without antiRefusalClause
 // under NoAntiRefusal, without the DOES-say sentence under NoDoesSay, and
 // the prompt unchanged otherwise.
 func (e *Experiment) stripAntiRefusal(prompt string) string {
+	if e != nil && e.Assemble != "" {
+		prompt = assembleRewrite(prompt, e.Assemble)
+	}
 	if e != nil && e.NoDoesSay {
 		prompt = strings.Replace(prompt, doesSaySentence, doesSayReplacement, 1)
 	}
