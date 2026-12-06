@@ -344,8 +344,31 @@ func (m *Maintainer) digestSplitting(project string, part []*sessionGroup, prior
 		return eps, us, 1, nil
 	}
 	if len(part) == 1 {
-		eps, us, err = m.digestCall(project, part, prior, keys)
-		return eps, us, 2, err
+		g := part[0]
+		if len(g.recs) < 2*minSplit {
+			eps, us, err = m.digestCall(project, part, prior, keys)
+			return eps, us, 2, err
+		}
+		// One session too dense for one reply: read it in two parts, the
+		// second with the first's digest in view.
+		m.Opt.Log("view: splitting a session of %d records: %v", len(g.recs), err)
+		half := len(g.recs) / 2
+		a, ua, ca, err := m.digestSplitting(project, []*sessionGroup{{project: g.project, session: g.session, recs: g.recs[:half]}}, prior, keys)
+		if err != nil {
+			return nil, nil, 1 + ca, err
+		}
+		local := map[string]*store.ViewEpisode{}
+		for k, v := range prior {
+			local[k] = v
+		}
+		for i := range a {
+			local[a[i].Session] = &a[i]
+		}
+		b, ub, cb, err := m.digestSplitting(project, []*sessionGroup{{project: g.project, session: g.session, recs: g.recs[half:]}}, local, keys)
+		if err != nil {
+			return a, ua, 1 + ca + cb, nil
+		}
+		return b, append(ua, ub...), 1 + ca + cb, nil
 	}
 	m.Opt.Log("view: splitting an episode call of %d sessions: %v", len(part), err)
 	half := len(part) / 2

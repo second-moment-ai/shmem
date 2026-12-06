@@ -78,7 +78,7 @@ func Enabled() bool {
 
 // maxTokens is the view model's output limit. Routing replies are JSON
 // for a few rows; the headroom is for models that think before replying.
-const maxTokens = 16000
+const maxTokens = 32000
 
 // LLMFromEnv returns the model that maintains the view:
 // SHMEM_VIEW_PROVIDER / SHMEM_VIEW_MODEL, else the scan LLM's.
