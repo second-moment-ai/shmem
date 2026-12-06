@@ -33,7 +33,7 @@ Facts are the atomic unit of memory. Each fact is a piece of text with metadata:
 - **Source**: `user`, `llm`, or `tool`
 - **Timestamp**: When the fact was stored
 - **Caller**: Who stored it (user identity + agent name)
-- **Metadata**: String key/value pairs, including the agent's `session_id` and the provenance stamps below
+- **Metadata**: String key/value pairs, including the agent's `session_id` and the provenance stamps below. Hooks also record `subagent_id` (Claude Code, for a fact captured inside a subagent) and `transcript_path` (home-relative) when the agent sends them. Like `session_id`, these stay with the author when a fact is shared
 
 #### Provenance stamps
 
@@ -97,7 +97,7 @@ Time-sorted index for recency queries and context expansion.
 
 - Returns recent facts with recency scoring (most recent = highest score)
 - Supports range queries (facts between two timestamps)
-- Context expansion: given an anchor fact, retrieves surrounding facts within a time window (like `grep -C`)
+- Context expansion: given an anchor fact, retrieves the facts around it (like `grep -C`). For a fact with a `session_id` these are its neighbours in the same session, in the order they were captured; for one without, its neighbours in time across the store
 
 ### Embedding index
 

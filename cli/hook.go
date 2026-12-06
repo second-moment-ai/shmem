@@ -132,7 +132,7 @@ func newHookUserMessageCmd() *cobra.Command {
 			// explicit reads, without blocking the prompt.
 			maybeSpawnSweep()
 
-			return saveToMemoryMeta(prompt, source, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID, extra)
+			return saveToMemoryMeta(prompt, source, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID, sessionFields(input, extra))
 		},
 	}
 }
@@ -195,7 +195,7 @@ func newHookResponseCmd() *cobra.Command {
 				return nil
 			}
 
-			err = saveToMemory(content, types.SourceLLM, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID)
+			err = saveToMemoryMeta(content, types.SourceLLM, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID, sessionFields(input, nil))
 
 			// A completed turn is the natural moment to check whether
 			// this session has accumulated a share-worthy outcome. The
@@ -245,7 +245,7 @@ func newHookToolUseCmd() *cobra.Command {
 				return nil
 			}
 
-			return saveToMemory(content, types.SourceTool, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID)
+			return saveToMemoryMeta(content, types.SourceTool, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID, sessionFields(input, nil))
 		},
 	}
 }
@@ -795,7 +795,7 @@ func newHookGeminiResponseCmd() *cobra.Command {
 				return nil
 			}
 
-			return saveToMemory(content, types.SourceLLM, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID)
+			return saveToMemoryMeta(content, types.SourceLLM, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID, sessionFields(input, nil))
 		},
 	}
 }
@@ -1031,6 +1031,43 @@ func formatToolUse(name string, rawInput json.RawMessage) string {
 // the agent sent none.
 func saveToMemory(content string, source types.Source, cwd string, callerAgent string, sessionID string) error {
 	return saveToMemoryMeta(content, source, cwd, callerAgent, sessionID, nil)
+}
+
+// hookSessionPayload holds the session fields a hook payload may carry
+// beside session_id. Claude Code sends agent_id only for a hook fired
+// inside a subagent; Claude Code, Codex and Gemini CLI send
+// transcript_path. Any harness that sends neither leaves both empty.
+type hookSessionPayload struct {
+	AgentID        string `json:"agent_id"`
+	TranscriptPath string `json:"transcript_path"`
+}
+
+// sessionFields returns extra plus the session fields in a hook's raw
+// payload, as fact metadata: subagent_id, which tells a subagent's facts
+// apart from its parent's under the shared session_id, and
+// transcript_path (home-relative, like stamp_dir), which a later backfill
+// can read the session's structure from. Like session_id they are capture
+// bookkeeping: the reader model is not shown them and they do not travel
+// when a fact is shared.
+func sessionFields(input []byte, extra map[string]string) map[string]string {
+	var p hookSessionPayload
+	if json.Unmarshal(input, &p) != nil {
+		return extra
+	}
+	add := func(k, v string) {
+		if v = strings.TrimSpace(v); v == "" {
+			return
+		}
+		if extra == nil {
+			extra = map[string]string{}
+		}
+		extra[k] = v
+	}
+	add(types.MetaSubagentID, p.AgentID)
+	if p.TranscriptPath != "" {
+		add(types.MetaTranscriptPath, stamps.HomeRelative(p.TranscriptPath))
+	}
+	return extra
 }
 
 // saveToMemoryMeta is saveToMemory with extra metadata keys on the fact.

@@ -34,8 +34,14 @@ const sessionGap = 30 * time.Minute
 // ("apache/datafusion:pull_request:15591") — pure token cost on every
 // ingested fact, no information the other keys don't already carry.
 var structuralMeta = map[string]bool{
-	"session_id":   true,
-	"turn_idx":     true,
+	"session_id": true,
+	"turn_idx":   true,
+
+	// Capture bookkeeping beside session_id: which subagent, and where the
+	// harness keeps the transcript. A file path is noise to the reader.
+	types.MetaSubagentID:     true,
+	types.MetaTranscriptPath: true,
+
 	"caller_agent": true,
 	"caller_user":  true,
 	"dedup_key":    true,
