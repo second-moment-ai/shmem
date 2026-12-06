@@ -941,6 +941,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// Build prompt and generate. Chat path uses concise=false to preserve
 	// verbose, human-readable answers; benchmark callers pass concise=true.
 	prompt := exp.stripAntiRefusal(BuildCitedPrompt(question, context, target.PromptType, today, exp.concisePrompt()))
+	prompt = exp.withReaderAbstainClause(prompt)
 	if exp != nil && exp.PromptWriter == PromptWriterReader {
 		if w, werr := llm.CompleteOrGenerate(p.LLM, instructionWriterPrompt(question, today)); werr == nil {
 			if ins := strings.TrimSpace(w.Text); ins != "" {

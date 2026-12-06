@@ -206,6 +206,12 @@ type Experiment struct {
 	// the draft missed (reader_verify.go). false is production.
 	ReaderVerify bool `json:"reader_verify,omitempty"`
 
+	// ReaderAbstain adds guidance to the reader prompt (both of verify's
+	// calls) to answer every part of the question the records support and
+	// to say which parts they do not mention, rather than guess those or
+	// decline the whole question (reader_abstain.go). false is production.
+	ReaderAbstain bool `json:"reader_abstain,omitempty"`
+
 	// NoAntiRefusal removes antiRefusalClause, both paragraphs, from the
 	// reader prompt. Nothing else in the prompt changes.
 	NoAntiRefusal bool `json:"no_anti_refusal,omitempty"`

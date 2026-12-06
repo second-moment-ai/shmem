@@ -86,7 +86,7 @@ func (p *Pipeline) verifyDraft(draft llm.Completion, question, context, today st
 	if draft.Truncated || strings.TrimSpace(draft.Text) == "" {
 		return draft
 	}
-	rev, err := llm.CompleteWithLimit(p.LLM, verifyPrompt(question, context, draft.Text, today, exp), verifyMaxTokens(draft.MaxTokens))
+	rev, err := llm.CompleteWithLimit(p.LLM, exp.withReaderAbstainClause(verifyPrompt(question, context, draft.Text, today, exp)), verifyMaxTokens(draft.MaxTokens))
 	if err != nil || strings.TrimSpace(rev.Text) == "" {
 		return draft
 	}
