@@ -25,10 +25,13 @@ type ReadOptions struct {
 }
 
 // Applicability groups, by whom an exception applies to relative to the
-// person or organization a query names.
+// person or organization a query names. They are also the order of
+// precedence when rules conflict: the requester's own rules over their
+// organization's, over general ones.
 const (
-	AppliesRequester = "requester" // every person or org the query names
-	AppliesRelated   = "related"   // some of them: the same org, or a first name
+	AppliesRequester = "requester" // the person the query names (or, naming only an org, that org)
+	AppliesOrg       = "org"       // the requester's organization, or a colleague there
+	AppliesRelated   = "related"   // a partial match: the same first name, another surname
 	AppliesGeneral   = "general"   // no one in particular, or the user themself
 	AppliesOthers    = "others"    // someone the query doesn't name
 )
@@ -61,6 +64,9 @@ type Result struct {
 	// organization) that some exception applies to; empty when it
 	// names none.
 	Requester []string
+	// Org holds those of the Requester names that name an organization
+	// (or a repo) rather than a person.
+	Org []string `json:",omitempty"`
 	// Exceptions are grouped requester, related, general, others, each
 	// most relevant first and cut to its cap.
 	Exceptions []ExceptionHit
@@ -127,18 +133,33 @@ type whoIndex struct {
 	df  map[string]int
 	cap map[string]int // who values that write the word capitalized
 	ids map[string]int // hyphenated identifiers (repo names) in who values
+	// whos are the distinct who values' words; persons and orgs the
+	// words of the person: and org: row keys' names.
+	whos          [][]string
+	persons, orgs [][]string
 }
 
 func newWhoIndex(rows []store.ViewRow) *whoIndex {
 	ix := &whoIndex{df: map[string]int{}, cap: map[string]int{}, ids: map[string]int{}}
 	seen := map[string]bool{}
 	for _, r := range rows {
+		kind, name, _ := strings.Cut(r.Key, ":")
+		if kind == "person" || kind == "org" {
+			if ts := whoTokens(strings.ReplaceAll(name, "-", " ")); len(ts) > 0 {
+				if kind == "person" {
+					ix.persons = append(ix.persons, ts)
+				} else {
+					ix.orgs = append(ix.orgs, ts)
+				}
+			}
+		}
 		for _, e := range r.Exceptions {
 			if e.Who == "" || seen[e.Who] {
 				continue
 			}
 			seen[e.Who] = true
 			ix.n++
+			ix.whos = append(ix.whos, whoTokens(e.Who))
 			for _, id := range identRe.FindAllString(strings.ToLower(e.Who), -1) {
 				ix.ids[id]++
 			}
@@ -172,6 +193,126 @@ var identRe = regexp.MustCompile(`[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)+`)
 type requester struct {
 	words map[string]string // stem → the word as the query wrote it
 	runs  [][]string        // stems, per entity
+	// org marks the runs that name an organization or a repo rather
+	// than a person; linked holds the other words of who values that
+	// name both the requester person and their organization (a
+	// surname), so the person is recognized without the organization.
+	org    []bool
+	linked map[string]bool
+}
+
+// classify marks which of the requester's runs name an organization:
+// those the org: row keys name and the person: keys don't, and repo
+// identifiers; a run neither or both name is a person when it comes
+// first ("Priya at Acme Freight"), else an organization. It then links
+// the surnames the who values give the requester person at their
+// organization.
+func (ix *whoIndex) classify(rq *requester) {
+	rq.org = make([]bool, len(rq.runs))
+	within := func(run []string, sets [][]string) bool {
+		for _, set := range sets {
+			all := true
+			for _, t := range run {
+				all = all && contains(set, t)
+			}
+			if all {
+				return true
+			}
+		}
+		return false
+	}
+	for i, run := range rq.runs {
+		isOrg, isPerson := within(run, ix.orgs), within(run, ix.persons)
+		switch {
+		case strings.Contains(rq.words[run[0]], "-"):
+			rq.org[i] = true
+		case isOrg != isPerson:
+			rq.org[i] = isOrg
+		default:
+			rq.org[i] = i > 0
+		}
+	}
+	rq.linked = map[string]bool{}
+	for _, who := range ix.whos {
+		set := map[string]bool{}
+		for _, t := range who {
+			set[t] = true
+		}
+		if !rq.namesPerson(set) || !rq.namesOrg(set) {
+			continue
+		}
+		for _, t := range who {
+			if _, ok := rq.words[t]; !ok {
+				rq.linked[t] = true
+			}
+		}
+	}
+}
+
+func (rq *requester) hasPerson() bool {
+	for _, o := range rq.org {
+		if !o {
+			return true
+		}
+	}
+	return false
+}
+
+// namesPerson reports whether words name every person run (any word of
+// it: a first name is enough).
+func (rq *requester) namesPerson(words map[string]bool) bool {
+	n := 0
+	for i, run := range rq.runs {
+		if rq.org[i] {
+			continue
+		}
+		hit := false
+		for _, t := range run {
+			hit = hit || words[t]
+		}
+		if !hit {
+			return false
+		}
+		n++
+	}
+	return n > 0
+}
+
+// namesOrg reports whether words name some organization run, all of it
+// ("Acme Freight", not just "Acme", which may be a surname).
+func (rq *requester) namesOrg(words map[string]bool) bool {
+	for i, run := range rq.runs {
+		if !rq.org[i] {
+			continue
+		}
+		all := true
+		for _, t := range run {
+			all = all && words[t]
+		}
+		if all {
+			return true
+		}
+	}
+	return false
+}
+
+// own reports whether a who value's (or a person: key's) words name the
+// requester person: their name, and no other identifying word unless
+// the organization or a linked surname.
+func (ix *whoIndex) own(rq requester, words map[string]bool) bool {
+	if !rq.namesPerson(words) {
+		return false
+	}
+	if rq.namesOrg(words) {
+		return true
+	}
+	for t := range words {
+		if _, ok := rq.words[t]; ok || rq.linked[t] || ix.weight(t) == 0 {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 var queryTokRe = regexp.MustCompile(`[\pL\pN_]+(?:-[\pL\pN_]+)*|[^\pL\pN_\s]`)
@@ -237,16 +378,35 @@ func (ix *whoIndex) requester(query string) requester {
 	return rq
 }
 
-// applicability places e relative to the requester: AppliesRequester
-// when its who (or its text) names every entity the query names,
-// AppliesRelated when it names some (the same organization, or only
-// a first name), AppliesOthers when its who names someone else, and
-// AppliesGeneral when its who names no one. strength (0..1) is how much
-// of e's who the requester covers. With no requester, every exception
-// is general.
+// applicability places e relative to the requester, in order of
+// precedence. When the query names a person: AppliesRequester when e's
+// who (or its text) names that person and no one else (their
+// organization or a surname linked to it may be named too);
+// AppliesOrg when it names their organization, all of it, but not
+// them (a colleague, or the organization itself); AppliesRelated when
+// it names the person's first name with another identity. When the
+// query names only organizations, AppliesRequester when it names one
+// and AppliesRelated when it names part of one. Else AppliesOthers when
+// its who names someone, AppliesGeneral when it names no one. strength
+// (0..1) is how much of e's who the requester covers. With no
+// requester, every exception is general.
 func (ix *whoIndex) applicability(e store.ViewException, rq requester) (string, float64) {
 	if len(rq.runs) == 0 {
 		return AppliesGeneral, 0
+	}
+	// A who listing several people ("Edith Kim; Sofia Petrova") applies
+	// to each: place it by the part that places it highest.
+	if parts := strings.Split(e.Who, ";"); len(parts) > 1 {
+		best, bestS := "", 0.0
+		for _, p := range parts {
+			x := e
+			x.Who = p
+			g, s := ix.applicability(x, rq)
+			if best == "" || rank[g] < rank[best] || (g == best && s > bestS) {
+				best, bestS = g, s
+			}
+		}
+		return best, bestS
 	}
 	who := map[string]bool{}
 	var whoW, matchW float64
@@ -258,48 +418,58 @@ func (ix *whoIndex) applicability(e store.ViewException, rq requester) (string, 
 			matchW += w
 		}
 	}
-	var text map[string]bool
-	hit := 0
+	// The text may name the entity ("Acme Corp uses tabs"); it must
+	// name all of a run, since a lone word in prose ("add support for
+	// ...") names no one.
+	named := map[string]bool{}
+	for t := range who {
+		named[t] = true
+	}
+	text := map[string]bool{}
+	for _, w := range whoWords(e.Text) {
+		if w.cap || strings.Contains(e.Text, "-") {
+			text[w.t] = true
+		}
+	}
 	for _, run := range rq.runs {
-		inWho := false
+		all := true
 		for _, t := range run {
-			if who[t] {
-				inWho = true
-				break
-			}
+			all = all && text[t]
 		}
-		if !inWho {
-			// The text may name the entity ("Acme Corp uses tabs"); it
-			// must name all of it, since a lone word in prose ("add
-			// support for ...") names no one.
-			if text == nil {
-				text = map[string]bool{}
-				for _, w := range whoWords(e.Text) {
-					if w.cap || strings.Contains(e.Text, "-") {
-						text[w.t] = true
-					}
-				}
-			}
-			all := true
+		if all {
 			for _, t := range run {
-				all = all && text[t]
-			}
-			if !all {
-				continue
+				named[t] = true
 			}
 		}
-		hit++
 	}
 	strength := 0.0
 	if whoW > 0 {
 		strength = matchW / whoW
 	}
-	switch {
-	case hit == len(rq.runs):
-		return AppliesRequester, math.Max(strength, 0.5)
-	case hit > 0:
-		return AppliesRelated, strength
-	case whoW > 0:
+	if rq.hasPerson() {
+		switch {
+		case ix.own(rq, named):
+			return AppliesRequester, math.Max(strength, 0.5)
+		case rq.namesOrg(named):
+			return AppliesOrg, strength
+		case rq.namesPerson(named):
+			return AppliesRelated, strength
+		}
+	} else {
+		partial := false
+		for _, run := range rq.runs {
+			for _, t := range run {
+				partial = partial || named[t]
+			}
+		}
+		switch {
+		case rq.namesOrg(named):
+			return AppliesRequester, math.Max(strength, 0.5)
+		case partial && whoW > 0 && matchW > 0:
+			return AppliesRelated, strength
+		}
+	}
+	if whoW > 0 {
 		return AppliesOthers, 0
 	}
 	return AppliesGeneral, 0
@@ -367,8 +537,9 @@ func Read(st *store.FactStore, query string, opt ReadOptions) (*Result, error) {
 	var rq requester
 	if !empty {
 		rq = ix.requester(query)
+		ix.classify(&rq)
 	}
-	for _, run := range rq.runs {
+	for i, run := range rq.runs {
 		var ws []string
 		for _, t := range run {
 			if w := rq.words[t]; !contains(ws, w) {
@@ -376,6 +547,9 @@ func Read(st *store.FactStore, query string, opt ReadOptions) (*Result, error) {
 			}
 		}
 		res.Requester = append(res.Requester, strings.Join(ws, " "))
+		if rq.org[i] {
+			res.Org = append(res.Org, strings.Join(ws, " "))
+		}
 	}
 
 	groups := map[string][]ExceptionHit{}
@@ -383,6 +557,7 @@ func Read(st *store.FactStore, query string, opt ReadOptions) (*Result, error) {
 	rowReq := map[[2]string]bool{}
 	for _, r := range rows {
 		k := [2]string{r.Project, r.Key}
+		r0 := r.Key
 		keyRel := 0.0
 		if !empty {
 			keyRel = llm.ScoreRelevanceSimple(query, keyWords(r.Key))
@@ -400,9 +575,9 @@ func Read(st *store.FactStore, query string, opt ReadOptions) (*Result, error) {
 			r := rel[e.ID]
 			rowRel[k] = math.Max(rowRel[k], r)
 			switch h.Applies {
-			case AppliesRequester, AppliesRelated:
+			case AppliesRequester, AppliesOrg, AppliesRelated:
 				rowReq[k] = rowReq[k] || h.Applies == AppliesRequester
-				h.Score = r + 0.2*keyRel + 0.5*strength + standing(e.Text)
+				h.Score = r + 0.2*keyRel + 0.5*strength + standing(e.Text) + scoped(r0, rq, keyRel)
 			default:
 				if r == 0 && keyRel == 0 {
 					continue
@@ -414,7 +589,8 @@ func Read(st *store.FactStore, query string, opt ReadOptions) (*Result, error) {
 	}
 	caps := map[string]int{
 		AppliesRequester: opt.MaxExceptions,
-		AppliesRelated:   (opt.MaxExceptions + 1) / 2,
+		AppliesOrg:       (opt.MaxExceptions + 1) / 2,
+		AppliesRelated:   (opt.MaxExceptions + 2) / 3,
 		AppliesGeneral:   opt.MaxExceptions,
 		AppliesOthers:    (opt.MaxExceptions + 2) / 3,
 	}
@@ -423,7 +599,7 @@ func Read(st *store.FactStore, query string, opt ReadOptions) (*Result, error) {
 		// requester's would have.
 		caps[AppliesGeneral] *= 2
 	}
-	for _, g := range []string{AppliesRequester, AppliesRelated, AppliesGeneral, AppliesOthers} {
+	for _, g := range []string{AppliesRequester, AppliesOrg, AppliesRelated, AppliesGeneral, AppliesOthers} {
 		ex := groups[g]
 		sortHits(ex)
 		if !empty {
@@ -459,6 +635,28 @@ func Read(st *store.FactStore, query string, opt ReadOptions) (*Result, error) {
 			if rowReq[k] {
 				s += 0.5
 			}
+			// The requester's own person: row leads, their organization's
+			// follows; another person's row, matched through a shared
+			// word (a surname that is also the company's name), recedes.
+			if kind, name, _ := strings.Cut(r.Key, ":"); rq.hasPerson() && kind == "person" {
+				words := map[string]bool{}
+				for _, t := range whoTokens(strings.ReplaceAll(name, "-", " ")) {
+					words[t] = true
+				}
+				if ix.own(rq, words) {
+					s += 1
+				} else {
+					s /= 2
+				}
+			} else if kind == "org" && len(rq.runs) > 0 {
+				words := map[string]bool{}
+				for _, t := range whoTokens(strings.ReplaceAll(name, "-", " ")) {
+					words[t] = true
+				}
+				if rq.namesOrg(words) {
+					s += 0.5
+				}
+			}
 			if s <= 0 {
 				continue
 			}
@@ -475,6 +673,34 @@ func Read(st *store.FactStore, query string, opt ReadOptions) (*Result, error) {
 	return res, nil
 }
 
+// scoped adjusts the score of a requester's rule by the row it was
+// stated on: a rule on the requester's organization's own row (a
+// project: or org: row named like it) is theirs for this kind of work;
+// a rule on another project's row, one the query doesn't name, was
+// scoped to that project and applies here less.
+func scoped(key string, rq requester, keyRel float64) float64 {
+	kind, name, _ := strings.Cut(key, ":")
+	if kind == "scope" && name != "global" {
+		// A rule about one kind of artifact (docstrings, CSV exports)
+		// is a standing convention, not a remark about one change.
+		return 0.15
+	}
+	if kind != "project" && kind != "org" {
+		return 0
+	}
+	words := map[string]bool{}
+	for _, t := range whoTokens(strings.ReplaceAll(name, "-", " ")) {
+		words[t] = true
+	}
+	switch {
+	case rq.namesOrg(words):
+		return 0.3
+	case kind == "project" && keyRel == 0:
+		return -0.15
+	}
+	return 0
+}
+
 func sortHits(ex []ExceptionHit) {
 	sort.SliceStable(ex, func(a, b int) bool {
 		if ex[a].Score != ex[b].Score {
@@ -486,7 +712,7 @@ func sortHits(ex []ExceptionHit) {
 
 var (
 	standingRe = regexp.MustCompile(`(?i)\b(always|never|every|whenever|anything|any|all|going forward|from now on|for me|for us|by default)\b`)
-	sessionRe  = regexp.MustCompile(`(?i)\b(let's|lets|let us|can you|could you|before we|once we|for now|this fix|this change|this bug|this issue|this test|right now)\b`)
+	sessionRe  = regexp.MustCompile(`(?i)\b(let's|lets|let us|can you|could you|before we|once we|for now|this fix|this change|this bug|this issue|this test|right now|we|we're|we'll|we'd)\b`)
 )
 
 // standing favors an exception worded as a standing rule ("always",
@@ -595,6 +821,20 @@ func contains(ss []string, s string) bool {
 	return false
 }
 
+// rank orders the applicability groups by precedence.
+var rank = map[string]int{AppliesRequester: 0, AppliesOrg: 1, AppliesRelated: 2, AppliesGeneral: 3, AppliesOthers: 4}
+
+// PrecedenceNotes say, per applicability group, which rules win when
+// rules conflict: the requester's own, then their organization's, then
+// general ones.
+var PrecedenceNotes = map[string]string{
+	AppliesRequester: "Stated by or for the person this task is for. These take precedence over everything else here.",
+	AppliesOrg:       "Stated for the requester's organization or by a colleague there. The requester's own rules take precedence; these take precedence over general ones.",
+	AppliesRelated:   "Stated for someone sharing only part of the requester's names, often another person with the same first name. The rules above take precedence.",
+	AppliesGeneral:   "Stated for no one in particular, or by the user themself. The requester's and their organization's rules take precedence.",
+	AppliesOthers:    "Stated by or for other people or organizations. They don't apply to this task's requester; where they conflict with the above, ignore them.",
+}
+
 // FormatOptions bound Format's output. Zero values mean no bound.
 type FormatOptions struct {
 	MaxLines int
@@ -647,12 +887,12 @@ func Format(res *Result, opt FormatOptions) string {
 		add("")
 	}
 	if len(res.Requester) > 0 {
-		section(AppliesRequester, "Applies to the requester ("+strings.Join(res.Requester, ", ")+")",
-			"Rules, preferences and decisions stated by or for the person or organization this task is for. Follow these over anything below.", true)
-		section(AppliesRelated, "Partly matches the requester",
-			"Stated by or for someone who shares only part of the requester's names: often a colleague at the same organization, or someone else with the same first name. Where these conflict with the requester's own, follow the requester's.", true)
-		section(AppliesGeneral, "General exceptions relevant to this task",
-			"Stated for no one in particular, or by the user themself.", true)
+		section(AppliesRequester, "Applies to the requester ("+strings.Join(res.Requester, ", ")+"): takes precedence",
+			PrecedenceNotes[AppliesRequester], true)
+		section(AppliesOrg, "Applies to the requester's organization ("+strings.Join(res.Org, ", ")+")",
+			PrecedenceNotes[AppliesOrg], true)
+		section(AppliesRelated, "Partly matches the requester", PrecedenceNotes[AppliesRelated], true)
+		section(AppliesGeneral, "General exceptions relevant to this task", PrecedenceNotes[AppliesGeneral], true)
 	} else {
 		section(AppliesGeneral, "Exceptions relevant to this task",
 			"Verbatim rules, preferences and decisions. Follow these over the summaries below; one that names a person or organization applies only to them.", true)
@@ -692,8 +932,7 @@ func Format(res *Result, opt FormatOptions) string {
 		}
 	}
 	if len(res.Requester) > 0 {
-		section(AppliesOthers, "Applies to others, not the requester",
-			"Stated by or for other people or organizations. They don't apply to this task's requester; where they conflict with the above, ignore them.", true)
+		section(AppliesOthers, "Applies to others, not the requester", PrecedenceNotes[AppliesOthers], true)
 	}
 	return bound(lines, opt)
 }

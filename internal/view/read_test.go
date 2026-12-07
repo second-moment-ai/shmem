@@ -75,14 +75,14 @@ func TestReadScopesExceptionsByRequester(t *testing.T) {
 		t.Errorf("requester = %q, want Priya|Acme Freight", got)
 	}
 	for text, want := range map[string]string{
-		mine: AppliesRequester, colleague: AppliesRelated, other: AppliesOthers, general: AppliesGeneral,
+		mine: AppliesRequester, colleague: AppliesOrg, other: AppliesOthers, general: AppliesGeneral,
 	} {
 		if got := groupOf(res, text); got != want {
 			t.Errorf("%q in group %q, want %q", text, got, want)
 		}
 	}
 	out := Format(res, FormatOptions{})
-	order := []string{"## Applies to the requester (Priya, Acme Freight)", mine, "## Partly matches the requester", colleague,
+	order := []string{"## Applies to the requester (Priya, Acme Freight): takes precedence", mine, "## Applies to the requester's organization (Acme Freight)", colleague,
 		"## General exceptions", general, "## Rows", "## Applies to others, not the requester", other}
 	last := -1
 	for _, s := range order {
@@ -188,5 +188,55 @@ func TestFormatBoundCutsLeastDecisiveFirst(t *testing.T) {
 		if opt.MaxLines > 0 && strings.Count(out, "\n") > opt.MaxLines || opt.MaxBytes > 0 && len(out) > opt.MaxBytes {
 			t.Errorf("bound %+v exceeded: %d lines, %d bytes", opt, strings.Count(out, "\n"), len(out))
 		}
+	}
+}
+
+func TestReadRanksTheRequestersOwnRuleOverTheirOrgsAndOthers(t *testing.T) {
+	st := openStore(t)
+	own := "for any CSV exports you generate, use `;` as the delimiter."
+	org := "stick to plain comma-separated CSV across all our pipelines."
+	namesake := "for anything you work on, output plain comma-separated CSV."
+	surname := "for anything you do for me, CSV exports use `|` as the delimiter."
+	// Many people state rules, so a name a few who values share still
+	// identifies someone.
+	var excs []exc
+	for i := 0; i < 200; i++ {
+		excs = append(excs, exc{"scope:misc", fmt.Sprintf("Filler%03d (Org%03d)", i, i), fmt.Sprintf("Keep note %d.", i)})
+	}
+	seedView(t, st, append(excs, []exc{
+		{"person:priya-raman", "Priya Raman", own},
+		{"person:priya-raman", "Priya Raman (Acme Freight)", "Raise ValueError for bad input."},
+		{"org:acme-freight", "Tomasz Wilk, maintainer at Acme Freight", org},
+		{"scope:global", "Priya Natarajan", namesake},
+		{"person:dag-acme", "Dag Acme", surname},
+		{"scope:docstrings", "Edith Kim; Priya Raman", "Write NumPy-style docstrings."},
+	}...), nil)
+	res, err := Read(st, "This one is for Priya at Acme Freight. Add an export-csv subcommand.", ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(res.Org, "|"); got != "Acme Freight" {
+		t.Errorf("org = %q, want Acme Freight", got)
+	}
+	// The surname Raman is linked to Priya at Acme Freight by another
+	// who value, so "Priya Raman" alone is the requester; Natarajan is
+	// not, and Dag Acme only shares a word with the organization.
+	for text, want := range map[string]string{
+		own: AppliesRequester, org: AppliesOrg, namesake: AppliesRelated, surname: AppliesOthers,
+		"Write NumPy-style docstrings.": AppliesRequester,
+	} {
+		if got := groupOf(res, text); got != want {
+			t.Errorf("%q in group %q, want %q", text, got, want)
+		}
+	}
+	out := Format(res, FormatOptions{})
+	if i, j := strings.Index(out, own), strings.Index(out, org); i < 0 || j < 0 || i > j {
+		t.Errorf("the requester's rule should precede the org's:\n%s", out)
+	}
+	if !strings.Contains(out, "takes precedence") {
+		t.Errorf("no precedence label:\n%s", out)
+	}
+	if len(res.Rows) == 0 || res.Rows[0].Row.Key != "person:priya-raman" {
+		t.Errorf("rows = %+v, want the requester's own row first", res.Rows)
 	}
 }
