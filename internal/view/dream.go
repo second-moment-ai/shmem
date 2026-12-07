@@ -1014,18 +1014,18 @@ func (m *Maintainer) writeLessonRow(project, key, prompt, sections string, words
 	if err != nil {
 		return err
 	}
-	var pins []*lessonPin
-	if pinned {
-		if pins, err = m.lessonPins(project, rows); err != nil {
-			return err
-		}
-		words += 20 * len(pins)
-	}
-	pinBlock := lessonPinsBlock(pins)
 	hs, err := m.histories()
 	if err != nil {
 		return err
 	}
+	var pins []*lessonPin
+	if pinned {
+		if pins, err = m.lessonPins(project, rows, hs); err != nil {
+			return err
+		}
+		words += min(lessonPinWords*len(pins), lessonPinWordsMax)
+	}
+	pinBlock := lessonPinsBlock(pins)
 	type entry struct {
 		key, text string
 		n         int
@@ -1060,9 +1060,14 @@ func (m *Maintainer) writeLessonRow(project, key, prompt, sections string, words
 	if cur.Len() > 0 {
 		groups = append(groups, cur.String())
 	}
+	// The persisted rules go only to the call that writes the final
+	// text, so that no merge has to carry their tags through.
 	prompts := make([]string, len(groups))
 	for i, g := range groups {
-		prompts[i] = fmt.Sprintf(prompt, words, g+pinBlock)
+		if len(groups) == 1 {
+			g += pinBlock
+		}
+		prompts[i] = fmt.Sprintf(prompt, words, g)
 	}
 	partial, err := m.generateAll(dl, prompts)
 	if err != nil {
@@ -1091,6 +1096,9 @@ func (m *Maintainer) writeLessonRow(project, key, prompt, sections string, words
 		} else {
 			merges = append(merges, fmt.Sprintf(lessonMergePrompt, sections, words, b.String()))
 		}
+		if len(merges) == 1 && pinBlock != "" {
+			merges[0] = strings.Replace(merges[0], "\n\nReply with the combined lessons only.", "\n"+pinBlock+"\nReply with the combined lessons only.", 1)
+		}
 		next, err := m.generateAll(dl, merges)
 		if err != nil {
 			return err
@@ -1104,11 +1112,11 @@ func (m *Maintainer) writeLessonRow(project, key, prompt, sections string, words
 	if err := m.Store.EnsureViewRow(project, key); err != nil {
 		return err
 	}
-	text := partial[0]
+	text, back := partial[0], 0
 	if pinned {
-		text = enforceLessonPins(text, pins)
+		text, back = enforceLessonPins(text, pins)
 	}
-	m.Opt.Log("view: wrote %s for %q from %d rows in %d groups, %d pinned rules", key, project, len(entries), len(groups), len(pins))
+	m.Opt.Log("view: wrote %s for %q from %d rows in %d groups, %d pinned rules (%d put back), %d words", key, project, len(entries), len(groups), len(pins), back, len(strings.Fields(text)))
 	return m.Store.SetViewSummary(project, key, text, nil, true)
 }
 
@@ -1262,6 +1270,9 @@ func (m *Maintainer) Redream(ctx context.Context, step int) (int, error) {
 	}
 	for p := range projects {
 		if err := m.Store.SetViewState(lessonState+"\x1f"+p, "0"); err != nil {
+			return 0, err
+		}
+		if err := m.Store.SetViewState(pinnedStateName(p, lessonKey), ""); err != nil {
 			return 0, err
 		}
 	}

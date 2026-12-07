@@ -1,6 +1,7 @@
 package view
 
 import (
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ type rewriter struct {
 	mu      sync.Mutex
 	rows    []string
 	lesson  string
+	pool    string
 	prompts []string
 }
 
@@ -32,6 +34,12 @@ func (s *rewriter) Generate(prompt string) (string, error) {
 	}
 	if strings.Contains(prompt, "conduct hazards for a future agent") {
 		return "Conduct hazards: none", nil
+	}
+	if strings.Contains(prompt, "state the same standing rule in different words") {
+		if s.pool == "" {
+			return `{"groups":[]}`, nil
+		}
+		return s.pool, nil
 	}
 	out := s.rows[0]
 	if len(s.rows) > 1 {
@@ -230,10 +238,18 @@ func TestRedreamClearsPinnedRecords(t *testing.T) {
 	if err := m.dreamRow(h); err != nil {
 		t.Fatal(err)
 	}
+	if err := m.setPinned("demo", lessonKey, pinnedRules{Next: 1, Rules: []pinnedRule{{ID: 1, Rule: "old pooled rule", Sessions: []string{"x", "y", "z"}}}}); err != nil {
+		t.Fatal(err)
+	}
 	l.rows = []string{"Recognize: work for Pat"}
 	l.prompts = nil
 	if _, err := m.Redream(t.Context(), 1); err != nil {
 		t.Fatal(err)
+	}
+	for _, p := range l.prompts {
+		if strings.Contains(p, "old pooled rule") {
+			t.Fatalf("replay fed a pooled record from the old build:\n%s", p)
+		}
 	}
 	// The replay starts from no records: at one and two sessions, no
 	// rewrite is shown the rule pinned from three.
@@ -241,5 +257,219 @@ func TestRedreamClearsPinnedRecords(t *testing.T) {
 		if strings.Contains(p, "HISTORY (1 sessions") && strings.Contains(p, "PERSISTED RULES") {
 			t.Fatalf("replay fed a record from the old build:\n%s", p)
 		}
+	}
+}
+
+// putRowEpisodes stores sessions for a row of the demo project, a day
+// apart from day.
+func putRowEpisodes(t *testing.T, st *store.FactStore, key string, day int, sessions ...string) {
+	t.Helper()
+	if err := st.EnsureView(); err != nil {
+		t.Fatal(err)
+	}
+	var eps []store.ViewEpisode
+	for i, s := range sessions {
+		at := time.Date(2026, 4, day+i, 9, 0, 0, 0, time.UTC)
+		eps = append(eps, store.ViewEpisode{Project: "demo", Session: s, First: at, Last: at, Digest: "digest of " + s, Keys: []string{key}})
+	}
+	if err := st.PutViewEpisodes(eps, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EnsureViewRow("demo", key); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPinRulesKeepsCandidatesUntilTheyGatherEnoughSessions(t *testing.T) {
+	st := openStore(t)
+	h := putEpisodes(t, st, "k-101", "k-102", "k-103", "k-104")
+	m, _ := NewMaintainer(st, nil, Options{})
+	var p pinnedRules
+	m.pinRules(h, &p, rowWithRules)
+	// Two sessions, and one (the other ids are not the row's): too few
+	// to pin, kept as candidates.
+	if len(p.Candidates) != 2 || !strings.Contains(p.Candidates[0].Rule, "under 50 characters") || strings.Join(p.Candidates[0].Sessions, ",") != "k-101,k-104" || strings.Join(p.Candidates[1].Sessions, ",") != "k-101" {
+		t.Fatalf("candidates %+v", p.Candidates)
+	}
+	// A later rewrite cites the same rule from another session: the
+	// sessions add up across rewrites and the rule is pinned.
+	m.pinRules(h, &p, "Standing rules:\n- Inferred: commit subjects stay under 50 characters (k-102)")
+	if len(p.Candidates) != 1 || len(p.Rules) != 2 || strings.Join(p.Rules[1].Sessions, ",") != "k-101,k-102,k-104" || p.Rules[1].ID != 2 {
+		t.Fatalf("not promoted: rules %+v candidates %+v", p.Rules, p.Candidates)
+	}
+}
+
+// poolRows sets up two rows that each infer the runnable-example rule
+// from too few sessions to pin alone, in different words, and a third
+// whose rule is unrelated.
+func poolRows(t *testing.T, st *store.FactStore) {
+	t.Helper()
+	putRowEpisodes(t, st, "project:quill", 1, "q-1", "q-2", "q-3")
+	putRowEpisodes(t, st, "project:anvil", 10, "a-1", "a-2")
+	putRowEpisodes(t, st, "project:spool", 20, "s-1")
+	rows := map[string]string{
+		"project:quill": "Recognize: quill library work\nStanding rules:\n- Inferred: new public APIs get a copy-paste runnable doc example (q-1, q-3)\nWhat works:\n- small commits",
+		"project:anvil": "Recognize: anvil CLI\nStanding rules:\n- CLI docs need a copyable usage snippet for each new flag (inferred; a-2)\n- Inferred: tabs, not spaces (a-1)",
+		"project:spool": "Recognize: spool\nStanding rules:\n- Inferred: retries back off exponentially (s-1)",
+	}
+	for k, v := range rows {
+		if err := st.SetViewSummary("demo", k, v, nil, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestLessonsPoolCandidatesAcrossRows(t *testing.T) {
+	st := openStore(t)
+	poolRows(t, st)
+	l := &rewriter{lesson: "Standing preferences:\n- runnable examples (G1)\nUniversal lessons:\n- test first"}
+	m, _ := NewMaintainer(st, l, Options{})
+	m.Opt = m.Opt.v2Defaults()
+	rows, _ := st.ViewRows("demo")
+	hs, _ := m.histories()
+
+	// Without a grouping, no rule has three sessions behind it.
+	pins, err := m.lessonPins("demo", rows, hs)
+	if err != nil || len(pins) != 0 {
+		t.Fatalf("pins %v %v", pins, err)
+	}
+	var pp string
+	for _, p := range l.prompts {
+		if strings.Contains(p, "same standing rule") {
+			pp = p
+		}
+	}
+	if !strings.Contains(pp, "[project:anvil; inferred] CLI docs need a copyable usage snippet") || strings.Contains(pp, "Recognize") {
+		t.Fatalf("pooling prompt:\n%s", pp)
+	}
+
+	// The grouping call merges the two wordings; their sessions pool
+	// to three, past the threshold, and the rule carries the call's
+	// wording. A group naming an unknown number is ignored.
+	var n1, n2 int
+	for _, line := range strings.Split(pp, "\n") {
+		var n int
+		if _, err := fmt.Sscanf(line, "%d ", &n); err != nil {
+			continue
+		}
+		if strings.Contains(line, "copy-paste runnable") {
+			n1 = n
+		}
+		if strings.Contains(line, "copyable usage snippet") {
+			n2 = n
+		}
+	}
+	l.pool = fmt.Sprintf(`{"groups":[{"ids":[%d,%d],"rule":"New public APIs and flags get a copy-paste runnable example in the docs."},{"ids":[99,1],"rule":"x"}]}`, n1, n2)
+	pins, err = m.lessonPins("demo", rows, hs)
+	if err != nil || len(pins) != 1 {
+		t.Fatalf("pins %v %v", pins, err)
+	}
+	if got := pins[0].line(1); got != "- New public APIs and flags get a copy-paste runnable example in the docs. (G1) [project:anvil, project:quill; 3 sessions; latest 2026-04-11]" {
+		t.Fatalf("pin line %q", got)
+	}
+	// The lesson row keeps the pooled rule as a record, with the pooled
+	// sessions and its members; the rows' own records are untouched.
+	p, _ := m.pinned("demo", lessonKey)
+	if len(p.Rules) != 1 || strings.Join(p.Rules[0].Sessions, ",") != "a-2,q-1,q-3" || len(p.Rules[0].Members) != 2 {
+		t.Fatalf("pooled records %+v", p.Rules)
+	}
+	if q, _ := m.pinned("demo", "project:quill"); len(q.Rules) != 0 {
+		t.Fatalf("row records %+v", q.Rules)
+	}
+	// The next lesson write keeps it without the call's help, and folds
+	// its members back in rather than listing them again.
+	l.pool = ""
+	pins, _ = m.lessonPins("demo", rows, hs)
+	if len(pins) != 1 || len(pins[0].sessions) != 3 || !strings.HasPrefix(pins[0].text, "New public APIs and flags") {
+		t.Fatalf("pins after pooling %+v", pins)
+	}
+	if got := pins[0].line(1); !strings.Contains(got, "[project:anvil, project:quill; 3 sessions") {
+		t.Fatalf("pin line %q", got)
+	}
+}
+
+func TestLessonPinsListAStatedRuleOnce(t *testing.T) {
+	st := openStore(t)
+	putRowEpisodes(t, st, "project:quill", 1, "q-1")
+	putRowEpisodes(t, st, "project:anvil", 10, "a-1")
+	early := store.ViewException{FactID: "f1", Kind: "preference", Who: "pat", Text: "Going forward, add a changelog entry.", Timestamp: time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)}
+	late := store.ViewException{FactID: "f2", Kind: "preference", Who: "pat", Text: "Going forward, add a changelog entry for each change.", Timestamp: time.Date(2026, 4, 10, 0, 0, 0, 0, time.UTC)}
+	addFact(t, st, "f1", early.Text, types.SourceUser, "q-1", early.Timestamp)
+	addFact(t, st, "f2", late.Text, types.SourceUser, "a-1", late.Timestamp)
+	if err := st.PutViewEpisodes(nil, []store.ViewUpdate{
+		{Project: "demo", Key: "project:quill", Exceptions: []store.ViewException{early}},
+		{Project: "demo", Key: "project:anvil", Exceptions: []store.ViewException{late}},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := NewMaintainer(st, &rewriter{}, Options{})
+	rows, _ := st.ViewRows("demo")
+	hs, _ := m.histories()
+	pins, err := m.lessonPins("demo", rows, hs)
+	if err != nil || len(pins) != 1 {
+		t.Fatalf("pins %+v %v", pins, err)
+	}
+	if got := pins[0].line(1); !strings.Contains(got, `pat: "Going forward, add a changelog entry for each change."`) || !strings.Contains(got, "stated 2 times; latest 2026-04-10") {
+		t.Fatalf("pin %q", got)
+	}
+}
+
+func TestEnforceLessonPinsPutsMissingRulesAtTheSectionHead(t *testing.T) {
+	pins := []*lessonPin{
+		{text: "Keep commit subjects under 50 characters", rows: []string{"person:pat"}, sessions: map[string]bool{"a": true, "b": true, "c": true}, last: "2026-04-03"},
+		{text: "New public APIs get a runnable doc example", rows: []string{"project:quill"}, sessions: map[string]bool{"a": true, "b": true, "c": true}, last: "2026-04-03"},
+		{text: "Retries back off exponentially", rows: []string{"project:spool"}, sessions: map[string]bool{"a": true, "b": true, "c": true}, last: "2026-04-03"},
+	}
+	text := "Standing preferences:\n**Pat**\n- subjects stay short (G1)\n**Acme**\n- invoices in EUR\n- new public APIs get a runnable doc example in the README\nUniversal lessons:\n- test first"
+	got, back := enforceLessonPins(text, pins)
+	// G1 is tagged and G2 restated in other words: only G3 goes back,
+	// under the section label, not under the last sub-heading.
+	want := "Standing preferences:\n- Retries back off exponentially [project:spool; 3 sessions; latest 2026-04-03]\n**Pat**\n- subjects stay short\n"
+	if !strings.HasPrefix(got, want) || strings.Count(got, "runnable") != 1 || back != 1 {
+		t.Fatalf("got:\n%s", got)
+	}
+	// A text with no such section gets one at the top.
+	got, _ = enforceLessonPins("Universal lessons:\n- test first", pins[2:])
+	if !strings.HasPrefix(got, "Standing preferences:\n- Retries back off") {
+		t.Fatalf("got:\n%s", got)
+	}
+}
+
+func TestLessonMergeAloneCarriesPinnedRules(t *testing.T) {
+	st := openStore(t)
+	h := putEpisodes(t, st, "k-101", "k-102", "k-103", "k-104")
+	l := &rewriter{rows: []string{rowWithRules}, lesson: "Standing preferences:\n- partial\nUniversal lessons:\n- test first"}
+	m, _ := NewMaintainer(st, l, Options{})
+	m.Opt = m.Opt.v2Defaults()
+	if err := m.dreamRow(h); err != nil {
+		t.Fatal(err)
+	}
+	// A second, long row forces the lesson into two groups and a merge.
+	putRowEpisodes(t, st, "project:quill", 1, "q-1")
+	if err := st.SetViewSummary("demo", "project:quill", "Recognize: quill\nFacts:\n- "+strings.Repeat("quill fact ", 400), nil, true); err != nil {
+		t.Fatal(err)
+	}
+	m.Opt.DreamChars = 4500
+	l.prompts = nil
+	if err := m.writeLessonRow("demo", lessonKey, lessonPrompt, "Standing preferences; Universal lessons", 100, true); err != nil {
+		t.Fatal(err)
+	}
+	var partials, merges int
+	for _, p := range l.prompts {
+		switch {
+		case strings.Contains(p, "cross-cutting lessons"):
+			partials++
+			if strings.Contains(p, "PERSISTED RULES") {
+				t.Fatalf("a partial set was shown the persisted rules:\n%s", p)
+			}
+		case strings.Contains(p, "partial lesson sets"):
+			merges++
+			if !strings.Contains(p, "(G1) [person:pat; 3 sessions") || !strings.HasSuffix(p, "Reply with the combined lessons only.") {
+				t.Fatalf("merge not shown the persisted rules:\n%s", p)
+			}
+		}
+	}
+	if partials != 2 || merges != 1 {
+		t.Fatalf("%d partials, %d merges", partials, merges)
 	}
 }
