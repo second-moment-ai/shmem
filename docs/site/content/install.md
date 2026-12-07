@@ -42,6 +42,7 @@ Each step is idempotent; re-running picks up a newly installed agent or a newly 
    5. only when none of those exists and the machine doesn't sync with a hosted server: a running Ollama with a model pulled. Install warns that local answers are slower and noticeably worse; relay that line.
 
    With none of these, install prints a note saying how to add a key, an agent sign-in, or a local model, and still exits 0: capture works without an LLM, only answers wait.
+5. **Runs the one-time index build** a store from an older version needs (`shmem admin index-build`), after printing an estimate. A build of 5 minutes or less runs at once. A longer one is asked about on a terminal; without one (or with `--yes`) it is left for later and the command to run it is printed: relay that line. Hooks may be slow to save while it runs, and a capture can be dropped.
 
 Flags, for when you need them:
 

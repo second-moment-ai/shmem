@@ -74,6 +74,8 @@ shmem upgrade --version v0.2.13   # pin a specific version
 
 `shmem upgrade` fetches the latest release and replaces the running binaries in place. Works the same on every platform shmem supports. The once-per-day update-check nag points at this command directly.
 
+When a release adds an index that facts already in your store need, the upgrade then runs a one-time build ([`shmem admin index-build`](cli-admin.md#shmem-admin-index-build)) and prints an estimate first, about 2 to 3 minutes per million facts. A build of 5 minutes or less runs at once; a longer one asks whether to build now or later, and late at night is a good time. While it runs, agents' hooks may be slow to save memories, and a capture can be dropped.
+
 Agents already connected to shmem don't need a restart: on macOS and Linux, each running `shmem-mcp` switches to the new binary at its next request, keeping the agent's session.
 
 ### Migrating from Homebrew
