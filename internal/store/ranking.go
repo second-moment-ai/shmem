@@ -62,7 +62,9 @@ import (
 // backlog. Asks never index it: ranking reads whatever is indexed. The
 // idle backfiller of a long-running process works through it, and merges
 // term_df_pending, while nothing else uses the store (rank_backfill.go),
-// and shmem admin embed does it all at once (IndexRanking).
+// and shmem admin index-build does it all at once (BuildRankIndex), in
+// the window an upgrade offers. A user who puts that build off defers the
+// old facts (below "low") to it; new arrivals are indexed as before.
 //
 // Deleting a fact queues its rowid in fact_idents_gone, by trigger (a
 // trigger cannot decode the key list), and the next indexing transaction
@@ -260,9 +262,9 @@ func anySlice(ss []string) []any {
 // so a call overruns its budget by at most one batch of the smallest
 // size; it reports whether facts are left. With no bound it also merges
 // term_df_pending and clears queued deletes. A read-only store, or one
-// without the index, has nothing to do. shmem admin embed calls it with
-// no bound; a long-running process leaves the backlog to its idle
-// backfiller instead (StartRankBackfill).
+// without the index, has nothing to do. Facts whose build was deferred
+// (SetRankBuildDeferred) are left to the build (BuildRankIndex), which
+// shmem admin index-build and shmem admin embed run.
 func (s *FactStore) IndexRanking(budget time.Duration) (more bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -361,10 +363,14 @@ func (s *FactStore) indexRankingLocked(budget time.Duration, limit int, arrivals
 
 // rankPending reports, reading only, whether arrivals above the "high"
 // cursor and facts at or below the "low" one are waiting to be indexed.
+// While the build of the old facts is deferred (see SetRankBuildDeferred)
+// low is false: those facts wait for the build, so neither writes, the
+// idle backfill nor a detached drain index them.
 func (s *FactStore) rankPending() (high, low bool, err error) {
 	err = s.db.QueryRow(`SELECT
 		EXISTS (SELECT 1 FROM fact_arrivals WHERE seq > (SELECT value FROM rank_index WHERE name = 'high')),
-		(SELECT value FROM rank_index WHERE name = 'low') > 0`,
+		(SELECT value FROM rank_index WHERE name = 'low') > 0
+			AND NOT EXISTS (SELECT 1 FROM rank_index WHERE name = '`+rankDeferredRow+`' AND value > 0)`,
 	).Scan(&high, &low)
 	return high, low, err
 }

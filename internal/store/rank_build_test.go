@@ -1,0 +1,284 @@
+package store
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// setBuild sets the build's batch size, rate sample and pause for one
+// test.
+func setBuild(t *testing.T, batch, sample int, pause time.Duration) {
+	t.Helper()
+	b, m, p := RankBuildBatch, rateSampleMin, RankBuildPause
+	t.Cleanup(func() { RankBuildBatch, rateSampleMin, RankBuildPause = b, m, p })
+	RankBuildBatch, rateSampleMin, RankBuildPause = batch, sample, pause
+}
+
+// A batch is RankBuildBatch facts unless the last one's time per fact
+// says that many would pass RankBuildMaxBatch, and never fewer than a
+// batch that writes the main tables directly.
+func TestRankBuildSize_CapsBatchTime(t *testing.T) {
+	for _, c := range []struct {
+		perFact time.Duration
+		want    int
+	}{
+		{0, 25_000},                      // nothing measured yet
+		{100 * time.Microsecond, 25_000}, // 40,000 would fit: capped at the batch
+		{160 * time.Microsecond, 25_000}, // exactly 4 s
+		{200 * time.Microsecond, 20_000},
+		{time.Millisecond, 4_000},
+		{time.Second, rankDirectDF}, // a slow store still writes directly
+	} {
+		if got := rankBuildSize(c.perFact); got != c.want {
+			t.Errorf("rankBuildSize(%s) = %d, want %d", c.perFact, got, c.want)
+		}
+	}
+}
+
+// The estimate is the facts left times the time per fact: the defaults
+// until a rate was measured, then the store's own.
+func TestEstimateUpgrade_CountsAndRates(t *testing.T) {
+	e := UpgradeEstimate{RankFacts: 1_000_000, SessionFacts: 1_000_000, RankPerFact: 140 * time.Microsecond, SessionPerFact: 29 * time.Microsecond}
+	if got, want := e.Total(), 169*time.Second; got != want {
+		t.Errorf("Total = %s, want %s", got, want)
+	}
+
+	dir := olderStore(t, 300)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	est, err := s.EstimateUpgrade(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if est.RankFacts != 300 || est.Measured || est.RankPerFact != defaultRankPerFact {
+		t.Errorf("estimate before any measurement = %+v, want 300 facts at the default rate", est)
+	}
+	if got, want := est.Rank(), 300*defaultRankPerFact; got != want {
+		t.Errorf("Rank() = %s, want %s", got, want)
+	}
+	if err := s.saveBuildRates(buildRates{rank: time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+	est, err = s.EstimateUpgrade(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !est.Measured || est.RankPerFact != time.Millisecond || est.SessionPerFact != defaultSessionPerFact {
+		t.Errorf("estimate with a stored rate = %+v, want the stored rank rate and the default session rate", est)
+	}
+	if got := est.Total(); got != 300*time.Millisecond {
+		t.Errorf("Total = %s, want 300ms", got)
+	}
+}
+
+// Calibrating runs the first batch, keeps it as progress, and measures
+// the store's rate from it.
+func TestEstimateUpgrade_Calibrates(t *testing.T) {
+	setBuild(t, 100, 50, 0)
+	dir := olderStore(t, 250)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	est, err := s.EstimateUpgrade(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if est.RankFacts != 150 {
+		t.Errorf("facts left after calibrating = %d, want 150 (the first batch of 100 kept)", est.RankFacts)
+	}
+	if !est.Measured || est.RankPerFact <= 0 || est.RankPerFact == defaultRankPerFact {
+		t.Errorf("estimate = %+v, want a rate measured on this store", est)
+	}
+	// Stored for estimates that do not calibrate (the hooks' reminder).
+	again, err := s.EstimateUpgrade(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.RankPerFact != est.RankPerFact {
+		t.Errorf("stored rate = %s, want the calibrated %s", again.RankPerFact, est.RankPerFact)
+	}
+}
+
+// While the build is deferred, nothing but the build indexes the old
+// facts: not a write, not IndexRanking, not the idle backfill, not a
+// detached drain. New facts are still indexed as they arrive. The build
+// then does them all and clears the marker.
+func TestRankBuildDeferred_OnlyTheBuildIndexesOldFacts(t *testing.T) {
+	setBuild(t, 100, 10, 0)
+	setBackfillTimes(t, time.Millisecond, 5*time.Millisecond, 5*time.Millisecond, 25*time.Millisecond, 10*time.Millisecond, 10*time.Millisecond)
+	const old = 300
+	dir := olderStore(t, old)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.SetRankBuildDeferred(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, deferred, err := s.RankBuildDeferred(); err != nil || !deferred {
+		t.Fatalf("RankBuildDeferred = %v, %v; want deferred", deferred, err)
+	}
+
+	// A write indexes its own fact, and only it.
+	if err := s.Add(types.Fact{ID: "new-1", Source: types.SourceLLM, Timestamp: time.Now(), Content: "fresh fact about new_ident"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := identIDs(t, s, "new ident"); len(got) != 1 {
+		t.Errorf("new fact's identifier links %v, want the new fact indexed", got)
+	}
+	if _, err := s.IndexRanking(0); err != nil {
+		t.Fatal(err)
+	}
+	if got := backlog(t, s); got != old {
+		t.Fatalf("backlog after a write and IndexRanking = %d, want the %d old facts left", got, old)
+	}
+
+	// A detached drain finds nothing to do and returns.
+	done := make(chan error, 1)
+	go func() { done <- DrainRankBackfill(dir) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("drain did not return while the old facts are deferred")
+	}
+	// The idle backfill of a long-running process leaves them too.
+	stop := StartRankBackfill(dir)
+	time.Sleep(200 * time.Millisecond)
+	stop()
+	if got := backlog(t, s); got != old {
+		t.Fatalf("backlog after a drain and the idle backfill = %d, want %d", got, old)
+	}
+	// Nor does a write ask for a drain for them.
+	if s.rankBacklogged() {
+		t.Error("rankBacklogged with only deferred facts left; a write would spawn a drain for nothing")
+	}
+
+	var stages []string
+	ok, err := s.BuildRankIndex(time.Time{}, func(p RankBuildProgress) {
+		if p.Done > RankBuildBatch*len(stages)+RankBuildBatch {
+			t.Errorf("progress %+v: a batch larger than %d", p, RankBuildBatch)
+		}
+		stages = append(stages, p.Stage)
+	})
+	if err != nil || !ok {
+		t.Fatalf("BuildRankIndex = %v, %v; want done", ok, err)
+	}
+	if got := backlog(t, s); got != 0 {
+		t.Errorf("backlog after the build = %d, want 0", got)
+	}
+	if len(stages) != 3 {
+		t.Errorf("progress calls = %v, want one per batch of 100 (3)", stages)
+	}
+	if _, deferred, _ := s.RankBuildDeferred(); deferred {
+		t.Error("deferred marker still set after the build")
+	}
+	st, err := s.TermStats([]string{"step"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Docs != old+1 || st.DF["step"] != old {
+		t.Errorf("TermStats = %+v, want every fact counted once", st)
+	}
+}
+
+// The build finishes the session backfill first, then the ranking index,
+// reporting each.
+func TestBuildRankIndex_SessionThenRanking(t *testing.T) {
+	setBuild(t, 1000, 10, 0)
+	pace(t, 40, 0, 0)
+	dir := olderStore(t, 200)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropFactSession(t, s)
+	s.Close()
+	if s, err = Open(dir); err != nil { // one session batch of 40
+		t.Fatal(err)
+	}
+	defer s.Close()
+	left, err := s.SessionBackfillLeft()
+	if err != nil || left != 160 {
+		t.Fatalf("SessionBackfillLeft = %d, %v; want 160", left, err)
+	}
+	var seen []RankBuildProgress
+	ok, err := s.BuildRankIndex(time.Time{}, func(p RankBuildProgress) { seen = append(seen, p) })
+	if err != nil || !ok {
+		t.Fatalf("BuildRankIndex = %v, %v; want done", ok, err)
+	}
+	if len(seen) != 5 || seen[0].Stage != "session" || seen[3].Stage != "session" || seen[3].Left != 0 || seen[4].Stage != "ranking" || seen[4].Done != 200 {
+		t.Errorf("progress = %+v, want 4 session batches then 1 ranking batch", seen)
+	}
+	if left, _ := s.SessionBackfillLeft(); left != 0 {
+		t.Errorf("session backfill left %d, want 0", left)
+	}
+	if got := backlog(t, s); got != 0 {
+		t.Errorf("backlog = %d, want 0", got)
+	}
+}
+
+// A build stops before a batch not expected to finish by its deadline,
+// and the next resumes where it stopped.
+func TestBuildRankIndex_DeadlineResumes(t *testing.T) {
+	setBuild(t, 100, 10, 0)
+	dir := olderStore(t, 500)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ok, err := s.BuildRankIndex(time.Now().Add(time.Nanosecond), nil)
+	if err != nil || ok {
+		t.Fatalf("BuildRankIndex past its deadline = %v, %v; want stopped", ok, err)
+	}
+	if got := backlog(t, s); got != 400 {
+		t.Errorf("backlog after one batch = %d, want 400", got)
+	}
+	if ok, err := s.BuildRankIndex(time.Time{}, nil); err != nil || !ok {
+		t.Fatalf("resumed build = %v, %v", ok, err)
+	}
+	if got := backlog(t, s); got != 0 {
+		t.Errorf("backlog after resuming = %d, want 0", got)
+	}
+}
+
+// The hooks read the state without opening the store for writing.
+func TestReadUpgradeStatus(t *testing.T) {
+	if st, err := ReadUpgradeStatus(filepath.Join(tempDir(t), "none")); err != nil || st.Deferred || !st.Estimate.Empty() {
+		t.Errorf("missing store: %+v, %v; want nothing to build", st, err)
+	}
+	dir := olderStore(t, 120)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRankBuildDeferred(true); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	before, _ := os.Stat(filepath.Join(dir, "shmem.db"))
+	st, err := ReadUpgradeStatus(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Deferred || st.Estimate.RankFacts != 120 || time.Since(st.DeferredAt) > time.Minute {
+		t.Errorf("status = %+v, want deferred with 120 facts", st)
+	}
+	after, _ := os.Stat(filepath.Join(dir, "shmem.db"))
+	if before.ModTime() != after.ModTime() {
+		t.Error("ReadUpgradeStatus wrote to the database")
+	}
+}
