@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -347,10 +348,32 @@ func (s *Server) handleStagingAccept(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID string `json:"id"`
 		To string `json:"to"`
+		// Expect is where the card says it shares. With no to, the
+		// server sends it where it is aimed now, which another surface
+		// may have changed since the page loaded: refused when they
+		// differ, so nothing ships somewhere the user wasn't shown.
+		Expect string `json:"expect"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !strings.HasPrefix(req.ID, "n-") {
 		http.Error(w, "nomination id required", http.StatusBadRequest)
 		return
+	}
+	if expect := strings.TrimSpace(req.Expect); expect != "" && strings.TrimSpace(req.To) == "" {
+		var st shareStatus
+		if err := shareCall(r, "share_status", nil, &st); err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		for _, it := range st.Nominations {
+			if it.ID != req.ID {
+				continue
+			}
+			if aim := cmp.Or(it.Aim(), st.DefaultTarget); aim != expect {
+				writeError(w, http.StatusConflict, fmt.Sprintf("it now shares to %s, not %s: it was moved since this page loaded. Refresh to see it", aim, expect))
+				return
+			}
+			break
+		}
 	}
 	args := map[string]any{"nomination_id": req.ID}
 	if to := strings.TrimSpace(req.To); to != "" {

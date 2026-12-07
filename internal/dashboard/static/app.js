@@ -1430,10 +1430,22 @@
     return it.target_override || nominationAim(it, defaultTarget);
   }
 
+  // decidedElsewhere reads a refused move: what became of a nomination
+  // another surface decided since the page loaded ('shared', 'discarded',
+  // 'forgotten', or 'decided' when the server didn't say), else ''.
+  function decidedElsewhere(error) {
+    const m = /\bis (shared|auto_shared|discarded), not awaiting review/.exec(error || '');
+    if (m) return m[1] === 'discarded' ? 'discarded' : 'shared';
+    if (/\bnomination \S+ not found/.test(error || '')) return 'forgotten';
+    if (/\bis no longer awaiting review/.test(error || '')) return 'decided';
+    return '';
+  }
+
   function nominationHead(it, st, defaultTarget) {
     const aim = nominationAim(it, defaultTarget);
     if (st.shared) {
-      return `<span class="badge-shared">Shared</span> to <strong>${esc(st.shared.to)}</strong> <span class="muted">${st.shared.elsewhere ? 'from elsewhere' : 'just now'}</span>`;
+      const to = st.shared.to ? ` to <strong>${esc(st.shared.to)}</strong>` : '';
+      return `<span class="badge-shared">Shared</span>${to} <span class="muted">${st.shared.elsewhere ? 'from elsewhere' : 'just now'}</span>`;
     }
     if (st.gone) return '';
     const quiet = st.picker || st.busy;
@@ -1453,6 +1465,7 @@
 
   function nominationActions(it, st, defaultTarget) {
     if (st.shared) {
+      if (!st.shared.to) return '';
       return `<button class="btn-unshare" data-act="unshare" ${st.busy ? 'disabled' : ''} title="Unshare it from ${esc(st.shared.to)} and put it back in review">${st.busy === 'unshare' ? 'Unsharing…' : 'Unshare'}</button>`;
     }
     const to = it.target_override;
@@ -1513,7 +1526,8 @@
   const ALL_GROUPS = '*all*';
   const GROUP_KEY = 'shmem.nominations.group';
   function savedGroup() {
-    try { return localStorage.getItem(GROUP_KEY) || ALL_GROUPS; } catch (e) { return ALL_GROUPS; }
+    // '' is a group of its own (No target), so only a missing key means All.
+    try { return localStorage.getItem(GROUP_KEY) ?? ALL_GROUPS; } catch (e) { return ALL_GROUPS; }
   }
   function saveGroup(g) {
     try { localStorage.setItem(GROUP_KEY, g); } catch (e) { /* a convenience only */ }
@@ -1587,10 +1601,10 @@
         el.dataset.id = it.id;
         placeholders.set(it.id, el);
       }
-      const to = st.shared ? st.shared.to : groupOf(it);
+      const to = st.shared && st.shared.to ? st.shared.to : groupOf(it);
       let tail = st.busy === 'retarget' ? ' Moving back…'
-        : st.shared ? ' Shared there.'
-        : st.gone ? ` ${st.gone === 'forgotten' ? 'Forgotten' : 'Discarded'} there.`
+        : st.shared ? (st.shared.elsewhere ? ' Shared from elsewhere.' : ' Shared there.')
+        : st.gone ? ` ${st.gone[0].toUpperCase()}${st.gone.slice(1)} there.`
         : ' <button type="button" class="linkbtn" data-act="undo">Undo</button>';
       if (st.error && !st.shared && !st.gone) tail += ` <span class="warning-inline">${esc(st.error)}</span>`;
       el.innerHTML = `Moved “${esc(it.title)}” to <strong>${esc(groupLabel(to))}</strong>.${tail}`;
@@ -1680,18 +1694,21 @@
       const res = await postJSON('/api/staging/retarget', { id: it.id, to: send });
       st.busy = '';
       if (res.error) {
-        // Decided elsewhere (the CLI or an agent) since this page loaded:
-        // show it as decided, which also takes Undo off its placeholder.
-        const decided = /\bis (shared|discarded), not awaiting review/.exec(res.error);
-        if (decided && decided[1] === 'shared') {
-          st.shared = { to: nominationTo(it, defaultTarget), elsewhere: true };
-          st.notice = 'Already shared from elsewhere, so its target can no longer change.';
+        // Decided elsewhere (the CLI, an agent, a scan's share rule)
+        // since this page loaded: show it as decided, which also takes
+        // Undo off its placeholder.
+        const decided = decidedElsewhere(res.error);
+        if (decided === 'shared') {
+          // Where it went isn't known here: the card offers no Unshare,
+          // which would have to name the space.
+          st.shared = { to: '', elsewhere: true };
+          st.notice = 'Already shared from elsewhere, so its target can no longer change. Refresh to see where it went.';
         } else if (decided) {
-          st.gone = 'discarded';
+          st.gone = decided;
           const gone = document.createElement('div');
           gone.className = 'staging-gone muted';
           gone.dataset.id = it.id;
-          gone.innerHTML = `<code>${esc(it.id)}</code> · “${esc(it.title)}” was discarded elsewhere.`;
+          gone.innerHTML = `<code>${esc(it.id)}</code> · “${esc(it.title)}” was ${esc(decided)} elsewhere.`;
           cardEls.set(it.id, gone);
           card.replaceWith(gone);
           layout();
@@ -1820,6 +1837,17 @@
 
   // paintNomination redraws one card's head, picker, notice and buttons
   // from its state. focusPicker keeps the caret in the picker's input.
+  // movedDraftWarning: a redacted or narrated nomination was written to
+  // follow its own target's "never share" rules. A move doesn't redo
+  // that for the new one, so the card says so.
+  function movedDraftWarning(it, st, defaultTarget) {
+    const minted = it.distilled_id || (it.ship_ids && it.ship_ids.length);
+    if (st.shared || !it.target_override || !minted) return '';
+    const own = nominationAim(it, defaultTarget) || 'its own target';
+    const kind = it.form === 'redact' ? 'redacted' : 'narrated';
+    return `<div class="warning">This was ${kind} to follow ${esc(own)}’s never-share rules. Moving it doesn’t check it against ${esc(it.target_override)}’s, so read what will be shared before you share it.</div>`;
+  }
+
   function paintNomination(card, it, defaultTarget, focusPicker) {
     const st = cardState.get(it.id) || {};
     if (!card || st.gone) return;
@@ -1842,7 +1870,8 @@
     }
     $('.staging-notice', card).innerHTML =
       (st.notice ? `<div class="staging-ok">${st.notice}</div>` : '') +
-      (st.error ? `<div class="warning">${esc(st.error)}</div>` : '');
+      (st.error ? `<div class="warning">${esc(st.error)}</div>` : '') +
+      movedDraftWarning(it, st, defaultTarget);
     $('.staging-actions', card).innerHTML = nominationActions(it, st, defaultTarget);
     card.classList.toggle('is-shared', !!st.shared);
     const to = st.shared ? st.shared.to : nominationTo(it, defaultTarget);
@@ -1925,8 +1954,9 @@
     st.notice = st.error = '';
     paintNomination(card, it, defaultTarget);
     // No target: the server sends it where it is aimed, the chosen
-    // target included, as `shmem share <n-id>` would.
-    const res = await postJSON('/api/staging/accept', { id: it.id });
+    // target included, as `shmem share <n-id>` would. expect is where
+    // this card says it goes: refused if it was moved elsewhere since.
+    const res = await postJSON('/api/staging/accept', { id: it.id, expect: nominationTo(it, defaultTarget) });
     st.busy = '';
     if (res.error) {
       st.error = `Couldn't share: ${res.error}`;

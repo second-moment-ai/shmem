@@ -152,9 +152,10 @@ func shareTo(ctx context.Context, ids []string, nomID string, targets []string, 
 		var res shareResult
 		if _, err := shareTool(ctx, "share_facts", args, &res); err != nil {
 			if nomID != "" && target == "" {
-				// The aim was copied from a rule at scan time; fixing the
-				// rule does not retarget a staged nomination.
-				return fmt.Errorf("%w\n  a nomination keeps the target its rule aimed it at — fix the rule (shmem share rules --edit), then re-aim: shmem share %s --to <target>", shareErr(err), nomID)
+				// The aim was copied from a rule at scan time, or chosen
+				// since; fixing the rule does not retarget a staged
+				// nomination.
+				return fmt.Errorf("%w\n  a nomination keeps the target it is aimed at (its rule's, or the one it was moved to) — share it elsewhere: shmem share %s --to <target>, or move it from the dashboard's Sharing tab", shareErr(err), nomID)
 			}
 			return shareErr(err)
 		}

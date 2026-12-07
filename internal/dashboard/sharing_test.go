@@ -238,6 +238,9 @@ func TestStagingShareUnshareAndTargets(t *testing.T) {
 			return structured(dst, "Shared 2 fact(s) → team.", map[string]any{"fact_ids": []string{"f1", "f2"}, "target": "team"})
 		case "unshare_facts":
 			return structured(dst, "Unshared 2 fact(s) from team.", map[string]any{"unshared": 2, "from": []string{"team"}, "restaged": true})
+		case "share_status":
+			// n-1 was moved to team by another surface.
+			return `{"default_target":"drafts","nominations":[{"id":"n-1","target":"notes","target_override":"team","source_ids":["a"]}]}`, nil
 		case "list_shared_projects":
 			// notes reached through two groups; wiki read-only.
 			return "Projects shared with you:\n  bob@example.com/notes (group=bob/crew, perms=r)\n  bob@example.com/notes (group=bob/writers, perms=rw)\n  bob@example.com/wiki (group=bob/crew, perms=r)", nil
@@ -271,6 +274,19 @@ func TestStagingShareUnshareAndTargets(t *testing.T) {
 	}
 	if _, has := calls["share_facts"]["to"]; has || calls["share_facts"]["nomination_id"] != "n-1" {
 		t.Errorf("share_facts args = %v; want the nomination and no to", calls["share_facts"])
+	}
+	// A card that still shows where it shared before it was moved is
+	// refused before anything ships; one that shows where it goes now
+	// shares.
+	delete(calls, "share_facts")
+	if code, out = post("/api/staging/accept", `{"id":"n-1","expect":"notes"}`); code != http.StatusConflict || !strings.Contains(out["error"].(string), "now shares to team") {
+		t.Fatalf("accept from a stale card = %d %v; want refused", code, out)
+	}
+	if _, called := calls["share_facts"]; called {
+		t.Error("share_facts called from a stale card")
+	}
+	if code, out = post("/api/staging/accept", `{"id":"n-1","expect":"team"}`); code != http.StatusOK {
+		t.Fatalf("accept from a current card = %d %v", code, out)
 	}
 	// Share to an own project shared with a group, and to a space the
 	// user can write.
