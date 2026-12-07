@@ -94,8 +94,10 @@ const (
 // it: so many keys land on most pages anyway. A smaller one (a write's
 // own facts) appends them to ident_pending and term_df_pending. The
 // backfiller merges those once they hold rankPendingMerge facts, or
-// sooner when the store is idle. Past rankPendingMax (no backfiller has
-// kept up, or none runs) the write that finds it so merges the oldest
+// sooner when the store is idle; a write in a process without one asks
+// for a detached drain at rankPendingMerge (see SetRankBackfillSpawner).
+// Past rankPendingMax (no backfiller has kept up, or none runs) the
+// write that finds it so merges the oldest
 // rankPendingChunk pending facts: one write in that many pays for them
 // all, at a little less than they would have cost one at a time. Readers
 // read all that is pending, so these bound what an ask reads.
@@ -276,7 +278,7 @@ func (s *FactStore) IndexRanking(budget time.Duration) (more bool, err error) {
 		if w.pending == 0 && !w.gone {
 			return more, nil
 		}
-		if err := s.rankChoreStep(false); err != nil {
+		if err := s.rankChoreStep(false, rankPendingMax); err != nil {
 			return false, err
 		}
 	}
@@ -384,9 +386,9 @@ func (s *FactStore) rankChores() (rankWork, error) {
 }
 
 // rankChoreStep, in one transaction, clears up to rankGoneBatch queued
-// deletes and merges up to rankPendingMax pending facts. With failFast it does not wait for another connection's write
-// lock (see tryImmediateTx).
-func (s *FactStore) rankChoreStep(failFast bool) error {
+// deletes and merges up to limit pending facts. With failFast it does not
+// wait for another connection's write lock (see tryImmediateTx).
+func (s *FactStore) rankChoreStep(failFast bool, limit int64) error {
 	tx := withImmediateTx
 	if failFast {
 		tx = tryImmediateTx
@@ -396,7 +398,7 @@ func (s *FactStore) rankChoreStep(failFast bool) error {
 		if err := clearGoneIdents(ctx, c); err != nil {
 			return err
 		}
-		return applyPending(ctx, c, nil, nil, rankPendingMax)
+		return applyPending(ctx, c, nil, nil, limit)
 	})
 	if err != nil {
 		return fmt.Errorf("ranking index upkeep: %w", err)
@@ -422,6 +424,7 @@ func (s *FactStore) indexRankingAfterWrite(added int) {
 	if more || err != nil {
 		s.mu.act.wake()
 	}
+	s.requestBackfill()
 }
 
 // indexRankBatch indexes the next batch of facts above the "high" cursor

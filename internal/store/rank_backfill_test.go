@@ -7,8 +7,11 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
+
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // setBackfillTimes sets the backfill's package variables for one test:
@@ -328,5 +331,147 @@ func TestRankBackfill_ReadOnlyStoreEnds(t *testing.T) {
 	time.Sleep(2 * time.Millisecond)
 	if d := b.step(); d != backfillDone {
 		t.Errorf("step on a read-only store = %s, want done", d)
+	}
+}
+
+// addPending writes n facts in batches small enough to leave their words
+// in term_df_pending, starting at fact number from.
+func addPending(t *testing.T, s *FactStore, from, n int) {
+	t.Helper()
+	ts := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	for n > 0 {
+		k := min(n, rankDirectDF-1)
+		var facts []types.Fact
+		for i := range k {
+			facts = append(facts, types.Fact{
+				ID:      types.FactID(fmt.Sprintf("p%05d", from+i)),
+				Content: fmt.Sprintf("pending fact %d about merging words", from+i), Source: types.SourceLLM, Timestamp: ts,
+			})
+		}
+		if err := s.AddBatch(facts); err != nil {
+			t.Fatal(err)
+		}
+		from, n = from+k, n-k
+	}
+}
+
+// setSpawner registers f as the backfill spawner for one test.
+func setSpawner(t *testing.T, f func(string), gap time.Duration) {
+	t.Helper()
+	savedGap := RankBackfillSpawnGap
+	RankBackfillSpawnGap = gap
+	SetRankBackfillSpawner(f)
+	t.Cleanup(func() {
+		SetRankBackfillSpawner(nil)
+		RankBackfillSpawnGap = savedGap
+	})
+}
+
+// A write in a process with no backfill asks the spawner for one once
+// rankPendingMerge facts are pending, at most once per spawn gap, and
+// not while this process runs a backfill or another holds the drain lock.
+func TestRankBackfill_WriteRequestsSpawn(t *testing.T) {
+	var calls []string
+	setSpawner(t, func(dir string) { calls = append(calls, dir) }, time.Hour)
+	dir := tempDir(t)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	addPending(t, s, 0, rankPendingMerge-1)
+	if len(calls) != 0 {
+		t.Fatalf("spawn requested below rankPendingMerge: %v", calls)
+	}
+	addPending(t, s, rankPendingMerge, 1)
+	abs, _ := filepath.Abs(dir)
+	if len(calls) != 1 || calls[0] != abs {
+		t.Fatalf("spawn requests at rankPendingMerge = %v, want [%s]", calls, abs)
+	}
+	addPending(t, s, rankPendingMerge+1, 1)
+	if len(calls) != 1 {
+		t.Fatalf("second request within the spawn gap: %v", calls)
+	}
+
+	// The gap past, a running drain still stops a request (Windows has
+	// no drain lock).
+	os.Remove(filepath.Join(dir, rankBackfillStamp))
+	if runtime.GOOS != "windows" {
+		release := lockRankBackfill(filepath.Join(dir, rankBackfillLock))
+		if release == nil {
+			t.Fatal("drain lock unexpectedly held")
+		}
+		addPending(t, s, rankPendingMerge+2, 1)
+		release()
+		if len(calls) != 1 {
+			t.Fatalf("request while a drain runs: %v", calls)
+		}
+	}
+
+	// So does this process's own backfill.
+	stop := StartRankBackfill(dir)
+	addPending(t, s, rankPendingMerge+3, 1)
+	stop()
+	if len(calls) != 1 {
+		t.Fatalf("request while this process runs a backfill: %v", calls)
+	}
+	addPending(t, s, rankPendingMerge+4, 1)
+	if len(calls) != 2 {
+		t.Fatalf("no request once neither runs: %v", calls)
+	}
+}
+
+// DrainRankBackfill merges what is pending, in time-bounded steps, and
+// returns once there is nothing left to do; a second drain of the same
+// store returns at once while the first holds the lock.
+func TestDrainRankBackfill_MergesAndReturns(t *testing.T) {
+	setBackfillTimes(t, time.Millisecond, 5*time.Millisecond, 5*time.Millisecond, 100*time.Millisecond, 10*time.Millisecond, time.Minute)
+	dir := tempDir(t)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	addPending(t, s, 0, rankPendingMerge+10)
+	before, err := s.TermStats([]string{"merging", "pending", "absent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if runtime.GOOS != "windows" {
+		release := lockRankBackfill(filepath.Join(dir, rankBackfillLock))
+		start := time.Now()
+		if err := DrainRankBackfill(dir); err != nil {
+			t.Fatal(err)
+		}
+		if d := time.Since(start); d > time.Second {
+			t.Errorf("drain with the lock held took %s, want an immediate return", d)
+		}
+		release()
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- DrainRankBackfill(dir) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("drain did not return")
+	}
+	var pending int64
+	if err := s.db.QueryRow(`SELECT value FROM rank_index WHERE name = 'pending'`).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if pending != 0 {
+		t.Errorf("pending after the drain = %d, want 0", pending)
+	}
+	after, err := s.TermStats([]string{"merging", "pending", "absent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(before.DF, after.DF) || before.Docs != after.Docs {
+		t.Errorf("TermStats changed across the drain: %+v then %+v", before, after)
 	}
 }

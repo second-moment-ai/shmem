@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -19,7 +20,9 @@ import (
 // and merges term_df_pending, while nothing else uses the store, so asks
 // and writes seldom wait on it. Long-running processes start it
 // (StartRankBackfill: the MCP server and the dashboard through db.Cache,
-// the gateway receiver); short-lived ones (hooks, CLI commands) never do.
+// the gateway receiver). A short-lived one (a hook, a CLI command) runs
+// none, but its write asks for a detached drain when it leaves work (see
+// SetRankBackfillSpawner).
 //
 // It works one batch at a time, in its own short transaction on its own
 // handle, and only when the store has been quiet for RankIndexIdleGap:
@@ -185,7 +188,10 @@ type rankBackfill struct {
 	seqSince time.Time        // when lastSeq was first seen
 	lastRun  time.Time        // when the last batch ended
 	perFact  [2]time.Duration // time per fact of the last busy and idle batch
+	perMerge [2]time.Duration // the same for merges of pending facts
 	warned   bool
+	drained  bool // the last step found nothing it would do now
+	detached bool // runs in a process of its own (DrainRankBackfill)
 }
 
 // backfillDone is what step returns when there will never be anything
@@ -221,17 +227,30 @@ func (b *rankBackfill) run() {
 // no measurement yet, a busy batch starts at one fact and an idle one at
 // the smallest that adds its words to term_df directly.
 func (b *rankBackfill) batchSize(idle bool, target time.Duration) int {
-	k := 0
 	if idle {
-		k = 1
+		return sizeFor(b.perFact[1], target, rankDirectDF, rankIndexBatch)
 	}
-	if b.perFact[k] <= 0 {
-		if idle {
-			return rankDirectDF
-		}
-		return 1
+	return sizeFor(b.perFact[0], target, 1, rankIndexBatch)
+}
+
+// mergeSize is batchSize for a merge of pending facts. A merge costs a
+// few milliseconds per fact on a large store (a page or two per word), so
+// a busy one merges about one fact and an idle one a few dozen, rather
+// than hold the write lock for seconds.
+func (b *rankBackfill) mergeSize(idle bool, target time.Duration) int {
+	if idle {
+		return sizeFor(b.perMerge[1], target, rankPendingChunk, rankPendingMax)
 	}
-	return max(1, min(rankIndexBatch, int(target/b.perFact[k])))
+	return sizeFor(b.perMerge[0], target, 1, rankPendingMax)
+}
+
+// sizeFor is how many facts at perFact each fit in target, between 1 and
+// most: first before anything was measured.
+func sizeFor(perFact, target time.Duration, first, most int) int {
+	if perFact <= 0 {
+		return first
+	}
+	return max(1, min(most, int(target/perFact)))
 }
 
 // step runs at most one batch, if the store has been quiet long enough
@@ -267,7 +286,7 @@ func (b *rankBackfill) step() time.Duration {
 	}
 	quiet = min(quiet, now.Sub(b.seqSince))
 	sinceRun := now.Sub(b.lastRun)
-	if quiet < RankIndexIdleGap && sinceRun < RankIndexMaxWait {
+	if !b.detached && quiet < RankIndexIdleGap && sinceRun < RankIndexMaxWait {
 		return min(RankIndexIdleGap-quiet, RankIndexMaxWait-sinceRun)
 	}
 	high, low, err := b.st.rankPending()
@@ -286,6 +305,9 @@ func (b *rankBackfill) step() time.Duration {
 	// have.
 	chores := w.pending >= rankPendingMerge || (idle && w.pending > 0) || (w.gone && !high && !low)
 	if !high && !low && !chores {
+		// A drain leaves once nothing is pending; a few left while
+		// writes are recent wait for the store to go idle, as here.
+		b.drained = w.pending == 0
 		if w.pending > 0 {
 			return min(RankIndexIdlePoll, RankIndexIdleLong-quiet)
 		}
@@ -294,15 +316,17 @@ func (b *rankBackfill) step() time.Duration {
 	if b.act.inUse.Load() > 0 {
 		return RankIndexIdleGap
 	}
+	target, k := RankIndexBusyBatch, 0
+	if idle {
+		target, k = RankIndexIdleBatch, 1
+	}
 	start := time.Now()
-	n := 0
+	n, merged := 0, 0
 	if chores {
-		err = b.st.rankChoreStep(true)
+		size := b.mergeSize(idle, target)
+		err = b.st.rankChoreStep(true, int64(size))
+		merged = int(min(int64(size), w.pending))
 	} else {
-		target := RankIndexBusyBatch
-		if idle {
-			target = RankIndexIdleBatch
-		}
 		n, err = b.st.indexRankBatch(high, b.batchSize(idle, target), true)
 	}
 	took := time.Since(start)
@@ -314,11 +338,10 @@ func (b *rankBackfill) step() time.Duration {
 		return RankIndexIdlePoll
 	}
 	if n > 0 {
-		k := 0
-		if idle {
-			k = 1
-		}
 		b.perFact[k] = max(took/time.Duration(n), time.Microsecond)
+	}
+	if merged > 0 {
+		b.perMerge[k] = max(took/time.Duration(merged), time.Microsecond)
 	}
 	// Copy this batch's pages into the database now, rather than leave
 	// them to the next process that closes the store.
@@ -326,10 +349,146 @@ func (b *rankBackfill) step() time.Duration {
 	took = time.Since(start)
 	b.lastRun = rankClock()
 	share := RankIndexBusyShare
+	if b.detached {
+		share = RankDrainBusyShare
+	}
 	if idle {
 		share = RankIndexIdleShare
 	}
 	return max(time.Millisecond, time.Duration(float64(took)*(1/share-1)))
+}
+
+// A short-lived process (a hook, a CLI command) runs no backfill, and
+// one that merged pending facts itself would make its caller wait: about
+// 5 ms a fact on a store of a million. So a write in such a process that
+// leaves the backfill something to do (rankBacklogged) asks the spawner
+// registered with SetRankBackfillSpawner to start one elsewhere, at most
+// once per RankBackfillSpawnGap for the store across processes, and not
+// while one runs. The CLI's spawner starts a detached
+// `shmem admin rank-backfill`, which drains the work (DrainRankBackfill)
+// and exits. The write path's own merge past rankPendingMax stays as the
+// backstop for when none is started or it falls behind.
+var (
+	spawnerMu sync.Mutex
+	spawner   func(dir string)
+)
+
+// RankBackfillSpawnGap is the least time between two requests to start
+// a backfill for one store. A variable so tests can set it.
+var RankBackfillSpawnGap = 30 * time.Second
+
+// RankDrainMaxLife bounds how long DrainRankBackfill runs.
+var RankDrainMaxLife = 10 * time.Minute
+
+// RankDrainBusyShare is RankIndexBusyShare for a drain. A drain shares
+// no process with asks, and its batches take the write lock without
+// waiting for it, so it need not wait for a quiet gap: while writes are
+// recent it runs busy batches (RankIndexBusyBatch) for this share of the
+// time, keeping up with a hook's writes at the cost of a few
+// milliseconds' wait for the writes that land on a batch.
+var RankDrainBusyShare = 0.25
+
+// SetRankBackfillSpawner registers f to be called with a store directory
+// when a write leaves its ranking index work and no backfill runs for it
+// in this process. f must not block. With none registered (the default
+// for libraries, tests and long-running processes) nothing is requested.
+func SetRankBackfillSpawner(f func(dir string)) {
+	spawnerMu.Lock()
+	spawner = f
+	spawnerMu.Unlock()
+}
+
+// rankBackfillLock and rankBackfillStamp are the files, in the store's
+// directory, that say a backfill runs (an flock its drain holds) and when
+// one was last requested (the stamp's modification time).
+const (
+	rankBackfillLock  = "rank-backfill.lock"
+	rankBackfillStamp = "rank-backfill.requested"
+)
+
+// requestBackfill asks the registered spawner for a backfill when the
+// write that just ended left work for one (see SetRankBackfillSpawner).
+func (s *FactStore) requestBackfill() {
+	spawnerMu.Lock()
+	f := spawner
+	spawnerMu.Unlock()
+	if f == nil || s.readOnly || s.noRankIndex || s.dir == "" || s.mu.act == nil {
+		return
+	}
+	a := s.mu.act
+	a.mu.Lock()
+	running := a.bf != nil
+	a.mu.Unlock()
+	if running || !s.rankBacklogged() {
+		return
+	}
+	stamp := filepath.Join(s.dir, rankBackfillStamp)
+	now := time.Now()
+	if fi, err := os.Stat(stamp); err == nil && now.Sub(fi.ModTime()) < RankBackfillSpawnGap && fi.ModTime().Before(now.Add(time.Minute)) {
+		return
+	}
+	if rankBackfillRunning(s.dir) {
+		return
+	}
+	if err := os.WriteFile(stamp, nil, 0o600); err != nil {
+		return
+	}
+	_ = os.Chtimes(stamp, now, now)
+	dir := s.dir
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	f(dir)
+}
+
+// rankBacklogged reports, reading only, whether the backfill has work a
+// busy store should not wait for: facts not yet indexed, or
+// rankPendingMerge pending facts to merge.
+func (s *FactStore) rankBacklogged() bool {
+	high, low, err := s.rankPending()
+	if err != nil {
+		return false
+	}
+	if high || low {
+		return true
+	}
+	w, err := s.rankChores()
+	return err == nil && w.pending >= rankPendingMerge
+}
+
+// DrainRankBackfill runs the idle backfill for the store directory dir
+// in the foreground until nothing is left to index or merge, or for at
+// most RankDrainMaxLife, then returns. It yields the write lock as the
+// backfill does and keeps to RankDrainBusyShare of the time while writes
+// are recent, so the writes of other processes wait on it seldom and
+// briefly. When another drain of dir
+// runs it returns at once. For the detached process a short-lived one
+// starts (see SetRankBackfillSpawner).
+func DrainRankBackfill(dir string) error {
+	release := lockRankBackfill(filepath.Join(dir, rankBackfillLock))
+	if release == nil {
+		return nil
+	}
+	defer release()
+	b := &rankBackfill{dir: dir, act: activityFor(dir), lastSeq: -1, detached: true}
+	defer func() {
+		if b.st != nil {
+			b.st.Close()
+		}
+	}()
+	deadline := time.Now().Add(RankDrainMaxLife)
+	for {
+		b.drained = false
+		d := b.step()
+		if d == backfillDone || b.drained {
+			return nil
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			return nil
+		}
+		time.Sleep(min(d, left))
+	}
 }
 
 // warn reports the backfill's first failure; it keeps retrying quietly.

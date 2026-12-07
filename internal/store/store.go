@@ -68,6 +68,7 @@ type FactStore struct {
 	mu   storeMutex
 	db   *sql.DB
 	path string
+	dir  string // the directory Open was given
 
 	// readOnly records that the schema upgrade was skipped because the
 	// database could not be written. Reads work normally; writes will fail
@@ -272,6 +273,7 @@ func Open(dir string) (*FactStore, error) {
 		return nil, err
 	}
 	s.mu.act = activityFor(dir)
+	s.dir = dir
 	return s, nil
 }
 

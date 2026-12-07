@@ -12,6 +12,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/store"
 )
 
 // EmbedFetchCommand is the detached command a process starts when the
@@ -24,6 +25,37 @@ var EmbedFetchCommand = []string{"admin", "embed", "--background"}
 // ~125 MB download nor abandons one halfway.
 func SpawnEmbedFetch(string) {
 	_ = loginflow.SpawnShmem(EmbedFetchCommand...)
+}
+
+// SpawnRankBackfill is the CLI's ranking backfill spawner (see
+// store.SetRankBackfillSpawner): a detached `shmem admin rank-backfill`,
+// so a hook's write never waits on merging the ranking index's pending
+// facts. A failed spawn is retried after store.RankBackfillSpawnGap.
+func SpawnRankBackfill(dir string) {
+	_ = loginflow.SpawnShmem("admin", "rank-backfill", "--dir", dir)
+}
+
+// newRankBackfillCmd is the detached process SpawnRankBackfill starts.
+// Hidden: nothing else should need to run it.
+func newRankBackfillCmd() *cobra.Command {
+	var dir string
+	cmd := &cobra.Command{
+		Use:    "rank-backfill",
+		Short:  "Merge and index the ranking index's backlog in the background",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if dir == "" {
+				return fmt.Errorf("--dir is required")
+			}
+			// No one reads its output, and a failure is retried by the
+			// next write that finds the work left.
+			_ = store.DrainRankBackfill(dir)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&dir, "dir", "", "the store's facts directory")
+	return cmd
 }
 
 // embedFetchTimeout bounds the model download.

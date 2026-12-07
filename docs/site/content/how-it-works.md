@@ -200,7 +200,9 @@ Whatever a write leaves (a store written before the index existed, a
 large import, facts an older shmem wrote) is indexed in the background by
 the long-running processes, the MCP server, the dashboard, and
 `shmem gateway serve`, newest facts first, and they also move the pending
-part in. They work only once nothing has used the store for 200 ms, in
+part in. Where none runs (hooks only), a write that leaves such work, or
+256 facts pending, starts a detached `shmem admin rank-backfill` that does
+it and exits, so a hook never waits on it. They work only once nothing has used the store for 200 ms, in
 batches of about 5 ms while writes are recent, and of about 100 ms once
 the store has been quiet for 2 seconds; a stream of writes that never
 pauses still lets a small batch through every second. They never wait
