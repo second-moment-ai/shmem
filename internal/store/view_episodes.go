@@ -36,14 +36,18 @@ type ViewEpisode struct {
 	Evidence EpisodeEvidence
 }
 
-// EpisodeEvidence is the facts an episode call pointed at.
+// EpisodeEvidence is the facts an episode call pointed at, and the
+// session's last records: how it ended.
 type EpisodeEvidence struct {
 	Deliverable []types.FactID `json:"deliverable,omitempty"`
 	Sources     []types.FactID `json:"sources,omitempty"`
+	End         []types.FactID `json:"end,omitempty"`
 }
 
 // Empty reports whether no evidence was recorded.
-func (e EpisodeEvidence) Empty() bool { return len(e.Deliverable) == 0 && len(e.Sources) == 0 }
+func (e EpisodeEvidence) Empty() bool {
+	return len(e.Deliverable) == 0 && len(e.Sources) == 0 && len(e.End) == 0
+}
 
 func migrateViewEpisodes(db *sql.DB) error {
 	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS view_episodes (

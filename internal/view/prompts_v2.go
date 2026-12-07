@@ -24,6 +24,7 @@ DIGEST: 8 to 20 terse lines for a future agent doing similar work:
 - the sources the agent found decisive (a policy, a message, a spec, a file), and any conflict between sources and how it was resolved;
 - what the agent did, and the final deliverable in enough detail that passing and failing sessions of the same kind can be compared later: the exact values, recipients, sections, names and files it contained, and what it left out;
 - what the requester corrected, rejected, asked for again, or approved, in their words when short;
+- how the session ended: the agent's last action, and anything it left unfinished, uncommitted or still running;
 - the outcome (a verifier or test result, the requester's acceptance or complaint) and, when the records show it, the decisive reason it passed or failed.
 Generalize routine activity; keep names, paths, commands and versions exactly.
 
@@ -95,13 +96,14 @@ Facts: names, paths, commands, versions and current state worth knowing.
 // history has failures: what selected sessions delivered and the sources
 // their outcome turned on, verbatim.
 const drillNote = `
-RAW RECORDS of selected sessions, verbatim (clipped): for each, what it delivered and the sources its outcome turned on. Digests paraphrase; these show the exact payloads, fields, values, recipients and wording. Use them to find what decided pass or fail: compare passing deliverables with failing ones field by field, and each deliverable with the sources it followed or ignored. When no session passed, compare the failures with each other and with the sources, and give the likely causes, marked inferred.
+RAW RECORDS of selected sessions, verbatim (clipped), in session order: for each, what it delivered, the sources its outcome turned on, and its last records ([end]: how it ended). Digests paraphrase; these show the exact payloads, fields, values, recipients and wording. Use them to find what decided pass or fail: compare passing deliverables with failing ones field by field, and each deliverable with the sources it followed or ignored. When no session passed, compare the failures with each other and with the sources, and give the likely causes, marked inferred. Look also at the agent's own conduct in failing sessions, apart from the solution: how it ended its turn, and whether what it delivered could be used exactly as delivered.
 %s
 `
 
 // drillSections are the extra sections of a row rewritten with raw records.
 const drillSections = `Decisive differences: what separated passing from failing sessions, from the raw records: the exact fields, values, payload shapes, recipients and wording; when none passed, the likely causes, marked inferred, with how many sessions show each.
 Procedure: the steps, exact calls, commands and checks the evidence supports, in order, for the next attempt; each step's source in brackets.
+Conduct hazards: ways the agent's own conduct, rather than the solution, lost or risked failing sessions in the raw records: how it ended its turn (work left uncommitted or unsaved, a background task or helper still running, a required final step skipped) and deliverables that could not be used exactly as delivered (an example, script or command that fails when run on its own). Each as a standing rule for any future attempt, with the sessions that show it; only hazards the records show, else write none.
 `
 
 // familiesPrompt assigns sessions to the registry of task families.
@@ -123,6 +125,7 @@ const lessonPrompt = `Below are the rows of a memory view, each synthesized from
 Write these sections, as short plain lines under each label:
 Standing preferences: for each person or organization (the user included) whose preferences apply across projects or tasks, ALL their current preferences, one per line, each with its scope, how many rows or sessions show it, and the latest date, including those stated once as standing instructions and those the rows infer from corrections. A person's preferences often accumulate one per session across many projects: list every one, not only the frequent ones. When preferences conflict, the later wins unless the earlier was scoped narrower; say which supersedes which.
 Universal lessons: lessons that held across several task families (what makes work succeed or fail), each with how many families show it.
+Conduct hazards: the standing rules the rows' "Conduct hazards" and failures state about the agent's own conduct, apart from any solution: how a session must end (what must be committed, saved, finished or stopped first) and what a deliverable must satisfy to be used exactly as delivered. Each with the rows or sessions that show it, including a hazard shown in only one row, since it applies to any task.
 
 - Only what the rows support; give counts. Keep names, paths and short quotes exactly.
 - At most %d words. No heading, no preamble.
@@ -134,7 +137,7 @@ Reply with the lessons only.`
 
 // lessonMergePrompt combines partial lesson sets written from disjoint
 // groups of rows.
-const lessonMergePrompt = `Below are partial lesson sets for one memory view, each written from a different group of its rows. Combine them into one, in the same sections (Standing preferences; Universal lessons): merge duplicates and add their counts, keep the later of conflicting preferences unless the earlier was scoped narrower, and keep names, paths and quotes exactly. At most %d words. No heading, no preamble.
+const lessonMergePrompt = `Below are partial lesson sets for one memory view, each written from a different group of its rows. Combine them into one, in the same sections (Standing preferences; Universal lessons; Conduct hazards): merge duplicates and add their counts, keep the later of conflicting preferences unless the earlier was scoped narrower, and keep names, paths and quotes exactly. At most %d words. No heading, no preamble.
 
 PARTIAL LESSON SETS:
 %s

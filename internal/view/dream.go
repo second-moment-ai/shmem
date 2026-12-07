@@ -65,6 +65,9 @@ const (
 	drillFailures  = 5
 	drillMinRecord = 1200
 	evidenceCap    = 6
+	// endRecords is how many of a session's last records its episode
+	// keeps as how it ended.
+	endRecords = 2
 	// drillMaxEpisodes bounds the project: and org: rows drilled: those
 	// that gather one kind of work, not a whole workspace.
 	drillMaxEpisodes = 80
@@ -550,6 +553,11 @@ func (m *Maintainer) digestCall(project string, part []*sessionGroup, prior map[
 			return out
 		}
 		e.Evidence = store.EpisodeEvidence{Deliverable: pick(s.Evidence.Deliverable), Sources: pick(s.Evidence.Sources)}
+		// How the session ended: its last records, whatever the call
+		// pointed at. A later part's end replaces an earlier one's.
+		for j := max(0, len(g.recs)-endRecords); j < len(g.recs); j++ {
+			e.Evidence.End = append(e.Evidence.End, g.recs[j].fact.ID)
+		}
 		if p := prior[g.session]; p != nil {
 			// A later part's deliverable supersedes an earlier one's;
 			// sources accumulate.
@@ -1294,18 +1302,28 @@ func (m *Maintainer) drillRecords(eps []store.ViewEpisode, maxChars int) string 
 	per := maxChars / len(picked)
 	var b strings.Builder
 	for _, e := range picked {
-		ids := append(append([]types.FactID{}, e.Evidence.Sources...), e.Evidence.Deliverable...)
+		var ids []types.FactID
+		for _, id := range append(append(append([]types.FactID{}, e.Evidence.Sources...), e.Evidence.Deliverable...), e.Evidence.End...) {
+			if !containsID(ids, id) {
+				ids = append(ids, id)
+			}
+		}
 		facts, err := m.Store.GetMany(ids)
 		if err != nil || len(facts) == 0 {
 			continue
 		}
 		role := map[types.FactID]string{}
+		for _, id := range e.Evidence.End {
+			role[id] = "end"
+		}
 		for _, id := range e.Evidence.Sources {
 			role[id] = "source"
 		}
 		for _, id := range e.Evidence.Deliverable {
 			role[id] = "deliverable"
 		}
+		// The session's own order, so its end comes last.
+		sort.SliceStable(facts, func(i, j int) bool { return facts[i].Timestamp.Before(facts[j].Timestamp) })
 		fmt.Fprintf(&b, "\n=== session %s (%s, %s)\n", shortSession(e.Session), e.Outcome, e.First.UTC().Format("2006-01-02"))
 		clipAt := max(drillMinRecord, (per-100)/len(facts))
 		for _, f := range facts {

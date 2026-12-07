@@ -310,6 +310,9 @@ func TestUpdateV2AssignsFamiliesAndDrills(t *testing.T) {
 	if got := eps[0].Evidence; len(got.Deliverable) != 1 || got.Deliverable[0] != "f2" || len(got.Sources) != 1 || got.Sources[0] != "f1" {
 		t.Fatalf("s1 evidence = %+v, want deliverable f2 and source f1 only", got)
 	}
+	if got := eps[1].Evidence.End; len(got) != 2 || got[0] != "f3" || got[1] != "f4" {
+		t.Fatalf("s2 end = %v, want its last two records", got)
+	}
 	fs, err := m.families(eps[0].Project)
 	if err != nil || len(fs) != 1 || fs[0].Description != "merging webapp branches" {
 		t.Fatalf("registry = %+v, %v", fs, err)
@@ -321,7 +324,8 @@ func TestUpdateV2AssignsFamiliesAndDrills(t *testing.T) {
 			drilled = p
 		}
 	}
-	if !strings.Contains(drilled, "[deliverable] (llm) Merged the branch") || !strings.Contains(drilled, "Decisive differences:") {
+	if !strings.Contains(drilled, "[deliverable] (llm) Merged the branch") || !strings.Contains(drilled, "Decisive differences:") ||
+		strings.Count(drilled, "Merged the branch with") != 1 || !strings.Contains(drilled, "Conduct hazards:") {
 		t.Fatalf("no drilled rewrite of the family row:\n%s", drilled)
 	}
 	// A second window keeps the registry: s3 continues nothing, and its
