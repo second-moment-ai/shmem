@@ -1186,12 +1186,13 @@
 
     app.innerHTML = `
       <div class="section" id="sharing-nominations">
-        <h2 class="sharing-head">Status — share nominations <span class="badge" id="sharing-pending">${items.length} pending</span> <button type="button" class="refresh" id="sharing-refresh" title="Load nominations and logs again">Refresh</button>
+        <h2 class="sharing-head"><span class="sharing-title">Status — share nominations <span class="badge" id="sharing-pending">${items.length} pending</span></span>
+          <span class="sharing-controls"><button type="button" class="refresh" id="sharing-refresh" title="Load nominations and logs again">Refresh</button>
           <span class="nomination-toolbar" id="nomination-toolbar"></span>
           <button type="button" class="pretty-switch" id="ship-pretty-all" role="switch" aria-checked="false" title="Render every fact's Markdown; off shows the exact text that ships">
             <span class="pretty-switch-label">Pretty-print all</span>
             <span class="pretty-switch-track" aria-hidden="true"><span class="pretty-switch-text pretty-switch-on">on</span><span class="pretty-switch-knob"></span><span class="pretty-switch-text pretty-switch-off">off</span></span>
-          </button></h2>
+          </button></span></h2>
         <p class="muted">Detected by your share rules${rules.length ? ` (${rules.length} rule${rules.length > 1 ? 's' : ''})` : ''} + the default prompt.
         Draft rules nominate; share rules publish loudly. Drafts are ready — share from a card, the CLI, or an agent.
         Auto-share: ${esc(autoSummary) || 'off'}${autoRules ? ` · ${autoRules} share rule(s)` : ''}.</p>

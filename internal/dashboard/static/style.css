@@ -918,8 +918,10 @@ tr:hover td { background: color-mix(in oklab, var(--accent) 5%, transparent); }
 .pretty-switch-text { flex: 1; text-align: center; }
 .pretty-switch-on { display: none; }
 .sharing-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
-.sharing-head .refresh { margin-left: auto; }
+.sharing-head .refresh { margin-left: 0; }
 .sharing-head #sharing-pending { white-space: nowrap; }
+.sharing-title { flex: 1 1 0; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.sharing-controls { flex: none; margin-left: auto; display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px 8px; }
 #ship-pretty-all { margin-left: 0; }
 .ship-pretty { margin-left: auto; padding: 0 2px; font-family: var(--mono); font-size: 10px; gap: 4px; }
 .ship-pretty .pretty-switch-track { width: 24px; height: 12px; }
