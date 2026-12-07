@@ -302,6 +302,9 @@ func TestLocalSharingRefusesLocalOnlyTarget(t *testing.T) {
 		"share_facts":   {"fact_ids": []string{"f1"}, "to": "old-job"},
 		"unshare_facts": {"fact_id": "f1", "from": "old-job"},
 		"share_project": {"project": "old-job", "group": "alice/team", "permission": "r"},
+		// Aiming a nomination there would ship it there on a later
+		// share with no to.
+		"retarget_nomination": {"nomination_id": "n-1", "to": "old-job"},
 	} {
 		out, isErr := localCall(t, cs, tool, args)
 		if !isErr || !strings.Contains(out, `"old-job" is local-only on this machine`) || !strings.Contains(out, "shmem admin project sync old-job") {

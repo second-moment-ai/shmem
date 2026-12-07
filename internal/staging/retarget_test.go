@@ -20,7 +20,7 @@ func TestRetargetStoresAndClearsTheChoice(t *testing.T) {
 	ib.Add(Item{ID: "n-2", Title: "unaimed", SourceIDs: []string{"c"}})
 	ib.Close()
 
-	res, err := Retarget(root, "n-1", "notes", "team", "alice", "")
+	res, err := Retarget(root, "n-1", "notes", "team", nil, "alice", "")
 	if err != nil || res.From != "eng" || res.To != "notes" || res.Override != "notes" {
 		t.Fatalf("Retarget = %+v, %v; want eng → notes", res, err)
 	}
@@ -35,19 +35,19 @@ func TestRetargetStoresAndClearsTheChoice(t *testing.T) {
 	}
 
 	// Aiming it back at its own target clears the choice.
-	if res, err = Retarget(root, "n-1", "eng", "team", "alice", ""); err != nil || res.Override != "" || res.To != "eng" {
+	if res, err = Retarget(root, "n-1", "eng", "team", nil, "alice", ""); err != nil || res.Override != "" || res.To != "eng" {
 		t.Fatalf("back to eng = %+v, %v", res, err)
 	}
 	if _, to, _ := ResolveNominationID(root, "n-1"); to != "eng" {
 		t.Errorf("after clearing, target = %q; want eng", to)
 	}
 	// An unaimed nomination aimed at the default target stores nothing.
-	if res, err = Retarget(root, "n-2", "team", "team", "alice", ""); err != nil || !res.Unchanged || res.Override != "" {
+	if res, err = Retarget(root, "n-2", "team", "team", nil, "alice", ""); err != nil || !res.Unchanged || res.Override != "" {
 		t.Errorf("unaimed → default = %+v, %v; want unchanged", res, err)
 	}
 	// And from elsewhere back with an empty target.
-	Retarget(root, "n-2", "notes", "team", "alice", "")
-	if res, err = Retarget(root, "n-2", "", "team", "alice", ""); err != nil || res.From != "notes" || res.To != "team" || res.Override != "" {
+	Retarget(root, "n-2", "notes", "team", nil, "alice", "")
+	if res, err = Retarget(root, "n-2", "", "team", nil, "alice", ""); err != nil || res.From != "notes" || res.To != "team" || res.Override != "" {
 		t.Errorf("clear n-2 = %+v, %v; want notes → team, cleared", res, err)
 	}
 
@@ -86,21 +86,44 @@ func TestRetargetRefusesADuplicateAndADecidedNomination(t *testing.T) {
 	ib.SetStatus("n-done", StatusShared, "")
 	ib.Close()
 
-	if _, err := Retarget(root, "n-eng", "team", "team", "alice", ""); err == nil || !strings.Contains(err.Error(), "already nominated for team as n-def") {
+	if _, err := Retarget(root, "n-eng", "team", "team", nil, "alice", ""); err == nil || !strings.Contains(err.Error(), "already nominated for team as n-def") {
 		t.Errorf("eng → team = %v; want refused naming n-def", err)
 	}
-	if _, err := Retarget(root, "n-def", "eng", "team", "alice", ""); err == nil || !strings.Contains(err.Error(), "n-eng") {
+	if _, err := Retarget(root, "n-def", "eng", "team", nil, "alice", ""); err == nil || !strings.Contains(err.Error(), "n-eng") {
 		t.Errorf("default → eng = %v; want refused naming n-eng", err)
 	}
 	// Elsewhere is fine, and then the other may not follow it there.
-	if _, err := Retarget(root, "n-eng", "notes", "team", "alice", ""); err != nil {
+	if _, err := Retarget(root, "n-eng", "notes", "team", nil, "alice", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Retarget(root, "n-def", "notes", "team", "alice", ""); err == nil || !strings.Contains(err.Error(), "n-eng") {
+	if _, err := Retarget(root, "n-def", "notes", "team", nil, "alice", ""); err == nil || !strings.Contains(err.Error(), "n-eng") {
 		t.Errorf("default → notes = %v; want refused naming n-eng, now aimed there", err)
 	}
-	if _, err := Retarget(root, "n-done", "notes", "team", "alice", ""); err == nil || !strings.Contains(err.Error(), "shared") {
+	if _, err := Retarget(root, "n-done", "notes", "team", nil, "alice", ""); err == nil || !strings.Contains(err.Error(), "shared") {
 		t.Errorf("retarget a shared nomination = %v; want refused", err)
+	}
+}
+
+// A target stored with the user's own account as owner is the same
+// project as its bare name: aiming back at it clears the choice, and a
+// duplicate spelled the other way is still refused.
+func TestRetargetComparesOwnTargetsInOneSpelling(t *testing.T) {
+	root := t.TempDir()
+	ib, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(Item{ID: "n-1", Title: "a moment", SourceIDs: []string{"a"}, Target: "alice/notes"})
+	ib.Add(Item{ID: "n-2", Title: "same facts", SourceIDs: []string{"b"}, Target: "eng"})
+	ib.Add(Item{ID: "n-3", Title: "same facts", SourceIDs: []string{"b"}, Target: "alice/notes"})
+	ib.Close()
+	own := func(t string) string { return strings.TrimPrefix(t, "alice/") }
+
+	if res, err := Retarget(root, "n-1", "notes", "team", own, "alice", ""); err != nil || !res.Unchanged || res.Override != "" {
+		t.Errorf("alice/notes → notes = %+v, %v; want unchanged", res, err)
+	}
+	if _, err := Retarget(root, "n-2", "notes", "team", own, "alice", ""); err == nil || !strings.Contains(err.Error(), "n-3") {
+		t.Errorf("eng → notes = %v; want refused naming n-3", err)
 	}
 }
 
@@ -115,7 +138,7 @@ func TestRetargetedNominationSettlesAndDedups(t *testing.T) {
 	}
 	ib.Add(Item{ID: "n-1", Title: "a moment", SourceIDs: []string{"a", "b"}, Target: "eng"})
 	ib.Close()
-	if _, err := Retarget(root, "n-1", "notes", "team", "alice", ""); err != nil {
+	if _, err := Retarget(root, "n-1", "notes", "team", nil, "alice", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -135,7 +158,7 @@ func TestRetargetedNominationSettlesAndDedups(t *testing.T) {
 	ib, _ = Open(root)
 	ib.Add(Item{ID: "n-2", Title: "other", SourceIDs: []string{"c"}})
 	ib.Close()
-	Retarget(root, "n-2", "notes", "team", "alice", "")
+	Retarget(root, "n-2", "notes", "team", nil, "alice", "")
 	ResolveNomination(root, "c", Placement{FactIDs: []string{"c"}}, "team")
 	ib, _ = Open(root)
 	if it, _ := ib.Get("n-2"); it.Status != StatusStaged {
@@ -182,7 +205,7 @@ func TestStagingTargetOverrideMigrates(t *testing.T) {
 	if err != nil || it.Target != "eng" || it.TargetOverride != "" {
 		t.Fatalf("old item = %+v, %v", it, err)
 	}
-	if _, err := Retarget(root, "n-old", "notes", "", "alice", ""); err != nil {
+	if _, err := Retarget(root, "n-old", "notes", "", nil, "alice", ""); err != nil {
 		t.Fatalf("retarget on a migrated store: %v", err)
 	}
 	conn, _ = sql.Open("sqlite", Path(root))
@@ -212,15 +235,15 @@ func TestRetargetHidesTheUnaimedNote(t *testing.T) {
 		it, _ := ib.Get(id)
 		return it.Note
 	}
-	Retarget(root, "n-1", "notes", "team", "alice", "")
-	Retarget(root, "n-2", "notes", "team", "alice", "")
+	Retarget(root, "n-1", "notes", "team", nil, "alice", "")
+	Retarget(root, "n-2", "notes", "team", nil, "alice", "")
 	if got := noteOf("n-1"); got != "" {
 		t.Errorf("retargeted note = %q; want none", got)
 	}
 	if got := noteOf("n-2"); got != "auto-share blocked: x" {
 		t.Errorf("other note = %q; want kept", got)
 	}
-	Retarget(root, "n-1", "", "team", "alice", "")
+	Retarget(root, "n-1", "", "team", nil, "alice", "")
 	if got := noteOf("n-1"); got != note {
 		t.Errorf("after undo note = %q; want %q", got, note)
 	}

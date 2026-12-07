@@ -1896,6 +1896,12 @@
       paintNomination(card, it, defaultTarget, true);
       return;
     }
+    if (!to) {
+      // Back to its own target: p was built for the target it just
+      // left, since the server previews '' where the item is aimed.
+      reloadPreview(card, it, st, defaultTarget);
+      return;
+    }
     st.loading = false;
     st.previewSeq = (st.previewSeq || 0) + 1; // older loads must not land on this one
     const d = $('.ship-preview-toggle', card);

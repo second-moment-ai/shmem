@@ -27,14 +27,16 @@ type RetargetResult struct {
 // sharing.Publisher.OwnTarget); defaultTarget is the user's default
 // target, so that aiming a nomination back at where it would go on its
 // own clears the choice instead of storing it. An empty to clears it
-// too.
+// too. norm puts a stored target in the own-account spelling, as the
+// scan does before it dedups (stored items can name the user's own
+// account as owner); nil leaves targets as they are.
 //
 // The nomination's own target (Item.Target) is never changed: a scan
 // dedups on it. A move that would give the same facts two nominations
 // for one target is refused, naming the one already there.
 //
 // Each change is recorded in the private ledger, like a discard.
-func Retarget(root, id, to, defaultTarget, actorUser, actorAgent string) (RetargetResult, error) {
+func Retarget(root, id, to, defaultTarget string, norm func(string) string, actorUser, actorAgent string) (RetargetResult, error) {
 	res := RetargetResult{ID: id}
 	ib, err := Open(root)
 	if err != nil {
@@ -50,14 +52,19 @@ func Retarget(root, id, to, defaultTarget, actorUser, actorAgent string) (Retarg
 	}
 	resolve := func(t string) string {
 		if t == "" {
-			return defaultTarget
+			t = defaultTarget
+		}
+		if norm != nil && t != "" {
+			t = norm(t)
 		}
 		return t
 	}
 	own := resolve(it.Target)
 	res.From = resolve(it.Aim())
 
-	to = strings.TrimSpace(to)
+	if to = strings.TrimSpace(to); to != "" && norm != nil {
+		to = norm(to)
+	}
 	override := to
 	if to == "" || to == own {
 		override = ""

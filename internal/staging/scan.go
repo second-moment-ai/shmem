@@ -720,12 +720,15 @@ func sharedState(root, dbPath string, own func(string) string) ([]shares.Entry, 
 // An item whose share was taken back entirely covers nothing.
 func coverSettled(sharedSources map[string]map[string]string, settled []Item) {
 	for _, it := range settled {
-		if it.Target == "" {
+		// It was shared where it was aimed, which a move can make
+		// another target than its rule's.
+		aim := it.Aim()
+		if aim == "" {
 			continue
 		}
 		for _, id := range it.SourceIDs {
-			if _, ok := sharedSources[it.Target][id]; ok {
-				markShared(sharedSources, it.Target, it.SourceIDs)
+			if _, ok := sharedSources[aim][id]; ok {
+				markShared(sharedSources, aim, it.SourceIDs)
 				break
 			}
 		}
@@ -810,7 +813,9 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		next.SourceIDs = merged
 		next.Hide = unionIDs(it.Hide, nom.Redact)
 		next.Siblings = newSibs
-		mintTarget := it.Target
+		// Mint for where the item ships: a move (Item.Aim) can aim it
+		// elsewhere than the rule's target it still merges on.
+		mintTarget := it.Aim()
 		if mintTarget == "" {
 			mintTarget = cfg.DefaultTarget()
 		}
@@ -819,7 +824,7 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		named := nom
 		named.Title, named.Redact, named.SourceIDs = it.Title, next.Hide, merged
 		var shared map[string]string
-		if t := cmp.Or(it.Target, target); t != "" {
+		if t := cmp.Or(it.Aim(), target); t != "" {
 			shared = sharedSources[t]
 		}
 		c, group, split := splitMerged(l, dbPath, cfg, parts, next)

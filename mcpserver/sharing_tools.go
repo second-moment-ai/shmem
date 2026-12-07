@@ -446,7 +446,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			if cfg, cerr := staging.LoadRulesConfigFor(p); cerr == nil {
 				def = cfg.DefaultTarget()
 			}
-			res, err := staging.Retarget(p.Root, input.NominationID, to, def, p.ActorUser, p.ActorAgent)
+			res, err := staging.Retarget(p.Root, input.NominationID, to, def, p.OwnTarget, p.ActorUser, p.ActorAgent)
 			if err != nil {
 				return nil, nil, err
 			}
