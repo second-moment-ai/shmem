@@ -153,9 +153,10 @@ func runEmbed(w io.Writer, dbPath string) error {
 }
 
 // runRankIndex indexes every fact of the store at dbPath that the ranking
-// index (identifiers and word statistics) does not cover yet. Each write
-// indexes its own facts; the rest is otherwise left to the idle backfill
-// of a long-running process (store.StartRankBackfill).
+// index (identifiers and word statistics) does not cover yet, as shmem
+// admin index-build does (store.FactStore.BuildRankIndex), without asking.
+// Each write indexes its own facts; the rest is otherwise left to the
+// idle backfill of a long-running process (store.StartRankBackfill).
 func runRankIndex(w io.Writer, dbPath string) error {
 	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
 	if err != nil {
@@ -167,7 +168,7 @@ func runRankIndex(w io.Writer, dbPath string) error {
 		return err
 	}
 	start := time.Now()
-	if _, err := memDB.Store.IndexRanking(0); err != nil {
+	if _, err := memDB.Store.BuildRankIndex(time.Time{}, nil); err != nil {
 		return err
 	}
 	fmt.Fprintf(w, "Indexed %d facts for ranking in %s.\n", n, time.Since(start).Round(time.Millisecond))

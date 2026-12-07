@@ -151,6 +151,7 @@ After that, 'shmem upgrade' handles all future updates automatically.
 	targetDir := filepath.Dir(selfPath)
 	replaced := 0
 	replacedMCP := false
+	newShmem := ""
 	for _, bin := range []string{"shmem", "shmem-mcp"} {
 		srcPath := filepath.Join(tmp, bin)
 		if _, err := os.Stat(srcPath); err != nil {
@@ -163,6 +164,9 @@ After that, 'shmem upgrade' handles all future updates automatically.
 		fmt.Printf("Installed %s\n", dstPath)
 		replaced++
 		replacedMCP = replacedMCP || bin == "shmem-mcp"
+		if bin == "shmem" {
+			newShmem = dstPath
+		}
 	}
 
 	if replaced == 0 {
@@ -171,6 +175,11 @@ After that, 'shmem upgrade' handles all future updates automatically.
 	fmt.Printf("\nUpgraded to v%s\n", target)
 	if replacedMCP && runtime.GOOS != "windows" {
 		fmt.Println("Running agents switch to it at their next shmem call; no restart needed.")
+	}
+	// The new binary offers the one-time index build an existing store
+	// may need; this (old) binary may not know about it.
+	if newShmem != "" {
+		postUpgradeIndexBuild(newShmem)
 	}
 	// OpenCode's plugin comes from npm, not this binary: repin it so OpenCode
 	// fetches the matching version rather than reusing its cached copy.
