@@ -90,7 +90,7 @@ var (
 	pinTagRe     = regexp.MustCompile(`\s*\(P(\d+)\)`)
 	lessonTagRe  = regexp.MustCompile(`\s*\(G(\d+)\)`)
 	inferredRe   = regexp.MustCompile(`(?i)\binferred\b`)
-	droppedRe    = regexp.MustCompile(`(?i)\b(dropped|reversed|retired|no longer applies)\b`)
+	droppedRe    = regexp.MustCompile(`(?i)^[^A-Za-z]*(dropped|reversed|retired)\b`)
 	idTokenRe    = regexp.MustCompile(`[A-Za-z0-9][A-Za-z0-9_-]*`)
 	sectionRe    = regexp.MustCompile(`^[\s*#_]*([A-Z][A-Za-z ]{2,30}?)[*_]*:`)
 	statedRuleRe = regexp.MustCompile(`(?i)\b(going forward|from now on|for future work|for all future|in future work)\b`)

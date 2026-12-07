@@ -141,6 +141,13 @@ func TestPinRulesDropsOnlyWhenTheRowSaysSo(t *testing.T) {
 	if pinnedBlock(p) != "" {
 		t.Fatal("a dropped rule is still fed back")
 	}
+	// A restated rule whose own words say "reversed" still stands.
+	var q pinnedRules
+	m.pinRules(h, &q, rowWithRules)
+	m.pinRules(h, &q, "Standing rules:\n- Inferred: new CLI flags get a copyable shell example, reversed flags too (P1)")
+	if q.Rules[0].Status != "" {
+		t.Fatalf("restated rule dropped: %+v", q.Rules[0])
+	}
 	// Restating the dropped rule untagged does not pin it again.
 	m.pinRules(h, &p, rowWithRules)
 	if len(p.Rules) != 1 || p.Rules[0].Status != "dropped" {
