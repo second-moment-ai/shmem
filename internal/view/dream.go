@@ -865,9 +865,14 @@ func (m *Maintainer) dreamRow(h *rowHistory) error {
 		}
 	}
 	sections := fmt.Sprintf(rowSections, m.Opt.RowWords)
+	pins, err := m.pinned(h.project, h.key)
+	if err != nil {
+		return err
+	}
+	pinBlock := pinnedBlock(pins)
 	var text string
 	if hist.Len()+min(exBudget, len(exceptionsBlock(row.Exceptions, exBudget))) <= budget {
-		ex := exceptionsBlock(row.Exceptions, budget-hist.Len())
+		ex := pinBlock + exceptionsBlock(row.Exceptions, budget-hist.Len()-len(pinBlock))
 		if m.Opt.DrillChars > 0 && drillable(h) && fail > 0 && succ+fail >= 2 {
 			// Digests paraphrase; when a task family has failures, the
 			// rewrite also reads what selected sessions delivered and the
@@ -912,7 +917,7 @@ func (m *Maintainer) dreamRow(h *rowHistory) error {
 				cur = "(empty)"
 			}
 			room := budget - len(cur) - len(sections) - 1000
-			ex := exceptionsBlock(newEx, min(exBudget, room/3))
+			ex := pinBlock + exceptionsBlock(newEx, min(exBudget, room/3))
 			room -= len(ex)
 			var chunk strings.Builder
 			k := 0
@@ -932,6 +937,10 @@ func (m *Maintainer) dreamRow(h *rowHistory) error {
 			fresh = fresh[k:]
 			newEx = nil
 		}
+	}
+	text = m.pinRules(h, &pins, text)
+	if err := m.setPinned(h.project, h.key, pins); err != nil {
+		return err
 	}
 	if err := m.Store.SetViewSummary(h.project, h.key, text, nil, true); err != nil {
 		return err
@@ -990,20 +999,29 @@ func (m *Maintainer) maybeLessons(project string, rewrote int, all bool) error {
 // in one call when they fit in DreamChars, else from partial lesson sets
 // over groups of rows, combined.
 func (m *Maintainer) writeLessons(project string) error {
-	if err := m.writeLessonRow(project, lessonKey, lessonPrompt, "Standing preferences; Universal lessons", m.Opt.LessonWords); err != nil {
+	if err := m.writeLessonRow(project, lessonKey, lessonPrompt, "Standing preferences; Universal lessons", m.Opt.LessonWords, true); err != nil {
 		return err
 	}
-	return m.writeLessonRow(project, conductKey, conductPrompt, "Conduct hazards", m.Opt.LessonWords/2)
+	return m.writeLessonRow(project, conductKey, conductPrompt, "Conduct hazards", m.Opt.LessonWords/2, false)
 }
 
 // writeLessonRow writes one lesson row from the project's other
 // non-lesson rows with prompt (taking words and the rows), merging
-// partial sets in sections.
-func (m *Maintainer) writeLessonRow(project, key, prompt, sections string, words int) error {
+// partial sets in sections. With pinned, every call is shown the rules
+// the lesson layer must carry, and any the result leaves out is put back.
+func (m *Maintainer) writeLessonRow(project, key, prompt, sections string, words int, pinned bool) error {
 	rows, err := m.Store.ViewRows(project)
 	if err != nil {
 		return err
 	}
+	var pins []*lessonPin
+	if pinned {
+		if pins, err = m.lessonPins(project, rows); err != nil {
+			return err
+		}
+		words += 20 * len(pins)
+	}
+	pinBlock := lessonPinsBlock(pins)
 	hs, err := m.histories()
 	if err != nil {
 		return err
@@ -1028,7 +1046,7 @@ func (m *Maintainer) writeLessonRow(project, key, prompt, sections string, words
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].n > entries[j].n })
 	dl := m.dreamLLM()
-	budget := max(m.Opt.DreamChars-4000, 2000)
+	budget := max(m.Opt.DreamChars-4000-len(pinBlock), 2000)
 	var groups []string
 	var cur strings.Builder
 	for _, e := range entries {
@@ -1044,7 +1062,7 @@ func (m *Maintainer) writeLessonRow(project, key, prompt, sections string, words
 	}
 	prompts := make([]string, len(groups))
 	for i, g := range groups {
-		prompts[i] = fmt.Sprintf(prompt, words, g)
+		prompts[i] = fmt.Sprintf(prompt, words, g+pinBlock)
 	}
 	partial, err := m.generateAll(dl, prompts)
 	if err != nil {
@@ -1086,8 +1104,12 @@ func (m *Maintainer) writeLessonRow(project, key, prompt, sections string, words
 	if err := m.Store.EnsureViewRow(project, key); err != nil {
 		return err
 	}
-	m.Opt.Log("view: wrote %s for %q from %d rows in %d groups", key, project, len(entries), len(groups))
-	return m.Store.SetViewSummary(project, key, partial[0], nil, true)
+	text := partial[0]
+	if pinned {
+		text = enforceLessonPins(text, pins)
+	}
+	m.Opt.Log("view: wrote %s for %q from %d rows in %d groups, %d pinned rules", key, project, len(entries), len(groups), len(pins))
+	return m.Store.SetViewSummary(project, key, text, nil, true)
 }
 
 // consolidateKeys maps the keys a window's episodes created onto
@@ -1232,6 +1254,9 @@ func (m *Maintainer) Redream(ctx context.Context, step int) (int, error) {
 			return 0, err
 		}
 		if err := m.Store.SetViewState(dreamStateName(r.Project, r.Key), "0"); err != nil {
+			return 0, err
+		}
+		if err := m.Store.SetViewState(pinnedStateName(r.Project, r.Key), ""); err != nil {
 			return 0, err
 		}
 	}

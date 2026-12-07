@@ -82,7 +82,7 @@ const rowFactsLine = "Facts: names, paths, commands, versions and current state 
 // rowSections is the shape of a row, shared by dream and fold.
 const rowSections = `Write these sections, as short plain lines under each label, skipping a section with nothing to say:
 Recognize: what requests and settings this row covers, in the words such requests use.
-Standing rules: preferences and requirements people stated that a future agent must apply without being told again. Include every rule stated as standing ("going forward", "by default", "always", "for future work"), even if stated once, and turn each correction a requester made into the rule it implies for future work of this kind (asked to add a runnable example for a new API: "new public APIs get a runnable example"), marked "inferred". One line each: the rule, then in brackets whom or where it applies, how many sessions stated or enforced it, and the latest date. When rules conflict, the later wins unless the earlier was scoped narrower; say which supersedes which.
+Standing rules: preferences and requirements people stated that a future agent must apply without being told again. Include every rule stated as standing ("going forward", "by default", "always", "for future work"), even if stated once, and turn each correction a requester made into the rule it implies for future work of this kind (asked to add a runnable example for a new API: "new public APIs get a runnable example"), marked "inferred" and followed by the ids of the sessions that show it. One line each: the rule, then in brackets whom or where it applies, how many sessions stated or enforced it, and the latest date. When rules conflict, the later wins unless the earlier was scoped narrower; say which supersedes which.
 What works: steps, checks and conventions from sessions that succeeded.
 What fails: mistakes and omissions from sessions that failed, and why they failed when the history shows it. Compare the deliverables of passing and failing sessions of the same request: what did the passing ones contain or do that the failing ones did not, and the reverse? State only differences the digests show.
 Facts: names, paths, commands, versions and current state worth knowing.
@@ -152,7 +152,7 @@ Reply with the hazards only.`
 
 // lessonMergePrompt combines partial lesson sets written from disjoint
 // groups of rows.
-const lessonMergePrompt = `Below are partial lesson sets for one memory view, each written from a different group of its rows. Combine them into one, in the same sections (%s): merge duplicates and add their counts, keep the later of conflicting preferences unless the earlier was scoped narrower, and keep names, paths and quotes exactly. At most %d words. No heading, no preamble.
+const lessonMergePrompt = `Below are partial lesson sets for one memory view, each written from a different group of its rows. Combine them into one, in the same sections (%s): merge duplicates and add their counts, keep every tag like (G3) at the end of its line, keep the later of conflicting preferences unless the earlier was scoped narrower, and keep names, paths and quotes exactly. At most %d words. No heading, no preamble.
 
 PARTIAL LESSON SETS:
 %s
