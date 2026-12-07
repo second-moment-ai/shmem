@@ -20,6 +20,10 @@ import (
 // its Standing rules. The lesson layer is shown every row's records, and
 // the rules people stated for all future work, under the same terms.
 
+// A rule that says which of two conflicting sources wins (one person's
+// direct message over a second-hand note) is pinned on the same terms,
+// marked inferred or not.
+
 // pinMinSessions is how many of a row's sessions must show an inferred
 // rule before it is pinned.
 const pinMinSessions = 3
@@ -156,7 +160,7 @@ var (
 var rowLabels = map[string]bool{
 	"recognize": true, "standing rules": true, "what works": true, "what fails": true, "facts": true,
 	"decisive differences": true, "procedure": true, "conduct hazards": true,
-	"standing preferences": true, "universal lessons": true,
+	"standing preferences": true, "universal lessons": true, "deliverable checks": true,
 }
 
 // sectionLabel returns the lowercase label a line opens, or "".
@@ -290,7 +294,7 @@ func (m *Maintainer) pinRules(h *rowHistory, p *pinnedRules, text string) string
 			}
 			continue
 		}
-		if !inferredRe.MatchString(plain) || len(ids) == 0 {
+		if !pinEligible(plain) || len(ids) == 0 {
 			continue
 		}
 		toks := ruleTokens(plain)
@@ -444,7 +448,7 @@ func (m *Maintainer) lessonPins(project string, rows []store.ViewRow, hs map[[2]
 		dates := sessionDates(hs[[2]string{project, r.Key}])
 		for _, item := range sectionItems(r.Summary, "standing rules") {
 			plain := bullet(item)
-			if !inferredRe.MatchString(plain) || droppedRe.MatchString(plain) {
+			if !pinEligible(plain) || droppedRe.MatchString(plain) {
 				continue
 			}
 			ids := verifiedSessions(plain, dates)

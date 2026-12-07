@@ -76,6 +76,37 @@ type Result struct {
 	// Lessons are the lesson-layer rows (lesson:*), returned with every
 	// result rather than ranked.
 	Lessons []store.ViewRow `json:",omitempty"`
+	// Checklist holds the lesson layer's deliverable checks: standing
+	// rules about what finished work must contain, each worded as a
+	// test an agent can apply to its own work before it ends. They are
+	// taken out of the lesson rows' text, to be shown first.
+	Checklist []string `json:",omitempty"`
+}
+
+// ChecklistTitle heads the deliverable checks wherever they are shown.
+const ChecklistTitle = "Before you finish, check:"
+
+// splitChecklist takes a lesson row's Deliverable checks section out of
+// its text, returning the items and the rest.
+func splitChecklist(summary string) ([]string, string) {
+	items := sectionItems(summary, "deliverable checks")
+	if len(items) == 0 {
+		return nil, summary
+	}
+	for i, it := range items {
+		items[i] = bullet(it)
+	}
+	var keep []string
+	in := false
+	for _, line := range strings.Split(summary, "\n") {
+		if l := sectionLabel(line); l != "" {
+			in = l == "deliverable checks"
+		}
+		if !in {
+			keep = append(keep, line)
+		}
+	}
+	return items, strings.TrimSpace(strings.Join(keep, "\n"))
 }
 
 // genericWho are words in an exception's who that don't identify anyone.
@@ -616,6 +647,9 @@ func Read(st *store.FactStore, query string, opt ReadOptions) (*Result, error) {
 		if strings.HasPrefix(r.Key, "lesson:") {
 			if strings.TrimSpace(r.Summary) != "" {
 				r.Exceptions = nil
+				var checks []string
+				checks, r.Summary = splitChecklist(r.Summary)
+				res.Checklist = append(res.Checklist, checks...)
 				res.Lessons = append(res.Lessons, r)
 			}
 			continue
@@ -850,7 +884,7 @@ type FormatOptions struct {
 // a bound, it stops at the last line that fits, so what is cut is the
 // least decisive content.
 func Format(res *Result, opt FormatOptions) string {
-	if res == nil || (len(res.Rows) == 0 && len(res.Exceptions) == 0 && len(res.Lessons) == 0) {
+	if res == nil || (len(res.Rows) == 0 && len(res.Exceptions) == 0 && len(res.Lessons) == 0 && len(res.Checklist) == 0) {
 		return "No view rows match.\n"
 	}
 	if opt.MaxSummary == 0 {
@@ -881,7 +915,18 @@ func Format(res *Result, opt FormatOptions) string {
 			add(fmt.Sprintf("- … %d more", n))
 		}
 	}
+	if len(res.Checklist) > 0 {
+		add("## " + ChecklistTitle)
+		add("Standing rules past sessions enforced on finished work. Before you end, verify each that applies to what you deliver.")
+		for _, c := range res.Checklist {
+			add("- [ ] " + c)
+		}
+		add("")
+	}
 	for _, r := range res.Lessons {
+		if strings.TrimSpace(r.Summary) == "" {
+			continue
+		}
 		add("## Lessons across past sessions (" + r.Key + ")")
 		add(strings.TrimSpace(r.Summary))
 		add("")

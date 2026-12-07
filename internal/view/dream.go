@@ -629,6 +629,9 @@ type rowHistory struct {
 	project, key string
 	episodes     []store.ViewEpisode
 	dreamed      int
+	// related, on a task row about to be rewritten, are sessions of its
+	// small project rows filed under other families (relatedEpisodes).
+	related []store.ViewEpisode
 }
 
 func dreamStateName(project, key string) string {
@@ -701,6 +704,7 @@ func (m *Maintainer) dreamDue(ctx context.Context, all bool) (int, error) {
 			continue
 		}
 		if m.due(h, all) {
+			h.related = relatedEpisodes(h, hs)
 			jobs = append(jobs, h)
 		}
 	}
@@ -871,25 +875,44 @@ func (m *Maintainer) dreamRow(h *rowHistory) error {
 	}
 	pinBlock := pinnedBlock(pins)
 	var text string
-	if hist.Len()+min(exBudget, len(exceptionsBlock(row.Exceptions, exBudget))) <= budget {
-		ex := pinBlock + exceptionsBlock(row.Exceptions, budget-hist.Len()-len(pinBlock))
+	related := relatedBlock(h.related)
+	if hist.Len()+len(related)+min(exBudget, len(exceptionsBlock(row.Exceptions, exBudget))) <= budget {
+		ex := pinBlock + related + exceptionsBlock(row.Exceptions, budget-hist.Len()-len(pinBlock)-len(related))
 		if m.Opt.DrillChars > 0 && drillable(h) && fail > 0 && succ+fail >= 2 {
 			// Digests paraphrase; when a task family has failures, the
 			// rewrite also reads what selected sessions delivered and the
-			// sources their outcome turned on, verbatim.
+			// sources their outcome turned on, verbatim, related passes
+			// included.
 			if room := min(m.Opt.DrillChars, budget-hist.Len()-len(ex)); room >= 4*drillMinRecord {
-				if raw := m.drillRecords(h.episodes, room); raw != "" {
+				drill := h.episodes
+				if rp := outcomeEpisodes(h.related, "success"); len(rp) > 0 {
+					drill = append(append([]store.ViewEpisode{}, h.episodes...), rp...)
+				}
+				if raw := m.drillRecords(drill, room); raw != "" {
 					ex += fmt.Sprintf(drillNote, raw)
 					sections = strings.Replace(fmt.Sprintf(rowSections, 2*m.Opt.RowWords), rowFactsLine, rowFactsLine+drillSections, 1)
 				}
 			}
 		}
 		n := len(h.episodes)
-		text, err = dl.Generate(fmt.Sprintf(dreamPrompt, h.key, sections, n, succ, fail, n-succ-fail, hist.String(), ex))
+		prompt := fmt.Sprintf(dreamPrompt, h.key, sections, n, succ, fail, n-succ-fail, hist.String(), ex)
+		text, err = dl.Generate(prompt)
 		if err != nil {
 			return err
 		}
 		text = cleanSummary(text)
+		// A draft that turns a split record into one method is rewritten
+		// once, told which lines contradict which passing sessions.
+		passes := append(outcomeEpisodes(h.episodes, "success"), outcomeEpisodes(h.related, "success")...)
+		if bad := m.passConflicts(h.key, text, passes); len(bad) > 0 {
+			m.Opt.Log("view: %s: draft contradicts passing sessions on %d lines; rewriting", h.key, len(bad))
+			note := fmt.Sprintf(checkNote, strings.Join(bad, "\n"))
+			again, err := dl.Generate(strings.Replace(prompt, "\nReply with the row only.", note+"\nReply with the row only.", 1))
+			if err != nil {
+				return err
+			}
+			text = cleanSummary(again)
+		}
 	} else {
 		// Fold: current text plus the episodes since the last rewrite.
 		text = row.Summary
@@ -1001,6 +1024,9 @@ func (m *Maintainer) maybeLessons(project string, rewrote int, all bool) error {
 func (m *Maintainer) writeLessons(project string) error {
 	if err := m.writeLessonRow(project, lessonKey, lessonPrompt, "Standing preferences; Universal lessons", m.Opt.LessonWords, true); err != nil {
 		return err
+	}
+	if err := m.writeChecklist(project); err != nil {
+		m.Opt.Log("view: checklist %s: %v", project, err)
 	}
 	return m.writeLessonRow(project, conductKey, conductPrompt, "Conduct hazards", m.Opt.LessonWords/2, false)
 }
@@ -1402,6 +1428,17 @@ func mergeIDs(a, b []types.FactID) []types.FactID {
 	}
 	if len(out) > evidenceCap {
 		out = out[len(out)-evidenceCap:]
+	}
+	return out
+}
+
+// outcomeEpisodes returns the episodes of eps with the given outcome.
+func outcomeEpisodes(eps []store.ViewEpisode, outcome string) []store.ViewEpisode {
+	var out []store.ViewEpisode
+	for _, e := range eps {
+		if e.Outcome == outcome {
+			out = append(out, e)
+		}
 	}
 	return out
 }
