@@ -115,7 +115,7 @@ func newViewUpdateCmd() *cobra.Command {
 			if v2 {
 				opt.EpisodeChars, opt.DreamChars, opt.DreamGrowth = v2opt.EpisodeChars, v2opt.DreamChars, v2opt.DreamGrowth
 				opt.RowWords, opt.LessonWords = v2opt.RowWords, v2opt.LessonWords
-				opt.DrillChars, opt.Families = v2opt.DrillChars, v2opt.Families
+				opt.DrillChars, opt.Families, opt.ReclusterGrowth = v2opt.DrillChars, v2opt.Families, v2opt.ReclusterGrowth
 				if redreamKeys != "" {
 					b, err := os.ReadFile(redreamKeys)
 					if err != nil {
@@ -181,6 +181,7 @@ func newViewUpdateCmd() *cobra.Command {
 	cmd.Flags().IntVar(&v2opt.DrillChars, "drill-chars", 0, "v2: raw-record characters the rewrite of a task row (or a project or org row of up to 80 sessions) sees when its history has failures (default 80000; negative: off)")
 	cmd.Flags().StringVar(&redreamKeys, "redream-keys", "", "v2: with --redream, rebuild only the rows whose keys this file lists (one per line); the others keep their text")
 	cmd.Flags().BoolVar(&v2opt.Families, "families", true, "v2: assign task families against a persistent registry")
+	cmd.Flags().Float64Var(&v2opt.ReclusterGrowth, "recluster-growth", 0, "v2: rebuild the task families from all sessions at once when sessions grow by this fraction, and at the end of a run that added a tenth more (default 1; negative: off)")
 	return cmd
 }
 

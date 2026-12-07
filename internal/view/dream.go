@@ -195,6 +195,11 @@ func (m *Maintainer) UpdateV2(ctx context.Context) (st Stats, err error) {
 		cursor = windowEnd
 		m.Opt.Log("view: read %d facts (cursor %d), %d episodes, %d calls, %d rows touched", st.Facts, cursor, len(eps), st.Batches, len(touched))
 
+		rc, err := m.recluster(ctx, false)
+		st.Batches += rc
+		if err != nil {
+			return st, err
+		}
 		n, err := m.dreamDue(ctx, false)
 		st.Merges += n
 		if err != nil {
@@ -202,6 +207,21 @@ func (m *Maintainer) UpdateV2(ctx context.Context) (st Stats, err error) {
 		}
 		if st.Held || len(facts) < m.Opt.WindowFacts || (m.Opt.MaxFacts > 0 && st.Facts >= m.Opt.MaxFacts) {
 			break
+		}
+	}
+	if st.Facts > 0 {
+		// The run's last word on families: every session at once.
+		calls, err := m.recluster(ctx, true)
+		st.Batches += calls
+		if err != nil {
+			return st, err
+		}
+		if calls > 0 && !m.Opt.Flush {
+			n, err := m.dreamDue(ctx, false)
+			st.Merges += n
+			if err != nil {
+				return st, err
+			}
 		}
 	}
 	if m.Opt.Flush {

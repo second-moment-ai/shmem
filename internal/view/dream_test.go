@@ -2,6 +2,7 @@ package view
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -381,5 +382,116 @@ func TestRedreamOnlyKeysKeepsOtherRows(t *testing.T) {
 		if r.Key == "project:webapp" && r.Summary != "kept text" {
 			t.Fatalf("project:webapp = %q, want its text kept", r.Summary)
 		}
+	}
+}
+
+// reclusterDreamer assigns each session its own family window by
+// window, and, once regroup is set, groups sessions by parity.
+type reclusterDreamer struct {
+	familyDreamer
+	regroup bool
+}
+
+var familyLineRe = regexp.MustCompile(`(?m)^(s(\d+)): `)
+
+func (d *reclusterDreamer) Generate(prompt string) (string, error) {
+	if !strings.Contains(prompt, "task families of a memory view") {
+		if strings.Contains(prompt, "SESSIONS (records") {
+			out, err := d.familyDreamer.Generate(prompt)
+			// s1 states a rule about its kind of work.
+			return strings.Replace(out, `"session":"s1","outcome":"success","keys":["task:something-else","project:webapp"],"digest":"digest of s1","evidence":{"deliverable":[1],"sources":[0,2]},"exceptions":[]`,
+				`"session":"s1","outcome":"success","keys":["task:something-else","project:webapp"],"digest":"digest of s1","evidence":{"deliverable":[1],"sources":[0,2]},"exceptions":[{"fact":0,"key":"task:x","kind":"rule","who":"","text":"always rebase first"}]`, 1), err
+		}
+		return d.familyDreamer.Generate(prompt)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.prompts == nil {
+		d.prompts = map[string][]string{}
+	}
+	d.prompts["families"] = append(d.prompts["families"], prompt)
+	assign := map[string]string{}
+	for _, m := range familyLineRe.FindAllStringSubmatch(prompt[strings.Index(prompt, "SESSIONS (id"):], -1) {
+		k := "task:w-" + m[1]
+		if d.regroup {
+			k = "task:odd-work"
+			if n := m[2][len(m[2])-1] - '0'; n%2 == 0 {
+				k = "task:even-work"
+			}
+		}
+		assign[m[1]] = k
+	}
+	b, _ := json.Marshal(map[string]any{"new": []any{}, "assign": assign})
+	return string(b), nil
+}
+
+func TestReclusterRegroupsSessionsAndMovesTheirRows(t *testing.T) {
+	st := openStore(t)
+	for i := 1; i <= 24; i++ {
+		s := fmt.Sprintf("s%d", i)
+		addFact(t, st, fmt.Sprintf("f%da", i), "Please merge branch "+s, types.SourceUser, s, t0.Add(time.Duration(i)*time.Minute))
+		addFact(t, st, fmt.Sprintf("f%db", i), "Merged "+s, types.SourceLLM, s, t0.Add(time.Duration(i)*time.Minute+time.Second))
+	}
+	d := &reclusterDreamer{}
+	m, err := NewMaintainer(st, d, Options{Settle: -1, Families: true, ReclusterGrowth: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.UpdateV2(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ep, _ := st.ViewEpisode("webapp", "s1")
+	if ep == nil || ep.Keys[0] != "task:w-s1" {
+		t.Fatalf("s1 before = %+v", ep)
+	}
+	d.regroup = true
+	m.Opt.ReclusterGrowth = 0
+	before := len(d.prompts["families"])
+	calls, err := m.recluster(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two passes over 24 sessions, one call each, seeing the openings.
+	if calls != 2 || len(d.prompts["families"]) != before+2 || !strings.Contains(d.prompts["families"][before], "s1: Please merge branch s1") {
+		t.Fatalf("calls = %d, prompts = %d", calls, len(d.prompts["families"])-before)
+	}
+	for _, s := range []string{"s1", "s2", "s13"} {
+		ep, _ := st.ViewEpisode("webapp", s)
+		want := map[string]string{"s1": "task:odd-work", "s2": "task:even-work", "s13": "task:odd-work"}[s]
+		if ep.Keys[0] != want || contains(ep.Keys, "task:w-"+s) {
+			t.Errorf("%s keys = %v, want %s first and no old family", s, ep.Keys, want)
+		}
+	}
+	rows, err := st.ViewRows("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var moved bool
+	for _, r := range rows {
+		if strings.HasPrefix(r.Key, "task:w-") {
+			t.Errorf("old family row %s left behind", r.Key)
+		}
+		if r.Key == "task:odd-work" {
+			for _, e := range r.Exceptions {
+				moved = moved || e.Text == "always rebase first"
+			}
+			if r.Sources != 24 {
+				t.Errorf("odd-work sources = %d, want its 12 sessions' 24 facts", r.Sources)
+			}
+		}
+	}
+	if !moved {
+		t.Errorf("s1's rule did not move to its new family's row")
+	}
+	if v, _ := st.ViewState(dreamStateName("webapp", "task:odd-work")); v != "0" {
+		t.Errorf("odd-work dream state = %q, want reset", v)
+	}
+	fs, _ := m.families("webapp")
+	if len(fs) != 2 {
+		t.Errorf("registry = %+v, want the two new families", fs)
+	}
+	// Nothing new: no second re-clustering.
+	if calls, _ := m.recluster(context.Background(), true); calls != 0 {
+		t.Errorf("re-clustered again with no new sessions: %d calls", calls)
 	}
 }

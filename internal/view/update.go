@@ -72,6 +72,11 @@ type Options struct {
 	// that sees the window's sessions side by side, rather than letting
 	// each episode call coin a key and merging synonyms afterwards.
 	Families bool
+	// ReclusterGrowth rebuilds a project's family registry from all its
+	// sessions at once when its sessions have grown by this fraction
+	// since the last rebuild, and at the end of each UpdateV2 run that
+	// added sessions. Default 1 (on doubling); negative turns it off.
+	ReclusterGrowth float64
 	// OnlyKeys, when set, limits Redream to these rows: the others keep
 	// their text. The lesson layer is still written from every row.
 	OnlyKeys map[string]bool

@@ -174,3 +174,131 @@ func (s *FactStore) EnsureViewRow(project, key string) error {
 		ON CONFLICT(project, key) DO NOTHING`, project, key, time.Now().UTC().Format(time.RFC3339Nano))
 	return err
 }
+
+// ViewKeyMove moves one session from row From to row To.
+type ViewKeyMove struct {
+	Session  string
+	From, To string
+}
+
+// MoveViewSessions moves sessions between rows of project, in one
+// transaction: each episode's key From becomes To, and the row sources
+// and exceptions that came from the session's facts move with it. A
+// From row left with no episode is deleted with its notes, exceptions,
+// sources and the state named by stateOf (its rewrite bookkeeping). It
+// returns the keys whose history changed.
+func (s *FactStore) MoveViewSessions(project string, moves []ViewKeyMove, stateOf func(key string) string) ([]string, error) {
+	if len(moves) == 0 {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	bySession := map[string]ViewKeyMove{}
+	for _, mv := range moves {
+		bySession[mv.Session] = mv
+	}
+	// The sessions' facts, from one scan of the project.
+	facts := map[string][]string{}
+	cond, args := projectCondition(project)
+	rows, err := s.db.Query(`SELECT id, json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.session_id')
+		FROM facts WHERE `+cond, args...)
+	if err != nil {
+		return nil, fmt.Errorf("move view sessions: %w", err)
+	}
+	for rows.Next() {
+		var id string
+		var sess sql.NullString
+		if err := rows.Scan(&id, &sess); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if _, ok := bySession[sess.String]; ok && sess.Valid {
+			facts[sess.String] = append(facts[sess.String], id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	changed := map[string]bool{}
+	for _, mv := range moves {
+		var keys string
+		if err := tx.QueryRow(`SELECT keys FROM view_episodes WHERE project = ? AND session = ?`, project, mv.Session).Scan(&keys); err != nil {
+			if err == sql.ErrNoRows {
+				continue
+			}
+			return nil, err
+		}
+		var ks []string
+		_ = json.Unmarshal([]byte(keys), &ks)
+		var out []string
+		for _, k := range ks {
+			if k == mv.From {
+				k = mv.To
+			}
+			dup := false
+			for _, o := range out {
+				dup = dup || o == k
+			}
+			if !dup {
+				out = append(out, k)
+			}
+		}
+		b, _ := json.Marshal(out)
+		if _, err := tx.Exec(`UPDATE view_episodes SET keys = ? WHERE project = ? AND session = ?`, string(b), project, mv.Session); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`INSERT INTO view_rows(project, key, updated_at) VALUES (?, ?, ?)
+			ON CONFLICT(project, key) DO NOTHING`, project, mv.To, now); err != nil {
+			return nil, err
+		}
+		for _, id := range facts[mv.Session] {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO view_sources(project, key, fact_id) SELECT ?, ?, ?
+				WHERE EXISTS (SELECT 1 FROM view_sources WHERE project = ? AND key = ? AND fact_id = ?)`,
+				project, mv.To, id, project, mv.From, id); err != nil {
+				return nil, err
+			}
+			if _, err := tx.Exec(`DELETE FROM view_sources WHERE project = ? AND key = ? AND fact_id = ?`, project, mv.From, id); err != nil {
+				return nil, err
+			}
+			if _, err := tx.Exec(`UPDATE OR IGNORE view_exceptions SET key = ? WHERE project = ? AND key = ? AND fact_id = ?`,
+				mv.To, project, mv.From, id); err != nil {
+				return nil, err
+			}
+			if _, err := tx.Exec(`DELETE FROM view_exceptions WHERE project = ? AND key = ? AND fact_id = ?`, project, mv.From, id); err != nil {
+				return nil, err
+			}
+		}
+		changed[mv.From], changed[mv.To] = true, true
+	}
+	var out []string
+	for key := range changed {
+		var n int
+		if err := tx.QueryRow(`SELECT count(*) FROM view_episodes WHERE project = ? AND EXISTS
+			(SELECT 1 FROM json_each(view_episodes.keys) WHERE value = ?)`, project, key).Scan(&n); err != nil {
+			return nil, err
+		}
+		if n > 0 {
+			out = append(out, key)
+			continue
+		}
+		for _, q := range []string{`DELETE FROM view_rows WHERE project = ? AND key = ?`, `DELETE FROM view_notes WHERE project = ? AND key = ?`,
+			`DELETE FROM view_exceptions WHERE project = ? AND key = ?`, `DELETE FROM view_sources WHERE project = ? AND key = ?`} {
+			if _, err := tx.Exec(q, project, key); err != nil {
+				return nil, err
+			}
+		}
+		if stateOf != nil {
+			if _, err := tx.Exec(`DELETE FROM view_state WHERE name = ?`, stateOf(key)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, tx.Commit()
+}
