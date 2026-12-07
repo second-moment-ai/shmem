@@ -535,7 +535,24 @@ func (m *Maintainer) lessonPins(project string, rows []store.ViewRow, hs map[[2]
 		keep.Rules = append(keep.Rules, r)
 	}
 	keep.Next = len(keep.Rules)
-	m.Opt.Log("view: pooled %d rules into %d groups; %d persisted, %d pooled across rows", len(items), len(groups), len(pins), len(keep.Rules))
+	all := len(pins)
+	if len(pins) > lessonPinsMax {
+		// The lesson layer is for what crosses rows: stated rules first,
+		// then rules pooled from the most rows, then the best backed. A
+		// rule cut here stays pinned on its own row.
+		sort.SliceStable(pins, func(i, j int) bool {
+			a, b := pins[i], pins[j]
+			if (a.stated > 0) != (b.stated > 0) {
+				return a.stated > 0
+			}
+			if len(a.rows) != len(b.rows) {
+				return len(a.rows) > len(b.rows)
+			}
+			return len(a.sessions) > len(b.sessions)
+		})
+		pins = pins[:lessonPinsMax]
+	}
+	m.Opt.Log("view: pooled %d rules into %d groups; %d persisted (%d offered), %d pooled across rows", len(items), len(groups), all, len(pins), len(keep.Rules))
 	if err := m.setPinned(project, lessonKey, keep); err != nil {
 		return nil, err
 	}
@@ -694,6 +711,10 @@ func lessonPinsBlock(pins []*lessonPin) string {
 	}
 	return fmt.Sprintf(lessonPinnedNote, pinMinSessions, b.String())
 }
+
+// lessonPinsMax caps the persisted rules the lesson layer must carry,
+// so that rules pinned on single rows do not crowd it.
+const lessonPinsMax = 36
 
 // lessonPinWords is the room the lesson layer gets per pinned rule, up
 // to lessonPinWordsMax in all.

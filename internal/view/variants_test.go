@@ -1,6 +1,7 @@
 package view
 
 import (
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 func episode(session, outcome string, day int, keys ...string) store.ViewEpisode {
@@ -197,5 +199,35 @@ func TestWriteChecklistAppendsDeliverableChecks(t *testing.T) {
 	}
 	if rest != "Standing preferences:\n- New APIs get an example." {
 		t.Fatalf("rest:\n%s", rest)
+	}
+}
+
+func TestLessonPinsCapKeepsStatedAndCrossRowRulesFirst(t *testing.T) {
+	st := openStore(t)
+	putRowEpisodes(t, st, "project:quill", 1, "q-1")
+	putRowEpisodes(t, st, "project:anvil", 10, "a-1")
+	m, _ := NewMaintainer(st, &rewriter{}, Options{})
+	words := []string{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet"}
+	var p pinnedRules
+	for i := 0; i < lessonPinsMax+4; i++ {
+		rule := fmt.Sprintf("Inferred: %s%d %s%d %s%d widgets", words[i%10], i, words[(i+3)%10], i, words[(i+7)%10], i)
+		p.Rules = append(p.Rules, pinnedRule{ID: i + 1, Rule: rule, Sessions: []string{fmt.Sprintf("s%da", i), fmt.Sprintf("s%db", i), fmt.Sprintf("s%dc", i)}, Last: "2026-04-01"})
+	}
+	if err := m.setPinned("demo", "project:quill", p); err != nil {
+		t.Fatal(err)
+	}
+	stated := store.ViewException{FactID: "f1", Kind: "preference", Who: "pat", Text: "Going forward, add a changelog entry.", Timestamp: time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)}
+	addFact(t, st, "f1", stated.Text, types.SourceUser, "a-1", stated.Timestamp)
+	if err := st.PutViewEpisodes(nil, []store.ViewUpdate{{Project: "demo", Key: "project:anvil", Exceptions: []store.ViewException{stated}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := st.ViewRows("demo")
+	hs, _ := m.histories()
+	pins, err := m.lessonPins("demo", rows, hs)
+	if err != nil || len(pins) != lessonPinsMax {
+		t.Fatalf("got %d pins, %v", len(pins), err)
+	}
+	if pins[0].stated == 0 {
+		t.Fatalf("stated rule not first: %+v", pins[0])
 	}
 }
