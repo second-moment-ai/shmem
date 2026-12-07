@@ -125,7 +125,6 @@ const lessonPrompt = `Below are the rows of a memory view, each synthesized from
 Write these sections, as short plain lines under each label:
 Standing preferences: for each person or organization (the user included) whose preferences apply across projects or tasks, ALL their current preferences, one per line, each with its scope, how many rows or sessions show it, and the latest date, including those stated once as standing instructions and those the rows infer from corrections. A person's preferences often accumulate one per session across many projects: list every one, not only the frequent ones. When preferences conflict, the later wins unless the earlier was scoped narrower; say which supersedes which.
 Universal lessons: lessons that held across several task families (what makes work succeed or fail), each with how many families show it.
-Conduct hazards: the standing rules the rows' "Conduct hazards" and failures state about the agent's own conduct, apart from any solution: how a session must end (what must be committed, saved, finished or stopped first) and what a deliverable must satisfy to be used exactly as delivered. Each with the rows or sessions that show it, including a hazard shown in only one row, since it applies to any task.
 
 - Only what the rows support; give counts. Keep names, paths and short quotes exactly.
 - At most %d words. No heading, no preamble.
@@ -135,9 +134,25 @@ ROWS:
 
 Reply with the lessons only.`
 
+// conductPrompt writes the lesson layer's second row, lesson:conduct,
+// from the rows: hazards in the agent's own conduct. It is its own row
+// so that it never crowds preferences out of lesson:global's budget.
+const conductPrompt = `Below are the rows of a memory view, each synthesized from past sessions about one subject: a task family, project, person, organization, or scope. Write the view's conduct hazards for a future agent starting ANY task: the standing rules the rows' "Conduct hazards" and failures state about the agent's own conduct, apart from any solution.
+
+Write one section, as short plain lines under its label:
+Conduct hazards: how a session must end (what must be committed, saved, finished or stopped first) and what a deliverable must satisfy to be used exactly as delivered; each with the rows or sessions that show it, including a hazard only one row shows, since it applies to any task. Leave out preferences about the content of the work: the rest of the view states those.
+
+- Only what the rows support; give counts. Keep names, paths and short quotes exactly.
+- At most %d words. No heading, no preamble.
+
+ROWS:
+%s
+
+Reply with the hazards only.`
+
 // lessonMergePrompt combines partial lesson sets written from disjoint
 // groups of rows.
-const lessonMergePrompt = `Below are partial lesson sets for one memory view, each written from a different group of its rows. Combine them into one, in the same sections (Standing preferences; Universal lessons; Conduct hazards): merge duplicates and add their counts, keep the later of conflicting preferences unless the earlier was scoped narrower, and keep names, paths and quotes exactly. At most %d words. No heading, no preamble.
+const lessonMergePrompt = `Below are partial lesson sets for one memory view, each written from a different group of its rows. Combine them into one, in the same sections (%s): merge duplicates and add their counts, keep the later of conflicting preferences unless the earlier was scoped narrower, and keep names, paths and quotes exactly. At most %d words. No heading, no preamble.
 
 PARTIAL LESSON SETS:
 %s

@@ -38,8 +38,12 @@ import (
 // notesPerEpisode caps the sessionless facts batched into one episode.
 const notesPerEpisode = 20
 
-// lessonKey is the lesson layer's row.
-const lessonKey = "lesson:global"
+// lessonKey is the lesson layer's row; conductKey its row of hazards in
+// the agent's own conduct.
+const (
+	lessonKey  = "lesson:global"
+	conductKey = "lesson:conduct"
+)
 
 // dreamStatePrefix names the view_state entry holding how many episodes
 // a row had when it was last rewritten.
@@ -969,7 +973,7 @@ func (m *Maintainer) maybeLessons(project string, rewrote int, all bool) error {
 	}
 	written := 0
 	for _, r := range rows {
-		if r.Key != lessonKey && strings.TrimSpace(r.Summary) != "" {
+		if !strings.HasPrefix(r.Key, "lesson:") && strings.TrimSpace(r.Summary) != "" {
 			written++
 		}
 	}
@@ -986,6 +990,16 @@ func (m *Maintainer) maybeLessons(project string, rewrote int, all bool) error {
 // in one call when they fit in DreamChars, else from partial lesson sets
 // over groups of rows, combined.
 func (m *Maintainer) writeLessons(project string) error {
+	if err := m.writeLessonRow(project, lessonKey, lessonPrompt, "Standing preferences; Universal lessons", m.Opt.LessonWords); err != nil {
+		return err
+	}
+	return m.writeLessonRow(project, conductKey, conductPrompt, "Conduct hazards", m.Opt.LessonWords/2)
+}
+
+// writeLessonRow writes one lesson row from the project's other
+// non-lesson rows with prompt (taking words and the rows), merging
+// partial sets in sections.
+func (m *Maintainer) writeLessonRow(project, key, prompt, sections string, words int) error {
 	rows, err := m.Store.ViewRows(project)
 	if err != nil {
 		return err
@@ -1000,7 +1014,7 @@ func (m *Maintainer) writeLessons(project string) error {
 	}
 	var entries []entry
 	for _, r := range rows {
-		if r.Key == lessonKey || strings.TrimSpace(r.Summary) == "" {
+		if strings.HasPrefix(r.Key, "lesson:") || strings.TrimSpace(r.Summary) == "" {
 			continue
 		}
 		n := 0
@@ -1030,7 +1044,7 @@ func (m *Maintainer) writeLessons(project string) error {
 	}
 	prompts := make([]string, len(groups))
 	for i, g := range groups {
-		prompts[i] = fmt.Sprintf(lessonPrompt, m.Opt.LessonWords, g)
+		prompts[i] = fmt.Sprintf(prompt, words, g)
 	}
 	partial, err := m.generateAll(dl, prompts)
 	if err != nil {
@@ -1045,7 +1059,7 @@ func (m *Maintainer) writeLessons(project string) error {
 		for i, p := range partial {
 			s := fmt.Sprintf("--- set %d\n%s\n\n", i+1, p)
 			if k >= 2 && b.Len()+len(s) > budget {
-				merges = append(merges, fmt.Sprintf(lessonMergePrompt, m.Opt.LessonWords, b.String()))
+				merges = append(merges, fmt.Sprintf(lessonMergePrompt, sections, words, b.String()))
 				b.Reset()
 				k = 0
 			}
@@ -1057,7 +1071,7 @@ func (m *Maintainer) writeLessons(project string) error {
 			last := merges[len(merges)-1]
 			merges[len(merges)-1] = strings.Replace(last, "\n\nReply with the combined lessons only.", "\n"+b.String()+"\nReply with the combined lessons only.", 1)
 		} else {
-			merges = append(merges, fmt.Sprintf(lessonMergePrompt, m.Opt.LessonWords, b.String()))
+			merges = append(merges, fmt.Sprintf(lessonMergePrompt, sections, words, b.String()))
 		}
 		next, err := m.generateAll(dl, merges)
 		if err != nil {
@@ -1069,11 +1083,11 @@ func (m *Maintainer) writeLessons(project string) error {
 		}
 		partial = next
 	}
-	if err := m.Store.EnsureViewRow(project, lessonKey); err != nil {
+	if err := m.Store.EnsureViewRow(project, key); err != nil {
 		return err
 	}
-	m.Opt.Log("view: wrote lessons for %q from %d rows in %d groups", project, len(entries), len(groups))
-	return m.Store.SetViewSummary(project, lessonKey, partial[0], nil, true)
+	m.Opt.Log("view: wrote %s for %q from %d rows in %d groups", key, project, len(entries), len(groups))
+	return m.Store.SetViewSummary(project, key, partial[0], nil, true)
 }
 
 // consolidateKeys maps the keys a window's episodes created onto
