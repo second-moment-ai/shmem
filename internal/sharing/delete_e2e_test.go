@@ -164,6 +164,9 @@ func newE2EWorld(t *testing.T, perms string) e2eWorld {
 		alice:           e2eClient{user: "alice", root: t.TempDir()},
 		bob:             e2eClient{user: "bob", root: t.TempDir()},
 	}
+	// The server's cached stores run an idle ranking backfill that writes
+	// into serverRoot; stop them before the temp dirs are removed.
+	t.Cleanup(mcpserver.ResetCacheForTests)
 	bobServerRoot := filepath.Join(serverRoot, "users", "bob")
 	for _, d := range []string{w.aliceServerRoot, bobServerRoot} {
 		if err := os.MkdirAll(d, 0700); err != nil {
