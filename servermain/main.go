@@ -49,7 +49,9 @@ type Options struct {
 	// enforcing its own auth. It is called once at startup with the
 	// account database, which is nil when neither OIDC nor a bearer
 	// provider is configured, or when auth.db failed to open (the server
-	// logs why). Routes must handle nil, by answering 503, say.
+	// logs why). Routes must handle nil, by answering 503, say. The paths
+	// /health, /ready and /v1/ping are reserved: a route claiming one,
+	// with any method, stops the server at startup.
 	Routes func(accounts *accountdb.DB) map[string]http.Handler
 }
 
@@ -68,7 +70,14 @@ func Main(o Options) {
 		mcpserver.SetBearerProvider(o.BearerProvider)
 	}
 	if o.Routes != nil {
-		mcpserver.SetExtraRoutes(o.Routes)
+		routes := o.Routes
+		mcpserver.SetExtraRoutes(func(accounts *accountdb.DB) map[string]http.Handler {
+			m := routes(accounts)
+			if err := mcpserver.CheckRoutes(m); err != nil {
+				log.Fatalf("Options.Routes: %v", err)
+			}
+			return m
+		})
 	}
 
 	// SHMEM_PROJECT is the canonical config mechanism for MCP server
@@ -209,10 +218,10 @@ func Main(o Options) {
 		log.Fatalf("Server error: %v", err)
 	}
 	log.Printf("Listening on %s", addr)
-	grace := shutdownTimeout()
-	err = serve(stopCtx, httpServer, ln, grace, func() {
+	drain, grace := shutdownDrain(), shutdownTimeout()
+	err = serve(stopCtx, httpServer, ln, drain, grace, func() {
 		stopSignals() // a second signal kills the process
-		log.Printf("Shutting down: finishing in-flight requests for up to %s", grace)
+		log.Printf("Shutting down: /ready now fails; serving %s more, then waiting up to %s for in-flight requests", drain, grace)
 		mcpserver.BeginShutdown()
 	})
 	mcpserver.StopRankBackfills()

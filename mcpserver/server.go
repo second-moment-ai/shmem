@@ -227,8 +227,9 @@ var extraRoutes func(accounts *accountdb.DB) map[string]http.Handler
 // SetExtraRoutes adds endpoints beside MCP (pattern → handler), each
 // enforcing its own auth. fn is called once, with the account database
 // when one is open (OIDC or a bearer provider is configured and auth.db
-// opened), else nil, which fn must handle.
-// Call before NewHTTPHandler.
+// opened), else nil, which fn must handle. The paths /health, /ready and
+// /v1/ping are reserved: claiming one, with any method, panics (see
+// CheckRoutes). Call before NewHTTPHandler.
 func SetExtraRoutes(fn func(accounts *accountdb.DB) map[string]http.Handler) {
 	extraRoutes = fn
 }
@@ -2395,7 +2396,11 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 	}
 
 	if extraRoutes != nil {
-		for pattern, h := range extraRoutes(accounts) {
+		extra := extraRoutes(accounts)
+		if err := CheckRoutes(extra); err != nil {
+			panic("shmem-mcp: SetExtraRoutes: " + err.Error())
+		}
+		for pattern, h := range extra {
 			if routes == nil {
 				routes = map[string]http.Handler{}
 			}
