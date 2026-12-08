@@ -78,3 +78,43 @@ func TestProjectDeleteRetractsSharedFacts(t *testing.T) {
 		t.Error("no unshare event in team — its readers would keep their copies")
 	}
 }
+
+// An empty project name names the default project, which cannot be
+// deleted. As a fact filter "" means every project, so letting it
+// through would delete the whole store.
+func TestProjectDeleteRefusesEmptyName(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	t.Setenv("HOME", root) // no remotes: the local path
+	t.Setenv("SHMEM_DB_PATH", filepath.Join(root, "db"))
+
+	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range []string{"", "alpha"} {
+		if _, err := memDB.InsertFact(types.Fact{ID: types.NewFactID(), Content: "note in " + project, Source: types.SourceUser, Timestamp: time.Now(), Project: project}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	memDB.Save()
+	memDB.Close()
+
+	for _, name := range []string{"", "default"} {
+		cmd := newProjectDeleteCmd()
+		cmd.SetArgs([]string{name, "--yes"})
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		if err := cmd.Execute(); err == nil {
+			t.Errorf("project delete %q: no error, want the default project refused", name)
+		}
+	}
+
+	memDB, err = db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	if all, _ := memDB.Store.All(); len(all) != 2 {
+		t.Errorf("store holds %d facts after the refused deletes, want 2", len(all))
+	}
+}
