@@ -177,7 +177,9 @@ After that, 'shmem upgrade' handles all future updates automatically.
 		fmt.Println("Running agents switch to it at their next shmem call; no restart needed.")
 	}
 	// The new binary offers the one-time index build an existing store
-	// may need; this (old) binary may not know about it.
+	// may need. An upgrade run by a binary older than this call offers
+	// none; the new binary then defers a large store's build when it
+	// first opens it, and the hooks remind the user.
 	if newShmem != "" {
 		postUpgradeIndexBuild(newShmem)
 	}

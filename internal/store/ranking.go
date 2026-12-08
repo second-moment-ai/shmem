@@ -203,6 +203,16 @@ func migrateRankIndex(db *sql.DB) error {
 			// waited for the lock; OR IGNORE keeps its cursors.
 			`INSERT OR IGNORE INTO rank_index(name, value)
 				SELECT 'high', COALESCE(MAX(seq), 0) FROM fact_arrivals`,
+			// A store this large that predates the index (no "low" yet)
+			// gets its old facts deferred to the build: the upgrade that
+			// brought this binary may have been run by an older one,
+			// which offers no build, and the background paths would
+			// otherwise index them in small batches, at many times the
+			// writes. The hooks remind the user to run the build.
+			fmt.Sprintf(`INSERT OR IGNORE INTO rank_index(name, value)
+				SELECT '%s', CAST(strftime('%%s', 'now') AS INTEGER)
+				WHERE NOT EXISTS (SELECT 1 FROM rank_index WHERE name = 'low')
+				  AND (SELECT count(*) FROM fact_arrivals) >= %d`, rankDeferredRow, RankAutoDeferMin),
 			`INSERT OR IGNORE INTO rank_index(name, value)
 				SELECT 'low', COALESCE(MAX(seq), 0) FROM fact_arrivals`,
 			`INSERT OR IGNORE INTO rank_index(name, value) VALUES ('docs', 0)`,

@@ -93,6 +93,14 @@ reranker and identifier links read; see [How it works](how-it-works.md)).
 `shmem install` and `shmem upgrade` run it for you once the new binary is
 in place, so you only need it to run a build you put off.
 
+An upgrade run by an older version of shmem doesn't offer the build. For a
+store of 25,000 facts or more, the new version then leaves the build for
+later the first time it opens the store, as if you had answered later, and
+your agents remind you to run it. Run as another user (`sudo shmem
+upgrade`), install and upgrade skip the build and print the command to run
+as the store's owner. Ctrl-C stops a build after its current batch and
+leaves the rest for later.
+
 It first prints an estimate, timed on your store: about 2 to 3 minutes per
 million facts.
 

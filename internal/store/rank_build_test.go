@@ -452,3 +452,50 @@ func TestBuildRankIndex_FirstBatchCalibrates(t *testing.T) {
 		t.Errorf("first batch = %d facts, want the calibration batch, 100", first)
 	}
 }
+
+// A large store that predates the index, opened by a binary that has it,
+// starts with its build deferred: an upgrade run by an older binary
+// offered no build, and the background paths must not grind through the
+// old facts in small batches meanwhile. A smaller one is left to them.
+func TestRankIndex_LargeOlderStoreDefersOnFirstOpen(t *testing.T) {
+	old := RankAutoDeferMin
+	t.Cleanup(func() { RankAutoDeferMin = old })
+	for _, c := range []struct {
+		facts, min int
+		want       bool
+	}{{300, 200, true}, {300, 400, false}} {
+		RankAutoDeferMin = c.min
+		dir := olderStore(t, c.facts)
+		s, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, deferred, err := s.RankBuildDeferred()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if deferred != c.want {
+			t.Errorf("%d facts, min %d: deferred = %v, want %v", c.facts, c.min, deferred, c.want)
+		}
+		if c.want {
+			if more, err := s.IndexRanking(0); err != nil || more {
+				t.Fatalf("IndexRanking = %v, %v", more, err)
+			}
+			if got := backlog(t, s); got != c.facts {
+				t.Errorf("background indexed deferred facts: backlog %d, want %d", got, c.facts)
+			}
+			// A later open of the indexed store does not defer again.
+			if ok, err := s.BuildRankIndex(context.Background(), nil); err != nil || !ok {
+				t.Fatalf("BuildRankIndex = %v, %v", ok, err)
+			}
+			s.Close()
+			if s, err = Open(dir); err != nil {
+				t.Fatal(err)
+			}
+			if _, deferred, _ := s.RankBuildDeferred(); deferred {
+				t.Error("reopened built store is deferred again")
+			}
+		}
+		s.Close()
+	}
+}

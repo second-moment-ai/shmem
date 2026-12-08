@@ -47,6 +47,13 @@ var (
 	RankBuildPause    = 150 * time.Millisecond
 )
 
+// RankAutoDeferMin is the fewest facts for which a store that predates
+// the ranking index has its build deferred when the index is created
+// (see migrateRankIndex): about one build batch, below which the
+// background paths' small batches cost little. A variable so tests can
+// set it.
+var RankAutoDeferMin = 25_000
+
 // RankCalibrateBatch is the facts an estimate times (EstimateUpgrade):
 // small enough that the first batch, whose time per fact is not known
 // yet, holds the write lock well under a writer's busy timeout even on a
