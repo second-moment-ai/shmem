@@ -62,8 +62,8 @@ they arrive, and your agents remind you once a day.
 --never turns the offer off for good: no reminders, and install and
 upgrade don't offer the build again. Running this command without it
 still builds. With SHMEM_QA_RERANK and SHMEM_QA_IDENT_LINKS both off,
-nothing reads the ranking index, and shmem treats the build as turned
-off the same way.
+nothing reads the ranking index: shmem treats the build as turned off
+the same way, and no background process indexes the old facts.
 
 While it runs, agents' hooks may be slow to save memories, and a capture
 can be dropped. Stopping it (Ctrl-C) keeps what it did; running it again

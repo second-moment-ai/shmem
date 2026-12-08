@@ -397,3 +397,31 @@ func TestIndexBuildReminder_OnceADay(t *testing.T) {
 		t.Errorf("second reminder the same day = %q, want none", got)
 	}
 }
+
+// The shmem binary links the QA package, which registers its settings
+// with the store: with both ranking stages off the background paths
+// leave the old facts, and the moment one is back on they index them.
+func TestRankingStagesOff_BackgroundLeavesOldFacts(t *testing.T) {
+	dbPath := indexBuildStore(t)
+	rewindRankIndex(t, dbPath)
+	st, err := store.Open(filepath.Join(dbPath, "facts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	t.Setenv("SHMEM_QA_RERANK", "off")
+	t.Setenv("SHMEM_QA_IDENT_LINKS", "off")
+	if _, err := st.IndexRanking(0); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := st.RankBacklog(); n == 0 {
+		t.Fatal("old facts indexed in the background with both ranking stages off")
+	}
+	t.Setenv("SHMEM_QA_RERANK", "")
+	if _, err := st.IndexRanking(0); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := st.RankBacklog(); n != 0 {
+		t.Errorf("backlog %d after the reranker was turned back on, want 0", n)
+	}
+}

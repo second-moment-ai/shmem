@@ -218,7 +218,9 @@ facts. It first finishes the session-tracking backfill, which otherwise
 runs a batch per open. A build estimated at over 5 minutes can be put
 off, or turned off; the store then records that, and until the build
 runs the background workers index only new facts and leave the old ones
-to it. When it finishes, the build truncates the write-ahead log, which
+to it. They also leave the old facts while both stages that read the
+index are off (`SHMEM_QA_RERANK=off`, `SHMEM_QA_IDENT_LINKS=off`). When
+it finishes, the build truncates the write-ahead log, which
 would otherwise stay at the size of its largest batch.
 An `ask` never indexes: until the backlog is done, the reranker and
 the links use what is indexed so far. An identifier found in more than 64

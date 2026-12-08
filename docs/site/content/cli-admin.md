@@ -109,8 +109,9 @@ million facts.
   offer the build again; they print one line saying how to build it. The
   old facts stay unindexed until you run this command, which still builds.
   With `SHMEM_QA_RERANK=off` and `SHMEM_QA_IDENT_LINKS=off` nothing reads
-  the ranking index, and shmem treats the build as turned off the same
-  way.
+  the ranking index: shmem treats the build as turned off the same way,
+  and no background process indexes the old facts. Turning either back on
+  takes effect at once.
 
 ```
 $ shmem admin index-build

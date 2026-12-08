@@ -351,3 +351,50 @@ func TestBuildRankIndex_TruncatesWALAndClearsNever(t *testing.T) {
 		t.Errorf("WAL after the build = %d bytes, want truncated", fi.Size())
 	}
 }
+
+// With nothing reading the ranking index (SetRankIndexWanted says so),
+// the background paths leave the old facts, as for a deferred build, and
+// new arrivals are still indexed. The predicate is asked every time, so
+// turning a reader back on brings the old facts back at once; the build
+// itself ignores it.
+func TestRankIndexWanted_GatesOldFacts(t *testing.T) {
+	wanted := false
+	SetRankIndexWanted(func() bool { return wanted })
+	t.Cleanup(func() { SetRankIndexWanted(nil) })
+	const old = 200
+	dir := olderStore(t, old)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Add(types.Fact{ID: "new-1", Source: types.SourceLLM, Timestamp: time.Now(), Content: "fresh fact about new_ident"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := identIDs(t, s, "new ident"); len(got) != 1 {
+		t.Errorf("new fact not indexed with the readers off: %v", got)
+	}
+	if _, err := s.IndexRanking(0); err != nil {
+		t.Fatal(err)
+	}
+	if err := DrainRankBackfill(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := backlog(t, s); got != old {
+		t.Fatalf("backlog with the readers off = %d, want the %d old facts left", got, old)
+	}
+	if s.rankBacklogged() {
+		t.Error("a write would spawn a drain for facts nothing reads")
+	}
+	if _, deferred, _ := s.RankBuildDeferred(); deferred {
+		t.Error("the predicate persisted a deferred marker")
+	}
+
+	wanted = true
+	if _, err := s.IndexRanking(0); err != nil {
+		t.Fatal(err)
+	}
+	if got := backlog(t, s); got != 0 {
+		t.Errorf("backlog once a reader is back = %d, want 0", got)
+	}
+}

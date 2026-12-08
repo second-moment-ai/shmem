@@ -363,7 +363,8 @@ func (s *FactStore) indexRankingLocked(budget time.Duration, limit int, arrivals
 
 // rankPending reports, reading only, whether arrivals above the "high"
 // cursor and facts at or below the "low" one are waiting to be indexed.
-// While the build of the old facts is deferred (see SetRankBuildDeferred)
+// While the build of the old facts is deferred (see SetRankBuildDeferred),
+// or nothing in this process would read the index (SetRankIndexWanted),
 // low is false: those facts wait for the build, so neither writes, the
 // idle backfill nor a detached drain index them.
 func (s *FactStore) rankPending() (high, low bool, err error) {
@@ -372,7 +373,37 @@ func (s *FactStore) rankPending() (high, low bool, err error) {
 		(SELECT value FROM rank_index WHERE name = 'low') > 0
 			AND NOT EXISTS (SELECT 1 FROM rank_index WHERE name = '`+rankDeferredRow+`' AND value > 0)`,
 	).Scan(&high, &low)
+	if low && !rankIndexWanted() {
+		low = false
+	}
 	return high, low, err
+}
+
+// rankIndexWantedFn, when set, reports whether anything reads the
+// ranking index, so the old facts are worth indexing in the background.
+var (
+	rankIndexWantedMu sync.Mutex
+	rankIndexWantedFn func() bool
+)
+
+// SetRankIndexWanted registers f, asked each time the background paths
+// (a write, the idle backfill, a detached drain) look for old facts to
+// index: when it says false they leave them, as for a deferred build, and
+// index only new arrivals. It is asked every time, not remembered, so a
+// setting that turns the readers back on takes effect at once. The QA
+// package, which holds the readers' settings, registers it; with none
+// registered the old facts are always indexed. BuildRankIndex ignores it.
+func SetRankIndexWanted(f func() bool) {
+	rankIndexWantedMu.Lock()
+	rankIndexWantedFn = f
+	rankIndexWantedMu.Unlock()
+}
+
+func rankIndexWanted() bool {
+	rankIndexWantedMu.Lock()
+	f := rankIndexWantedFn
+	rankIndexWantedMu.Unlock()
+	return f == nil || f()
 }
 
 // rankWork is the upkeep the index has waiting besides facts to index:

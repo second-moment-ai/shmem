@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/warn"
 )
 
@@ -147,6 +148,12 @@ func parseFields(v string, n int) ([]float64, error) {
 	}
 	return out, nil
 }
+
+// With every stage that reads the ranking index off, the store's
+// background paths leave the old facts unindexed (store.SetRankIndexWanted);
+// registered here, where the settings live, since store cannot import qa.
+// Every binary that answers questions links this package.
+func init() { store.SetRankIndexWanted(RankingIndexUsed) }
 
 // RankingIndexUsed reports whether any ranking stage that reads the
 // store's ranking index (the reranker's word counts, identifier links) is
