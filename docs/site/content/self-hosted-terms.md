@@ -2,7 +2,7 @@
 
 **Free Self-Hosted Software**
 
-Last updated on July 30, 2026
+Last updated on December 8, 2026
 
 <h2 id="acceptance">1. Acceptance of These Terms</h2>
 
@@ -46,7 +46,7 @@ These Terms of Use ("Terms") form a binding agreement between Second Moment AI, 
 
 The Software transmits Telemetry only if you enable it, and does not do so by default. If you enable it, the Software transmits Telemetry to us on a periodic basis (approximately once per day), directly to infrastructure we operate. This Telemetry is limited to the Software's installation, performance, activity, version, and configuration characteristics and is designed to exclude personal data — we do not collect the content of your Customer Data. We use Telemetry to understand aggregate product usage and health. You may enable or disable Telemetry at any time, as described in the Software's documentation.
 
-Separately, and regardless of the Telemetry setting, the Software checks approximately once per day whether a newer version has been released. That check transmits no identifier, no account information, and no data about you or your installation.
+Separately, and regardless of the Telemetry setting, the Software checks approximately once per day whether a newer version has been released, unless you disable that check as described in the Software's documentation. That check transmits no identifier, no account information, and no data about you or your Customer Data. Like any internet request, it reveals the network address it is sent from, and it states the Software's version, operating system, and processor architecture. When the check reaches infrastructure we operate, we use these requests only to estimate, in aggregate, how many installations are active; for that purpose we use a one-way hash of the address and the stated version, retain the raw address only in server logs kept for no more than 30 days, and do not sell or share it.
 
 <h2 id="third-party-models">7. Third-Party Model Providers</h2>
 

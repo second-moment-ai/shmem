@@ -2438,21 +2438,25 @@ func openAccounts(ctx context.Context) (*accountdb.DB, error) {
 	return accounts, nil
 }
 
-// pingLatest is the release lookup /v1/ping answers with, or nil when
-// the operator has turned version checks off (SHMEM_NO_UPDATE_CHECK, or
-// telemetry off). A server told not to phone home must not fetch from
-// GitHub on behalf of an anonymous request either.
+// pingLatest is the release lookup /v1/ping and /v1/latest answer with,
+// or nil when the operator has turned version checks off
+// (SHMEM_NO_UPDATE_CHECK, or telemetry off). A server told not to phone
+// home must not fetch from GitHub on behalf of an anonymous request
+// either. It asks GitHub directly: the client's lookup tries
+// shmem.secondmoment.ai/v1/latest first, which from this server would be
+// asking itself.
 func pingLatest() ping.Latest {
 	if !update.Allowed() {
 		return nil
 	}
-	return update.FetchLatestVersion
+	return update.FetchLatestFromGitHub
 }
 
 // withAuthRoutes wraps h in a mux that also serves the unauthenticated
 // endpoints, GET /health for external monitors, GET /ready for load
-// balancers (see ready.go), and POST /v1/ping for
-// opted-in clients reporting usage, and the auth endpoints in routes
+// balancers (see ready.go), POST /v1/ping for opted-in clients
+// reporting usage, GET /v1/latest for every client's update check, and
+// the auth endpoints in routes
 // (pattern → handler), each of which enforces its own auth. Everything
 // else routes to h unchanged, which enforces auth as normal.
 //
@@ -2475,6 +2479,7 @@ func withAuthRoutes(h http.Handler, version string, routes map[string]http.Handl
 	})
 	mux.HandleFunc("GET /ready", readyHandler)
 	mux.HandleFunc("/v1/ping", ping.HandlerFromEnv(pingLatest()))
+	mux.HandleFunc("/v1/latest", ping.LatestHandler(pingLatest()))
 	for pattern, rh := range routes {
 		mux.Handle(pattern, rh)
 	}

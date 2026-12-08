@@ -3,17 +3,134 @@ package update
 import (
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/second-moment-ai/shmem/internal/telemetry"
 )
+
+// unroutable refuses connections at once, so a source pointed at it
+// fails fast without touching the network.
+const unroutable = "http://127.0.0.1:1/unroutable"
 
 // withSources points both latest-version sources at the given URLs for
 // one test, restoring TestMain's unroutable defaults afterwards.
-func withSources(t *testing.T, latestURL, apiURL string) {
+// The first-party source is left unroutable; withFirstParty sets it.
+func withSources(t *testing.T, redirectURL, apiURL string) {
 	t.Helper()
 	oldLatest, oldAPI := releasesLatestURL, releasesAPIURL
-	releasesLatestURL, releasesAPIURL = latestURL, apiURL
+	releasesLatestURL, releasesAPIURL = redirectURL, apiURL
 	t.Cleanup(func() { releasesLatestURL, releasesAPIURL = oldLatest, oldAPI })
+}
+
+func withFirstParty(t *testing.T, url string) {
+	t.Helper()
+	old := latestURL
+	latestURL = url
+	t.Setenv("SHMEM_UPDATE_CHECK_URL", "")
+	t.Cleanup(func() { latestURL = old })
+}
+
+// firstPartyServer answers like GET /v1/latest, recording the
+// User-Agent of each request.
+func firstPartyServer(t *testing.T, status int, body string) (*httptest.Server, *[]string) {
+	t.Helper()
+	var agents []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		agents = append(agents, r.UserAgent())
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &agents
+}
+
+func TestFetchLatestPrefersFirstParty(t *testing.T) {
+	fp, agents := firstPartyServer(t, http.StatusOK, `{"latest":"v2.0.0"}`)
+	withFirstParty(t, fp.URL)
+	rs := redirectServer(t, "v1.2.3")
+	api, hits := apiServer(t, http.StatusOK, `{"tag_name":"v9.9.9"}`)
+	withSources(t, rs.URL+"/o/r/releases/latest", api.URL)
+
+	got, err := FetchLatestVersion()
+	if err != nil || got != "v2.0.0" {
+		t.Fatalf("got %q, %v; want v2.0.0 from shmem's own host", got, err)
+	}
+	if *hits != 0 {
+		t.Errorf("API was called %d times; the first-party source answered", *hits)
+	}
+	if len(*agents) != 1 {
+		t.Fatalf("first-party hits = %d, want 1", len(*agents))
+	}
+	if !regexp.MustCompile(`^shmem/\S+ \([a-z0-9]+/[a-z0-9]+\)$`).MatchString((*agents)[0]) {
+		t.Errorf("User-Agent %q, want shmem/<version> (<os>/<arch>)", (*agents)[0])
+	}
+}
+
+func TestFetchLatestFirstPartyFallsBackToGitHub(t *testing.T) {
+	for name, fp := range map[string]struct {
+		status int
+		body   string
+	}{
+		"unavailable":  {http.StatusServiceUnavailable, ""},
+		"not found":    {http.StatusNotFound, "404 page not found"},
+		"empty latest": {http.StatusOK, `{}`},
+		"not json":     {http.StatusOK, "<html></html>"},
+		"junk version": {http.StatusOK, `{"latest":"../../etc"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := firstPartyServer(t, fp.status, fp.body)
+			withFirstParty(t, srv.URL)
+			withSources(t, redirectServer(t, "v1.2.3").URL+"/o/r/releases/latest", unroutable)
+			got, err := FetchLatestVersion()
+			if err != nil || got != "v1.2.3" {
+				t.Fatalf("got %q, %v; want v1.2.3 from GitHub", got, err)
+			}
+		})
+	}
+}
+
+func TestFetchLatestHonorsCheckURLOverride(t *testing.T) {
+	withFirstParty(t, unroutable)
+	srv, _ := firstPartyServer(t, http.StatusOK, `{"latest":"0.5.0"}`)
+	t.Setenv("SHMEM_UPDATE_CHECK_URL", srv.URL)
+	withSources(t, unroutable, unroutable)
+
+	got, err := FetchLatestVersion()
+	if err != nil || got != "v0.5.0" {
+		t.Fatalf("got %q, %v; want v0.5.0 from the override", got, err)
+	}
+}
+
+// The server behind /v1/latest uses FetchLatestFromGitHub; it must never
+// ask the first-party source, which would be asking itself.
+func TestFetchLatestFromGitHubSkipsFirstParty(t *testing.T) {
+	fp, agents := firstPartyServer(t, http.StatusOK, `{"latest":"v2.0.0"}`)
+	withFirstParty(t, fp.URL)
+	withSources(t, redirectServer(t, "v1.2.3").URL+"/o/r/releases/latest", unroutable)
+
+	got, err := FetchLatestFromGitHub()
+	if err != nil || got != "v1.2.3" {
+		t.Fatalf("got %q, %v; want v1.2.3", got, err)
+	}
+	if len(*agents) != 0 {
+		t.Errorf("first-party source was asked %d times", len(*agents))
+	}
+}
+
+func TestUserAgent(t *testing.T) {
+	old := telemetry.Version
+	t.Cleanup(func() { telemetry.Version = old })
+
+	telemetry.Version = "v0.3.47 (abc123)"
+	if ua := userAgent(); !strings.HasPrefix(ua, "shmem/v0.3.47 (") {
+		t.Errorf("userAgent() = %q, want the trimmed version", ua)
+	}
+	telemetry.Version = ""
+	if ua := userAgent(); !strings.HasPrefix(ua, "shmem/unknown (") {
+		t.Errorf("userAgent() = %q, want shmem/unknown", ua)
+	}
 }
 
 // redirectServer answers like github.com's releases/latest: a 302 to the
@@ -99,7 +216,7 @@ func TestFetchLatestBothFail(t *testing.T) {
 	if err == nil {
 		t.Fatal("want an error when both sources fail")
 	}
-	for _, want := range []string{"releases/latest", "HTTP 404", "releases API", "HTTP 403"} {
+	for _, want := range []string{"latest from shmem", "releases/latest", "HTTP 404", "releases API", "HTTP 403"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not mention %q", err, want)
 		}
