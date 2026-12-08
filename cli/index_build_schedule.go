@@ -70,13 +70,27 @@ var (
 		}
 		return filepath.Join(home, ".config"), nil
 	}
-	// indexBuildExecutable is the running binary, symlinks resolved.
+	// indexBuildExecutable is the path the job runs: the shmem on PATH
+	// when it is this binary, so a package manager's stable link (which
+	// an upgrade repoints) is kept rather than the versioned file behind
+	// it, which a later upgrade may delete; otherwise the running binary.
 	indexBuildExecutable = func() (string, error) {
 		exe, err := os.Executable()
 		if err != nil {
 			return "", err
 		}
-		return filepath.EvalSymlinks(exe)
+		self, err := filepath.EvalSymlinks(exe)
+		if err != nil {
+			return "", err
+		}
+		if onPath, err := exec.LookPath("shmem"); err == nil {
+			if abs, err := filepath.Abs(onPath); err == nil {
+				if real, err := filepath.EvalSymlinks(abs); err == nil && real == self {
+					return abs, nil
+				}
+			}
+		}
+		return exe, nil
 	}
 	indexBuildClock = time.Now
 )
