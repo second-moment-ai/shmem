@@ -72,6 +72,22 @@ func (r *dbCacheRegistry) closeAll() {
 	}
 }
 
+// StopRankBackfills stops the idle ranking backfill of every cached
+// store (see db.Cache.StopBackfill), for a process about to exit or
+// replace itself. The caches stay usable.
+func StopRankBackfills() {
+	r := globalCacheRegistry
+	r.mu.Lock()
+	caches := make([]*db.Cache, 0, len(r.entries))
+	for _, c := range r.entries {
+		caches = append(caches, c)
+	}
+	r.mu.Unlock()
+	for _, c := range caches {
+		c.StopBackfill()
+	}
+}
+
 // ResetCacheForTests drops every cached DB and is intended for use
 // only from tests. Exported (capitalized) because some tests live in
 // a separate package and need to call it; named verbosely so anyone

@@ -59,6 +59,11 @@ func newDashboardCmd() *cobra.Command {
 			// index instead of each rebuilding it independently.
 			stopPull := startDashboardPull(srv.DBCache(), routingLLM)
 			defer stopPull()
+			// The cache runs the store's idle ranking backfill; stop it
+			// between batches on the way out.
+			if c := srv.DBCache(); c != nil {
+				defer c.StopBackfill()
+			}
 
 			addr := fmt.Sprintf("127.0.0.1:%d", port)
 			url := fmt.Sprintf("http://%s", addr)

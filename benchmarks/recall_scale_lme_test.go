@@ -122,6 +122,11 @@ func TestRecallScaleLMEMeasure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mdb.Close()
+	// A store seeded by an older binary predates the ranking index; asks
+	// do not index, so index it all before measuring.
+	if _, err := mdb.Store.IndexRanking(0); err != nil {
+		t.Fatal(err)
+	}
 	n, _ := mdb.Store.Len()
 	if _, err := mdb.Recall("warm", 1, 0); err != nil {
 		t.Fatal(err)
