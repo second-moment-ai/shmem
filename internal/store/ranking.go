@@ -307,7 +307,7 @@ func (s *FactStore) indexRankingLocked(budget time.Duration, limit int, arrivals
 	// A read-only probe first: with nothing to index, a call takes no
 	// write lock and writes nothing, so it never invalidates another
 	// process's cache of the store.
-	high, low, err := s.rankPending()
+	high, low, err := s.rankPending(false)
 	if err != nil {
 		return false, fmt.Errorf("index facts for ranking: %w", err)
 	}
@@ -341,7 +341,7 @@ func (s *FactStore) indexRankingLocked(budget time.Duration, limit int, arrivals
 				if !pass.newer {
 					return true, nil
 				}
-				h, _, err := s.rankPending()
+				h, _, err := s.rankPending(false)
 				return h || low, err
 			}
 			size = max(size, rankIndexMinBatch)
@@ -373,18 +373,26 @@ func (s *FactStore) indexRankingLocked(budget time.Duration, limit int, arrivals
 
 // rankPending reports, reading only, whether arrivals above the "high"
 // cursor and facts at or below the "low" one are waiting to be indexed.
-// While the build of the old facts is deferred (see SetRankBuildDeferred),
-// or nothing in this process would read the index (SetRankIndexWanted),
-// low is false: those facts wait for the build, so neither writes, the
-// idle backfill nor a detached drain index them.
-func (s *FactStore) rankPending() (high, low bool, err error) {
+// While the build is deferred (see SetRankBuildDeferred), or nothing in
+// this process would read the index (SetRankIndexWanted), low is false:
+// those facts wait for the build, so neither writes, the idle backfill
+// nor a detached drain index them. While it is deferred, the background
+// paths (background) also see no arrivals: a backlog of them (a large
+// import past its writes' budgets) waits for the build too, rather than
+// being indexed in small batches. Each write still indexes as many
+// arrivals as it added.
+func (s *FactStore) rankPending(background bool) (high, low bool, err error) {
+	var deferred bool
 	err = s.db.QueryRow(`SELECT
 		EXISTS (SELECT 1 FROM fact_arrivals WHERE seq > (SELECT value FROM rank_index WHERE name = 'high')),
-		(SELECT value FROM rank_index WHERE name = 'low') > 0
-			AND NOT EXISTS (SELECT 1 FROM rank_index WHERE name = '`+rankDeferredRow+`' AND value > 0)`,
-	).Scan(&high, &low)
-	if low && !rankIndexWanted() {
+		(SELECT value FROM rank_index WHERE name = 'low') > 0,
+		EXISTS (SELECT 1 FROM rank_index WHERE name = '`+rankDeferredRow+`' AND value > 0)`,
+	).Scan(&high, &low, &deferred)
+	if deferred || !rankIndexWanted() {
 		low = false
+	}
+	if deferred && background {
+		high = false
 	}
 	return high, low, err
 }

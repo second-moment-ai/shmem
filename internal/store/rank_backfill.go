@@ -289,7 +289,7 @@ func (b *rankBackfill) step() time.Duration {
 	if !b.detached && quiet < RankIndexIdleGap && sinceRun < RankIndexMaxWait {
 		return min(RankIndexIdleGap-quiet, RankIndexMaxWait-sinceRun)
 	}
-	high, low, err := b.st.rankPending()
+	high, low, err := b.st.rankPending(true)
 	if err != nil {
 		b.warn(err)
 		return RankIndexIdlePoll
@@ -445,7 +445,7 @@ func (s *FactStore) requestBackfill() {
 // busy store should not wait for: facts not yet indexed, or
 // rankPendingMerge pending facts to merge.
 func (s *FactStore) rankBacklogged() bool {
-	high, low, err := s.rankPending()
+	high, low, err := s.rankPending(true)
 	if err != nil {
 		return false
 	}

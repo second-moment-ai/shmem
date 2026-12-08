@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -497,5 +498,92 @@ func TestRankIndex_LargeOlderStoreDefersOnFirstOpen(t *testing.T) {
 			}
 		}
 		s.Close()
+	}
+}
+
+// While the build is deferred, the background paths leave a backlog of
+// arrivals (an import past its writes' budgets) to the build as well,
+// rather than index it in small batches.
+func TestRankBackfill_DeferredLeavesArrivals(t *testing.T) {
+	saved := RankIndexWriteBudget
+	RankIndexWriteBudget = time.Nanosecond
+	t.Cleanup(func() { RankIndexWriteBudget = saved })
+	dir := tempDir(t)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	var facts []types.Fact
+	for i := range 2000 {
+		facts = append(facts, types.Fact{ID: types.FactID(fmt.Sprintf("imp-%04d", i)), Source: types.SourceLLM, Timestamp: ts,
+			Content: fmt.Sprintf("imported step %d touched file_%04d", i, i)})
+	}
+	if err := s.AddBatch(facts); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRankBuildDeferred(true); err != nil {
+		t.Fatal(err)
+	}
+	before := backlog(t, s)
+	if before == 0 {
+		t.Fatal("the import left no backlog; the test needs one")
+	}
+	if s.rankBacklogged() {
+		t.Error("rankBacklogged = true while deferred; a drain would be spawned")
+	}
+	s.Close()
+	if err := DrainRankBackfill(dir); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got := backlog(t, s); got != before {
+		t.Errorf("drain indexed deferred arrivals: backlog %d, want %d", got, before)
+	}
+}
+
+// A build whose calibration batch was only a few arrivals, too few to
+// measure a rate, calibrates again rather than run a full batch blind.
+func TestBuildRankIndex_RecalibratesAfterFewArrivals(t *testing.T) {
+	setBuild(t, 1000, 10, 0)
+	oldCal := RankCalibrateBatch
+	RankCalibrateBatch = 100
+	t.Cleanup(func() { RankCalibrateBatch = oldCal })
+	saved := RankIndexWriteBudget
+	t.Cleanup(func() { RankIndexWriteBudget = saved })
+	dir := olderStore(t, 3000)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// A few arrivals left unindexed, as a write past its budget leaves.
+	RankIndexWriteBudget = time.Nanosecond
+	var facts []types.Fact
+	for i := range rankIndexMinBatch + 4 {
+		facts = append(facts, types.Fact{ID: types.FactID(fmt.Sprintf("new-%03d", i)), Source: types.SourceLLM, Timestamp: time.Now(), Content: fmt.Sprintf("new fact %d", i)})
+	}
+	if err := s.AddBatch(facts); err != nil {
+		t.Fatal(err)
+	}
+	var sizes []int
+	last := 0
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, _ = s.BuildRankIndex(ctx, func(p RankBuildProgress) {
+		if p.Stage != "ranking" {
+			return
+		}
+		sizes = append(sizes, p.Done-last)
+		last = p.Done
+		if len(sizes) == 2 {
+			cancel()
+		}
+	})
+	if len(sizes) < 2 || sizes[0] >= rateSampleMin || sizes[1] > RankCalibrateBatch {
+		t.Errorf("batch sizes = %v; want a few arrivals, then at most a calibration batch (%d)", sizes, RankCalibrateBatch)
 	}
 }

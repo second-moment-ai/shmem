@@ -179,6 +179,10 @@ func runIndexBuild(w io.Writer, dbPath string, o indexBuildOpts) error {
 		}
 		return nil
 	}
+	// Ctrl-C from here on stops the build, not the process: install runs
+	// it in-process, and goes on with its other steps.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 	est, err := indexBuildEstimate(st, false)
 	if err != nil {
 		return err
@@ -200,11 +204,19 @@ func runIndexBuild(w io.Writer, dbPath string, o indexBuildOpts) error {
 		if est, err = indexBuildEstimate(st, true); err != nil {
 			return err
 		}
+		if ctx.Err() != nil && !est.Empty() {
+			return deferIndexBuild(w, st, dbPath, o, "Stopped.")
+		}
 	}
 	action := decideIndexBuild(est, o.yes, !o.noPrompt && indexBuildCanAsk())
 	if action == indexBuildNothing {
 		if _, deferred, _ := st.RankBuildDeferred(); deferred {
 			_ = st.SetRankBuildDeferred(false)
+		}
+		if hadWork {
+			// The timing batches built it all: as any build does, that
+			// ends a never too.
+			_ = st.SetRankBuildNever(false)
 		}
 		switch {
 		case hadWork: // the timing batches were all there was
@@ -217,9 +229,7 @@ func runIndexBuild(w io.Writer, dbPath string, o indexBuildOpts) error {
 	fmt.Fprintf(w, "%s%s\n", o.indent, describeIndexBuild(est))
 	switch action {
 	case indexBuildAsk:
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		answer := indexBuildConfirm(ctx, w, o.indent)
-		stop()
 		switch answer {
 		case answerNever:
 			return neverIndexBuildOn(w, st, o.indent)
@@ -233,7 +243,7 @@ func runIndexBuild(w io.Writer, dbPath string, o indexBuildOpts) error {
 	case indexBuildDefer:
 		return deferIndexBuild(w, st, dbPath, o, "That is a minute or more, and there is no terminal to ask on, so it is left for later.")
 	}
-	return buildIndexNow(w, st, dbPath, o)
+	return buildIndexNow(ctx, w, st, dbPath, o)
 }
 
 // indexBuildOffReason says why install and upgrade don't offer the
@@ -349,10 +359,8 @@ func deferIndexBuild(w io.Writer, st *store.FactStore, dbPath string, o indexBui
 // buildIndexNow runs the build with a progress line. Ctrl-C stops the
 // build after its current batch, not the process, so install or upgrade
 // goes on with its other steps; the build is then left deferred.
-func buildIndexNow(w io.Writer, st *store.FactStore, dbPath string, o indexBuildOpts) error {
+func buildIndexNow(ctx context.Context, w io.Writer, st *store.FactStore, dbPath string, o indexBuildOpts) error {
 	fmt.Fprintf(w, "%sBuilding now. %s Ctrl-C stops it; running it again resumes.\n", o.indent, hookWarning)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
 	p := newBuildProgress(w, o.indent)
 	start := time.Now()
 	done, err := st.BuildRankIndex(ctx, p.report)

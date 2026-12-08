@@ -365,6 +365,17 @@ func (s *FactStore) BuildRankIndex(ctx context.Context, progress func(RankBuildP
 			defer release()
 		}
 	}
+	// Mark the build deferred while it runs, so this process's and other
+	// processes' idle backfills leave its facts to it rather than slip
+	// small batches into its pauses. It ignores the marker, clears it once
+	// done, and leaves it set when stopped, so the reminder picks it up.
+	if _, deferred, err := s.RankBuildDeferred(); err != nil {
+		return false, err
+	} else if !deferred {
+		if err := s.SetRankBuildDeferred(true); err != nil {
+			return false, err
+		}
+	}
 	start := time.Now()
 
 	sessLeft, err := s.SessionBackfillLeft()
@@ -419,6 +430,10 @@ func (s *FactStore) BuildRankIndex(ctx context.Context, progress func(RankBuildP
 			rates.rank = time.Since(t0) / time.Duration(n)
 		}
 		size = rankBuildSize(rates.rank)
+		if rates.rank <= 0 {
+			// Still no rate (the batch was a few arrivals): calibrate again.
+			size = min(size, RankCalibrateBatch)
+		}
 		done += n
 		if done >= left {
 			// Facts arrived meanwhile: count again.
