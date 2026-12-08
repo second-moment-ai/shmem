@@ -1186,11 +1186,13 @@
 
     app.innerHTML = `
       <div class="section" id="sharing-nominations">
-        <h2 class="sharing-head">Status — share nominations <span class="badge">${items.length} pending</span> <button type="button" class="refresh" id="sharing-refresh" title="Load nominations and logs again">Refresh</button>
+        <h2 class="sharing-head"><span class="sharing-title">Status — share nominations <span class="badge" id="sharing-pending">${items.length} pending</span></span>
+          <span class="sharing-controls"><button type="button" class="refresh" id="sharing-refresh" title="Load nominations and logs again">Refresh</button>
+          <span class="nomination-toolbar" id="nomination-toolbar"></span>
           <button type="button" class="pretty-switch" id="ship-pretty-all" role="switch" aria-checked="false" title="Render every fact's Markdown; off shows the exact text that ships">
             <span class="pretty-switch-label">Pretty-print all</span>
             <span class="pretty-switch-track" aria-hidden="true"><span class="pretty-switch-text pretty-switch-on">on</span><span class="pretty-switch-knob"></span><span class="pretty-switch-text pretty-switch-off">off</span></span>
-          </button></h2>
+          </button></span></h2>
         <p class="muted">Detected by your share rules${rules.length ? ` (${rules.length} rule${rules.length > 1 ? 's' : ''})` : ''} + the default prompt.
         Draft rules nominate; share rules publish loudly. Drafts are ready — share from a card, the CLI, or an agent.
         Auto-share: ${esc(autoSummary) || 'off'}${autoRules ? ` · ${autoRules} share rule(s)` : ''}.</p>
@@ -1377,7 +1379,7 @@
     const load = d => {
       if (d.dataset.loaded || !d.open || !d.isConnected) return null;
       const st = cardState.get(d.dataset.id) || {};
-      return previewCard(d.closest('.staging-item'), st, st.target);
+      return previewCard(d.closest('.staging-item'), st, '');
     };
     const pump = () => {
       while (running < PREVIEW_PREFETCH && next < all.length) {
@@ -1407,10 +1409,14 @@
 
   // A nomination card's state between server calls. The card is drawn
   // once; each action repaints only its own head, notice and buttons, so
-  // the previews and source facts keep whatever the reader opened.
-  //   target:   where Share sends it; '' = the nomination's own aim
+  // the previews and source facts keep whatever the reader opened. Where
+  // a nomination is aimed is the server's (it.target_override, set by
+  // retarget); the card keeps only what this page did to it.
+  //   prev:     where it was aimed before the last change made here
+  //             (undefined = none); Undo aims it back there
   //   shared:   {to, count} once shared from this card, until unshared
-  //   busy:     the action in flight ('share', 'unshare', 'discard', …)
+  //   gone:     'discarded' or 'forgotten'
+  //   busy:     the action in flight ('share', 'unshare', 'retarget', …)
   const cardState = new Map();
   let shareTargets = null; // /api/staging/targets, fetched on first Change
 
@@ -1419,26 +1425,51 @@
     return it.target || defaultTarget || '';
   }
 
+  // Where sharing it sends it now: the target chosen for it, else its own.
+  function nominationTo(it, defaultTarget) {
+    return it.target_override || nominationAim(it, defaultTarget);
+  }
+
+  // decidedElsewhere reads a refused move: what became of a nomination
+  // another surface decided since the page loaded ('shared', 'discarded',
+  // 'forgotten', or 'decided' when the server didn't say), else ''.
+  function decidedElsewhere(error) {
+    const m = /\bis (shared|auto_shared|discarded), not awaiting review/.exec(error || '');
+    if (m) return m[1] === 'discarded' ? 'discarded' : 'shared';
+    if (/\bnomination \S+ not found/.test(error || '')) return 'forgotten';
+    if (/\bis no longer awaiting review/.test(error || '')) return 'decided';
+    return '';
+  }
+
   function nominationHead(it, st, defaultTarget) {
     const aim = nominationAim(it, defaultTarget);
     if (st.shared) {
-      return `<span class="badge-shared">Shared</span> to <strong>${esc(st.shared.to)}</strong> <span class="muted">just now</span>`;
+      const to = st.shared.to ? ` to <strong>${esc(st.shared.to)}</strong>` : '';
+      return `<span class="badge-shared">Shared</span>${to} <span class="muted">${st.shared.elsewhere ? 'from elsewhere' : 'just now'}</span>`;
     }
-    const change = st.picker || st.busy ? '' : ` <button type="button" class="linkbtn" data-act="change">Change</button>`;
-    if (st.target) {
-      return `Shares to <strong class="target-changed">${esc(st.target)}</strong> <span class="muted">(changed from ${esc(aim || 'your default target')})</span>${change}${st.picker || st.busy ? '' : ' <button type="button" class="linkbtn" data-act="undo">Undo</button>'}`;
+    if (st.gone) return '';
+    const quiet = st.picker || st.busy;
+    const change = quiet ? '' : ` <button type="button" class="linkbtn" data-act="change">Change</button>`;
+    const undo = quiet || (st.prev === undefined && !it.target_override) ? '' : ' <button type="button" class="linkbtn" data-act="undo">Undo</button>';
+    const to = nominationTo(it, defaultTarget);
+    // "changed from" names where Undo goes: the last aim this page saw,
+    // else (after a reload) the nomination's own.
+    const from = st.prev !== undefined ? st.prev : aim;
+    if (from !== to && (st.prev !== undefined || it.target_override)) {
+      return `Shares to <strong class="target-changed">${esc(to || 'no target')}</strong> <span class="muted">(changed from ${esc(from || 'no target')})</span>${change}${undo}`;
     }
-    if (it.target) return `Shares to <strong>${esc(it.target)}</strong>${change}`;
-    if (defaultTarget) return `Shares to <strong>${esc(defaultTarget)}</strong> <span class="muted">(your default target)</span>${change}`;
-    return `Shares to your default target${change}`;
+    if (it.target) return `Shares to <strong>${esc(it.target)}</strong>${change}${undo}`;
+    if (defaultTarget) return `Shares to <strong>${esc(defaultTarget)}</strong> <span class="muted">(your default target)</span>${change}${undo}`;
+    return `Shares to your default target${change}${undo}`;
   }
 
-  function nominationActions(it, st) {
+  function nominationActions(it, st, defaultTarget) {
     if (st.shared) {
+      if (!st.shared.to) return '';
       return `<button class="btn-unshare" data-act="unshare" ${st.busy ? 'disabled' : ''} title="Unshare it from ${esc(st.shared.to)} and put it back in review">${st.busy === 'unshare' ? 'Unsharing…' : 'Unshare'}</button>`;
     }
-    const to = st.target;
-    const cmd = `shmem share ${it.id}${to ? ` --to ${to}` : ''}`;
+    const to = it.target_override;
+    const cmd = `shmem share ${it.id}`;
     const off = st.busy || st.picker || st.loading ? 'disabled' : '';
     const label = st.busy === 'share' ? 'Sharing…' : (to ? `Share to ${to}` : 'Share');
     return `
@@ -1451,7 +1482,7 @@
   // by what's typed. Any text is allowed; the server checks it on use.
   function nominationPicker(it, st, defaultTarget) {
     const pk = st.picker;
-    const current = st.target || nominationAim(it, defaultTarget);
+    const current = nominationTo(it, defaultTarget);
     // Filter only once the reader types: the box opens holding the
     // current target, which would otherwise hide every other choice.
     const q = pk.typed ? pk.value.trim().toLowerCase() : '';
@@ -1490,6 +1521,19 @@
       </div>`;
   }
 
+  // Grouping by target. A card's group is where sharing it sends it now;
+  // '' is no target at all (no rule target and no default target).
+  const ALL_GROUPS = '*all*';
+  const GROUP_KEY = 'shmem.nominations.group';
+  function savedGroup() {
+    // '' is a group of its own (No target), so only a missing key means All.
+    try { return localStorage.getItem(GROUP_KEY) ?? ALL_GROUPS; } catch (e) { return ALL_GROUPS; }
+  }
+  function saveGroup(g) {
+    try { localStorage.setItem(GROUP_KEY, g); } catch (e) { /* a convenience only */ }
+  }
+  function groupLabel(g) { return g || 'No target'; }
+
   function renderStagingItems(container, items, defaultTarget) {
     if (!items.length) {
       container.innerHTML = '<p class="muted">No nominations pending — working tree clean. (Your server scans new facts after they arrive; <code>shmem share scan</code> runs a scan now.)</p>';
@@ -1498,11 +1542,17 @@
     const byID = new Map(items.map(it => [it.id, it]));
     // Each render starts from what the server lists: a card listed here
     // is pending, whatever it showed before (shared from this page and
-    // since put back in review elsewhere, say).
+    // since put back in review elsewhere, say). Only Undo's record of
+    // where a card was aimed before survives a Refresh.
+    const prevAim = new Map([...cardState].filter(([, st]) => st.prev !== undefined).map(([id, st]) => [id, st.prev]));
     cardState.clear();
-    items.forEach(it => cardState.set(it.id, {}));
+    items.forEach(it => cardState.set(it.id, prevAim.has(it.id) ? { prev: prevAim.get(it.id) } : {}));
     shareTargets = null; // projects and grants may have changed
-    container.innerHTML = items.map(it => `
+    // The target picker sits in the section's heading, beside Refresh.
+    const toolbar = $('#nomination-toolbar') || container;
+    toolbar.innerHTML = `<label for="nomination-group">Sharing target</label> <select id="nomination-group"></select>`;
+    container.innerHTML = `
+      <div class="nomination-list">${items.map(it => `
       <div class="fact-item staging-item" data-id="${esc(it.id)}">
         <div class="fact-meta">
           <span class="nomination-target"></span>
@@ -1522,15 +1572,162 @@
         ${(it.source_ids || []).length ? stagedSourcesDetails(it) : ''}
         <div class="staging-notice"></div>
         <div class="staging-actions"></div>
-      </div>`).join('');
-    wireSourcesDetails(container);
-    wireShipPreviews(container);
-    $$('.staging-item', container).forEach(card => paintNomination(card, byID.get(card.dataset.id), defaultTarget));
+      </div>`).join('')}</div>`;
+    const list = $('.nomination-list', container);
+    const select = $('#nomination-group', toolbar);
+    // Every card's element, kept across layouts so a card moved between
+    // groups keeps its open previews; a discarded or forgotten card's is
+    // the line that replaced it. Placeholders mark where a moved card was.
+    const cardEls = new Map($$('.staging-item', list).map(el => [el.dataset.id, el]));
+    const placeholders = new Map();
+    wireSourcesDetails(list);
+    wireShipPreviews(list);
+    items.forEach(it => paintNomination(cardEls.get(it.id), it, defaultTarget));
+
+    const groupOf = it => nominationTo(it, defaultTarget);
+    // Still to decide: neither shared from this page nor gone.
+    const pending = it => { const st = cardState.get(it.id); return !st.shared && !st.gone; };
+    let shown = savedGroup();
+
+    // A moved card's placeholder sits in the group it left, while Undo
+    // would take it back there.
+    function placeholderFor(it) {
+      const st = cardState.get(it.id);
+      if (st.prev === undefined || st.prev === groupOf(it)) return null;
+      let el = placeholders.get(it.id);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'staging-moved muted';
+        el.dataset.id = it.id;
+        placeholders.set(it.id, el);
+      }
+      const to = st.shared && st.shared.to ? st.shared.to : groupOf(it);
+      let tail = st.busy === 'retarget' ? ' Moving back…'
+        : st.shared ? (st.shared.elsewhere ? ' Shared from elsewhere.' : ' Shared there.')
+        : st.gone ? ` ${st.gone[0].toUpperCase()}${st.gone.slice(1)} there.`
+        : ' <button type="button" class="linkbtn" data-act="undo">Undo</button>';
+      if (st.error && !st.shared && !st.gone) tail += ` <span class="warning-inline">${esc(st.error)}</span>`;
+      el.innerHTML = `Moved “${esc(it.title)}” to <strong>${esc(groupLabel(to))}</strong>.${tail}`;
+      return { el, from: st.prev };
+    }
+
+    function layout() {
+      const counts = new Map();
+      items.forEach(it => {
+        const g = groupOf(it);
+        if (!counts.has(g)) counts.set(g, 0);
+        if (pending(it)) counts.set(g, counts.get(g) + 1);
+      });
+      if (shown !== ALL_GROUPS && !counts.has(shown)) {
+        // A group emptied by moves stays selectable; a remembered one
+        // that no nomination is in any more falls back to all.
+        if (!select.options.length) shown = ALL_GROUPS;
+        else counts.set(shown, 0);
+      }
+      const keys = [...counts.keys()].sort((a, b) =>
+        (a === '') - (b === '') || (b === defaultTarget) - (a === defaultTarget) || a.localeCompare(b));
+      const total = items.filter(pending).length;
+      select.innerHTML = `<option value="${ALL_GROUPS}">All targets (${total})</option>` + keys.map(g =>
+        `<option value="${esc(g)}">${esc(groupLabel(g))} (${counts.get(g)}${g && g === defaultTarget ? ', default target' : ''})</option>`).join('');
+      select.value = shown;
+      // The heading's count follows the picked target.
+      const badge = $('#sharing-pending');
+      if (badge) {
+        badge.textContent = shown === ALL_GROUPS ? `${total} pending`
+          : `${counts.get(shown)} pending in ${groupLabel(shown)} · ${total} in all`;
+      }
+
+      const nodes = [];
+      for (const g of (shown === ALL_GROUPS ? keys : [shown])) {
+        const here = [];
+        for (const it of items) {
+          if (groupOf(it) === g) {
+            here.push(cardEls.get(it.id));
+          } else if (shown !== ALL_GROUPS) {
+            const ph = placeholderFor(it);
+            if (ph && ph.from === g) here.push(ph.el);
+          }
+        }
+        if (shown === ALL_GROUPS) {
+          if (!here.length) continue;
+          const h = document.createElement('h3');
+          h.className = 'nomination-group-head';
+          h.textContent = `${groupLabel(g)} (${counts.get(g)})`;
+          nodes.push(h);
+        } else if (!items.some(it => groupOf(it) === g && pending(it))) {
+          const p = document.createElement('p');
+          p.className = 'muted nomination-group-empty';
+          p.textContent = `No nominations left for ${groupLabel(g)}.`;
+          nodes.push(p);
+        }
+        nodes.push(...here);
+      }
+      list.replaceChildren(...nodes);
+    }
+    layout();
+
+    select.addEventListener('change', () => {
+      shown = select.value;
+      saveGroup(shown);
+      layout();
+    });
 
     const cardOf = el => {
-      const card = el.closest('.staging-item');
-      return card ? [card, byID.get(card.dataset.id), cardState.get(card.dataset.id)] : [];
+      const host = el.closest('.staging-item, .staging-moved');
+      if (!host) return [];
+      const id = host.dataset.id;
+      return [cardEls.get(id), byID.get(id), cardState.get(id)];
     };
+
+    // retarget aims the nomination at to on the server and records where
+    // it was aimed before, for Undo. undo=true is Undo itself: it aims it
+    // back and forgets that record.
+    async function retarget(card, it, st, to, undo) {
+      const before = nominationTo(it, defaultTarget);
+      st.busy = 'retarget';
+      st.error = st.notice = '';
+      paintNomination(card, it, defaultTarget);
+      layout();
+      // Back to its own aim clears the choice, which needs no check of
+      // the target (an own project may hold no facts yet).
+      const send = to === nominationAim(it, defaultTarget) ? '' : to;
+      const res = await postJSON('/api/staging/retarget', { id: it.id, to: send });
+      st.busy = '';
+      if (res.error) {
+        // Decided elsewhere (the CLI, an agent, a scan's share rule)
+        // since this page loaded: show it as decided, which also takes
+        // Undo off its placeholder.
+        const decided = decidedElsewhere(res.error);
+        if (decided === 'shared') {
+          // Where it went isn't known here: the card offers no Unshare,
+          // which would have to name the space.
+          st.shared = { to: '', elsewhere: true };
+          st.notice = 'Already shared from elsewhere, so its target can no longer change. Refresh to see where it went.';
+        } else if (decided) {
+          st.gone = decided;
+          const gone = document.createElement('div');
+          gone.className = 'staging-gone muted';
+          gone.dataset.id = it.id;
+          gone.innerHTML = `<code>${esc(it.id)}</code> · “${esc(it.title)}” was ${esc(decided)} elsewhere.`;
+          cardEls.set(it.id, gone);
+          card.replaceWith(gone);
+          layout();
+          return false;
+        } else {
+          st.error = `Couldn't change the target: ${res.error}`;
+        }
+        paintNomination(card, it, defaultTarget);
+        layout();
+        return false;
+      }
+      it.target_override = res.target_override || '';
+      shipPreviews.delete(it.id); // its preview at the old aim is stale
+      if (undo) delete st.prev;
+      else if (!res.unchanged) st.prev = before;
+      paintNomination(card, it, defaultTarget);
+      layout();
+      return true;
+    }
 
     container.addEventListener('click', async e => {
       const btn = e.target.closest('[data-act]');
@@ -1539,7 +1736,7 @@
       if (!it) return;
       const act = btn.dataset.act;
       if (act === 'change') {
-        st.picker = { value: st.target || nominationAim(it, defaultTarget), selectAll: true };
+        st.picker = { value: nominationTo(it, defaultTarget), selectAll: true };
         st.notice = st.error = '';
         paintNomination(card, it, defaultTarget, true);
         if (!shareTargets) loadShareTargets(container, byID, defaultTarget);
@@ -1548,15 +1745,16 @@
         paintNomination(card, it, defaultTarget);
       } else if (act === 'pick' || act === 'use') {
         if (act === 'pick') st.picker.value = btn.dataset.val;
-        await useTarget(card, it, st, defaultTarget);
+        await useTarget(card, it, st, defaultTarget, retarget);
       } else if (act === 'undo') {
-        st.target = '';
-        st.notice = st.error = '';
-        reloadPreview(card, it, st, defaultTarget);
+        const back = st.prev !== undefined ? st.prev : nominationAim(it, defaultTarget);
+        if (await retarget(card, it, st, back, true)) reloadPreview(card, it, st, defaultTarget);
       } else if (act === 'share') {
         await shareNomination(card, it, st, defaultTarget);
+        layout();
       } else if (act === 'unshare') {
         await unshareNomination(card, it, st, defaultTarget);
+        layout();
       } else if (act === 'forget' || act === 'discard') {
         st.busy = act;
         st.error = '';
@@ -1568,8 +1766,14 @@
           paintNomination(card, it, defaultTarget);
           return;
         }
-        cardState.delete(it.id);
-        card.outerHTML = `<div class="staging-gone muted">${act === 'forget' ? 'Forgot' : 'Discarded'} <code>${esc(it.id)}</code> · “${esc(it.title)}”${act === 'forget' ? '. A later scan may nominate it again.' : '. These facts won’t be nominated again.'}</div>`;
+        st.gone = act === 'forget' ? 'forgotten' : 'discarded';
+        const gone = document.createElement('div');
+        gone.className = 'staging-gone muted';
+        gone.dataset.id = it.id;
+        gone.innerHTML = `${act === 'forget' ? 'Forgot' : 'Discarded'} <code>${esc(it.id)}</code> · “${esc(it.title)}”${act === 'forget' ? '. A later scan may nominate it again.' : '. These facts won’t be nominated again.'}`;
+        cardEls.set(it.id, gone);
+        card.replaceWith(gone);
+        layout();
       }
     });
     container.addEventListener('input', e => {
@@ -1587,7 +1791,7 @@
       if (!st || !st.picker) return;
       if (e.key === 'Enter') {
         e.preventDefault();
-        if (!st.picker.checking) useTarget(card, it, st, defaultTarget);
+        if (!st.picker.checking) useTarget(card, it, st, defaultTarget, retarget);
       } else if (e.key === 'Escape') {
         st.picker = null;
         paintNomination(card, it, defaultTarget);
@@ -1633,8 +1837,20 @@
 
   // paintNomination redraws one card's head, picker, notice and buttons
   // from its state. focusPicker keeps the caret in the picker's input.
+  // movedDraftWarning: a redacted or narrated nomination was written to
+  // follow its own target's "never share" rules. A move doesn't redo
+  // that for the new one, so the card says so.
+  function movedDraftWarning(it, st, defaultTarget) {
+    const minted = it.distilled_id || (it.ship_ids && it.ship_ids.length);
+    if (st.shared || !it.target_override || !minted) return '';
+    const own = nominationAim(it, defaultTarget) || 'its own target';
+    const kind = it.form === 'redact' ? 'redacted' : 'narrated';
+    return `<div class="warning">This was ${kind} to follow ${esc(own)}’s never-share rules. Moving it doesn’t check it against ${esc(it.target_override)}’s, so read what will be shared before you share it.</div>`;
+  }
+
   function paintNomination(card, it, defaultTarget, focusPicker) {
     const st = cardState.get(it.id) || {};
+    if (!card || st.gone) return;
     $('.nomination-target', card).innerHTML = nominationHead(it, st, defaultTarget);
     const slot = $('.staging-picker', card);
     const input = $('.target-picker input', card);
@@ -1654,10 +1870,11 @@
     }
     $('.staging-notice', card).innerHTML =
       (st.notice ? `<div class="staging-ok">${st.notice}</div>` : '') +
-      (st.error ? `<div class="warning">${esc(st.error)}</div>` : '');
-    $('.staging-actions', card).innerHTML = nominationActions(it, st);
+      (st.error ? `<div class="warning">${esc(st.error)}</div>` : '') +
+      movedDraftWarning(it, st, defaultTarget);
+    $('.staging-actions', card).innerHTML = nominationActions(it, st, defaultTarget);
     card.classList.toggle('is-shared', !!st.shared);
-    const to = st.shared ? st.shared.to : (st.target || nominationAim(it, defaultTarget));
+    const to = st.shared ? st.shared.to : nominationTo(it, defaultTarget);
     const summary = $('.ship-preview-toggle > summary', card);
     if (summary) {
       summary.firstChild.textContent = st.shared ? 'What was shared ' : 'What will be shared ';
@@ -1668,8 +1885,9 @@
   // useTarget checks the typed target by previewing the nomination there:
   // the server refuses one it doesn't know (with its near-match hint)
   // and a bare name that isn't one of your projects. Only a target that
-  // previews is taken, and its preview replaces the card's.
-  async function useTarget(card, it, st, defaultTarget) {
+  // previews is taken: retarget then aims the nomination there on the
+  // server, and its preview replaces the card's.
+  async function useTarget(card, it, st, defaultTarget, retarget) {
     const val = st.picker.value.trim();
     if (!val) {
       st.picker.error = 'Type a project, or pick one from the list.';
@@ -1677,7 +1895,7 @@
       return;
     }
     const aim = nominationAim(it, defaultTarget);
-    if (val === (st.target || aim)) {
+    if (val === nominationTo(it, defaultTarget)) {
       st.picker = null;
       paintNomination(card, it, defaultTarget);
       return;
@@ -1697,12 +1915,24 @@
       paintNomination(card, it, defaultTarget, true);
       return;
     }
+    const picker = st.picker;
     st.picker = null;
-    st.target = to;
-    st.notice = st.error = '';
+    if (!await retarget(card, it, st, val, false)) {
+      // Refused (say, these facts are already nominated there): the
+      // picker comes back with the reason.
+      st.picker = { ...picker, checking: false, error: st.error.replace(/^Couldn't change the target: /, '') };
+      st.error = '';
+      paintNomination(card, it, defaultTarget, true);
+      return;
+    }
+    if (!to) {
+      // Back to its own target: p was built for the target it just
+      // left, since the server previews '' where the item is aimed.
+      reloadPreview(card, it, st, defaultTarget);
+      return;
+    }
     st.loading = false;
     st.previewSeq = (st.previewSeq || 0) + 1; // older loads must not land on this one
-    paintNomination(card, it, defaultTarget);
     const d = $('.ship-preview-toggle', card);
     d.dataset.loaded = '1';
     showShipPreview($('.ship-preview', d), p, d.dataset.form);
@@ -1712,7 +1942,7 @@
     st.loading = true;
     paintNomination(card, it, defaultTarget);
     $('.ship-preview', card).innerHTML = '<p class="muted">Loading…</p>';
-    previewCard(card, st, st.target).then(p => {
+    previewCard(card, st, '').then(p => {
       if (!p) return; // a newer load took over
       st.loading = false;
       paintNomination(card, it, defaultTarget);
@@ -1723,7 +1953,10 @@
     st.busy = 'share';
     st.notice = st.error = '';
     paintNomination(card, it, defaultTarget);
-    const res = await postJSON('/api/staging/accept', { id: it.id, to: st.target });
+    // No target: the server sends it where it is aimed, the chosen
+    // target included, as `shmem share <n-id>` would. expect is where
+    // this card says it goes: refused if it was moved elsewhere since.
+    const res = await postJSON('/api/staging/accept', { id: it.id, expect: nominationTo(it, defaultTarget) });
     st.busy = '';
     if (res.error) {
       st.error = `Couldn't share: ${res.error}`;
@@ -1731,7 +1964,7 @@
       return;
     }
     const n = (res.fact_ids || []).length;
-    st.shared = { to: res.target || st.target || nominationAim(it, defaultTarget), count: n };
+    st.shared = { to: res.target || nominationTo(it, defaultTarget), count: n };
     if (res.grant_warning) st.notice = `Shared, but: ${esc(res.grant_warning)}`;
     paintNomination(card, it, defaultTarget);
   }

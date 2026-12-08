@@ -829,6 +829,14 @@ tr:hover td { background: color-mix(in oklab, var(--accent) 5%, transparent); }
 .staging-notice > div { margin-top: 8px; padding: 8px 12px; }
 .staging-ok { font-size: 13px; background: color-mix(in oklab, var(--ok) 8%, transparent); border: 1px solid color-mix(in oklab, var(--ok) 40%, transparent); border-left: 3px solid var(--ok); border-radius: var(--radius); }
 .staging-gone { font-size: 13px; padding: 8px 12px; border: 1px dashed var(--line); border-radius: var(--radius); margin: 6px 0; }
+/* Nominations grouped by target */
+.nomination-toolbar { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: normal; text-transform: none; letter-spacing: 0; color: var(--fg); flex-wrap: wrap; }
+.nomination-toolbar:empty { display: none; }
+.nomination-toolbar select { font: inherit; max-width: 100%; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: inherit; }
+.nomination-group-head { font-size: 14px; margin: 18px 0 6px; overflow-wrap: anywhere; }
+.nomination-group-empty { margin: 8px 0; }
+.staging-moved { font-size: 13px; padding: 8px 12px; border: 1px dashed var(--line); border-radius: var(--radius); margin: 6px 0; overflow-wrap: anywhere; }
+.warning-inline { color: var(--danger); }
 /* The target picker on a nomination card */
 .staging-picker:empty { display: none; }
 .target-picker { margin: 8px 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
@@ -911,7 +919,10 @@ tr:hover td { background: color-mix(in oklab, var(--accent) 5%, transparent); }
 .pretty-switch-on { display: none; }
 .sharing-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
 .sharing-head .refresh { margin-left: 0; }
-#ship-pretty-all { margin-left: auto; }
+.sharing-head #sharing-pending { white-space: nowrap; }
+.sharing-title { flex: 1 1 0; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.sharing-controls { flex: none; margin-left: auto; display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px 8px; }
+#ship-pretty-all { margin-left: 0; }
 .ship-pretty { margin-left: auto; padding: 0 2px; font-family: var(--mono); font-size: 10px; gap: 4px; }
 .ship-pretty .pretty-switch-track { width: 24px; height: 12px; }
 .ship-pretty .pretty-switch-knob { width: 8px; height: 8px; }

@@ -424,6 +424,45 @@ func TestScanAimedMergesIntoUnaimed(t *testing.T) {
 	}
 }
 
+// A nomination the user moved to another target is the one for that
+// target: a later scan of the same facts for it adds no second
+// nomination, and an overlapping moment for it grows the moved one.
+func TestScanMovedNominationCoversItsNewTarget(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, "rules:\n  - title: eng\n    criteria: work on the storage layer\n    target: eng\n  - title: notes\n    criteria: anything worth keeping\n    target: notes\n")
+	scan := func(rule, idx string) ScanResult {
+		t.Helper()
+		l := scanLLM{nomination: `[{"title": "A", "summary": "s", "rule": "` + rule + `", "fact_indices": ` + idx + `, "distill": false}]`}
+		res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	res := scan("eng", "[0, 1]")
+	if len(res.Nominations) != 1 {
+		t.Fatalf("first scan: %+v", res)
+	}
+	id := res.Nominations[0].ID
+	if _, err := Retarget(root, id, "notes", "", nil, "dan", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if res = scan("notes", "[0, 1]"); len(res.Nominations) != 0 {
+		t.Fatalf("the same facts for notes were nominated again: %+v", res)
+	}
+	if res = scan("notes", "[1, 2]"); len(res.Nominations) != 0 || len(res.Updated) != 1 || res.Updated[0].ID != id || res.Updated[0].Target != "notes" || res.Updated[0].Facts != 3 {
+		t.Fatalf("an overlapping moment for notes must grow %s: %+v", id, res)
+	}
+	ib, _ := Open(root)
+	all, _ := ib.List(StatusStaged)
+	ib.Close()
+	if len(all) != 1 || all[0].Aim() != "notes" {
+		t.Fatalf("want one staged nomination aimed at notes: %+v", all)
+	}
+}
+
 // Control: the publisher itself allows the same facts in two targets.
 func TestPublisherSharesSameFactsToTwoTargets(t *testing.T) {
 	root, dbPath := scanEnv(t)

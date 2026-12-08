@@ -417,6 +417,47 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 		},
 	)
 
+	// retarget_nomination
+	addSharingTool(server,
+		&mcp.Tool{
+			Name: "retarget_nomination",
+			Description: "Aim a pending nomination at another target, so sharing it (share_facts with no to, or shmem share <n-id>) sends it there. " +
+				"Shares nothing. Aiming it back at where it would go on its own, or passing an empty to, clears the choice. " +
+				"Refused when the same facts are already nominated for that target (the error names that nomination). Recorded privately.\n\n" +
+				"Args:\n    nomination_id: the nomination (n-…)\n    to: the target — bare name = the user's own project, owner/name = a space shared with them; empty = back to its own target",
+		},
+		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+			NominationID string `json:"nomination_id"`
+			To           string `json:"to"`
+		}) (*mcp.CallToolResult, any, error) {
+			ws, err := sharingWorkspaceFor(request)
+			if err != nil {
+				return nil, nil, err
+			}
+			p := ws.Pub
+			to := strings.TrimSpace(input.To)
+			if to != "" {
+				to = p.OwnTarget(to)
+				if chk := p.TargetResolver().Check(to); chk.Status == sharing.TargetUnknown {
+					return nil, nil, fmt.Errorf("unknown target %s — %s", to, chk.Hint())
+				}
+			}
+			def := ""
+			if cfg, cerr := staging.LoadRulesConfigFor(p); cerr == nil {
+				def = cfg.DefaultTarget()
+			}
+			res, err := staging.Retarget(p.Root, input.NominationID, to, def, p.OwnTarget, p.ActorUser, p.ActorAgent)
+			if err != nil {
+				return nil, nil, err
+			}
+			msg := fmt.Sprintf("%s now shares to %s (was %s).", res.ID, res.To, res.From)
+			if res.Unchanged {
+				msg = fmt.Sprintf("%s already shares to %s.", res.ID, res.To)
+			}
+			return structured(msg, res)
+		},
+	)
+
 	// forget_nomination
 	addSharingTool(server,
 		&mcp.Tool{
@@ -976,12 +1017,13 @@ func targetWarnings(pub sharing.Publisher, pending []staging.Item, cfg staging.R
 		}
 	}
 	for _, it := range pending {
-		if it.Target == "" {
+		aim := it.Aim()
+		if aim == "" {
 			continue
 		}
-		if chk := resolver.Check(pub.OwnTarget(it.Target)); chk.Status == sharing.TargetUnknown {
+		if chk := resolver.Check(pub.OwnTarget(aim)); chk.Status == sharing.TargetUnknown {
 			add(fmt.Sprintf("nomination %s aims at %q, which the remote doesn't know (%s) — share it with an explicit 'to'",
-				it.ID, it.Target, chk.Hint()))
+				it.ID, aim, chk.Hint()))
 		}
 	}
 	for _, rt := range cfg.Targets() {

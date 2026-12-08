@@ -31,17 +31,18 @@ import (
 type Action string
 
 const (
-	ActionPublish           Action = "publish"            // a memory/fact was published to an audience
-	ActionRevoke            Action = "revoke"             // a prior publication was revoked
-	ActionRuleCreate        Action = "rule-create"        // a standing rule was created (project on-write, NL rule)
-	ActionRuleDelete        Action = "rule-delete"        // a standing rule was removed
-	ActionProjectShare      Action = "project-share"      // a whole project was shared with a group
-	ActionProjectUnshare    Action = "project-unshare"    // project sharing revoked
-	ActionNominationShare   Action = "nomination-share"   // a staged nomination was shared
-	ActionNominationDiscard Action = "nomination-discard" // a staged nomination was discarded
-	ActionNominationForget  Action = "nomination-forget"  // a nomination was removed from staging, free to be nominated again
-	ActionNudgeAccept       Action = "nudge-accept"       // an agent nudge was accepted
-	ActionNudgeDismiss      Action = "nudge-dismiss"      // an agent nudge was dismissed
+	ActionPublish            Action = "publish"             // a memory/fact was published to an audience
+	ActionRevoke             Action = "revoke"              // a prior publication was revoked
+	ActionRuleCreate         Action = "rule-create"         // a standing rule was created (project on-write, NL rule)
+	ActionRuleDelete         Action = "rule-delete"         // a standing rule was removed
+	ActionProjectShare       Action = "project-share"       // a whole project was shared with a group
+	ActionProjectUnshare     Action = "project-unshare"     // project sharing revoked
+	ActionNominationShare    Action = "nomination-share"    // a staged nomination was shared
+	ActionNominationDiscard  Action = "nomination-discard"  // a staged nomination was discarded
+	ActionNominationForget   Action = "nomination-forget"   // a nomination was removed from staging, free to be nominated again
+	ActionNominationRetarget Action = "nomination-retarget" // a staged nomination was aimed at another target (Refs: from, to)
+	ActionNudgeAccept        Action = "nudge-accept"        // an agent nudge was accepted
+	ActionNudgeDismiss       Action = "nudge-dismiss"       // an agent nudge was dismissed
 )
 
 // Unit is what kind of thing the action applies to.

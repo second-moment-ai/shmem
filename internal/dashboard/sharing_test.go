@@ -238,6 +238,9 @@ func TestStagingShareUnshareAndTargets(t *testing.T) {
 			return structured(dst, "Shared 2 fact(s) → team.", map[string]any{"fact_ids": []string{"f1", "f2"}, "target": "team"})
 		case "unshare_facts":
 			return structured(dst, "Unshared 2 fact(s) from team.", map[string]any{"unshared": 2, "from": []string{"team"}, "restaged": true})
+		case "share_status":
+			// n-1 was moved to team by another surface.
+			return `{"default_target":"drafts","nominations":[{"id":"n-1","target":"notes","target_override":"team","source_ids":["a"]}]}`, nil
 		case "list_shared_projects":
 			// notes reached through two groups; wiki read-only.
 			return "Projects shared with you:\n  bob@example.com/notes (group=bob/crew, perms=r)\n  bob@example.com/notes (group=bob/writers, perms=rw)\n  bob@example.com/wiki (group=bob/crew, perms=r)", nil
@@ -271,6 +274,19 @@ func TestStagingShareUnshareAndTargets(t *testing.T) {
 	}
 	if _, has := calls["share_facts"]["to"]; has || calls["share_facts"]["nomination_id"] != "n-1" {
 		t.Errorf("share_facts args = %v; want the nomination and no to", calls["share_facts"])
+	}
+	// A card that still shows where it shared before it was moved is
+	// refused before anything ships; one that shows where it goes now
+	// shares.
+	delete(calls, "share_facts")
+	if code, out = post("/api/staging/accept", `{"id":"n-1","expect":"notes"}`); code != http.StatusConflict || !strings.Contains(out["error"].(string), "now shares to team") {
+		t.Fatalf("accept from a stale card = %d %v; want refused", code, out)
+	}
+	if _, called := calls["share_facts"]; called {
+		t.Error("share_facts called from a stale card")
+	}
+	if code, out = post("/api/staging/accept", `{"id":"n-1","expect":"team"}`); code != http.StatusOK {
+		t.Fatalf("accept from a current card = %d %v", code, out)
 	}
 	// Share to an own project shared with a group, and to a space the
 	// user can write.
@@ -321,5 +337,83 @@ func TestStagingShareUnshareAndTargets(t *testing.T) {
 	}
 	if strings.Join(targets.Own, ",") != "team" || strings.Join(targets.Shared, ",") != "bob@example.com/notes" {
 		t.Errorf("targets = %+v; want own team and shared bob@example.com/notes", targets)
+	}
+}
+
+// Retarget goes through the server's retarget_nomination, after the
+// same check a share makes: a bare name must be a project the account
+// holds. An empty target clears the choice without that check.
+func TestStagingRetarget(t *testing.T) {
+	srv, _ := setupDashboardTest(t)
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	data, _ := json.Marshal(map[string]any{
+		"version": 1, "default": "origin",
+		"remotes": map[string]any{"origin": map[string]any{"url": "https://memory.example.com/mcp", "token": "t"}},
+	})
+	if err := os.WriteFile(filepath.Join(root, "remotes.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	orig := callShareTool
+	t.Cleanup(func() { callShareTool = orig })
+	calls := map[string]map[string]any{}
+	callShareTool = func(_ context.Context, tool string, args map[string]any, dst any) (string, error) {
+		calls[tool] = args
+		var v any
+		switch tool {
+		case "project_info":
+			if args["name"] == "shmem" {
+				return "Project: shmem\n  facts: 4\n  shared: group=alice/crew perms=r", nil
+			}
+			return "", fmt.Errorf("remotedb: project_info returned error: project %q not found", args["name"])
+		case "retarget_nomination":
+			if args["nomination_id"] == "n-dup" {
+				return "", errors.New(`remotedb: retarget_nomination returned error: these facts are already nominated for shmem as n-9`)
+			}
+			to, _ := args["to"].(string)
+			v = map[string]any{"id": args["nomination_id"], "from": "team", "to": map[bool]string{true: "team", false: to}[to == ""], "target_override": to}
+		default:
+			return "", errors.New("unexpected tool " + tool)
+		}
+		if dst != nil {
+			b, _ := json.Marshal(v)
+			json.Unmarshal(b, dst)
+		}
+		return "ok", nil
+	}
+	post := func(body string) (int, map[string]any) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/staging/retarget", strings.NewReader(body)))
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+
+	if code, out := post(`{"id":"n-1","to":"shmem"}`); code != http.StatusOK || out["to"] != "shmem" || out["target_override"] != "shmem" || out["from"] != "team" {
+		t.Fatalf("retarget to shmem = %d %v", code, out)
+	}
+	if a := calls["retarget_nomination"]; a["nomination_id"] != "n-1" || a["to"] != "shmem" {
+		t.Errorf("retarget_nomination args = %v", a)
+	}
+	delete(calls, "retarget_nomination")
+	if code, out := post(`{"id":"n-1","to":"nope"}`); code != http.StatusBadRequest || !strings.Contains(out["error"].(string), `no project named "nope"`) {
+		t.Fatalf("retarget to nope = %d %v", code, out)
+	}
+	if _, called := calls["retarget_nomination"]; called {
+		t.Error("retarget_nomination called for a project that doesn't exist")
+	}
+	delete(calls, "project_info")
+	if code, out := post(`{"id":"n-1","to":""}`); code != http.StatusOK || out["to"] != "team" || out["target_override"] != "" {
+		t.Fatalf("clear = %d %v", code, out)
+	}
+	if _, called := calls["project_info"]; called {
+		t.Error("clearing checked a target")
+	}
+	if code, out := post(`{"id":"n-dup","to":"shmem"}`); code != http.StatusBadGateway || !strings.Contains(out["error"].(string), "already nominated for shmem as n-9") || strings.Contains(out["error"].(string), "remotedb") {
+		t.Fatalf("duplicate = %d %v; want the server's refusal, unwrapped", code, out)
+	}
+	if code, _ := post(`{"id":"f1","to":"shmem"}`); code != http.StatusBadRequest {
+		t.Errorf("retarget of a fact id = %d; want refused", code)
 	}
 }

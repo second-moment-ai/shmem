@@ -17,7 +17,7 @@ type Preview struct {
 	ID          string       `json:"id"`
 	Title       string       `json:"title"`
 	Rule        string       `json:"rule"`
-	Target      string       `json:"target"` // pre-aimed target, "" = default at share time
+	Target      string       `json:"target"` // where it is aimed (Item.Aim), "" = default at share time
 	Status      string       `json:"status"` // staged / shared / discarded / auto_shared
 	Distilled   bool         `json:"distilled"`
 	Redacted    bool         `json:"redacted"`               // ships its span with redacted stand-ins
@@ -66,7 +66,7 @@ func PreviewNominationTo(pub sharing.Publisher, nomID, target string) (Preview, 
 	// rather than shown as shippable. Best-effort: if the filters can't be
 	// loaded we fall back to the raw facts rather than hide the content.
 	if target == "" {
-		target = it.Target
+		target = it.Aim()
 	}
 	if target == "" {
 		if cfg, cerr := LoadRulesConfigFor(pub); cerr == nil {
@@ -88,7 +88,7 @@ func PreviewNominationTo(pub sharing.Publisher, nomID, target string) (Preview, 
 		ID:          it.ID,
 		Title:       it.Title,
 		Rule:        it.Rule,
-		Target:      it.Target,
+		Target:      it.Aim(),
 		Status:      it.Status,
 		Distilled:   it.Narrated(),
 		Redacted:    it.Redacted(),

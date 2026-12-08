@@ -129,8 +129,15 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 			if it.Rule != "" {
 				detail += " · rule: " + truncateMiddle(it.Rule, 24)
 			}
-			if it.Target != "" && unknownTarget != nil && unknownTarget(it.Target) {
-				detail += " · unknown target " + it.Target + " — re-aim with --to"
+			if aim := it.Aim(); aim != "" && unknownTarget != nil && unknownTarget(aim) {
+				detail += " · unknown target " + aim + " — re-aim with --to"
+			}
+			if it.TargetOverride != "" {
+				own := it.Target
+				if own == "" {
+					own = "the default target"
+				}
+				detail += " · aimed here instead of " + own
 			}
 			detail += ")"
 			if it.NarratedWhy != "" && it.Narrated() {
@@ -146,7 +153,7 @@ func printShareStatus(out io.Writer, sum sharestatus.Summary, now time.Time, unk
 			}
 			aim := ""
 			if multi {
-				target := it.Target
+				target := it.Aim()
 				if target == "" && len(sum.Spaces) > 0 {
 					target = sum.Spaces[0].Target // the default target sorts first
 				}

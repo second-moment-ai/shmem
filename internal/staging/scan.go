@@ -202,6 +202,9 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 	ownItems := func(items []Item) []Item {
 		for i := range items {
 			items[i].Target = pub.OwnTarget(items[i].Target)
+			if items[i].TargetOverride != "" {
+				items[i].TargetOverride = pub.OwnTarget(items[i].TargetOverride)
+			}
 		}
 		return items
 	}
@@ -405,7 +408,7 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 				if pending[i].ID != merged.ID {
 					continue
 				}
-				if checkTarget, ok := draftNeedsCheck(cfg, pending[i], pending[i].Target, facts); ok && merged.reminted {
+				if checkTarget, ok := draftNeedsCheck(cfg, pending[i], pending[i].Aim(), facts); ok && merged.reminted {
 					var held string
 					pending[i], held, _ = recheck(ib, pub, l, dbPath, cfg, pending[i], nom, checkTarget)
 					merged.Distilled, merged.Redacted, merged.Ships = pending[i].Narrated(), pending[i].Redacted(), len(pending[i].Shipping())
@@ -434,7 +437,7 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 		// Everything already shared to this target, nothing new →
 		// duplicate. (The coverage list catches most of these upstream;
 		// this is the deterministic backstop.)
-		if allIn(nom.SourceIDs, sharedSources[target]) || settledSpan(settled, nom.SourceIDs, target) {
+		if allIn(nom.SourceIDs, sharedSources[target]) || settledSpan(settled, nom.SourceIDs, target) || pendingSpan(pending, nom.SourceIDs, target) {
 			continue
 		}
 
@@ -717,12 +720,15 @@ func sharedState(root, dbPath string, own func(string) string) ([]shares.Entry, 
 // An item whose share was taken back entirely covers nothing.
 func coverSettled(sharedSources map[string]map[string]string, settled []Item) {
 	for _, it := range settled {
-		if it.Target == "" {
+		// It was shared where it was aimed, which a move can make
+		// another target than its rule's.
+		aim := it.Aim()
+		if aim == "" {
 			continue
 		}
 		for _, id := range it.SourceIDs {
-			if _, ok := sharedSources[it.Target][id]; ok {
-				markShared(sharedSources, it.Target, it.SourceIDs)
+			if _, ok := sharedSources[aim][id]; ok {
+				markShared(sharedSources, aim, it.SourceIDs)
 				break
 			}
 		}
@@ -749,7 +755,9 @@ func markShared(sharedSources map[string]map[string]string, target string, ids [
 // into one that didn't. Only still-staged items merge —
 // widening one a rule already auto-shared would claim facts that were
 // never shared — and an unaimed side matches any target, so only a
-// moment matching rules aimed at two targets stays two nominations. Returns the updated info (nil when nothing overlapped) and
+// moment matching rules aimed at two targets stays two nominations.
+// An item matches on where it is aimed (Item.Aim): one the user moved
+// takes the moments for its new target, not its rule's. Returns the updated info (nil when nothing overlapped) and
 // an error the caller MUST treat as "skip this nomination" — falling
 // through to create a fresh one would duplicate the overlapping span,
 // and (for a minted nomination) a persist or re-mint failure must
@@ -773,14 +781,15 @@ func markShared(sharedSources map[string]map[string]string, target string, ids [
 func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, cfg RulesConfig, nom Nomination, target string, sibs []Sibling, parts *siblingGroups, sharedSources map[string]map[string]string, pending []Item) (*NomInfo, error) {
 	for idx := range pending {
 		it := &pending[idx]
-		if it.Status != StatusStaged || (target != "" && it.Target != "" && it.Target != target) || !anyOverlap(nom.SourceIDs, toSet(it.SourceIDs)) {
+		aim := it.Aim()
+		if it.Status != StatusStaged || (target != "" && aim != "" && aim != target) || !anyOverlap(nom.SourceIDs, toSet(it.SourceIDs)) {
 			continue
 		}
 		// A nomination no rule matched stays apart from the aimed ones:
 		// it joins only an unaimed item, and an aimed nomination never
 		// folds into the item one made, where it would lose its rule,
 		// its target and its auto-share.
-		if (nom.unmatched && it.Target != "") || (target != "" && it.Rule == "" && it.Target == "") {
+		if (nom.unmatched && aim != "") || (target != "" && it.Rule == "" && it.Target == "") {
 			continue
 		}
 		merged := unionIDs(it.SourceIDs, nom.SourceIDs)
@@ -789,13 +798,13 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		pub.CollapseTools, pub.ScrubPaths = cfg.CollapseTools(it.Rule, it.Project), true
 		chars := sync.OnceValue(func() int { return spanChars(pub, dbPath, merged) })
 		form := mergedForm(*it, nom.Form, chars)
-		newSibs := unionSiblings(it.Target, it.Siblings, sibs)
+		newSibs := unionSiblings(aim, it.Siblings, sibs)
 		if len(merged) == len(it.SourceIDs) && form == it.shipForm() && len(newSibs) == len(it.Siblings) {
 			// Fully contained, with nothing stricter to apply: nothing
 			// new to persist. (A raw item that a redact or narrate
 			// nomination falls inside is minted below, so it doesn't
 			// ship raw.)
-			return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Redacted: it.Redacted(), Ships: len(it.Shipping()), Target: it.Target}, nil
+			return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Redacted: it.Redacted(), Ships: len(it.Shipping()), Target: aim}, nil
 		}
 
 		// Mint over the widened span BEFORE persisting anything: a
@@ -807,7 +816,9 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		next.SourceIDs = merged
 		next.Hide = unionIDs(it.Hide, nom.Redact)
 		next.Siblings = newSibs
-		mintTarget := it.Target
+		// Mint for where the item ships: a move (Item.Aim) can aim it
+		// elsewhere than the rule's target it still merges on.
+		mintTarget := it.Aim()
 		if mintTarget == "" {
 			mintTarget = cfg.DefaultTarget()
 		}
@@ -816,7 +827,7 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		named := nom
 		named.Title, named.Redact, named.SourceIDs = it.Title, next.Hide, merged
 		var shared map[string]string
-		if t := cmp.Or(it.Target, target); t != "" {
+		if t := cmp.Or(it.Aim(), target); t != "" {
 			shared = sharedSources[t]
 		}
 		c, group, split := splitMerged(l, dbPath, cfg, parts, next)
@@ -886,7 +897,7 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 			_, _ = pub.Delete(gone)
 		}
 		*it = next // keep the caller's snapshot current
-		return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Redacted: it.Redacted(), Ships: len(it.Shipping()), Target: it.Target, reminted: true}, nil
+		return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Redacted: it.Redacted(), Ships: len(it.Shipping()), Target: aim, reminted: true}, nil
 	}
 	return nil, nil
 }
@@ -895,22 +906,30 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 // siblings' (see partitionSiblings) and returns its target's copy and
 // the group. split is false when the item has no siblings, the
 // partition failed, or all of the span is its target's: it then ships
-// as if it had none.
+// as if it had none. Its target is where it is aimed (Item.Aim), so a
+// moved item takes the part for the target it ships to.
 func splitMerged(l llm.LLM, dbPath string, cfg RulesConfig, parts *siblingGroups, it Item) (c targetCopy, group []Nomination, split bool) {
-	if it.Target == "" || len(it.Siblings) == 0 {
+	aim := it.Aim()
+	if aim == "" || len(it.Siblings) == 0 {
 		return c, nil, false
 	}
 	group = []Nomination{{Rule: it.Rule, Project: it.Project, SourceIDs: it.SourceIDs}}
-	targets := []string{it.Target}
+	targets := []string{aim}
 	for _, s := range it.Siblings {
+		if s.Target == aim {
+			continue
+		}
 		group = append(group, Nomination{Rule: s.Rule, Project: it.Project, SourceIDs: it.SourceIDs})
 		targets = append(targets, s.Target)
+	}
+	if len(targets) == 1 {
+		return c, nil, false
 	}
 	copies, ok := parts.partition(l, dbPath, cfg, group, targets)
 	if !ok {
 		return c, nil, false
 	}
-	c = copies[it.Target]
+	c = copies[aim]
 	return c, group, c.omitted || c.neverHit
 }
 
@@ -1295,11 +1314,16 @@ func standIns(it Item) []string {
 	return out
 }
 
+// unaimedNotePrefix begins every note unaimedWhy writes. A listed item
+// with a chosen target drops such a note (see List).
+const unaimedNotePrefix = "no target: "
+
 // unaimedWhy says why nom has no target, for the item's note: review
 // shows an unaimed draft with nothing to say where it would go, and the
 // person approving it needs to know whether that's the rule or the
 // moment.
 func unaimedWhy(cfg RulesConfig, nom Nomination) string {
+	// Every reason starts with unaimedNotePrefix, which listing reads.
 	const pick = "; pick a target when you approve it"
 	if nom.CrossProject {
 		return "no target: the moment spans more than one project, so no one project's rule aims it" + pick
@@ -1415,11 +1439,29 @@ func settledItems(ib *DB) []Item {
 // nomination for target. The ledger can miss it — a share edited by
 // hand ships a fact with no provenance — so this is the backstop. A
 // manually shared unaimed nomination keeps no target, so it counts for
-// every target.
+// every target. A nomination counts for where it was aimed (Item.Aim).
 func settledSpan(settled []Item, ids []string, target string) bool {
 	h := spanHash(ids)
 	for _, it := range settled {
-		if (it.Target == "" || target == "" || it.Target == target) && spanHash(it.SourceIDs) == h {
+		aim := it.Aim()
+		if (aim == "" || target == "" || aim == target) && spanHash(it.SourceIDs) == h {
+			return true
+		}
+	}
+	return false
+}
+
+// pendingSpan reports whether exactly this span already awaits review
+// aimed at target. Add dedups on the rule's target, so a nomination the
+// user moved to target would otherwise be nominated there a second
+// time; mergeIntoPending catches most of these, this is the backstop.
+func pendingSpan(pending []Item, ids []string, target string) bool {
+	if target == "" {
+		return false
+	}
+	h := spanHash(ids)
+	for _, it := range pending {
+		if it.Status == StatusStaged && it.Aim() == target && spanHash(it.SourceIDs) == h {
 			return true
 		}
 	}
@@ -1461,8 +1503,8 @@ func coverageTitles(pending []Item, activeShares []shares.Entry) []string {
 		if len(out) >= maxCoveragePending {
 			break
 		}
-		if it.Target != "" {
-			out = append(out, it.Title+" (nominated for "+it.Target+")")
+		if aim := it.Aim(); aim != "" {
+			out = append(out, it.Title+" (nominated for "+aim+")")
 		} else {
 			out = append(out, it.Title+" (nominated)")
 		}

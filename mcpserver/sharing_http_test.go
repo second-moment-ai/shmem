@@ -534,3 +534,52 @@ func TestUnshareRestageUndoesFilingIntoAnUnsharedProject(t *testing.T) {
 		t.Fatalf("after undo: %d facts still in notes, want 0", n)
 	}
 }
+
+// retarget_nomination aims a nomination elsewhere: share_facts with no
+// to sends it there, share_status shows the choice, an unknown space is
+// refused, and unsharing back to review keeps it.
+func TestRetargetNominationOverHTTP(t *testing.T) {
+	alice, _, aliceRoot := accountClients(t)
+	ctx := context.Background()
+	call(t, alice, "set_sharing", map[string]any{"enabled": true})
+	call(t, alice, "create_project", map[string]any{"name": "team"})
+	call(t, alice, "create_group", map[string]any{"name": "crew"})
+	call(t, alice, "share_project", map[string]any{"project": "team", "group": "alice/crew", "permission": "r"})
+	a := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "a decision"}))
+	ib, err := staging.Open(aliceRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(staging.Item{ID: "n-00000001", Title: "one fact", SourceIDs: []string{a}, Target: "notes"})
+	ib.Close()
+
+	if _, err := alice.CallTool(ctx, "retarget_nomination", map[string]any{"nomination_id": "n-00000001", "to": "carol/nowhere"}); err == nil || !strings.Contains(err.Error(), "unknown target") {
+		t.Fatalf("retarget to an unknown space: err = %v; want it refused", err)
+	}
+	var res staging.RetargetResult
+	if _, err := alice.CallToolStructured(ctx, "retarget_nomination", map[string]any{"nomination_id": "n-00000001", "to": "team"}, &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.From != "notes" || res.To != "team" || res.Override != "team" {
+		t.Fatalf("retarget = %+v; want notes → team", res)
+	}
+	if out := call(t, alice, "share_status", nil); !strings.Contains(out, `"target_override": "team"`) {
+		t.Errorf("share_status doesn't show the chosen target: %s", out)
+	}
+	var shared ShareResult
+	if _, err := alice.CallToolStructured(ctx, "share_facts", map[string]any{"nomination_id": "n-00000001"}, &shared); err != nil {
+		t.Fatal(err)
+	}
+	if shared.Target != "team" {
+		t.Fatalf("share_facts with no to went to %q; want the chosen target, team", shared.Target)
+	}
+	var un UnshareResult
+	if _, err := alice.CallToolStructured(ctx, "unshare_facts", map[string]any{"fact_id": "n-00000001", "restage": true}, &un); err != nil || !un.Restaged {
+		t.Fatalf("unshare restage = %+v, %v", un, err)
+	}
+	ib, _ = staging.Open(aliceRoot)
+	defer ib.Close()
+	if it, _ := ib.Get("n-00000001"); it.Status != staging.StatusStaged || it.Aim() != "team" {
+		t.Errorf("after unshare: %s aimed at %q; want back in review, still aimed at team", it.Status, it.Aim())
+	}
+}

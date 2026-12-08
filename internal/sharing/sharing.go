@@ -42,6 +42,7 @@
 package sharing
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -1667,8 +1668,9 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 	if includePrivate {
 		if ledger, lerr := shares.Open(p.Root); lerr == nil {
 			for action, event := range map[shares.Action]string{
-				shares.ActionNominationDiscard: "discard",
-				shares.ActionNominationForget:  "forget",
+				shares.ActionNominationDiscard:  "discard",
+				shares.ActionNominationForget:   "forget",
+				shares.ActionNominationRetarget: "retarget",
 			} {
 				entries, eerr := ledger.List(shares.Filter{Action: action})
 				if eerr != nil {
@@ -1678,10 +1680,17 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 					if e.Timestamp.Before(since) {
 						continue
 					}
-					out = append(out, LogEntry{
+					le := LogEntry{
 						When: e.Timestamp, Actor: e.ActorUser, Event: event,
 						FactID: e.Selector, Snippet: e.Refs["title"], Private: true,
-					})
+					}
+					if action == shares.ActionNominationRetarget {
+						// Where it was aimed before and after; "" when there
+						// was no default target to resolve to.
+						name := func(t string) string { return cmp.Or(t, "no target") }
+						le.Target = name(e.Refs["from"]) + " → " + name(e.Refs["to"])
+					}
+					out = append(out, le)
 				}
 			}
 			ledger.Close()
