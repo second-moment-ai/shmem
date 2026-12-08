@@ -12,7 +12,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/store"
 )
 
@@ -105,17 +104,23 @@ func indexBuildJobArgs() ([]string, error) {
 }
 
 // indexBuildJobEnv is the environment the job needs to build dbPath's
-// store: SHMEM_ROOT when set, and SHMEM_DB_PATH when dbPath is not the
-// default store.
+// store: SHMEM_ROOT when set, and always SHMEM_DB_PATH, made absolute,
+// since the job runs from another directory and the file names the
+// store it builds (indexBuildJobIsFor).
 func indexBuildJobEnv(dbPath string) [][2]string {
 	var env [][2]string
 	if root := os.Getenv("SHMEM_ROOT"); root != "" {
 		env = append(env, [2]string{"SHMEM_ROOT", root})
 	}
-	if dbPath != projects.GetUnifiedDBPath() {
-		env = append(env, [2]string{"SHMEM_DB_PATH", dbPath})
+	return append(env, [2]string{"SHMEM_DB_PATH", absDBPath(dbPath)})
+}
+
+// absDBPath is dbPath made absolute, or as given if that fails.
+func absDBPath(dbPath string) string {
+	if abs, err := filepath.Abs(dbPath); err == nil {
+		return abs
 	}
-	return env
+	return dbPath
 }
 
 // scheduleIndexBuild installs the job for dbPath's store and returns the
@@ -128,15 +133,16 @@ func scheduleIndexBuild(dbPath string) (string, error) {
 	return indexBuildScheduledLine, nil
 }
 
-// indexBuildJobInstalled reports whether a scheduled build job is
-// installed (its file exists).
-func indexBuildJobInstalled() bool {
+// indexBuildJobInstalled reports whether the installed scheduled build
+// job, if any, builds dbPath's store. There is one job per machine, so
+// deferring a second store moves the job to it.
+func indexBuildJobInstalled(dbPath string) bool {
 	files := indexBuildJobFiles()
 	if len(files) == 0 {
 		return false
 	}
-	_, err := os.Stat(files[0])
-	return err == nil
+	data, err := os.ReadFile(files[0])
+	return err == nil && indexBuildJobIsFor(string(data), dbPath)
 }
 
 // indexBuildUnschedule removes the job that builds dbPath's store, once
@@ -145,27 +151,16 @@ func indexBuildJobInstalled() bool {
 // store. Errors are ignored: a job left behind finds nothing to build
 // and removes itself.
 func indexBuildUnschedule(dbPath string) {
-	files := indexBuildJobFiles()
-	if len(files) == 0 {
-		return
-	}
-	data, err := os.ReadFile(files[0])
-	if err != nil || !indexBuildJobIsFor(string(data), dbPath) {
+	if !indexBuildJobInstalled(dbPath) {
 		return
 	}
 	_ = removeIndexBuildJob()
 }
 
 // indexBuildJobIsFor reports whether the job file content builds
-// dbPath's store: it names the store if dbPath is not the default, and
-// names none if it is.
+// dbPath's store: it names the store's absolute path.
 func indexBuildJobIsFor(content, dbPath string) bool {
-	for _, kv := range indexBuildJobEnv(dbPath) {
-		if kv[0] == "SHMEM_DB_PATH" {
-			return strings.Contains(content, indexBuildEnvEntry(kv[0], kv[1]))
-		}
-	}
-	return !strings.Contains(content, "SHMEM_DB_PATH")
+	return strings.Contains(content, indexBuildEnvEntry("SHMEM_DB_PATH", absDBPath(dbPath)))
 }
 
 // inIndexBuildWindow reports whether a scheduled run may build at t.

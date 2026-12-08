@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/qa"
 	"github.com/second-moment-ai/shmem/internal/store"
 )
 
@@ -60,7 +61,7 @@ func deferScheduled(t *testing.T) (string, string) {
 	if err := runIndexBuild(&out, dbPath, indexBuildOpts{}); err != nil {
 		t.Fatal(err)
 	}
-	if !indexBuildJobInstalled() {
+	if !indexBuildJobInstalled(dbPath) {
 		t.Fatalf("a later answer installed no job:\n%s", out.String())
 	}
 	return dbPath, out.String()
@@ -99,7 +100,7 @@ func TestIndexBuildJob_ScheduledThenRemovedOnBuild(t *testing.T) {
 			t.Errorf("job lacks %q:\n%s", want, data)
 		}
 	}
-	notice := indexBuildNotice(store.UpgradeStatus{Deferred: true, Estimate: store.UpgradeEstimate{RankFacts: 1_000_000, RankPerFact: 150 * time.Microsecond}})
+	notice := indexBuildNotice(store.UpgradeStatus{Deferred: true, Estimate: store.UpgradeEstimate{RankFacts: 1_000_000, RankPerFact: 150 * time.Microsecond}}, dbPath)
 	if !strings.Contains(notice, "scheduled to run on its own at 3:00") || !strings.Contains(notice, indexBuildCmd) {
 		t.Errorf("reminder with a job installed: %s", notice)
 	}
@@ -155,12 +156,49 @@ func TestIndexBuildJob_RemovedOtherWays(t *testing.T) {
 // A job for one store stays when another store's build finishes.
 func TestIndexBuildJob_OtherStoreKept(t *testing.T) {
 	fakeIndexBuildJobs(t, false)
-	deferScheduled(t)
+	dbPath, _ := deferScheduled(t)
 	other := indexBuildStore(t)
 	indexBuildUnschedule(other)
-	if !indexBuildJobInstalled() {
+	if !indexBuildJobInstalled(dbPath) {
 		t.Error("another store's build removed the job")
 	}
+	// Nor does that store's reminder say a build is scheduled for it.
+	notice := indexBuildNotice(store.UpgradeStatus{Deferred: true, Estimate: store.UpgradeEstimate{RankFacts: 1_000_000, RankPerFact: 150 * time.Microsecond}}, other)
+	if strings.Contains(notice, "scheduled") || !strings.Contains(notice, "To run it") {
+		t.Errorf("reminder for a store the job doesn't build: %s", notice)
+	}
+}
+
+// With both ranking stages off, a later answer schedules nothing: the
+// job wouldn't see the shell's settings and would build anyway.
+func TestIndexBuildJob_NotScheduledWhenRankingOff(t *testing.T) {
+	fakeIndexBuildJobs(t, false)
+	t.Setenv(qa.RerankEnv, "off")
+	t.Setenv(qa.IdentLinksEnv, "off")
+	dbPath := indexBuildStore(t)
+	rewindRankIndex(t, dbPath)
+	fakeIndexBuild(t, 20*time.Minute, true, answerLater)
+	var out bytes.Buffer
+	if err := deferIndexBuildFor(t, &out, dbPath); err != nil {
+		t.Fatal(err)
+	}
+	if left := jobFilesLeft(); len(left) != 0 {
+		t.Errorf("job scheduled with ranking off: %v", left)
+	}
+	if !strings.Contains(out.String(), "Run it when you can") {
+		t.Errorf("output lacks the manual command:\n%s", out.String())
+	}
+}
+
+// deferIndexBuildFor defers dbPath's build as a later answer does.
+func deferIndexBuildFor(t *testing.T, w io.Writer, dbPath string) error {
+	t.Helper()
+	st, err := store.Open(filepath.Join(dbPath, "facts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	return deferIndexBuild(w, st, dbPath, indexBuildOpts{}, "")
 }
 
 // With no job installed, removing it runs nothing.
@@ -214,8 +252,8 @@ func TestRunScheduledIndexBuild_Window(t *testing.T) {
 	if err := runScheduledIndexBuild(io.Discard, dbPath); err != nil {
 		t.Fatal(err)
 	}
-	if deferred, e := deferredState(t, dbPath); !deferred || e.Empty() || !indexBuildJobInstalled() {
-		t.Errorf("at 9:00: deferred %v, left %+v, job %v; want untouched", deferred, e, indexBuildJobInstalled())
+	if deferred, e := deferredState(t, dbPath); !deferred || e.Empty() || !indexBuildJobInstalled(dbPath) {
+		t.Errorf("at 9:00: deferred %v, left %+v, job %v; want untouched", deferred, e, indexBuildJobInstalled(dbPath))
 	}
 
 	fakeClock(t, 2)
@@ -266,18 +304,33 @@ func TestRunScheduledIndexBuild_NeverRemovesJob(t *testing.T) {
 	}
 }
 
-// The job names the store only when it is not the default one.
+// The job always names its store by absolute path, the default store
+// too, so one root's default store is not taken for another's.
 func TestIndexBuildJobEnv(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("SHMEM_ROOT", root)
-	env := indexBuildJobEnv(filepath.Join(root, "db"))
-	if len(env) != 1 || env[0] != [2]string{"SHMEM_ROOT", root} {
-		t.Errorf("default store: env %v, want SHMEM_ROOT only", env)
+	def := filepath.Join(root, "db")
+	env := indexBuildJobEnv(def)
+	if len(env) != 2 || env[0] != [2]string{"SHMEM_ROOT", root} || env[1] != [2]string{"SHMEM_DB_PATH", def} {
+		t.Errorf("default store: env %v, want SHMEM_ROOT and SHMEM_DB_PATH", env)
 	}
-	other := filepath.Join(t.TempDir(), "db")
-	env = indexBuildJobEnv(other)
-	if len(env) != 2 || env[1] != [2]string{"SHMEM_DB_PATH", other} {
-		t.Errorf("another store: env %v, want SHMEM_DB_PATH too", env)
+	content := indexBuildEnvEntry("SHMEM_DB_PATH", def)
+	if indexBuildJobIsFor(content, filepath.Join(t.TempDir(), "db")) {
+		t.Error("a job for one root's default store matched another's")
+	}
+}
+
+// A relative store path is written absolute, and still matches.
+func TestIndexBuildJobEnv_RelativePath(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	env := indexBuildJobEnv("mystore")
+	abs, _ := filepath.Abs("mystore")
+	if got := env[len(env)-1]; got != [2]string{"SHMEM_DB_PATH", abs} {
+		t.Errorf("relative store: %v, want %s", got, abs)
+	}
+	if !indexBuildJobIsFor(indexBuildEnvEntry("SHMEM_DB_PATH", abs), "mystore") {
+		t.Error("the relative path doesn't match its own job")
 	}
 }
 

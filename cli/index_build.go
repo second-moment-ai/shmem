@@ -356,7 +356,9 @@ func deferIndexBuild(w io.Writer, st *store.FactStore, dbPath string, o indexBui
 	}
 	fmt.Fprintf(w, "%sUntil it runs, ask ranks with what is indexed so far; new facts are indexed as they arrive.\n", in)
 	scheduled := false
-	if indexBuildScheduler != nil {
+	// Not when nothing reads the index: the job doesn't get the shell's
+	// SHMEM_QA_* settings, so it would build it anyway.
+	if indexBuildScheduler != nil && qa.RankingIndexUsed() {
 		if when, err := indexBuildScheduler(dbPath); err == nil && when != "" {
 			fmt.Fprintf(w, "%s%s\n", in, when)
 			scheduled = true
@@ -520,17 +522,18 @@ func indexBuildReminder() string {
 	if err != nil {
 		return ""
 	}
-	return indexBuildNotice(st)
+	return indexBuildNotice(st, projects.GetActiveDBPath())
 }
 
 // indexBuildNotice is the reminder for a store's state, "" when there is
-// nothing to remind of.
-func indexBuildNotice(st store.UpgradeStatus) string {
+// nothing to remind of. dbPath is the store's, to tell whether the
+// scheduled job builds it.
+func indexBuildNotice(st store.UpgradeStatus, dbPath string) string {
 	if st.Never || st.Estimate.Empty() || (!st.Deferred && st.Estimate.RankFacts < store.RankBuildBatch) {
 		return ""
 	}
 	run := fmt.Sprintf("To run it, in a terminal, ideally late at night: `%s`. ", indexBuildCmd)
-	if indexBuildJobInstalled() {
+	if indexBuildJobInstalled(dbPath) {
 		run = fmt.Sprintf("It is scheduled to run on its own at %d:00 at night, if the machine is awake; to run it now, in a terminal: `%s`. ", indexBuildJobHour, indexBuildCmd)
 	}
 	return fmt.Sprintf("NOTICE for the user from shmem (tell them at a natural pause, in your own words): "+

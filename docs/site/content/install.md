@@ -209,4 +209,4 @@ Check `~/.shmem/.env` for the config that's loaded and `shmem admin status` for 
 
 - **Hosted accounts and the Claude app.** See [Hosted](../hosted/) and [The Claude app](../claude-app/).
 - **Per-repo projects.** `shmem init` inside a repo gives it its own project tag (it writes `.shmem/project` and nothing else); it isn't part of getting started. See [Projects](../projects/).
-- **Removing shmem** (`rm -rf ~/.local/bin/shmem ~/.local/bin/shmem-mcp ~/.shmem/`). If the user changes their mind, point them at this; don't auto-uninstall.
+- **Removing shmem** (`rm -rf ~/.local/bin/shmem ~/.local/bin/shmem-mcp ~/.shmem/`). If the user changes their mind, point them at this; don't auto-uninstall. If an index build was left for later, first remove its nightly job too. On macOS: `launchctl bootout gui/$(id -u)/ai.secondmoment.shmem.index-build; rm -f ~/Library/LaunchAgents/ai.secondmoment.shmem.index-build.plist`. On Linux: `systemctl --user disable --now ai.secondmoment.shmem.index-build.timer; rm -f ~/.config/systemd/user/ai.secondmoment.shmem.index-build.{service,timer}`.

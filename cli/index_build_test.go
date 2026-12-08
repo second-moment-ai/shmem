@@ -240,28 +240,28 @@ func TestRunIndexBuild_NothingQuiet(t *testing.T) {
 
 func TestIndexBuildNotice(t *testing.T) {
 	deferred := store.UpgradeStatus{Deferred: true, Estimate: store.UpgradeEstimate{RankFacts: 1_000_000, RankPerFact: 150 * time.Microsecond}}
-	msg := indexBuildNotice(deferred)
+	msg := indexBuildNotice(deferred, "")
 	for _, want := range []string{"1,000,000 facts", "about 3 minutes", indexBuildCmd, "late at night", "dropped"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("notice lacks %q: %s", want, msg)
 		}
 	}
-	if msg := indexBuildNotice(store.UpgradeStatus{}); msg != "" {
+	if msg := indexBuildNotice(store.UpgradeStatus{}, ""); msg != "" {
 		t.Errorf("nothing to build: notice %q", msg)
 	}
 	small := store.UpgradeStatus{Estimate: store.UpgradeEstimate{RankFacts: 300, RankPerFact: time.Millisecond}}
-	if msg := indexBuildNotice(small); msg != "" {
+	if msg := indexBuildNotice(small, ""); msg != "" {
 		t.Errorf("a small backlog nobody deferred, which the background finishes: notice %q", msg)
 	}
 	small.Deferred = true
-	if indexBuildNotice(small) == "" {
+	if indexBuildNotice(small, "") == "" {
 		t.Error("a deferred build gave no notice")
 	}
 	if !strings.Contains(msg, "--never") {
 		t.Errorf("notice doesn't say how to stop it: %s", msg)
 	}
 	deferred.Never = true
-	if msg := indexBuildNotice(deferred); msg != "" {
+	if msg := indexBuildNotice(deferred, ""); msg != "" {
 		t.Errorf("after never: notice %q", msg)
 	}
 }
