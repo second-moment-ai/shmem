@@ -113,8 +113,8 @@ million facts.
 - **No terminal** (an agent, a script, `shmem install --yes`): it never
   asks, and builds only when the estimate is under a minute. A longer
   build is left for later, and the estimate and the command are printed.
-- **Never** (or `--never`): no reminders, and install and upgrade don't
-  offer the build again; they print one line saying how to build it. The
+- **Never** (or `--never`): no reminders, no scheduled run, and install
+  and upgrade don't offer the build again; they print one line saying how to build it. The
   old facts stay unindexed until you run this command, which still builds.
   With `SHMEM_QA_RERANK=off` and `SHMEM_QA_IDENT_LINKS=off` nothing reads
   the ranking index: shmem treats the build as turned off the same way,
@@ -130,6 +130,17 @@ Building now. While it runs, agents' hooks may be slow to save memories, and a c
   ranking index: 975,000 of 975,000 facts
 ✓ Index build done in 2m48s.
 ```
+
+On macOS and Linux a build left for later also runs on its own at 3:00
+at night. shmem adds a per-user job for it: a launchd agent in
+`~/Library/LaunchAgents` on macOS, a systemd user timer in
+`~/.config/systemd/user` (or under `$XDG_CONFIG_HOME`) on Linux. The
+machine must be awake at 3:00, with you logged in; a machine asleep then runs the job when it next wakes, but
+builds only between 1:00 and 6:00, so it doesn't start a long build in the
+morning and tries again the next night. The job removes itself once the
+build is done, however it was run, or when you choose never. If the job
+can't be added, and on Windows, the build waits for you and your agents
+remind you daily.
 
 While it runs, agents' hooks may be slow to save memories, and a capture
 can be dropped: the build writes 25,000 facts at a time, a few seconds

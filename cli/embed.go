@@ -178,8 +178,12 @@ func runRankIndex(w io.Writer, dbPath string) error {
 		return nil
 	}
 	start := time.Now()
-	if _, err := memDB.Store.BuildRankIndex(context.Background(), nil); err != nil {
+	done, err := memDB.Store.BuildRankIndex(context.Background(), nil)
+	if err != nil {
 		return err
+	}
+	if done {
+		indexBuildUnschedule(dbPath)
 	}
 	if est.RankFacts > 0 {
 		fmt.Fprintf(w, "Indexed %d facts for ranking in %s.\n", est.RankFacts, time.Since(start).Round(time.Millisecond))
