@@ -233,6 +233,12 @@ func runInstall(opts installOpts) error {
 	if !opts.noImport && imported == 0 && factsAfter == 0 {
 		fmt.Printf("  %s no past sessions here. Used shmem elsewhere? %s\n", markNote(), cyan("shmem login"))
 	}
+	// The one-time index build a store from an older version has left,
+	// and whatever a large import left unindexed: built now when short,
+	// otherwise asked about or left for later.
+	if err := installIndexBuild(opts.noPrompt); err != nil {
+		fmt.Printf("  %s index build: %v\n", markFail(), err)
+	}
 
 	// 4. An LLM to answer with.
 	haveLLM := installProvider(opts.provider)
@@ -278,6 +284,12 @@ func runInstall(opts installOpts) error {
 		fmt.Println(dim("      to use this memory on your other machines or share it with teammates"))
 	}
 	return nil
+}
+
+// installIndexBuild runs the index build step of install (see
+// runIndexBuild); a var so tests skip it.
+var installIndexBuild = func(noPrompt bool) error {
+	return runIndexBuild(os.Stdout, projects.GetActiveDBPath(), indexBuildOpts{noPrompt: noPrompt, auto: true, indent: "  "})
 }
 
 // installConfirmSignIn asks whether to sign this machine in to the

@@ -153,23 +153,36 @@ func runEmbed(w io.Writer, dbPath string) error {
 }
 
 // runRankIndex indexes every fact of the store at dbPath that the ranking
-// index (identifiers and word statistics) does not cover yet. Each write
-// indexes its own facts; the rest is otherwise left to the idle backfill
-// of a long-running process (store.StartRankBackfill).
+// index (identifiers and word statistics) does not cover yet, as shmem
+// admin index-build does (store.FactStore.BuildRankIndex), without asking.
+// Each write indexes its own facts; the rest is otherwise left to the
+// idle backfill of a long-running process (store.StartRankBackfill).
 func runRankIndex(w io.Writer, dbPath string) error {
 	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer memDB.Close()
-	n, err := memDB.Store.RankBacklog()
-	if err != nil || n == 0 {
+	// The whole build's work, not just the ranking backlog: the session
+	// backfill may be left, or a deferred marker to clear, with no
+	// ranking backlog.
+	est, err := memDB.Store.EstimateUpgrade(false)
+	if err != nil {
 		return err
+	}
+	_, deferred, err := memDB.Store.RankBuildDeferred()
+	if err != nil {
+		return err
+	}
+	if est.Empty() && !deferred {
+		return nil
 	}
 	start := time.Now()
-	if _, err := memDB.Store.IndexRanking(0); err != nil {
+	if _, err := memDB.Store.BuildRankIndex(context.Background(), nil); err != nil {
 		return err
 	}
-	fmt.Fprintf(w, "Indexed %d facts for ranking in %s.\n", n, time.Since(start).Round(time.Millisecond))
+	if est.RankFacts > 0 {
+		fmt.Fprintf(w, "Indexed %d facts for ranking in %s.\n", est.RankFacts, time.Since(start).Round(time.Millisecond))
+	}
 	return nil
 }

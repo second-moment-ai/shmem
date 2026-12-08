@@ -62,7 +62,9 @@ import (
 // backlog. Asks never index it: ranking reads whatever is indexed. The
 // idle backfiller of a long-running process works through it, and merges
 // term_df_pending, while nothing else uses the store (rank_backfill.go),
-// and shmem admin embed does it all at once (IndexRanking).
+// and shmem admin index-build does it all at once (BuildRankIndex), in
+// the window an upgrade offers. A user who puts that build off defers the
+// old facts (below "low") to it; new arrivals are indexed as before.
 //
 // Deleting a fact queues its rowid in fact_idents_gone, by trigger (a
 // trigger cannot decode the key list), and the next indexing transaction
@@ -201,6 +203,16 @@ func migrateRankIndex(db *sql.DB) error {
 			// waited for the lock; OR IGNORE keeps its cursors.
 			`INSERT OR IGNORE INTO rank_index(name, value)
 				SELECT 'high', COALESCE(MAX(seq), 0) FROM fact_arrivals`,
+			// A store this large that predates the index (no "low" yet)
+			// gets its old facts deferred to the build: the upgrade that
+			// brought this binary may have been run by an older one,
+			// which offers no build, and the background paths would
+			// otherwise index them in small batches, at many times the
+			// writes. The hooks remind the user to run the build.
+			fmt.Sprintf(`INSERT OR IGNORE INTO rank_index(name, value)
+				SELECT '%s', CAST(strftime('%%s', 'now') AS INTEGER)
+				WHERE NOT EXISTS (SELECT 1 FROM rank_index WHERE name = 'low')
+				  AND (SELECT count(*) FROM fact_arrivals) >= %d`, rankDeferredRow, RankAutoDeferMin),
 			`INSERT OR IGNORE INTO rank_index(name, value)
 				SELECT 'low', COALESCE(MAX(seq), 0) FROM fact_arrivals`,
 			`INSERT OR IGNORE INTO rank_index(name, value) VALUES ('docs', 0)`,
@@ -260,9 +272,9 @@ func anySlice(ss []string) []any {
 // so a call overruns its budget by at most one batch of the smallest
 // size; it reports whether facts are left. With no bound it also merges
 // term_df_pending and clears queued deletes. A read-only store, or one
-// without the index, has nothing to do. shmem admin embed calls it with
-// no bound; a long-running process leaves the backlog to its idle
-// backfiller instead (StartRankBackfill).
+// without the index, has nothing to do. Facts whose build was deferred
+// (SetRankBuildDeferred) are left to the build (BuildRankIndex), which
+// shmem admin index-build and shmem admin embed run.
 func (s *FactStore) IndexRanking(budget time.Duration) (more bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -295,7 +307,7 @@ func (s *FactStore) indexRankingLocked(budget time.Duration, limit int, arrivals
 	// A read-only probe first: with nothing to index, a call takes no
 	// write lock and writes nothing, so it never invalidates another
 	// process's cache of the store.
-	high, low, err := s.rankPending()
+	high, low, err := s.rankPending(false)
 	if err != nil {
 		return false, fmt.Errorf("index facts for ranking: %w", err)
 	}
@@ -329,7 +341,7 @@ func (s *FactStore) indexRankingLocked(budget time.Duration, limit int, arrivals
 				if !pass.newer {
 					return true, nil
 				}
-				h, _, err := s.rankPending()
+				h, _, err := s.rankPending(false)
 				return h || low, err
 			}
 			size = max(size, rankIndexMinBatch)
@@ -361,12 +373,55 @@ func (s *FactStore) indexRankingLocked(budget time.Duration, limit int, arrivals
 
 // rankPending reports, reading only, whether arrivals above the "high"
 // cursor and facts at or below the "low" one are waiting to be indexed.
-func (s *FactStore) rankPending() (high, low bool, err error) {
+// While the build is deferred (see SetRankBuildDeferred), or nothing in
+// this process would read the index (SetRankIndexWanted), low is false:
+// those facts wait for the build, so neither writes, the idle backfill
+// nor a detached drain index them. While it is deferred, the background
+// paths (background) also see no arrivals: a backlog of them (a large
+// import past its writes' budgets) waits for the build too, rather than
+// being indexed in small batches. Each write still indexes as many
+// arrivals as it added.
+func (s *FactStore) rankPending(background bool) (high, low bool, err error) {
+	var deferred bool
 	err = s.db.QueryRow(`SELECT
 		EXISTS (SELECT 1 FROM fact_arrivals WHERE seq > (SELECT value FROM rank_index WHERE name = 'high')),
-		(SELECT value FROM rank_index WHERE name = 'low') > 0`,
-	).Scan(&high, &low)
+		(SELECT value FROM rank_index WHERE name = 'low') > 0,
+		EXISTS (SELECT 1 FROM rank_index WHERE name = '`+rankDeferredRow+`' AND value > 0)`,
+	).Scan(&high, &low, &deferred)
+	if deferred || !rankIndexWanted() {
+		low = false
+	}
+	if deferred && background {
+		high = false
+	}
 	return high, low, err
+}
+
+// rankIndexWantedFn, when set, reports whether anything reads the
+// ranking index, so the old facts are worth indexing in the background.
+var (
+	rankIndexWantedMu sync.Mutex
+	rankIndexWantedFn func() bool
+)
+
+// SetRankIndexWanted registers f, asked each time the background paths
+// (a write, the idle backfill, a detached drain) look for old facts to
+// index: when it says false they leave them, as for a deferred build, and
+// index only new arrivals. It is asked every time, not remembered, so a
+// setting that turns the readers back on takes effect at once. The QA
+// package, which holds the readers' settings, registers it; with none
+// registered the old facts are always indexed. BuildRankIndex ignores it.
+func SetRankIndexWanted(f func() bool) {
+	rankIndexWantedMu.Lock()
+	rankIndexWantedFn = f
+	rankIndexWantedMu.Unlock()
+}
+
+func rankIndexWanted() bool {
+	rankIndexWantedMu.Lock()
+	f := rankIndexWantedFn
+	rankIndexWantedMu.Unlock()
+	return f == nil || f()
 }
 
 // rankWork is the upkeep the index has waiting besides facts to index:

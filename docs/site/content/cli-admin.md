@@ -81,12 +81,67 @@ after a large import, on a server, or on a machine with
 how much of the store is embedded. `SHMEM_EMBED_MODEL=off` turns embeddings
 off.
 
-It first finishes the ranking index for facts stored before it existed:
-each fact's identifiers and word counts, which `ask`'s reranker and
-identifier links read (see [How it works](how-it-works.md)). A running
-MCP server or dashboard indexes that backlog in the background while the
-store is idle, newest facts first, so this is only worth running after
-upgrading a large store, or where no long-running shmem process runs.
+It first finishes the one-time index build, as
+[`shmem admin index-build`](#shmem-admin-index-build) does, without asking.
+
+## shmem admin index-build
+
+Runs the one-time index build a store from an older version has left:
+session tracking (which facts belong to which agent session) and the
+ranking index (each fact's identifiers and word counts, which `ask`'s
+reranker and identifier links read; see [How it works](how-it-works.md)).
+`shmem install` and `shmem upgrade` run it for you once the new binary is
+in place, so you only need it to run a build you put off.
+
+An upgrade run by an older version of shmem doesn't offer the build. For a
+store of 25,000 facts or more, the new version then leaves the build for
+later the first time it opens the store, as if you had answered later, and
+your agents remind you to run it. Run as another user (`sudo shmem
+upgrade`), install and upgrade skip the build and print the command to run
+as the store's owner. Ctrl-C stops a build after its current batch and
+leaves the rest for later.
+
+It first prints an estimate, timed on your store: about 2 to 3 minutes per
+million facts.
+
+- **5 minutes or less:** it builds at once, with a progress line.
+- **Longer:** it asks whether to build now, later, or never. Later is the
+  default, and late at night is a good time. Until the build runs, `ask`
+  ranks with what is indexed so far, new facts are indexed as they arrive,
+  and no background process works through the old facts. Your agents
+  remind you once a day, with the estimate and this command.
+- **No terminal** (an agent, a script, `shmem install --yes`): it never
+  asks, and builds only when the estimate is under a minute. A longer
+  build is left for later, and the estimate and the command are printed.
+- **Never** (or `--never`): no reminders, and install and upgrade don't
+  offer the build again; they print one line saying how to build it. The
+  old facts stay unindexed until you run this command, which still builds.
+  With `SHMEM_QA_RERANK=off` and `SHMEM_QA_IDENT_LINKS=off` nothing reads
+  the ranking index: shmem treats the build as turned off the same way,
+  and no background process indexes the old facts. Turning either back on
+  takes effect at once.
+
+```
+$ shmem admin index-build
+Timing the one-time index build on this store...
+This store has a one-time index build left (980,000 facts to scan for session tracking, 975,000 facts to index for ranking): about 3 minutes.
+Building now. While it runs, agents' hooks may be slow to save memories, and a capture can be dropped. Ctrl-C stops it; running it again resumes.
+  session tracking: 980,000 of 980,000 facts
+  ranking index: 975,000 of 975,000 facts
+✓ Index build done in 2m48s.
+```
+
+While it runs, agents' hooks may be slow to save memories, and a capture
+can be dropped: the build writes 25,000 facts at a time, a few seconds
+each, pausing between batches so waiting writes get in. Stopping it keeps
+what it did, and running it again resumes. When it finishes it shrinks
+the store's write-ahead log back to nothing, unless another process is
+using the store at that moment.
+
+| Flag | Description |
+|------|-------------|
+| `--yes` | Build now, however long the estimate |
+| `--never` | Don't offer or remind of the build again |
 
 ## shmem admin models
 

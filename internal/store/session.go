@@ -176,48 +176,112 @@ func backfillFactSession(db *sql.DB) error {
 			}
 			time.Sleep(factSessionYield)
 		}
-		done := false
-		if err := withImmediateTx(db, func(c *sql.Conn) error {
-			ctx := context.Background()
-			var from int64
-			err := c.QueryRowContext(ctx, `SELECT done_rid FROM fact_session_backfill`).Scan(&from)
-			if err == sql.ErrNoRows {
-				done = true
-				return nil
-			}
-			if err != nil {
-				return fmt.Errorf("backfill fact_session: %w", err)
-			}
-			to := from + factSessionBatch
-			if factSessionBatchHook != nil {
-				if err := factSessionBatchHook(); err != nil {
-					return err
-				}
-			}
-			if _, err := c.ExecContext(ctx, `INSERT OR IGNORE INTO fact_session(rid, session, ts_ms)
-				SELECT `+fmt.Sprintf(sessionRow, "f")+` FROM facts f
-				WHERE f.rowid > ? AND f.rowid <= ? AND `+fmt.Sprintf(sessionWhen, "f"), from, to); err != nil {
-				return fmt.Errorf("backfill fact_session: %w", err)
-			}
-			var more int
-			if err := c.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM facts WHERE rowid > ?)`, to).Scan(&more); err != nil {
-				return fmt.Errorf("backfill fact_session: %w", err)
-			}
-			if more == 0 {
-				done = true
-				_, err = c.ExecContext(ctx, `DELETE FROM fact_session_backfill`)
-			} else {
-				_, err = c.ExecContext(ctx, `UPDATE fact_session_backfill SET done_rid = ?`, to)
-			}
-			if err != nil {
-				return fmt.Errorf("backfill fact_session: %w", err)
-			}
-			return nil
-		}); err != nil {
+		done, err := factSessionBatchStep(db)
+		if err != nil || done {
 			return err
 		}
-		if done {
+	}
+}
+
+// factSessionBatchStep runs one backfill batch (see backfillFactSession)
+// and reports whether the backfill is done.
+func factSessionBatchStep(db *sql.DB) (done bool, err error) {
+	err = withImmediateTx(db, func(c *sql.Conn) error {
+		ctx := context.Background()
+		var from int64
+		err := c.QueryRowContext(ctx, `SELECT done_rid FROM fact_session_backfill`).Scan(&from)
+		if err == sql.ErrNoRows {
+			done = true
 			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("backfill fact_session: %w", err)
+		}
+		to := from + factSessionBatch
+		if factSessionBatchHook != nil {
+			if err := factSessionBatchHook(); err != nil {
+				return err
+			}
+		}
+		if _, err := c.ExecContext(ctx, `INSERT OR IGNORE INTO fact_session(rid, session, ts_ms)
+			SELECT `+fmt.Sprintf(sessionRow, "f")+` FROM facts f
+			WHERE f.rowid > ? AND f.rowid <= ? AND `+fmt.Sprintf(sessionWhen, "f"), from, to); err != nil {
+			return fmt.Errorf("backfill fact_session: %w", err)
+		}
+		var more int
+		if err := c.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM facts WHERE rowid > ?)`, to).Scan(&more); err != nil {
+			return fmt.Errorf("backfill fact_session: %w", err)
+		}
+		if more == 0 {
+			done = true
+			_, err = c.ExecContext(ctx, `DELETE FROM fact_session_backfill`)
+		} else {
+			_, err = c.ExecContext(ctx, `UPDATE fact_session_backfill SET done_rid = ?`, to)
+		}
+		if err != nil {
+			return fmt.Errorf("backfill fact_session: %w", err)
+		}
+		return nil
+	})
+	return done, err
+}
+
+// SessionBackfillLeft returns about how many facts the session-tracking
+// backfill has left to read: the rowids past its resume point, which
+// counts deleted facts' gaps too. 0 once it is done, or on a store
+// without fact_session.
+func (s *FactStore) SessionBackfillLeft() (int, error) {
+	if s.noFactSession {
+		return 0, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var left sql.NullInt64
+	err := s.db.QueryRow(`SELECT (SELECT COALESCE(MAX(rowid), 0) FROM facts) - done_rid
+		FROM fact_session_backfill`).Scan(&left)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("session backfill left: %w", err)
+	}
+	return int(max(left.Int64, 0)), nil
+}
+
+// FinishSessionBackfill runs the session-tracking backfill to the end in
+// one call, rather than a batch per open, pausing factSessionYield between
+// batches so other processes' writes get the write lock. It stops early,
+// with the resume point kept, once deadline passes (zero is none), and
+// calls progress, if set, with the facts left after each batch. It
+// reports whether the backfill is done.
+func (s *FactStore) FinishSessionBackfill(ctx context.Context, progress func(left int)) (bool, error) {
+	if s.readOnly || s.noFactSession {
+		return true, nil
+	}
+	for first := true; ; first = false {
+		if !first {
+			if ctx.Err() != nil {
+				return false, nil
+			}
+			time.Sleep(factSessionYield)
+		}
+		s.mu.Lock()
+		done, err := factSessionBatchStep(s.db)
+		s.mu.Unlock()
+		if err != nil {
+			return false, err
+		}
+		if progress != nil {
+			left := 0
+			if !done {
+				if left, err = s.SessionBackfillLeft(); err != nil {
+					return false, err
+				}
+			}
+			progress(left)
+		}
+		if done {
+			return true, nil
 		}
 	}
 }

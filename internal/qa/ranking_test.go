@@ -487,3 +487,23 @@ func TestAsk_DoesNotIndex(t *testing.T) {
 		t.Errorf("backlog after an ask = %d (%v), want 1: asks do not index", n, err)
 	}
 }
+
+func TestRankingIndexUsed(t *testing.T) {
+	for _, c := range []struct {
+		rerank, links string
+		want          bool
+	}{
+		{"", "", true},
+		{"off", "", true},
+		{"", "off", true},
+		{"off", "off", false},
+		{"OFF", " off ", false},
+		{"off", "bogus", true}, // an invalid setting keeps its default, on
+	} {
+		t.Setenv(RerankEnv, c.rerank)
+		t.Setenv(IdentLinksEnv, c.links)
+		if got := RankingIndexUsed(); got != c.want {
+			t.Errorf("rerank=%q links=%q: RankingIndexUsed = %v, want %v", c.rerank, c.links, got, c.want)
+		}
+	}
+}
