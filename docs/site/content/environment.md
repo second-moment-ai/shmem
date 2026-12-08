@@ -78,6 +78,7 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_ALLOW_HTTP_REMOTE` | Set to `1` to let a token go to a plain-http remote that isn't on this machine, such as a server on a private network without TLS. The token, and the memory synced with it, then crosses that network unencrypted | off (https required except on loopback) |
 | `SHMEM_OAUTH_ISSUER` | OIDC issuer URL; enables per-user OAuth login on HTTP transports | — |
 | `SHMEM_SERVER_DOMAIN` | The server's public host (`shmem.example.com`, or `http://localhost:8705` for local testing); MCP is at `<host>/mcp`. Required with an issuer | — |
+| `SHMEM_SHUTDOWN_TIMEOUT` | On an HTTP server: how long SIGTERM or Ctrl-C waits for in-flight requests before closing the rest, as a Go duration (`10s`, `1m`). Keep it under the time your orchestrator waits before killing the process | `20s` |
 | `SHMEM_INSTALL_URL` | Where the server's empty-account answer tells people to install shmem | `https://shmem.secondmoment.ai/docs/latest/install/` |
 | `SHMEM_AUTH_ACCESS_NOTE` | One line of plain text `shmem login` shows under the sign-in link and in place of an identity-provider error, such as how to get access to this server. Unset shows nothing | — |
 | `SHMEM_LOGIN_SERVER` | Client side: the server `shmem login` signs in to on a machine that has never signed in, for installers that point a company's machines at its own server | hosted |

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/config"
@@ -123,12 +124,12 @@ func Main(o Options) {
 	telemetry.Version = version
 	mcpserver.SendHeartbeat(l)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-
 	log.Printf("Starting shmem MCP server v%s (transport=%s)", version, *transport)
 
 	if *transport == "stdio" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+
 		// A local install fetches a missing embedding model out of band,
 		// like the CLI. HTTP servers: see configureHTTPEmbedModel.
 		llm.SetModelFetcher(fetchEmbedModel(ctx))
@@ -161,8 +162,16 @@ func Main(o Options) {
 		return
 	}
 
-	// HTTP transports (sse or streamable-http)
-	configureHTTPEmbedModel(ctx)
+	// HTTP transports (sse or streamable-http). SIGTERM, which service
+	// managers and container orchestrators send, stops the server like
+	// Ctrl-C. serveCtx outlives the signal, so auth and other background
+	// work keep running while in-flight requests finish.
+	stopCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	serveCtx, endServe := context.WithCancel(context.Background())
+	defer endServe()
+
+	configureHTTPEmbedModel(serveCtx)
 	apiKey := os.Getenv("SHMEM_API_KEY")
 	root := shmemRoot()
 	keysFile, err := keysFilePath(root)
@@ -186,7 +195,8 @@ func Main(o Options) {
 		log.Fatal(err)
 	}
 
-	handler := mcpserver.NewHTTPHandler(ctx, server, *transport, apiKey, keysFile, version)
+	mcpserver.SetReadyRoot(root)
+	handler := mcpserver.NewHTTPHandler(serveCtx, server, *transport, apiKey, keysFile, version)
 
 	addr := net.JoinHostPort(*host, fmt.Sprintf("%d", *port))
 	httpServer := &http.Server{
@@ -194,17 +204,20 @@ func Main(o Options) {
 		Handler: handler,
 	}
 
-	// Graceful shutdown on interrupt
-	go func() {
-		<-ctx.Done()
-		log.Println("Shutting down...")
-		httpServer.Close()
-	}()
-
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatalf("Server error: %v", err)
+	}
 	log.Printf("Listening on %s", addr)
-	err = httpServer.ListenAndServe()
+	grace := shutdownTimeout()
+	err = serve(stopCtx, httpServer, ln, grace, func() {
+		stopSignals() // a second signal kills the process
+		log.Printf("Shutting down: finishing in-flight requests for up to %s", grace)
+		mcpserver.BeginShutdown()
+	})
 	mcpserver.StopRankBackfills()
-	if err != nil && err != http.ErrServerClosed {
+	endServe()
+	if err != nil {
 		log.Fatalf("Server error: %v", err)
 	}
 }
