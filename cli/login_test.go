@@ -67,6 +67,11 @@ func loginServer(t *testing.T, iss *oidctest.Issuer, keys map[string]keysfile.En
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		(*handler.Load()).ServeHTTP(w, r)
 	}))
+	// Each store the server opened keeps an idle ranking backfill running,
+	// which reopens (and so recreates) its directory when it next wakes.
+	// Close the stores once the server has stopped, which is before the
+	// roots above are removed: cleanups run last-registered first.
+	t.Cleanup(mcpserver.ResetCacheForTests)
 	t.Cleanup(srv.Close)
 	if iss != nil {
 		t.Setenv("SHMEM_OAUTH_ISSUER", iss.URL)
