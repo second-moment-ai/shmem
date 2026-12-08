@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/qa"
 	"github.com/second-moment-ai/shmem/internal/store"
 )
 
@@ -24,17 +25,23 @@ import (
 // once; when it is long it asks whether to run it now or later, and later
 // marks the build deferred, so no background process works through the
 // old facts meanwhile, and the agents' hooks remind the user once a day.
-// install and upgrade run it once the new binary is in place.
+// install and upgrade run it once the new binary is in place. A user who
+// answers never is not asked or reminded again.
 
 // indexBuildNowLimit is the longest estimate that is built without
 // asking: five minutes, with room for the estimate to be 10% short.
-const indexBuildNowLimit = 5*time.Minute + 30*time.Second
+// Without a terminal, where nobody chose to wait, only an estimate under
+// indexBuildUnattendedLimit is built.
+const (
+	indexBuildNowLimit        = 5*time.Minute + 30*time.Second
+	indexBuildUnattendedLimit = time.Minute
+)
 
 // indexBuildCmd is how the user runs the build; printed in hints.
 const indexBuildCmd = "shmem admin index-build"
 
 func newIndexBuildCmd() *cobra.Command {
-	var yes, quiet bool
+	var yes, quiet, never bool
 	cmd := &cobra.Command{
 		Use:   "index-build",
 		Short: "Run the one-time index build an upgrade leaves for an existing store",
@@ -46,31 +53,45 @@ upgrade run it for you.
 
 It first prints an estimate, about 2 to 3 minutes per million facts. An
 estimate of 5 minutes or less builds at once; a longer one asks whether
-to build now or later (late at night is a good time). Without a terminal
-it never asks: a long build is left for later and the command to run it
-is printed. Until a deferred build runs, ask ranks with what is indexed
-so far, new facts are indexed as they arrive, and your agents remind you
-once a day.
+to build now, later (late at night is a good time), or never. Without a
+terminal it never asks: a build estimated at a minute or more is left
+for later and the command to run it is printed. Until a deferred build
+runs, ask ranks with what is indexed so far, new facts are indexed as
+they arrive, and your agents remind you once a day.
+
+--never turns the offer off for good: no reminders, and install and
+upgrade don't offer the build again. Running this command without it
+still builds. With SHMEM_QA_RERANK and SHMEM_QA_IDENT_LINKS both off,
+nothing reads the ranking index, and shmem treats the build as turned
+off the same way.
 
 While it runs, agents' hooks may be slow to save memories, and a capture
 can be dropped. Stopping it (Ctrl-C) keeps what it did; running it again
 resumes.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runIndexBuild(cmd.OutOrStdout(), projects.GetActiveDBPath(), indexBuildOpts{yes: yes, quiet: quiet})
+			if never {
+				return neverIndexBuild(cmd.OutOrStdout(), projects.GetActiveDBPath())
+			}
+			return runIndexBuild(cmd.OutOrStdout(), projects.GetActiveDBPath(), indexBuildOpts{yes: yes, auto: quiet})
 		},
 	}
 	cmd.Flags().BoolVar(&yes, "yes", false, "Build now, however long the estimate")
-	cmd.Flags().BoolVar(&quiet, "quiet", false, "Print nothing when there is nothing to build")
+	cmd.Flags().BoolVar(&never, "never", false, "Don't offer or remind of the build again")
+	cmd.Flags().BoolVar(&quiet, "quiet", false, "Run as install and upgrade do: quiet with nothing to build, and no offer once turned off")
 	_ = cmd.Flags().MarkHidden("quiet")
+	cmd.MarkFlagsMutuallyExclusive("yes", "never")
 	return cmd
 }
 
 type indexBuildOpts struct {
 	yes      bool // build now whatever the estimate
 	noPrompt bool // never ask (install --yes)
-	quiet    bool // print nothing when there is nothing to build
-	indent   string
+	// auto: run by install or upgrade, not asked for. It prints nothing
+	// when there is nothing to build, and offers no build the user
+	// turned off.
+	auto   bool
+	indent string
 }
 
 // indexBuildAction is what the command does with an estimate.
@@ -84,13 +105,18 @@ const (
 )
 
 // decideIndexBuild picks the action for an estimate: nothing to build;
-// build now when asked to or when it is short; otherwise ask, or, with
-// nobody to ask, defer.
+// build now when asked to, or when it is short (under 5 minutes on a
+// terminal, under 1 without); otherwise ask, or, with nobody to ask,
+// defer.
 func decideIndexBuild(est store.UpgradeEstimate, yes, canAsk bool) indexBuildAction {
 	switch {
 	case est.Empty():
 		return indexBuildNothing
-	case yes || est.Total() <= indexBuildNowLimit:
+	case yes:
+		return indexBuildNow
+	case canAsk && est.Total() <= indexBuildNowLimit:
+		return indexBuildNow
+	case !canAsk && est.Total() < indexBuildUnattendedLimit:
 		return indexBuildNow
 	case canAsk:
 		return indexBuildAsk
@@ -98,6 +124,15 @@ func decideIndexBuild(est store.UpgradeEstimate, yes, canAsk bool) indexBuildAct
 		return indexBuildDefer
 	}
 }
+
+// indexBuildAnswer is the answer to "build now?".
+type indexBuildAnswer int
+
+const (
+	answerLater indexBuildAnswer = iota
+	answerNow
+	answerNever
+)
 
 // indexBuildCanAsk reports whether the build can ask on a terminal, and
 // indexBuildConfirm asks whether to build now; vars so tests can answer.
@@ -122,7 +157,7 @@ var indexBuildScheduler func(dbPath string) (string, error)
 func runIndexBuild(w io.Writer, dbPath string, o indexBuildOpts) error {
 	factsDir := filepath.Join(dbPath, "facts")
 	if _, err := os.Stat(filepath.Join(factsDir, "shmem.db")); err != nil {
-		if !o.quiet {
+		if !o.auto {
 			fmt.Fprintf(w, "%sNo memory store at %s yet; nothing to build.\n", o.indent, tildePath(dbPath))
 		}
 		return nil
@@ -133,7 +168,7 @@ func runIndexBuild(w io.Writer, dbPath string, o indexBuildOpts) error {
 	}
 	defer st.Close()
 	if st.ReadOnly() {
-		if !o.quiet {
+		if !o.auto {
 			fmt.Fprintf(w, "%sThe store is read-only; nothing to build.\n", o.indent)
 		}
 		return nil
@@ -143,6 +178,13 @@ func runIndexBuild(w io.Writer, dbPath string, o indexBuildOpts) error {
 		return err
 	}
 	hadWork := !est.Empty()
+	if hadWork && o.auto {
+		// Turned off: one line, no estimate (it would write), no offer.
+		if why := indexBuildOffReason(st); why != "" {
+			fmt.Fprintf(w, "%s%s Index build not offered (%s). To build later: %s\n", o.indent, markNote(), why, cyan(indexBuildCmd))
+			return nil
+		}
+	}
 	if hadWork {
 		// Time one batch of each on this machine for the estimate; the
 		// batches count as progress.
@@ -161,7 +203,7 @@ func runIndexBuild(w io.Writer, dbPath string, o indexBuildOpts) error {
 		switch {
 		case hadWork: // the timing batches were all there was
 			fmt.Fprintf(w, "%s%s Index build done.\n", o.indent, markOK())
-		case !o.quiet:
+		case !o.auto:
 			fmt.Fprintf(w, "%sIndexes are up to date; nothing to build.\n", o.indent)
 		}
 		return nil
@@ -170,15 +212,60 @@ func runIndexBuild(w io.Writer, dbPath string, o indexBuildOpts) error {
 	switch action {
 	case indexBuildAsk:
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		now := indexBuildConfirm(ctx, w, o.indent)
+		answer := indexBuildConfirm(ctx, w, o.indent)
 		stop()
-		if !now {
-			return deferIndexBuild(w, st, dbPath, o, false)
+		switch answer {
+		case answerNever:
+			return neverIndexBuildOn(w, st, o.indent)
+		case answerLater:
+			// A later answer wants reminders, even after an earlier never.
+			if err := st.SetRankBuildNever(false); err != nil {
+				return err
+			}
+			return deferIndexBuild(w, st, dbPath, o, "")
 		}
 	case indexBuildDefer:
-		return deferIndexBuild(w, st, dbPath, o, true)
+		return deferIndexBuild(w, st, dbPath, o, "That is a minute or more, and there is no terminal to ask on, so it is left for later.")
 	}
 	return buildIndexNow(w, st, o)
+}
+
+// indexBuildOffReason says why install and upgrade don't offer the
+// build, "" when they do: the user answered never, or nothing reads the
+// ranking index.
+func indexBuildOffReason(st *store.FactStore) string {
+	if never, err := st.RankBuildNever(); err == nil && never {
+		return "you chose never"
+	}
+	if !qa.RankingIndexUsed() {
+		return qa.RerankEnv + " and " + qa.IdentLinksEnv + " are off"
+	}
+	return ""
+}
+
+// neverIndexBuild is --never: the build is not offered or reminded of
+// again.
+func neverIndexBuild(w io.Writer, dbPath string) error {
+	factsDir := filepath.Join(dbPath, "facts")
+	if _, err := os.Stat(filepath.Join(factsDir, "shmem.db")); err != nil {
+		fmt.Fprintf(w, "No memory store at %s yet; nothing to turn off.\n", tildePath(dbPath))
+		return nil
+	}
+	st, err := store.Open(factsDir)
+	if err != nil {
+		return fmt.Errorf("open store: %w", err)
+	}
+	defer st.Close()
+	return neverIndexBuildOn(w, st, "")
+}
+
+func neverIndexBuildOn(w io.Writer, st *store.FactStore, indent string) error {
+	if err := st.SetRankBuildNever(true); err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "%sThe index build won't be offered or reminded of again; ask ranks with what is indexed so far.\n", indent)
+	fmt.Fprintf(w, "%sTo build it later: %s\n", indent, cyan(indexBuildCmd))
+	return nil
 }
 
 // describeIndexBuild says what the build has to do and how long it should
@@ -198,34 +285,47 @@ func describeIndexBuild(est store.UpgradeEstimate) string {
 // hookWarning is the warning about captures during a build.
 const hookWarning = "While it runs, agents' hooks may be slow to save memories, and a capture can be dropped."
 
-// confirmIndexBuildNow asks whether to build now, defaulting to later.
-// Ctrl-C, or input ending, is later.
-func confirmIndexBuildNow(ctx context.Context, w io.Writer, indent string) bool {
+// confirmIndexBuildNow asks whether to build now, later (the default),
+// or never. Ctrl-C, or input ending, is later.
+func confirmIndexBuildNow(ctx context.Context, w io.Writer, indent string) indexBuildAnswer {
 	fmt.Fprintf(w, "%sThat is longer than 5 minutes, so you can run it later; late at night is a good time.\n", indent)
 	fmt.Fprintf(w, "%s%s\n", indent, hookWarning)
-	fmt.Fprintf(w, "%sBuild now? [y/N]: ", indent)
+	fmt.Fprintf(w, "%sBuild now? [y = now / N = later / never]: ", indent)
 	select {
 	case <-ctx.Done():
 		fmt.Fprintln(w)
-		return false
+		return answerLater
 	case line, ok := <-inputLines():
 		if !ok {
-			return false
+			return answerLater
 		}
-		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "y")
+		return parseIndexBuildAnswer(line)
 	}
 }
 
-// deferIndexBuild marks the build deferred and says how to run it.
-// unasked is true when the build was deferred without asking.
-func deferIndexBuild(w io.Writer, st *store.FactStore, dbPath string, o indexBuildOpts, unasked bool) error {
+// parseIndexBuildAnswer reads an answer to "build now?": y or yes is now,
+// never is never, anything else later.
+func parseIndexBuildAnswer(line string) indexBuildAnswer {
+	switch a := strings.ToLower(strings.TrimSpace(line)); {
+	case a == "never":
+		return answerNever
+	case strings.HasPrefix(a, "y"):
+		return answerNow
+	default:
+		return answerLater
+	}
+}
+
+// deferIndexBuild marks the build deferred and says how to run it, after
+// why, if given (a build deferred without asking).
+func deferIndexBuild(w io.Writer, st *store.FactStore, dbPath string, o indexBuildOpts, why string) error {
 	if err := st.SetRankBuildDeferred(true); err != nil {
 		return err
 	}
 	markIndexBuildReminded(filepath.Join(dbPath, "facts"))
 	in := o.indent
-	if unasked {
-		fmt.Fprintf(w, "%sThat is longer than 5 minutes, so it is left for later.\n", in)
+	if why != "" {
+		fmt.Fprintf(w, "%s%s\n", in, why)
 	}
 	fmt.Fprintf(w, "%sUntil it runs, ask ranks with what is indexed so far; new facts are indexed as they arrive.\n", in)
 	if indexBuildScheduler != nil {
@@ -236,7 +336,7 @@ func deferIndexBuild(w io.Writer, st *store.FactStore, dbPath string, o indexBui
 	}
 	fmt.Fprintf(w, "%sRun it when you can, ideally late at night:\n", in)
 	fmt.Fprintf(w, "%s  %s\n", in, cyan(indexBuildCmd))
-	fmt.Fprintf(w, "%s%s Your agents will remind you once a day until it has run.\n", in, hookWarning)
+	fmt.Fprintf(w, "%s%s Your agents will remind you once a day until it has run (%s turns that off).\n", in, hookWarning, indexBuildCmd+" --never")
 	return nil
 }
 
@@ -376,6 +476,9 @@ func indexBuildReminder() string {
 		return ""
 	}
 	markIndexBuildReminded(factsDir)
+	if !qa.RankingIndexUsed() {
+		return ""
+	}
 	st, err := store.ReadUpgradeStatus(factsDir)
 	if err != nil {
 		return ""
@@ -386,15 +489,16 @@ func indexBuildReminder() string {
 // indexBuildNotice is the reminder for a store's state, "" when there is
 // nothing to remind of.
 func indexBuildNotice(st store.UpgradeStatus) string {
-	if st.Estimate.Empty() || (!st.Deferred && st.Estimate.RankFacts < store.RankBuildBatch) {
+	if st.Never || st.Estimate.Empty() || (!st.Deferred && st.Estimate.RankFacts < store.RankBuildBatch) {
 		return ""
 	}
 	return fmt.Sprintf("NOTICE for the user from shmem (tell them at a natural pause, in your own words): "+
 		"shmem's one-time index build for this memory store has not run yet (%s facts, %s). "+
 		"Until it runs, shmem's answers rank with a partial index. "+
 		"To run it, in a terminal, ideally late at night: `%s`. "+
-		"While it runs, hooks may be slow to save memories, and a capture can be dropped.",
-		groupDigits(max(st.Estimate.RankFacts, st.Estimate.SessionFacts)), aboutDuration(st.Estimate.Total()), indexBuildCmd)
+		"While it runs, hooks may be slow to save memories, and a capture can be dropped. "+
+		"To stop these reminders: `%s --never`.",
+		groupDigits(max(st.Estimate.RankFacts, st.Estimate.SessionFacts)), aboutDuration(st.Estimate.Total()), indexBuildCmd, indexBuildCmd)
 }
 
 // postUpgradeIndexBuild runs the new binary's index build once an

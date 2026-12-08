@@ -289,7 +289,7 @@ func runInstall(opts installOpts) error {
 // installIndexBuild runs the index build step of install (see
 // runIndexBuild); a var so tests skip it.
 var installIndexBuild = func(noPrompt bool) error {
-	return runIndexBuild(os.Stdout, projects.GetActiveDBPath(), indexBuildOpts{noPrompt: noPrompt, quiet: true, indent: "  "})
+	return runIndexBuild(os.Stdout, projects.GetActiveDBPath(), indexBuildOpts{noPrompt: noPrompt, auto: true, indent: "  "})
 }
 
 // installConfirmSignIn asks whether to sign this machine in to the

@@ -28,8 +28,10 @@ func TestDecideIndexBuild(t *testing.T) {
 		{"nothing to build", store.UpgradeEstimate{}, false, true, indexBuildNothing},
 		{"nothing to build, --yes", store.UpgradeEstimate{}, true, true, indexBuildNothing},
 		{"3 min builds", est(3 * time.Minute), false, true, indexBuildNow},
-		{"3 min builds without a terminal", est(3 * time.Minute), false, false, indexBuildNow},
 		{"5 min plus the margin builds", est(5*time.Minute + 20*time.Second), false, true, indexBuildNow},
+		{"50 s builds without a terminal", est(50 * time.Second), false, false, indexBuildNow},
+		{"1 min without a terminal defers", est(time.Minute), false, false, indexBuildDefer},
+		{"3 min without a terminal defers", est(3 * time.Minute), false, false, indexBuildDefer},
 		{"10 min asks", est(10 * time.Minute), false, true, indexBuildAsk},
 		{"10 min without a terminal defers", est(10 * time.Minute), false, false, indexBuildDefer},
 		{"10 min with --yes builds", est(10 * time.Minute), true, false, indexBuildNow},
@@ -60,9 +62,9 @@ func indexBuildStore(t *testing.T) string {
 }
 
 // fakeIndexBuild makes the build's estimate d long and answers its
-// question: canAsk says whether there is a terminal, now the answer.
+// question: canAsk says whether there is a terminal, answer the answer.
 // It returns how many times the question was asked.
-func fakeIndexBuild(t *testing.T, d time.Duration, canAsk, now bool) *int {
+func fakeIndexBuild(t *testing.T, d time.Duration, canAsk bool, answer indexBuildAnswer) *int {
 	t.Helper()
 	asked := 0
 	pe, pc, pq := indexBuildEstimate, indexBuildCanAsk, indexBuildConfirm
@@ -75,7 +77,7 @@ func fakeIndexBuild(t *testing.T, d time.Duration, canAsk, now bool) *int {
 		return store.UpgradeEstimate{RankFacts: 1_000_000, RankPerFact: d / 1_000_000}, err
 	}
 	indexBuildCanAsk = func() bool { return canAsk }
-	indexBuildConfirm = func(context.Context, io.Writer, string) bool { asked++; return now }
+	indexBuildConfirm = func(context.Context, io.Writer, string) indexBuildAnswer { asked++; return answer }
 	return &asked
 }
 
@@ -133,7 +135,7 @@ func rewindRankIndex(t *testing.T, dbPath string) {
 func TestRunIndexBuild_ShortBuildsWithoutAsking(t *testing.T) {
 	dbPath := indexBuildStore(t)
 	rewindRankIndex(t, dbPath)
-	asked := fakeIndexBuild(t, 2*time.Minute, true, false)
+	asked := fakeIndexBuild(t, 2*time.Minute, true, answerLater)
 	var out bytes.Buffer
 	if err := runIndexBuild(&out, dbPath, indexBuildOpts{}); err != nil {
 		t.Fatal(err)
@@ -155,7 +157,11 @@ func TestRunIndexBuild_LongAsks(t *testing.T) {
 	for _, now := range []bool{false, true} {
 		dbPath := indexBuildStore(t)
 		rewindRankIndex(t, dbPath)
-		asked := fakeIndexBuild(t, 20*time.Minute, true, now)
+		answer := answerLater
+		if now {
+			answer = answerNow
+		}
+		asked := fakeIndexBuild(t, 20*time.Minute, true, answer)
 		var out bytes.Buffer
 		if err := runIndexBuild(&out, dbPath, indexBuildOpts{}); err != nil {
 			t.Fatal(err)
@@ -180,14 +186,14 @@ func TestRunIndexBuild_LongAsks(t *testing.T) {
 	}
 }
 
-// Without a terminal (or with install --yes) a long build never waits for
-// an answer: the estimate and the command are printed, and the build is
-// deferred. --yes builds anyway.
+// Without a terminal (or with install --yes) a build of a minute or more
+// never waits for an answer: the estimate and the command are printed,
+// and the build is deferred. --yes builds anyway.
 func TestRunIndexBuild_LongNonInteractiveDefers(t *testing.T) {
 	for _, o := range []indexBuildOpts{{}, {noPrompt: true}} {
 		dbPath := indexBuildStore(t)
 		rewindRankIndex(t, dbPath)
-		asked := fakeIndexBuild(t, 20*time.Minute, o.noPrompt, true)
+		asked := fakeIndexBuild(t, 2*time.Minute, o.noPrompt, answerNow)
 		var out bytes.Buffer
 		if err := runIndexBuild(&out, dbPath, o); err != nil {
 			t.Fatal(err)
@@ -198,7 +204,7 @@ func TestRunIndexBuild_LongNonInteractiveDefers(t *testing.T) {
 		if deferred, e := deferredState(t, dbPath); !deferred || e.Empty() {
 			t.Errorf("%+v: deferred %v, left %+v; want deferred", o, deferred, e)
 		}
-		for _, want := range []string{"about 20 minutes", "left for later", indexBuildCmd} {
+		for _, want := range []string{"about 2 minutes", "left for later", indexBuildCmd} {
 			if !strings.Contains(out.String(), want) {
 				t.Errorf("%+v: output lacks %q:\n%s", o, want, out.String())
 			}
@@ -208,7 +214,7 @@ func TestRunIndexBuild_LongNonInteractiveDefers(t *testing.T) {
 	dbPath := indexBuildStore(t)
 	rewindRankIndex(t, dbPath)
 	setDeferred(t, dbPath)
-	fakeIndexBuild(t, 20*time.Minute, false, false)
+	fakeIndexBuild(t, 20*time.Minute, false, answerLater)
 	if err := runIndexBuild(io.Discard, dbPath, indexBuildOpts{yes: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -221,13 +227,13 @@ func TestRunIndexBuild_LongNonInteractiveDefers(t *testing.T) {
 func TestRunIndexBuild_NothingQuiet(t *testing.T) {
 	dbPath := indexBuildStore(t)
 	var out bytes.Buffer
-	if err := runIndexBuild(&out, dbPath, indexBuildOpts{quiet: true}); err != nil {
+	if err := runIndexBuild(&out, dbPath, indexBuildOpts{auto: true}); err != nil {
 		t.Fatal(err)
 	}
 	if out.Len() != 0 {
 		t.Errorf("quiet with nothing to build printed %q", out.String())
 	}
-	if err := runIndexBuild(&out, filepath.Join(t.TempDir(), "none"), indexBuildOpts{quiet: true}); err != nil || out.Len() != 0 {
+	if err := runIndexBuild(&out, filepath.Join(t.TempDir(), "none"), indexBuildOpts{auto: true}); err != nil || out.Len() != 0 {
 		t.Errorf("no store: %v, %q; want nothing", err, out.String())
 	}
 }
@@ -250,6 +256,124 @@ func TestIndexBuildNotice(t *testing.T) {
 	small.Deferred = true
 	if indexBuildNotice(small) == "" {
 		t.Error("a deferred build gave no notice")
+	}
+	if !strings.Contains(msg, "--never") {
+		t.Errorf("notice doesn't say how to stop it: %s", msg)
+	}
+	deferred.Never = true
+	if msg := indexBuildNotice(deferred); msg != "" {
+		t.Errorf("after never: notice %q", msg)
+	}
+}
+
+// A build estimated under a minute runs without a terminal.
+func TestRunIndexBuild_UnattendedShortBuilds(t *testing.T) {
+	dbPath := indexBuildStore(t)
+	rewindRankIndex(t, dbPath)
+	asked := fakeIndexBuild(t, 30*time.Second, false, answerLater)
+	if err := runIndexBuild(io.Discard, dbPath, indexBuildOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if deferred, e := deferredState(t, dbPath); *asked != 0 || deferred || !e.Empty() {
+		t.Errorf("30 s without a terminal: asked %d, deferred %v, left %+v; want built", *asked, deferred, e)
+	}
+}
+
+func TestParseIndexBuildAnswer(t *testing.T) {
+	for in, want := range map[string]indexBuildAnswer{
+		"y": answerNow, "Yes": answerNow, "": answerLater, "n": answerLater,
+		"later": answerLater, "never": answerNever, " NEVER ": answerNever,
+	} {
+		if got := parseIndexBuildAnswer(in); got != want {
+			t.Errorf("parseIndexBuildAnswer(%q) = %d, want %d", in, got, want)
+		}
+	}
+}
+
+// never, from the question or --never, stops the reminders and the offer
+// from install and upgrade, which print one line instead; the build stays
+// deferred. Running the command still builds, and clears it.
+func TestIndexBuild_Never(t *testing.T) {
+	dbPath := indexBuildStore(t)
+	rewindRankIndex(t, dbPath)
+	asked := fakeIndexBuild(t, 20*time.Minute, true, answerNever)
+	if err := runIndexBuild(io.Discard, dbPath, indexBuildOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if *asked != 1 {
+		t.Fatalf("asked %d times, want once", *asked)
+	}
+	assertNever := func(want bool) {
+		t.Helper()
+		st, err := store.Open(filepath.Join(dbPath, "facts"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		never, _ := st.RankBuildNever()
+		_, deferred, _ := st.RankBuildDeferred()
+		if never != want || (want && !deferred) {
+			t.Errorf("never %v, deferred %v; want never %v (and deferred with it)", never, deferred, want)
+		}
+	}
+	assertNever(true)
+
+	var out bytes.Buffer
+	if err := runIndexBuild(&out, dbPath, indexBuildOpts{auto: true}); err != nil {
+		t.Fatal(err)
+	}
+	if *asked != 1 || strings.Count(strings.TrimSpace(out.String()), "\n") != 0 || !strings.Contains(out.String(), "you chose never") || !strings.Contains(out.String(), indexBuildCmd) {
+		t.Errorf("install/upgrade after never: asked %d, output %q; want one line, no question", *asked, out.String())
+	}
+	stamp := filepath.Join(dbPath, "facts", indexBuildRemindStamp)
+	old := time.Now().Add(-25 * time.Hour)
+	_ = os.Chtimes(stamp, old, old)
+	if got := indexBuildReminder(); got != "" {
+		t.Errorf("reminder after never: %q", got)
+	}
+
+	// The explicit command still offers it, and building clears never.
+	fakeIndexBuild(t, 20*time.Minute, true, answerNow)
+	if err := runIndexBuild(io.Discard, dbPath, indexBuildOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	assertNever(false)
+
+	// --never on its own.
+	if err := neverIndexBuild(io.Discard, dbPath); err != nil {
+		t.Fatal(err)
+	}
+	assertNever(true)
+}
+
+// With the reranker and identifier links both off nothing reads the
+// ranking index: install and upgrade don't offer the build, and there is
+// no reminder.
+func TestIndexBuild_RankingStagesOff(t *testing.T) {
+	dbPath := indexBuildStore(t)
+	rewindRankIndex(t, dbPath)
+	setDeferred(t, dbPath)
+	t.Setenv("SHMEM_QA_RERANK", "off")
+	t.Setenv("SHMEM_QA_IDENT_LINKS", "off")
+	asked := fakeIndexBuild(t, 20*time.Minute, true, answerNow)
+	var out bytes.Buffer
+	if err := runIndexBuild(&out, dbPath, indexBuildOpts{auto: true}); err != nil {
+		t.Fatal(err)
+	}
+	if *asked != 0 || !strings.Contains(out.String(), "SHMEM_QA_RERANK and SHMEM_QA_IDENT_LINKS are off") {
+		t.Errorf("asked %d, output %q; want no offer and the reason", *asked, out.String())
+	}
+	if got := indexBuildReminder(); got != "" {
+		t.Errorf("reminder with the stages off: %q", got)
+	}
+	// One stage on is enough to need the index.
+	t.Setenv("SHMEM_QA_IDENT_LINKS", "")
+	out.Reset()
+	if err := runIndexBuild(&out, dbPath, indexBuildOpts{auto: true}); err != nil {
+		t.Fatal(err)
+	}
+	if *asked != 1 {
+		t.Errorf("with identifier links on: asked %d, want the offer", *asked)
 	}
 }
 
