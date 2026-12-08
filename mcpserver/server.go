@@ -227,8 +227,9 @@ var extraRoutes func(accounts *accountdb.DB) map[string]http.Handler
 // SetExtraRoutes adds endpoints beside MCP (pattern → handler), each
 // enforcing its own auth. fn is called once, with the account database
 // when one is open (OIDC or a bearer provider is configured and auth.db
-// opened), else nil, which fn must handle.
-// Call before NewHTTPHandler.
+// opened), else nil, which fn must handle. The paths /health, /ready and
+// /v1/ping are reserved: claiming one, with any method, panics (see
+// CheckRoutes). Call before NewHTTPHandler.
 func SetExtraRoutes(fn func(accounts *accountdb.DB) map[string]http.Handler) {
 	extraRoutes = fn
 }
@@ -2254,6 +2255,9 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 		// Auth was asked for but no provider came up. Refuse every
 		// request rather than fall through to running open.
 		log.Printf("ERROR: authentication is configured but no provider initialized — %s transport refusing all requests", transport)
+		if authFailure.Load() == nil {
+			setAuthFailure("no provider initialized")
+		}
 		handler = serverauth.RequireBearerToken(rejectAll, opts)(handler)
 	default:
 		log.Printf("WARNING: No authentication configured — %s transport running WITHOUT auth", transport)
@@ -2306,6 +2310,7 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 	var verifiers []serverauth.Verifier
 	var dirs []serverauth.Directory
 	var onChange []func(func())
+	authFailure.Store(nil)
 
 	// The registry owns the keys map and the auto-reload machinery and
 	// is itself the Verifier, so a rotation that updates keys.json on
@@ -2315,6 +2320,7 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 		reg, err := keysfile.New(keysFile)
 		if err != nil {
 			log.Printf("WARNING: Failed to load keys file %s: %v", keysFile, err)
+			setAuthFailure("keys file: " + err.Error())
 		} else {
 			reg.Watch(ctx)
 			verifiers = append(verifiers, reg)
@@ -2344,6 +2350,7 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 		db, err := openAccounts(ctx)
 		if err != nil {
 			log.Printf("WARNING: account database unavailable; sign-in and API keys disabled: %v", err)
+			setAuthFailure("account database: " + err.Error())
 		} else {
 			accounts = db
 			accountNames.Store(db)
@@ -2367,6 +2374,7 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 		ov, err := oidcauth.New(ctx, cfg, accounts)
 		if err != nil {
 			log.Printf("WARNING: OIDC auth disabled (issuer %s): %v", cfg.Issuer, err)
+			setAuthFailure("OIDC: " + err.Error())
 		} else {
 			verifiers = append(verifiers, ov)
 			opts = ov.BearerOptions()
@@ -2388,7 +2396,11 @@ func buildAuth(ctx context.Context, apiKey, keysFile string) (v serverauth.Verif
 	}
 
 	if extraRoutes != nil {
-		for pattern, h := range extraRoutes(accounts) {
+		extra := extraRoutes(accounts)
+		if err := CheckRoutes(extra); err != nil {
+			panic("shmem-mcp: SetExtraRoutes: " + err.Error())
+		}
+		for pattern, h := range extra {
 			if routes == nil {
 				routes = map[string]http.Handler{}
 			}
@@ -2438,7 +2450,8 @@ func pingLatest() ping.Latest {
 }
 
 // withAuthRoutes wraps h in a mux that also serves the unauthenticated
-// endpoints, GET /health for external monitors and POST /v1/ping for
+// endpoints, GET /health for external monitors, GET /ready for load
+// balancers (see ready.go), and POST /v1/ping for
 // opted-in clients reporting usage, and the auth endpoints in routes
 // (pattern → handler), each of which enforces its own auth. Everything
 // else routes to h unchanged, which enforces auth as normal.
@@ -2460,6 +2473,7 @@ func withAuthRoutes(h http.Handler, version string, routes map[string]http.Handl
 		}
 		json.NewEncoder(w).Encode(health)
 	})
+	mux.HandleFunc("GET /ready", readyHandler)
 	mux.HandleFunc("/v1/ping", ping.HandlerFromEnv(pingLatest()))
 	for pattern, rh := range routes {
 		mux.Handle(pattern, rh)

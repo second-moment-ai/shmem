@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/config"
@@ -48,7 +49,9 @@ type Options struct {
 	// enforcing its own auth. It is called once at startup with the
 	// account database, which is nil when neither OIDC nor a bearer
 	// provider is configured, or when auth.db failed to open (the server
-	// logs why). Routes must handle nil, by answering 503, say.
+	// logs why). Routes must handle nil, by answering 503, say. The paths
+	// /health, /ready and /v1/ping are reserved: a route claiming one,
+	// with any method, stops the server at startup.
 	Routes func(accounts *accountdb.DB) map[string]http.Handler
 }
 
@@ -67,7 +70,14 @@ func Main(o Options) {
 		mcpserver.SetBearerProvider(o.BearerProvider)
 	}
 	if o.Routes != nil {
-		mcpserver.SetExtraRoutes(o.Routes)
+		routes := o.Routes
+		mcpserver.SetExtraRoutes(func(accounts *accountdb.DB) map[string]http.Handler {
+			m := routes(accounts)
+			if err := mcpserver.CheckRoutes(m); err != nil {
+				log.Fatalf("Options.Routes: %v", err)
+			}
+			return m
+		})
 	}
 
 	// SHMEM_PROJECT is the canonical config mechanism for MCP server
@@ -123,12 +133,12 @@ func Main(o Options) {
 	telemetry.Version = version
 	mcpserver.SendHeartbeat(l)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-
 	log.Printf("Starting shmem MCP server v%s (transport=%s)", version, *transport)
 
 	if *transport == "stdio" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+
 		// A local install fetches a missing embedding model out of band,
 		// like the CLI. HTTP servers: see configureHTTPEmbedModel.
 		llm.SetModelFetcher(fetchEmbedModel(ctx))
@@ -161,8 +171,16 @@ func Main(o Options) {
 		return
 	}
 
-	// HTTP transports (sse or streamable-http)
-	configureHTTPEmbedModel(ctx)
+	// HTTP transports (sse or streamable-http). SIGTERM, which service
+	// managers and container orchestrators send, stops the server like
+	// Ctrl-C. serveCtx outlives the signal, so auth and other background
+	// work keep running while in-flight requests finish.
+	stopCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	serveCtx, endServe := context.WithCancel(context.Background())
+	defer endServe()
+
+	configureHTTPEmbedModel(serveCtx)
 	apiKey := os.Getenv("SHMEM_API_KEY")
 	root := shmemRoot()
 	keysFile, err := keysFilePath(root)
@@ -186,7 +204,8 @@ func Main(o Options) {
 		log.Fatal(err)
 	}
 
-	handler := mcpserver.NewHTTPHandler(ctx, server, *transport, apiKey, keysFile, version)
+	mcpserver.SetReadyRoot(root)
+	handler := mcpserver.NewHTTPHandler(serveCtx, server, *transport, apiKey, keysFile, version)
 
 	addr := net.JoinHostPort(*host, fmt.Sprintf("%d", *port))
 	httpServer := &http.Server{
@@ -194,17 +213,20 @@ func Main(o Options) {
 		Handler: handler,
 	}
 
-	// Graceful shutdown on interrupt
-	go func() {
-		<-ctx.Done()
-		log.Println("Shutting down...")
-		httpServer.Close()
-	}()
-
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatalf("Server error: %v", err)
+	}
 	log.Printf("Listening on %s", addr)
-	err = httpServer.ListenAndServe()
+	drain, grace := shutdownDrain(), shutdownTimeout()
+	err = serve(stopCtx, httpServer, ln, drain, grace, func() {
+		stopSignals() // a second signal kills the process
+		log.Printf("Shutting down: /ready now fails; serving %s more, then waiting up to %s for in-flight requests", drain, grace)
+		mcpserver.BeginShutdown()
+	})
 	mcpserver.StopRankBackfills()
-	if err != nil && err != http.ErrServerClosed {
+	endServe()
+	if err != nil {
 		log.Fatalf("Server error: %v", err)
 	}
 }
