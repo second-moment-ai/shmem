@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -336,12 +337,13 @@ type RankBuildProgress struct {
 // writer does, commits, and checkpoints the WAL. progress, if set, is
 // called after each batch.
 //
-// It stops before a batch not expected to finish by deadline (zero is
-// none), keeping what it did: the next run resumes there. Once done it
+// It stops before a batch not expected to finish by ctx's deadline, if
+// it has one, and between batches once ctx is done (Ctrl-C, say), keeping
+// what it did: the next run resumes there. Once done it
 // merges what is pending, clears queued deletes and the deferred and
 // never markers, truncates the WAL (best effort), and reports true. The
 // rates it measured are stored for later estimates.
-func (s *FactStore) BuildRankIndex(deadline time.Time, progress func(RankBuildProgress)) (bool, error) {
+func (s *FactStore) BuildRankIndex(ctx context.Context, progress func(RankBuildProgress)) (bool, error) {
 	if s.readOnly || s.noRankIndex {
 		return true, nil
 	}
@@ -364,7 +366,7 @@ func (s *FactStore) BuildRankIndex(deadline time.Time, progress func(RankBuildPr
 	}
 	if sessLeft > 0 {
 		total := sessLeft
-		done, err := s.FinishSessionBackfill(deadline, func(left int) {
+		done, err := s.FinishSessionBackfill(ctx, func(left int) {
 			progress(RankBuildProgress{Stage: "session", Done: max(0, total-left), Left: left, Elapsed: time.Since(start)})
 		})
 		if err != nil || !done {
@@ -377,14 +379,25 @@ func (s *FactStore) BuildRankIndex(deadline time.Time, progress func(RankBuildPr
 		return false, err
 	}
 	// Size the first batch from the rate already measured, if any, so it
-	// keeps to RankBuildMaxBatch too.
+	// keeps to RankBuildMaxBatch too. With none, the first batch is a
+	// calibration batch, small enough to stay well under a writer's busy
+	// timeout on a slow machine.
 	var rates buildRates
 	if r, _, measured, err := s.buildRates(); err == nil && measured {
 		rates.rank = r
 	}
 	size, done := rankBuildSize(rates.rank), 0
+	if rates.rank <= 0 {
+		size = min(size, RankCalibrateBatch)
+	}
+	deadline, hasDeadline := ctx.Deadline()
 	for {
-		if !deadline.IsZero() && rates.rank > 0 && time.Now().Add(time.Duration(size)*rates.rank).After(deadline) {
+		// Cancelled (Ctrl-C): stop now. A deadline is the check below,
+		// which runs a first batch to learn the rate.
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return false, s.saveBuildRates(rates)
+		}
+		if hasDeadline && rates.rank > 0 && time.Now().Add(time.Duration(size)*rates.rank).After(deadline) {
 			return false, s.saveBuildRates(rates)
 		}
 		t0 := time.Now()

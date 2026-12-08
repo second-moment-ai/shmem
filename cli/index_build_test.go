@@ -425,3 +425,17 @@ func TestRankingStagesOff_BackgroundLeavesOldFacts(t *testing.T) {
 		t.Errorf("backlog %d after the reranker was turned back on, want 0", n)
 	}
 }
+
+// shmem admin embed finishes a deferred build even when the ranking
+// backlog is already empty: it clears the marker, so the old facts are
+// not left to wait for a build that has nothing to do.
+func TestRunRankIndex_ClearsDeferredWithNoBacklog(t *testing.T) {
+	dbPath := indexBuildStore(t)
+	setDeferred(t, dbPath)
+	if err := runRankIndex(io.Discard, dbPath); err != nil {
+		t.Fatal(err)
+	}
+	if deferred, e := deferredState(t, dbPath); deferred || !e.Empty() {
+		t.Errorf("deferred %v, left %+v; want the marker cleared", deferred, e)
+	}
+}

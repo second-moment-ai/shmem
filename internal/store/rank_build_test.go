@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -169,7 +170,7 @@ func TestRankBuildDeferred_OnlyTheBuildIndexesOldFacts(t *testing.T) {
 	}
 
 	var stages []string
-	ok, err := s.BuildRankIndex(time.Time{}, func(p RankBuildProgress) {
+	ok, err := s.BuildRankIndex(context.Background(), func(p RankBuildProgress) {
 		if p.Done > RankBuildBatch*len(stages)+RankBuildBatch {
 			t.Errorf("progress %+v: a batch larger than %d", p, RankBuildBatch)
 		}
@@ -217,7 +218,7 @@ func TestBuildRankIndex_SessionThenRanking(t *testing.T) {
 		t.Fatalf("SessionBackfillLeft = %d, %v; want 160", left, err)
 	}
 	var seen []RankBuildProgress
-	ok, err := s.BuildRankIndex(time.Time{}, func(p RankBuildProgress) { seen = append(seen, p) })
+	ok, err := s.BuildRankIndex(context.Background(), func(p RankBuildProgress) { seen = append(seen, p) })
 	if err != nil || !ok {
 		t.Fatalf("BuildRankIndex = %v, %v; want done", ok, err)
 	}
@@ -242,14 +243,16 @@ func TestBuildRankIndex_DeadlineResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	ok, err := s.BuildRankIndex(time.Now().Add(time.Nanosecond), nil)
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(time.Nanosecond))
+	defer cancel()
+	ok, err := s.BuildRankIndex(ctx, nil)
 	if err != nil || ok {
 		t.Fatalf("BuildRankIndex past its deadline = %v, %v; want stopped", ok, err)
 	}
 	if got := backlog(t, s); got != 400 {
 		t.Errorf("backlog after one batch = %d, want 400", got)
 	}
-	if ok, err := s.BuildRankIndex(time.Time{}, nil); err != nil || !ok {
+	if ok, err := s.BuildRankIndex(context.Background(), nil); err != nil || !ok {
 		t.Fatalf("resumed build = %v, %v", ok, err)
 	}
 	if got := backlog(t, s); got != 0 {
@@ -303,7 +306,7 @@ func TestBuildRankIndex_FirstBatchFromStoredRate(t *testing.T) {
 		t.Fatal(err)
 	}
 	var first int
-	if _, err := s.BuildRankIndex(time.Time{}, func(p RankBuildProgress) {
+	if _, err := s.BuildRankIndex(context.Background(), func(p RankBuildProgress) {
 		if first == 0 {
 			first = p.Done
 		}
@@ -337,7 +340,7 @@ func TestBuildRankIndex_TruncatesWALAndClearsNever(t *testing.T) {
 	if st, err := ReadUpgradeStatus(dir); err != nil || !st.Never {
 		t.Errorf("ReadUpgradeStatus = %+v, %v; want never", st, err)
 	}
-	if ok, err := s.BuildRankIndex(time.Time{}, nil); err != nil || !ok {
+	if ok, err := s.BuildRankIndex(context.Background(), nil); err != nil || !ok {
 		t.Fatalf("BuildRankIndex = %v, %v", ok, err)
 	}
 	if never, _ := s.RankBuildNever(); never {
@@ -396,5 +399,56 @@ func TestRankIndexWanted_GatesOldFacts(t *testing.T) {
 	}
 	if got := backlog(t, s); got != 0 {
 		t.Errorf("backlog once a reader is back = %d, want 0", got)
+	}
+}
+
+// A cancelled build (Ctrl-C) stops before its next batch, keeps what it
+// did, and the next resumes.
+func TestBuildRankIndex_CancelStops(t *testing.T) {
+	setBuild(t, 100, 10, 0)
+	dir := olderStore(t, 500)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	ok, err := s.BuildRankIndex(ctx, func(RankBuildProgress) { cancel() })
+	if err != nil || ok {
+		t.Fatalf("cancelled BuildRankIndex = %v, %v; want stopped", ok, err)
+	}
+	if got := backlog(t, s); got != 400 {
+		t.Errorf("backlog after cancel = %d, want 400", got)
+	}
+	if ok, err := s.BuildRankIndex(context.Background(), nil); err != nil || !ok {
+		t.Fatalf("resumed build = %v, %v", ok, err)
+	}
+}
+
+// Without a measured rate, the first batch is a calibration batch, not a
+// full build batch, so it cannot hold the write lock past a writer's
+// busy timeout on a slow machine.
+func TestBuildRankIndex_FirstBatchCalibrates(t *testing.T) {
+	setBuild(t, 300, 10, 0)
+	old := RankCalibrateBatch
+	RankCalibrateBatch = 100
+	t.Cleanup(func() { RankCalibrateBatch = old })
+	dir := olderStore(t, 500)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var first int
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, _ = s.BuildRankIndex(ctx, func(p RankBuildProgress) {
+		if p.Stage == "ranking" && first == 0 {
+			first = p.Done
+			cancel()
+		}
+	})
+	if first != 100 {
+		t.Errorf("first batch = %d facts, want the calibration batch, 100", first)
 	}
 }

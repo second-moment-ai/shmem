@@ -162,6 +162,12 @@ func runIndexBuild(w io.Writer, dbPath string, o indexBuildOpts) error {
 		}
 		return nil
 	}
+	// Run by another user (root, under sudo shmem upgrade or install),
+	// the build would leave files in the store its owner cannot write.
+	if owner, other := ownedByOther(filepath.Join(factsDir, "shmem.db")); other {
+		fmt.Fprintf(w, "%s%s Index build skipped: the store belongs to %s, not the user running this. As that user, run: %s\n", o.indent, markNote(), owner, cyan(indexBuildCmd))
+		return nil
+	}
 	st, err := store.Open(factsDir)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
@@ -227,7 +233,7 @@ func runIndexBuild(w io.Writer, dbPath string, o indexBuildOpts) error {
 	case indexBuildDefer:
 		return deferIndexBuild(w, st, dbPath, o, "That is a minute or more, and there is no terminal to ask on, so it is left for later.")
 	}
-	return buildIndexNow(w, st, o)
+	return buildIndexNow(w, st, dbPath, o)
 }
 
 // indexBuildOffReason says why install and upgrade don't offer the
@@ -340,19 +346,23 @@ func deferIndexBuild(w io.Writer, st *store.FactStore, dbPath string, o indexBui
 	return nil
 }
 
-// buildIndexNow runs the build with a progress line.
-func buildIndexNow(w io.Writer, st *store.FactStore, o indexBuildOpts) error {
+// buildIndexNow runs the build with a progress line. Ctrl-C stops the
+// build after its current batch, not the process, so install or upgrade
+// goes on with its other steps; the build is then left deferred.
+func buildIndexNow(w io.Writer, st *store.FactStore, dbPath string, o indexBuildOpts) error {
 	fmt.Fprintf(w, "%sBuilding now. %s Ctrl-C stops it; running it again resumes.\n", o.indent, hookWarning)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 	p := newBuildProgress(w, o.indent)
 	start := time.Now()
-	done, err := st.BuildRankIndex(time.Time{}, p.report)
+	done, err := st.BuildRankIndex(ctx, p.report)
 	p.finish()
 	if err != nil {
 		return fmt.Errorf("index build: %w (what it built is kept; run %s to resume)", err, indexBuildCmd)
 	}
 	if !done {
-		fmt.Fprintf(w, "%sStopped before the end; run %s to resume.\n", o.indent, indexBuildCmd)
-		return nil
+		fmt.Fprintf(w, "%sStopped before the end; what it built is kept.\n", o.indent)
+		return deferIndexBuild(w, st, dbPath, o, "")
 	}
 	fmt.Fprintf(w, "%s%s Index build done in %s.\n", o.indent, markOK(), time.Since(start).Round(time.Second))
 	return nil
@@ -514,6 +524,13 @@ var postUpgradeIndexBuild = func(bin string) {
 	}
 	c := exec.Command(bin, "admin", "index-build", "--quiet")
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	// Ctrl-C reaches the child too, which stops the build (or, before
+	// it starts, exits); this process must outlive it to finish the
+	// upgrade's remaining steps. A caught signal, unlike an ignored one,
+	// is not passed on to the child.
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	defer signal.Stop(sig)
 	if err := c.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "The index build didn't finish (%v). To run it later: %s\n", err, indexBuildCmd)
 	}

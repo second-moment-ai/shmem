@@ -254,13 +254,13 @@ func (s *FactStore) SessionBackfillLeft() (int, error) {
 // with the resume point kept, once deadline passes (zero is none), and
 // calls progress, if set, with the facts left after each batch. It
 // reports whether the backfill is done.
-func (s *FactStore) FinishSessionBackfill(deadline time.Time, progress func(left int)) (bool, error) {
+func (s *FactStore) FinishSessionBackfill(ctx context.Context, progress func(left int)) (bool, error) {
 	if s.readOnly || s.noFactSession {
 		return true, nil
 	}
 	for first := true; ; first = false {
 		if !first {
-			if !deadline.IsZero() && time.Now().After(deadline) {
+			if ctx.Err() != nil {
 				return false, nil
 			}
 			time.Sleep(factSessionYield)

@@ -163,14 +163,26 @@ func runRankIndex(w io.Writer, dbPath string) error {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer memDB.Close()
-	n, err := memDB.Store.RankBacklog()
-	if err != nil || n == 0 {
+	// The whole build's work, not just the ranking backlog: the session
+	// backfill may be left, or a deferred marker to clear, with no
+	// ranking backlog.
+	est, err := memDB.Store.EstimateUpgrade(false)
+	if err != nil {
 		return err
+	}
+	_, deferred, err := memDB.Store.RankBuildDeferred()
+	if err != nil {
+		return err
+	}
+	if est.Empty() && !deferred {
+		return nil
 	}
 	start := time.Now()
-	if _, err := memDB.Store.BuildRankIndex(time.Time{}, nil); err != nil {
+	if _, err := memDB.Store.BuildRankIndex(context.Background(), nil); err != nil {
 		return err
 	}
-	fmt.Fprintf(w, "Indexed %d facts for ranking in %s.\n", n, time.Since(start).Round(time.Millisecond))
+	if est.RankFacts > 0 {
+		fmt.Fprintf(w, "Indexed %d facts for ranking in %s.\n", est.RankFacts, time.Since(start).Round(time.Millisecond))
+	}
 	return nil
 }
