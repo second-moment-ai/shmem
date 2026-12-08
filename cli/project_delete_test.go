@@ -92,10 +92,13 @@ func TestProjectDeleteRefusesEmptyName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var ids []types.FactID
 	for _, project := range []string{"", "alpha"} {
-		if _, err := memDB.InsertFact(types.Fact{ID: types.NewFactID(), Content: "note in " + project, Source: types.SourceUser, Timestamp: time.Now(), Project: project}); err != nil {
+		id, err := memDB.InsertFact(types.Fact{ID: types.NewFactID(), Content: "note in " + project, Source: types.SourceUser, Timestamp: time.Now(), Project: project})
+		if err != nil {
 			t.Fatal(err)
 		}
+		ids = append(ids, id)
 	}
 	memDB.Save()
 	memDB.Close()
@@ -114,7 +117,11 @@ func TestProjectDeleteRefusesEmptyName(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer memDB.Close()
-	if all, _ := memDB.Store.All(); len(all) != 2 {
-		t.Errorf("store holds %d facts after the refused deletes, want 2", len(all))
+	// Check the facts by id, not by count: a delete writes a delete-event
+	// fact, so a count can come out right after a delete of everything.
+	for _, id := range ids {
+		if f, _ := memDB.Store.Get(id); f == nil {
+			t.Errorf("fact %s was deleted by a refused project delete", id)
+		}
 	}
 }
