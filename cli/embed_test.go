@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"database/sql"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +49,47 @@ func TestRunEmbedBackfills(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "Embedded 3 facts") || !strings.Contains(out.String(), "3/3 facts have vectors") {
+		t.Errorf("runEmbed() printed %q", out.String())
+	}
+}
+
+// `shmem admin embed` finishes the ranking index of a store that
+// predates it, even with embeddings off.
+func TestRunEmbedIndexesRanking(t *testing.T) {
+	t.Setenv("SHMEM_EMBED_MODEL", "off")
+	dir := t.TempDir()
+	memDB, err := db.Open(dir, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{"touched fact_idents", "read fact_idents"} {
+		if _, err := memDB.Insert(c, types.SourceUser, time.Now(), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	memDB.Close()
+	// Leave the facts to the backfill, as in a store written before the
+	// index existed.
+	raw, err := sql.Open("sqlite", filepath.Join(dir, "facts", "shmem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`DELETE FROM fact_idents`, `DELETE FROM term_df`,
+		`UPDATE rank_index SET value = 0 WHERE name IN ('docs', 'words')`,
+		`UPDATE rank_index SET value = (SELECT MAX(seq) FROM fact_arrivals) WHERE name = 'low'`,
+	} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw.Close()
+
+	var out bytes.Buffer
+	if err := runEmbed(&out, dir); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Indexed 2 facts for ranking") {
 		t.Errorf("runEmbed() printed %q", out.String())
 	}
 }

@@ -393,14 +393,18 @@ type AskOptions struct {
 //     value, or the question type's budget scaled by the fact size
 //     limit. See routeMaxFacts.
 //  3. Extract time filters from question (e.g., "in the last hour")
-//  4. Retrieve relevant facts via db.Recall() with time constraints
-//  5. Apply optional fact filter (e.g., caller identity); for a
-//     self-question, put a sample of the asker's own facts first
-//  6. Cut each fact to the size limit, then fit the context budget, and
+//  4. Retrieve relevant facts via db.Recall() with time constraints,
+//     newer facts lifted for a question about recent work
+//  5. Apply optional fact filter (e.g., caller identity)
+//  6. Rank without a model (see Ranking): rerank the top, fold repeats,
+//     lift facts that share a rare identifier with the top ones, and cut
+//     to the budget; for a self-question, put a sample of the asker's own
+//     facts first
+//  7. Cut each fact to the size limit, then fit the context budget, and
 //     format facts as structured context
-//  7. Build type-specific prompt
-//  8. Call LLM for synthesis
-//  9. Extract answer from LLM response
+//  8. Build type-specific prompt
+//  9. Call LLM for synthesis
+//  10. Extract answer from LLM response
 func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ...AskOptions) (Result, error) {
 	now := time.Now()
 	explicitMaxFacts := false
@@ -434,9 +438,19 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// caller value, or the question's answer shape. Local and
 	// deterministic.
 	resolvedMaxFacts := p.routeMaxFacts(questionType, maxFacts, explicitMaxFacts, sizeLimit)
+
+	// The model-free ranking stages (see Ranking): each on by default and
+	// turned off by its own setting.
+	ranking := rankingFromEnv()
 	if os.Getenv(envVerbose) != "" {
-		fmt.Fprintf(os.Stderr, "shmem: qa routing: type=%s → max_facts=%d size_limit=%s\n", questionType, resolvedMaxFacts, sizeLimit)
+		fmt.Fprintf(os.Stderr, "shmem: qa routing: type=%s → max_facts=%d size_limit=%s %s\n", questionType, resolvedMaxFacts, sizeLimit, ranking)
 	}
+	// The links keep a third more of the ranking than the budget to lift
+	// facts from, and the reranker rescores the top N, so recall returns
+	// the deeper of the two. The list is cut back to the budget after the
+	// links.
+	poolDepth := ranking.IdentLinks.pool(resolvedMaxFacts)
+	recallDepth := ranking.Rerank.depth(poolDepth)
 
 	// Extract time filters from question and try filtered recall first.
 	// If the time window returns no results, fall back to unfiltered recall
@@ -449,20 +463,36 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// set; benchmark callers (direct Recall, no option) are unaffected.
 	timeFilter.Downweight = buildDownweight(questionType)
 	timeFilter.Meta = meta
+	// The recency prior lifts newer facts for a question about recent
+	// work, with ages measured from the question's time.
+	if ranking.RecencyHalfLife > 0 && DetectRecentWork(question) {
+		timeFilter.RecencyHalfLife = ranking.RecencyHalfLife
+		timeFilter.RecencyNow = now
+	}
 
 	t0 := time.Now()
+	// The reranker and the links read the store's ranking index as it
+	// is: an ask never indexes (writes index their own facts, and the
+	// idle backfill of a long-running process the rest; store/ranking.go).
 	var recallResult types.RecallResult
 
+	usedWindow := false
 	if !timeFilter.Since.IsZero() || !timeFilter.Before.IsZero() {
-		filtered, err := p.DB.Recall(question, resolvedMaxFacts, 0, timeFilter)
+		filtered, err := p.DB.Recall(question, recallDepth, 0, timeFilter)
 		if err == nil && len(filtered.Facts) > 0 {
 			recallResult = filtered
+			usedWindow = true
 		}
 	}
 
 	if len(recallResult.Facts) == 0 {
 		var err2 error
-		recallResult, err2 = p.DB.Recall(question, resolvedMaxFacts, 0, db.RecallOptions{Downweight: timeFilter.Downweight, Meta: meta})
+		recallResult, err2 = p.DB.Recall(question, recallDepth, 0, db.RecallOptions{
+			Downweight:      timeFilter.Downweight,
+			Meta:            meta,
+			RecencyHalfLife: timeFilter.RecencyHalfLife,
+			RecencyNow:      timeFilter.RecencyNow,
+		})
 		if err2 != nil {
 			retrievalMs := float64(time.Since(t0).Microseconds()) / 1000.0
 			return Result{QuestionType: questionType, RetrievalMs: retrievalMs},
@@ -494,6 +524,41 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 		return normPrompt == "" || normalizeForPromptMatch(f.Content) != normPrompt
 	}
 	recallResult.Facts = keepFacts(recallResult.Facts, keep)
+
+	// The ranking stages, in the order the study ran them: rescore the
+	// top, fold repeats, let the top pass score along identifier links,
+	// then cut to the budget.
+	t := time.Now()
+	if ranking.Rerank != nil {
+		costChars := 0
+		if sizeLimit != nil {
+			costChars = sizeLimit.Chars
+		}
+		// When the recency prior fires it lifts newer facts in recall, so
+		// they reach the reranker, and again after it, so the rescoring
+		// does not undo the lift.
+		var lift func(types.Fact) float64
+		if timeFilter.RecencyHalfLife > 0 {
+			lift = func(f types.Fact) float64 {
+				return db.RecencyLift(timeFilter.RecencyNow.Sub(f.Timestamp), timeFilter.RecencyHalfLife)
+			}
+		}
+		recallResult.Facts = ranking.Rerank.apply(p.DB.Store, question, recallResult.Facts, recallResult.Unmatched, costChars, lift)
+	}
+	recallResult.Facts = cutTo(recallResult.Facts, poolDepth)
+	if ranking.FoldRepeats {
+		recallResult.Facts = foldRepeats(recallResult.Facts)
+	}
+	if ranking.IdentLinks != nil {
+		var win store.TimeWindow
+		if usedWindow {
+			win = store.TimeWindow{Since: timeFilter.Since, Before: timeFilter.Before}
+		}
+		linkKeep := outsideKeep(keep, win, recallResult.Facts, ranking.FoldRepeats)
+		recallResult.Facts, _ = ranking.IdentLinks.propagate(p.DB.Store, recallResult.Facts, recallResult.Unmatched, resolvedMaxFacts, linkKeep)
+	}
+	recallResult.Facts = cutTo(recallResult.Facts, resolvedMaxFacts)
+	retrievalMs += float64(time.Since(t).Microseconds()) / 1000.0
 
 	// A self-question ("what do you know about me?") shares no keywords
 	// with the asker's own facts, so keyword recall surfaces little of

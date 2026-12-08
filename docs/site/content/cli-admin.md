@@ -81,6 +81,13 @@ after a large import, on a server, or on a machine with
 how much of the store is embedded. `SHMEM_EMBED_MODEL=off` turns embeddings
 off.
 
+It first finishes the ranking index for facts stored before it existed:
+each fact's identifiers and word counts, which `ask`'s reranker and
+identifier links read (see [How it works](how-it-works.md)). A running
+MCP server or dashboard indexes that backlog in the background while the
+store is idle, newest facts first, so this is only worth running after
+upgrading a large store, or where no long-running shmem process runs.
+
 ## shmem admin models
 
 Lists the models a provider serves right now, marking the one shmem is

@@ -20,6 +20,11 @@ func withImmediateTx(db *sql.DB, fn func(*sql.Conn) error) error {
 		return err
 	}
 	defer c.Close()
+	return immediateTxOn(ctx, c, fn)
+}
+
+// immediateTxOn runs fn inside a BEGIN IMMEDIATE transaction on c.
+func immediateTxOn(ctx context.Context, c *sql.Conn, fn func(*sql.Conn) error) error {
 	if _, err := c.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return fmt.Errorf("begin immediate: %w", err)
 	}

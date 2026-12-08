@@ -63,9 +63,12 @@ const factInsertPlaceholders = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
 
 // FactStore is an append-only fact store backed by SQLite.
 type FactStore struct {
-	mu   sync.RWMutex
+	// mu also records, for the idle ranking backfill, when the store is
+	// in use in this process (see storeMutex).
+	mu   storeMutex
 	db   *sql.DB
 	path string
+	dir  string // the directory Open was given
 
 	// readOnly records that the schema upgrade was skipped because the
 	// database could not be written. Reads work normally; writes will fail
@@ -82,6 +85,15 @@ type FactStore struct {
 	// reason: FactsArrivedAfter then answers ErrNoArrivals and callers
 	// page by timestamp.
 	noArrivals bool
+
+	// noRankIndex records that the ranking index (see ranking.go) is
+	// missing, for the same reason: ranking then reads no stored
+	// identifiers or word statistics.
+	noRankIndex bool
+
+	// identOverlay caches the identifiers of facts whose fact_idents rows
+	// are not written yet (ident_pending; see ranking.go).
+	identOverlay identOverlay
 
 	// noFactSession records that fact_session or its backfill table is
 	// missing, for the same reason. Neighbour lookups then use time across the store.
@@ -256,6 +268,16 @@ func newerSchemaErr(dir string, onDisk int) error {
 // Open opens or creates a FactStore at the given directory.
 // Creates shmem.db inside the directory.
 func Open(dir string) (*FactStore, error) {
+	s, err := openStore(dir)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.act = activityFor(dir)
+	s.dir = dir
+	return s, nil
+}
+
+func openStore(dir string) (*FactStore, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("create store dir: %w", err)
 	}
@@ -424,10 +446,14 @@ func Open(dir string) (*FactStore, error) {
 		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`).Scan(&hasTimes)
 		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_arrivals'`).Scan(&hasArrivals)
 		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('fact_session', 'fact_session_backfill')`).Scan(&hasSession)
+		noRank, err := rankIndexMissing(ro)
+		if err != nil {
+			noRank = true
+		}
 		// One connection: a model with no vec table gets one in the temp
 		// schema (see vectors.go), which only its own connection can see.
 		ro.SetMaxOpenConns(1)
-		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0, noArrivals: hasArrivals == 0, noFactSession: hasSession < 2}, nil
+		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0, noArrivals: hasArrivals == 0, noFactSession: hasSession < 2, noRankIndex: noRank}, nil
 	}
 	return &FactStore{db: db, path: dir, readOnly: false}, nil
 }
@@ -513,6 +539,9 @@ func createTables(db *sql.DB) error {
 		return err
 	}
 	if err := migrateFactSession(db); err != nil {
+		return err
+	}
+	if err := migrateRankIndex(db); err != nil {
 		return err
 	}
 	if err := migrateEmbeddings(db); err != nil {
@@ -1414,6 +1443,7 @@ func (s *FactStore) Add(fact types.Fact) error {
 			return fmt.Errorf("insert membership: %w", err)
 		}
 	}
+	s.indexRankingAfterWrite(1)
 	return nil
 }
 
@@ -1504,6 +1534,7 @@ func (s *FactStore) AddBatch(facts []types.Fact) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit transaction: %w", err)
 	}
+	s.indexRankingAfterWrite(len(facts))
 	return nil
 }
 

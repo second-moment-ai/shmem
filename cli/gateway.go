@@ -127,6 +127,8 @@ func runGatewayServe(addr, path, project, token string, includeSystem, verbose b
 		return fmt.Errorf("open memory db at %s: %w", dbPath, err)
 	}
 	defer memDB.Close()
+	// A long-running receiver: index the ranking backlog while idle.
+	defer db.StartRankBackfill(dbPath)()
 
 	ing := &ingestor{
 		memDB:   memDB,
