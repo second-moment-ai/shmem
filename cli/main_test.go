@@ -2,7 +2,9 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -24,7 +26,9 @@ func TestMain(m *testing.M) {
 		}
 		os.Args = append([]string{"shmem"}, args...)
 		stubClaudeAppConnectors()
+		cleanup := stubIndexBuildJobs()
 		Execute("test", "none")
+		cleanup()
 		os.Exit(0)
 	}
 	spawnBackgroundPull = func() error { return nil }
@@ -36,7 +40,35 @@ func TestMain(m *testing.M) {
 	// settings (the connector deny rule); keep tests off the
 	// developer's real ones. Tests of that wiring restore these.
 	stubClaudeAppConnectors()
-	os.Exit(m.Run())
+	// A deferred index build schedules a launchd or systemd job: keep
+	// tests off the real ones and the real home directory.
+	cleanup := stubIndexBuildJobs()
+	code := m.Run()
+	cleanup()
+	os.Exit(code)
+}
+
+// stubIndexBuildJobs points the scheduled index build's job files at a
+// temporary directory and makes its launchctl and systemctl calls fail,
+// so a deferred build falls back to the reminder as it does where there
+// is no scheduler, and leaves no job behind. Tests of the scheduler
+// install their own (fakeIndexBuildJobs). It returns a function removing
+// the directory.
+func stubIndexBuildJobs() func() {
+	dir, err := os.MkdirTemp("", "shmem-index-build-jobs")
+	if err != nil {
+		dir = os.DevNull // job files then fail to write: no job, as wanted
+	}
+	indexBuildHomeDir = func() (string, error) { return dir, nil }
+	indexBuildConfigDir = func() (string, error) { return filepath.Join(dir, ".config"), nil }
+	// The timer stamp's directory comes from $XDG_DATA_HOME when set.
+	os.Unsetenv("XDG_DATA_HOME")
+	indexBuildRunCommand = func(string, ...string) error { return errors.New("no launchctl or systemctl in tests") }
+	return func() {
+		if dir != os.DevNull {
+			os.RemoveAll(dir)
+		}
+	}
 }
 
 // stubClaudeAppConnectors makes the connector wiring a no-op.

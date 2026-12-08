@@ -42,7 +42,7 @@ Each step is idempotent; re-running picks up a newly installed agent or a newly 
    5. only when none of those exists and the machine doesn't sync with a hosted server: a running Ollama with a model pulled. Install warns that local answers are slower and noticeably worse; relay that line.
 
    With none of these, install prints a note saying how to add a key, an agent sign-in, or a local model, and still exits 0: capture works without an LLM, only answers wait.
-5. **Runs the one-time index build** a store from an older version needs (`shmem admin index-build`), after printing an estimate. On a terminal, a build of 5 minutes or less runs at once and a longer one is asked about (now, later, or never). Without one (or with `--yes`), only a build under a minute runs; a longer one is left for later and the command to run it is printed: relay that line. Hooks may be slow to save while it runs, and a capture can be dropped.
+5. **Runs the one-time index build** a store from an older version needs (`shmem admin index-build`), after printing an estimate. On a terminal, a build of 5 minutes or less runs at once and a longer one is asked about (now, later, or never). Without one (or with `--yes`), only a build under a minute runs; a longer one is left for later and the command to run it is printed: relay that line. On macOS and Linux a build left for later also runs on its own at 3:00 at night, if the machine is awake (or when it next wakes between 1:00 and 6:00); on Windows it waits for the user, whose agents remind them daily. Hooks may be slow to save while it runs, and a capture can be dropped.
 
 Flags, for when you need them:
 
@@ -209,4 +209,4 @@ Check `~/.shmem/.env` for the config that's loaded and `shmem admin status` for 
 
 - **Hosted accounts and the Claude app.** See [Hosted](../hosted/) and [The Claude app](../claude-app/).
 - **Per-repo projects.** `shmem init` inside a repo gives it its own project tag (it writes `.shmem/project` and nothing else); it isn't part of getting started. See [Projects](../projects/).
-- **Removing shmem** (`rm -rf ~/.local/bin/shmem ~/.local/bin/shmem-mcp ~/.shmem/`). If the user changes their mind, point them at this; don't auto-uninstall.
+- **Removing shmem** (`rm -rf ~/.local/bin/shmem ~/.local/bin/shmem-mcp ~/.shmem/`). If the user changes their mind, point them at this; don't auto-uninstall. If an index build was left for later, first remove its nightly job too. On macOS: `launchctl bootout gui/$(id -u)/ai.secondmoment.shmem.index-build; rm -f ~/Library/LaunchAgents/ai.secondmoment.shmem.index-build.plist`. On Linux: `systemctl --user disable --now ai.secondmoment.shmem.index-build.timer; rm -f ~/.config/systemd/user/ai.secondmoment.shmem.index-build.{service,timer}`.
