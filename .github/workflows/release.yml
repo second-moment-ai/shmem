@@ -222,6 +222,15 @@ jobs:
           done
           ls dist
 
+      # A stand-in for the docs bundle, so the rehearsal exercises the
+      # DOCS_BUNDLE path into checksums.txt that publish relies on. (A
+      # snapshot skips the release step, so the upload itself isn't covered.)
+      - name: Stage a stand-in docs bundle
+        run: |
+          mkdir -p .release
+          echo "dry run" > .release/shmem-docs-dry-run.tar.gz
+          echo "DOCS_BUNDLE=.release/shmem-docs-dry-run.tar.gz" >> "$GITHUB_ENV"
+
       - name: Merge the snapshot (GoReleaser Pro)
         uses: goreleaser/goreleaser-action@v7.3.0
         with:
@@ -231,6 +240,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GORELEASER_KEY: ${{ secrets.GORELEASER_KEY }}
+
+      - name: The stand-in is listed in checksums.txt
+        run: |
+          cat dist/checksums.txt
+          grep -q "  shmem-docs-dry-run.tar.gz\$" dist/checksums.txt
 
       # Same step as publish's: fails the rehearsal if the merge stops
       # writing dist/checksums.txt, which the attest job depends on.
@@ -458,6 +472,13 @@ jobs:
             diff dist/checksums.txt /tmp/mirror/checksums.txt >&2 || true
             exit 1
           fi
+          # The docs bundle must be one of them, and every file the tap
+          # serves must match its digest.
+          if ! grep -q "  shmem-docs-$VERSION.tar.gz\$" /tmp/mirror/checksums.txt; then
+            echo "::error::checksums.txt for $VERSION doesn't list shmem-docs-$VERSION.tar.gz" >&2
+            exit 1
+          fi
+          (cd /tmp/mirror && sha256sum --check --strict checksums.txt)
           # Heredoc, not an inline --notes string: the body contains a fenced
           # code block, and this run: block's YAML indentation would be
           # carried into every line of it.
