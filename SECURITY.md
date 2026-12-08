@@ -186,6 +186,13 @@ reporting.
   and outbound forwarding is bounded by a semaphore, so inbound volume can't
   become unbounded outbound connections. Forwarding is off unless both
   `SHMEM_TELEMETRY_FORWARD_URL` and `SHMEM_TELEMETRY_FORWARD_KEY` are set.
+- **Unauthenticated `GET /v1/latest`.** Every HTTP `shmem-mcp` answers the
+  clients' update check with the latest release version, without auth, since
+  the clients asking are anonymous. It accepts only `GET`/`HEAD` and records
+  nothing. The GitHub lookup behind it is cached, so however many requests
+  arrive, the server asks GitHub at most about once per hour.
+  `SHMEM_NO_UPDATE_CHECK` or telemetry off disables the lookup, and the
+  endpoint then answers 503.
 
 ## Running a server
 

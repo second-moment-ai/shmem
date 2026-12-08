@@ -10,15 +10,26 @@
 //
 // Source of truth: the latest release of the public homebrew-tap repo
 // (second-moment-ai/homebrew-tap), where goreleaser publishes every
-// release. It is read from github.com's releases/latest redirect, which
-// draws on no API quota, and from the unauthenticated Releases API only
-// if that fails; see releasesLatestURL.
+// release. Two sources are asked at once and the newer answer wins:
+// shmem's own host (GET /v1/latest on shmem.secondmoment.ai, which looks
+// the release up on GitHub and caches it; see internal/ping), and GitHub
+// itself — the releases/latest redirect on github.com, which draws on
+// no API quota, then the unauthenticated Releases API if that fails.
+// See latestURL and releasesLatestURL.
 //
 // This check is on by default, and deliberately so: it sends no
 // identifier of any kind, and a user running a binary with a known bug
 // is better off hearing about it. That is why it does not share a
 // switch with the usage heartbeat, which is opt-in — see the package
 // comment on internal/telemetry.
+//
+// What the check does disclose is what any HTTP request does: the
+// address it comes from, and a User-Agent naming the shmem version, OS
+// and architecture (e.g. "shmem/v0.3.47 (darwin/arm64)"). shmem's
+// hosted service logs those requests and counts them, keyed by a
+// one-way hash of address and User-Agent, as a rough count of active
+// installs; the raw address is not forwarded anywhere. Point
+// SHMEM_UPDATE_CHECK_URL elsewhere, or opt out below, to avoid that.
 //
 // Honored opt-outs (any one suppresses the check entirely):
 //   - SHMEM_TELEMETRY=off, or ~/.shmem/telemetry == "off"
@@ -42,8 +53,8 @@
 // TTY-gated design never even fetched the latest version, so those
 // machines sat releases behind with no state file at all.
 //
-// No identifying information is sent. The fetch is anonymous (no auth,
-// no anonymousId, no machine fingerprint).
+// No identifier is sent. The fetch is anonymous (no auth, no
+// anonymousId, no machine fingerprint).
 package update
 
 import (
@@ -53,6 +64,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -62,6 +75,13 @@ import (
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 )
 
+// latestURL is shmem's own endpoint for the latest release, answered
+// from a server-side cache (internal/ping). It lets the hosted service
+// count update checks as a rough measure of active installs.
+// SHMEM_UPDATE_CHECK_URL overrides it (an organization's own shmem
+// server answers the same path). GitHub is asked at the same time, so a
+// slow, stale or unreachable first-party host costs nothing.
+//
 // releasesLatestURL is the tap's releases/latest page on github.com,
 // which redirects to .../releases/tag/vX.Y.Z. It is the preferred source,
 // as in scripts/install.sh: the REST API's unauthenticated quota is 60
@@ -73,6 +93,7 @@ import (
 // Both are vars so tests can point them at local servers or an
 // unroutable address and stay hermetic.
 var (
+	latestURL         = "https://shmem.secondmoment.ai/v1/latest"
 	releasesLatestURL = "https://github.com/second-moment-ai/homebrew-tap/releases/latest"
 	releasesAPIURL    = "https://api.github.com/repos/second-moment-ai/homebrew-tap/releases/latest"
 )
@@ -306,19 +327,80 @@ func refreshLatest() {
 	state.LastCheck = time.Now().UTC()
 	_ = writeState(state)
 
-	tag, err := fetchLatest()
-	if err != nil {
-		return
-	}
-	state, _ = readState()
-	state.LatestVersion = tag
-	_ = writeState(state)
+	// Record each answer as it lands rather than waiting for both: a
+	// short-lived process may not live to see the slower source, and
+	// one valid answer is enough. A later, newer answer overwrites it.
+	var mu sync.Mutex
+	_ = fetchLatestEach(func(tag string) {
+		mu.Lock()
+		defer mu.Unlock()
+		state, _ := readState()
+		if state.LatestVersion == "" || compareVersions(tag, state.LatestVersion) > 0 {
+			state.LatestVersion = tag
+			_ = writeState(state)
+		}
+	})
 }
 
-// fetchLatest returns the latest released tag (e.g. "v0.2.25"): from the
-// releases/latest redirect, or from the REST API when that fails. The
-// error names both failures.
+// fetchLatest returns the latest released tag (e.g. "v0.2.25"), the
+// newer of the answers from shmem's own host and from GitHub. It waits
+// for both (each bounded by httpTimeout), so an explicit lookup never
+// settles for the server's up-to-an-hour-old cache when GitHub already
+// has a newer tag. The error names every failure.
 func fetchLatest() (string, error) {
+	var mu sync.Mutex
+	best := ""
+	err := fetchLatestEach(func(tag string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if best == "" || compareVersions(tag, best) > 0 {
+			best = tag
+		}
+	})
+	if best == "" {
+		return "", err
+	}
+	return best, nil
+}
+
+// fetchLatestEach asks shmem's own host and GitHub concurrently, calls
+// found with each valid answer as it arrives, and returns once both are
+// done: nil if any answered, else an error naming every failure. Asking
+// both at once means a first-party host that hangs, rather than
+// refusing, cannot starve the GitHub fallback.
+func fetchLatestEach(found func(string)) error {
+	sources := []func() (string, error){fetchLatestFromFirstParty, FetchLatestFromGitHub}
+	errs := make([]error, len(sources))
+	var wg sync.WaitGroup
+	for i, src := range sources {
+		wg.Add(1)
+		go func(i int, src func() (string, error)) {
+			defer wg.Done()
+			tag, err := src()
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			found(tag)
+		}(i, src)
+	}
+	wg.Wait()
+	if errs[0] != nil && errs[1] != nil {
+		return fmt.Errorf("%v; %v", errs[0], errs[1])
+	}
+	return nil
+}
+
+// releaseTag is the shape a release version must have to be believed
+// from shmem's own host (or whatever SHMEM_UPDATE_CHECK_URL names):
+// vMAJOR.MINOR.PATCH, with an optional pre-release suffix.
+var releaseTag = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
+
+// FetchLatestFromGitHub returns the latest released tag from GitHub
+// alone: the releases/latest redirect, or the REST API when that fails.
+// The error names both failures. It is what the server behind latestURL
+// uses, since asking itself would be circular.
+func FetchLatestFromGitHub() (string, error) {
 	tag, rerr := fetchLatestFromRedirect()
 	if rerr == nil {
 		return tag, nil
@@ -328,6 +410,62 @@ func fetchLatest() (string, error) {
 		return tag, nil
 	}
 	return "", fmt.Errorf("%v; %v", rerr, aerr)
+}
+
+// checkURL is latestURL unless SHMEM_UPDATE_CHECK_URL overrides it.
+func checkURL() string {
+	if u := strings.TrimSpace(os.Getenv("SHMEM_UPDATE_CHECK_URL")); u != "" {
+		return u
+	}
+	return latestURL
+}
+
+// userAgent names the running shmem's version and platform, e.g.
+// "shmem/v0.3.47 (darwin/arm64)". It carries nothing about the machine
+// or its user beyond that.
+func userAgent() string {
+	v := trimVersion(telemetry.Version)
+	if v == "" {
+		v = "unknown"
+	}
+	return fmt.Sprintf("shmem/%s (%s/%s)", v, runtime.GOOS, runtime.GOARCH)
+}
+
+// fetchLatestFromFirstParty reads {"latest":"vX.Y.Z"} from checkURL.
+func fetchLatestFromFirstParty() (string, error) {
+	client := &http.Client{Timeout: httpTimeout}
+	req, err := http.NewRequest("GET", checkURL(), nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", userAgent())
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("fetch latest from shmem: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return "", fmt.Errorf("fetch latest from shmem: HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return "", fmt.Errorf("read latest from shmem: %w", err)
+	}
+	var r struct {
+		Latest string `json:"latest"`
+	}
+	if err := json.Unmarshal(body, &r); err != nil {
+		return "", fmt.Errorf("parse latest from shmem: %w", err)
+	}
+	tag := strings.TrimSpace(r.Latest)
+	if !releaseTag.MatchString(tag) {
+		return "", fmt.Errorf("latest from shmem: unusable version %q", r.Latest)
+	}
+	if !strings.HasPrefix(tag, "v") {
+		tag = "v" + tag
+	}
+	return tag, nil
 }
 
 // fetchLatestFromRedirect asks github.com for the tap's releases/latest
@@ -344,7 +482,7 @@ func fetchLatestFromRedirect() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "shmem-update-check")
+	req.Header.Set("User-Agent", userAgent())
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("fetch releases/latest: %w", err)
@@ -387,7 +525,7 @@ func fetchLatestFromAPI() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "shmem-update-check")
+	req.Header.Set("User-Agent", userAgent())
 	req.Header.Set("Accept", "application/vnd.github+json")
 	resp, err := client.Do(req)
 	if err != nil {
@@ -465,8 +603,8 @@ func CachedStatus(currentVersion string) (latest string, behind bool) {
 	return state.LatestVersion, compareVersions(currentVersion, state.LatestVersion) < 0
 }
 
-// FetchLatestVersion looks up the latest released version on GitHub
-// (see fetchLatest) and returns it as a "vX.Y.Z" string. Bypasses the
+// FetchLatestVersion looks up the latest released version (see
+// fetchLatest) and returns it as a "vX.Y.Z" string. Bypasses the
 // once-per-day cache used by MaybeNotify — callers (e.g. `shmem
 // upgrade`) want the current truth.
 func FetchLatestVersion() (string, error) {

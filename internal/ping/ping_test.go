@@ -298,3 +298,49 @@ func TestVersionCacheWithoutLookup(t *testing.T) {
 		t.Errorf("get() = %q, %v; want empty and no error", v, err)
 	}
 }
+
+func getLatest(t *testing.T, h http.HandlerFunc, method string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h(rec, httptest.NewRequest(method, "/v1/latest", nil))
+	return rec
+}
+
+func TestLatestHandlerAnswers(t *testing.T) {
+	h := LatestHandler(func() (string, error) { return "v1.2.3", nil })
+	rec := getLatest(t, h, http.MethodGet)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+	var resp map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp["latest"] != "v1.2.3" {
+		t.Errorf("body = %q (%v), want latest v1.2.3", rec.Body.String(), err)
+	}
+}
+
+// With nothing to say, the handler must fail loudly enough that the
+// client falls back to GitHub instead of recording an empty answer.
+func TestLatestHandlerUnavailable(t *testing.T) {
+	for name, lookup := range map[string]Latest{
+		"lookup off":   nil,
+		"lookup fails": func() (string, error) { return "", errors.New("github down") },
+		"empty":        func() (string, error) { return "", nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := getLatest(t, LatestHandler(lookup), http.MethodGet)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Errorf("status = %d, want 503", rec.Code)
+			}
+		})
+	}
+}
+
+func TestLatestHandlerRejectsPost(t *testing.T) {
+	rec := getLatest(t, LatestHandler(func() (string, error) { return "v1.2.3", nil }), http.MethodPost)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("status = %d, want 405", rec.Code)
+	}
+}

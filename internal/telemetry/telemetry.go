@@ -11,7 +11,10 @@
 //     aggregate statistics about your store. That is a real disclosure,
 //     so it is off until you ask for it.
 //   - The once-a-day update check (internal/update) carries no
-//     identifier at all — it reads a version number from a public API.
+//     identifier at all — it reads a version number, from shmem's own
+//     host or GitHub, sending only a User-Agent of shmem version, OS
+//     and arch. The hosted service counts those requests at the edge as
+//     a rough measure of active installs (see internal/update).
 //     It is on by default, and VersionChecksAllowed gates it. Setting
 //     SHMEM_TELEMETRY=off turns off both: we read that as "no network
 //     calls of any kind".
