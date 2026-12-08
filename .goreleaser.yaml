@@ -82,6 +82,12 @@ archives:
 
 checksum:
   name_template: "checksums.txt"
+  # The docs bundle is listed too (see release.extra_files for DOCS_BUNDLE).
+  # It carries install.sh, which the docs site serves, so whoever deploys it
+  # needs a digest to check it against, and the release's attestation covers
+  # every file listed here. Listing a file doesn't upload it.
+  extra_files:
+    - glob: '{{ envOrDefault "DOCS_BUNDLE" "" }}'
 
 release:
   # Artifacts publish to homebrew-tap (public) so install.sh and
