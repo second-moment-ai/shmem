@@ -101,6 +101,11 @@ upgrade`), install and upgrade skip the build and print the command to run
 as the store's owner. Ctrl-C stops a build after its current batch and
 leaves the rest for later.
 
+`shmem-mcp` serving over HTTP (`--transport sse` or `streamable-http`)
+holds stores no one runs this command on. It never leaves a build for
+later: its background workers index every store's old facts, however
+large, in idle batches, starting when the store is first used.
+
 It first prints an estimate, timed on your store: about 2 to 3 minutes per
 million facts.
 

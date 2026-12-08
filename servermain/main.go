@@ -23,6 +23,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/mcpserver"
 	"github.com/second-moment-ai/shmem/serverauth/accountdb"
@@ -170,6 +171,11 @@ func Main(o Options) {
 		}
 		return
 	}
+
+	// No one runs `shmem admin index-build` on the stores an HTTP server
+	// holds, so their ranking index is built in the background, however
+	// large (store.SetRankUnattended).
+	store.SetRankUnattended(true)
 
 	// HTTP transports (sse or streamable-http). SIGTERM, which service
 	// managers and container orchestrators send, stops the server like

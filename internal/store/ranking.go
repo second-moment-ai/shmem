@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/rankterms"
@@ -208,11 +209,14 @@ func migrateRankIndex(db *sql.DB) error {
 			// brought this binary may have been run by an older one,
 			// which offers no build, and the background paths would
 			// otherwise index them in small batches, at many times the
-			// writes. The hooks remind the user to run the build.
+			// writes. The hooks remind the user to run the build. Not
+			// in an unattended process (SetRankUnattended), where no one
+			// would.
 			fmt.Sprintf(`INSERT OR IGNORE INTO rank_index(name, value)
 				SELECT '%s', CAST(strftime('%%s', 'now') AS INTEGER)
 				WHERE NOT EXISTS (SELECT 1 FROM rank_index WHERE name = 'low')
-				  AND (SELECT count(*) FROM fact_arrivals) >= %d`, rankDeferredRow, RankAutoDeferMin),
+				  AND (SELECT count(*) FROM fact_arrivals) >= %d
+				  AND %d = 0`, rankDeferredRow, RankAutoDeferMin, b2i(rankUnattended.Load())),
 			`INSERT OR IGNORE INTO rank_index(name, value)
 				SELECT 'low', COALESCE(MAX(seq), 0) FROM fact_arrivals`,
 			`INSERT OR IGNORE INTO rank_index(name, value) VALUES ('docs', 0)`,
@@ -388,6 +392,9 @@ func (s *FactStore) rankPending(background bool) (high, low bool, err error) {
 		(SELECT value FROM rank_index WHERE name = 'low') > 0,
 		EXISTS (SELECT 1 FROM rank_index WHERE name = '`+rankDeferredRow+`' AND value > 0)`,
 	).Scan(&high, &low, &deferred)
+	if rankUnattended.Load() {
+		deferred = false
+	}
 	if deferred || !rankIndexWanted() {
 		low = false
 	}
@@ -395,6 +402,23 @@ func (s *FactStore) rankPending(background bool) (high, low bool, err error) {
 		high = false
 	}
 	return high, low, err
+}
+
+// rankUnattended: see SetRankUnattended.
+var rankUnattended atomic.Bool
+
+// SetRankUnattended marks this process as one in which no user runs the
+// index build (BuildRankIndex): a server holding other people's stores.
+// Its migrations don't defer a large store's build, and its background
+// paths ignore a deferral already recorded (by a CLI that opened the same
+// store) and index the old facts themselves, in idle batches.
+func SetRankUnattended(on bool) { rankUnattended.Store(on) }
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // rankIndexWantedFn, when set, reports whether anything reads the

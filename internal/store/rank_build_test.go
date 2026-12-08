@@ -587,3 +587,51 @@ func TestBuildRankIndex_RecalibratesAfterFewArrivals(t *testing.T) {
 		t.Errorf("batch sizes = %v; want a few arrivals, then at most a calibration batch (%d)", sizes, RankCalibrateBatch)
 	}
 }
+
+// In an unattended process (a server holding other people's stores) a
+// large store that predates the index is not deferred, and a deferral a
+// CLI recorded is ignored: the background paths index the old facts,
+// since no one would run the build.
+func TestRankIndex_UnattendedIndexesLargeOlderStore(t *testing.T) {
+	old := RankAutoDeferMin
+	RankAutoDeferMin = 200
+	SetRankUnattended(true)
+	t.Cleanup(func() { RankAutoDeferMin = old; SetRankUnattended(false) })
+
+	dir := olderStore(t, 300)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, deferred, _ := s.RankBuildDeferred(); deferred {
+		t.Error("unattended open deferred the build")
+	}
+	if more, err := s.IndexRanking(0); err != nil || more {
+		t.Fatalf("IndexRanking = %v, %v", more, err)
+	}
+	if got := backlog(t, s); got != 0 {
+		t.Errorf("unattended background left backlog %d, want 0", got)
+	}
+	s.Close()
+
+	// A deferral recorded by a CLI that opened the store first.
+	SetRankUnattended(false)
+	dir = olderStore(t, 300)
+	if s, err = Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, deferred, _ := s.RankBuildDeferred(); !deferred {
+		t.Fatal("attended open did not defer; the test needs it")
+	}
+	SetRankUnattended(true)
+	if !s.rankBacklogged() {
+		t.Error("rankBacklogged = false unattended; no drain would be spawned")
+	}
+	if more, err := s.IndexRanking(0); err != nil || more {
+		t.Fatalf("IndexRanking = %v, %v", more, err)
+	}
+	if got := backlog(t, s); got != 0 {
+		t.Errorf("unattended background left a CLI-deferred backlog of %d", got)
+	}
+	s.Close()
+}
