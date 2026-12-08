@@ -144,14 +144,14 @@ Once on, two kinds of event are sent:
 
 shmem checks at most once per ~20 hours whether a newer release exists, and prints a small notice on stderr when the running binary is behind. **The check sends no identifier of any kind** — no machine ID, no auth, no statistics — which is why it is on by default while the heartbeat above is not. It runs in a background goroutine after the command finishes, so it never adds latency.
 
-It asks `https://shmem.secondmoment.ai/v1/latest` for the latest release of the [tap repository](https://github.com/second-moment-ai/homebrew-tap/releases). If that fails, it asks GitHub directly: the `releases/latest` redirect on github.com, then the public Releases API. (The redirect draws on none of the API's 60-requests-an-hour allowance, which is per IP address and shared by everyone behind it.) `shmem upgrade` looks it up the same way. If you have opted in to usage reporting, the heartbeat response carries the same answer, so an opted-in machine makes one network call a day rather than two.
+It asks two places at once for the latest release of the [tap repository](https://github.com/second-moment-ai/homebrew-tap/releases), and believes the newer answer: `https://shmem.secondmoment.ai/v1/latest`, and GitHub directly — the `releases/latest` redirect on github.com, then the public Releases API if that fails. (The redirect draws on none of the API's 60-requests-an-hour allowance, which is per IP address and shared by everyone behind it.) `shmem upgrade` looks it up the same way. If you have opted in to usage reporting, the heartbeat response carries the same answer, so an opted-in machine makes one network call a day rather than two.
 
 **What the check reveals.** Like any web request, it reveals the address it comes from, and its User-Agent names the shmem version, OS and architecture — `shmem/v0.3.47 (darwin/arm64)`, for example. shmem's hosted service counts these requests as a rough measure of how many installations are active. It does so with a one-way keyed hash of address and User-Agent, so repeat checks from one place count once; raw addresses stay in the server's access log, which is kept for 30 days, and are not sent anywhere else.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `SHMEM_NO_UPDATE_CHECK` | Set to any value to disable the update-check nag, leaving everything else alone | unset |
-| `SHMEM_UPDATE_CHECK_URL` | Where the check asks first. Point it at your own `shmem-mcp` server, which answers the same path, to keep the check inside your network; GitHub remains the fallback | `https://shmem.secondmoment.ai/v1/latest` |
+| `SHMEM_UPDATE_CHECK_URL` | The first-party half of the check. Point it at your own `shmem-mcp` server, which answers the same path, in place of ours; GitHub is still asked too | `https://shmem.secondmoment.ai/v1/latest` |
 
 The check is also suppressed when:
 - `SHMEM_TELEMETRY=off` is set, or `shmem admin telemetry off` was run (master kill switch)

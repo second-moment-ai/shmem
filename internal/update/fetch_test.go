@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 )
@@ -73,11 +74,14 @@ func TestFetchLatestFirstPartyFallsBackToGitHub(t *testing.T) {
 		status int
 		body   string
 	}{
-		"unavailable":  {http.StatusServiceUnavailable, ""},
-		"not found":    {http.StatusNotFound, "404 page not found"},
-		"empty latest": {http.StatusOK, `{}`},
-		"not json":     {http.StatusOK, "<html></html>"},
-		"junk version": {http.StatusOK, `{"latest":"../../etc"}`},
+		"unavailable":   {http.StatusServiceUnavailable, ""},
+		"not found":     {http.StatusNotFound, "404 page not found"},
+		"empty latest":  {http.StatusOK, `{}`},
+		"not json":      {http.StatusOK, "<html></html>"},
+		"junk version":  {http.StatusOK, `{"latest":"../../etc"}`},
+		"not a version": {http.StatusOK, `{"latest":"latest"}`},
+		"a date":        {http.StatusOK, `{"latest":"2026-12-08"}`},
+		"control chars": {http.StatusOK, `{"latest":"1.2.3\u001b[2J"}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, _ := firstPartyServer(t, fp.status, fp.body)
@@ -88,6 +92,42 @@ func TestFetchLatestFirstPartyFallsBackToGitHub(t *testing.T) {
 				t.Fatalf("got %q, %v; want v1.2.3 from GitHub", got, err)
 			}
 		})
+	}
+}
+
+// Right after a release the server's cache can still hold the old tag
+// for up to an hour; an explicit lookup must see GitHub's newer one.
+func TestFetchLatestTakesNewerOfBoth(t *testing.T) {
+	fp, _ := firstPartyServer(t, http.StatusOK, `{"latest":"v1.2.3"}`)
+	withFirstParty(t, fp.URL)
+	withSources(t, redirectServer(t, "v1.3.0").URL+"/o/r/releases/latest", unroutable)
+
+	got, err := FetchLatestVersion()
+	if err != nil || got != "v1.3.0" {
+		t.Fatalf("got %q, %v; want v1.3.0, the newer answer", got, err)
+	}
+}
+
+// A first-party host that hangs, rather than refusing, must not hold up
+// GitHub's answer: short-lived processes exit long before httpTimeout.
+func TestFetchLatestHangingFirstPartyDoesNotStarveGitHub(t *testing.T) {
+	release := make(chan struct{})
+	hang := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		<-release
+	}))
+	t.Cleanup(func() { close(release); hang.Close() })
+	withFirstParty(t, hang.URL)
+	withSources(t, redirectServer(t, "v1.2.3").URL+"/o/r/releases/latest", unroutable)
+
+	got := make(chan string, 2)
+	go func() { _ = fetchLatestEach(func(tag string) { got <- tag }) }()
+	select {
+	case tag := <-got:
+		if tag != "v1.2.3" {
+			t.Errorf("first answer %q, want v1.2.3 from GitHub", tag)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no answer within 1s while the first-party host hangs")
 	}
 }
 

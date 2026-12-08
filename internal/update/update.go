@@ -10,11 +10,12 @@
 //
 // Source of truth: the latest release of the public homebrew-tap repo
 // (second-moment-ai/homebrew-tap), where goreleaser publishes every
-// release. It is asked first of shmem's own host (GET /v1/latest on
-// shmem.secondmoment.ai, which looks the release up on GitHub and
-// caches it; see internal/ping), then of github.com's releases/latest
-// redirect, which draws on no API quota, and last of the unauthenticated
-// Releases API; see latestURL and releasesLatestURL.
+// release. Two sources are asked at once and the newer answer wins:
+// shmem's own host (GET /v1/latest on shmem.secondmoment.ai, which looks
+// the release up on GitHub and caches it; see internal/ping), and GitHub
+// itself — the releases/latest redirect on github.com, which draws on
+// no API quota, then the unauthenticated Releases API if that fails.
+// See latestURL and releasesLatestURL.
 //
 // This check is on by default, and deliberately so: it sends no
 // identifier of any kind, and a user running a binary with a known bug
@@ -63,6 +64,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -74,12 +76,11 @@ import (
 )
 
 // latestURL is shmem's own endpoint for the latest release, answered
-// from a server-side cache (internal/ping). It is the preferred source:
-// it keeps the check on the host shmem already talks to, spares GitHub's
-// per-IP quota entirely, and lets the hosted service count update checks
-// as a rough measure of active installs. SHMEM_UPDATE_CHECK_URL
-// overrides it (an organization's own shmem server answers the same
-// path); GitHub is the fallback whenever it fails.
+// from a server-side cache (internal/ping). It lets the hosted service
+// count update checks as a rough measure of active installs.
+// SHMEM_UPDATE_CHECK_URL overrides it (an organization's own shmem
+// server answers the same path). GitHub is asked at the same time, so a
+// slow, stale or unreachable first-party host costs nothing.
 //
 // releasesLatestURL is the tap's releases/latest page on github.com,
 // which redirects to .../releases/tag/vX.Y.Z. It is the preferred source,
@@ -326,29 +327,74 @@ func refreshLatest() {
 	state.LastCheck = time.Now().UTC()
 	_ = writeState(state)
 
-	tag, err := fetchLatest()
-	if err != nil {
-		return
-	}
-	state, _ = readState()
-	state.LatestVersion = tag
-	_ = writeState(state)
+	// Record each answer as it lands rather than waiting for both: a
+	// short-lived process may not live to see the slower source, and
+	// one valid answer is enough. A later, newer answer overwrites it.
+	var mu sync.Mutex
+	_ = fetchLatestEach(func(tag string) {
+		mu.Lock()
+		defer mu.Unlock()
+		state, _ := readState()
+		if state.LatestVersion == "" || compareVersions(tag, state.LatestVersion) > 0 {
+			state.LatestVersion = tag
+			_ = writeState(state)
+		}
+	})
 }
 
-// fetchLatest returns the latest released tag (e.g. "v0.2.25"): from
-// shmem's own host, or from GitHub when that fails. The error names
-// every failure.
+// fetchLatest returns the latest released tag (e.g. "v0.2.25"), the
+// newer of the answers from shmem's own host and from GitHub. It waits
+// for both (each bounded by httpTimeout), so an explicit lookup never
+// settles for the server's up-to-an-hour-old cache when GitHub already
+// has a newer tag. The error names every failure.
 func fetchLatest() (string, error) {
-	tag, ferr := fetchLatestFromFirstParty()
-	if ferr == nil {
-		return tag, nil
+	var mu sync.Mutex
+	best := ""
+	err := fetchLatestEach(func(tag string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if best == "" || compareVersions(tag, best) > 0 {
+			best = tag
+		}
+	})
+	if best == "" {
+		return "", err
 	}
-	tag, gerr := FetchLatestFromGitHub()
-	if gerr == nil {
-		return tag, nil
-	}
-	return "", fmt.Errorf("%v; %v", ferr, gerr)
+	return best, nil
 }
+
+// fetchLatestEach asks shmem's own host and GitHub concurrently, calls
+// found with each valid answer as it arrives, and returns once both are
+// done: nil if any answered, else an error naming every failure. Asking
+// both at once means a first-party host that hangs, rather than
+// refusing, cannot starve the GitHub fallback.
+func fetchLatestEach(found func(string)) error {
+	sources := []func() (string, error){fetchLatestFromFirstParty, FetchLatestFromGitHub}
+	errs := make([]error, len(sources))
+	var wg sync.WaitGroup
+	for i, src := range sources {
+		wg.Add(1)
+		go func(i int, src func() (string, error)) {
+			defer wg.Done()
+			tag, err := src()
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			found(tag)
+		}(i, src)
+	}
+	wg.Wait()
+	if errs[0] != nil && errs[1] != nil {
+		return fmt.Errorf("%v; %v", errs[0], errs[1])
+	}
+	return nil
+}
+
+// releaseTag is the shape a release version must have to be believed
+// from shmem's own host (or whatever SHMEM_UPDATE_CHECK_URL names):
+// vMAJOR.MINOR.PATCH, with an optional pre-release suffix.
+var releaseTag = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
 
 // FetchLatestFromGitHub returns the latest released tag from GitHub
 // alone: the releases/latest redirect, or the REST API when that fails.
@@ -413,7 +459,7 @@ func fetchLatestFromFirstParty() (string, error) {
 		return "", fmt.Errorf("parse latest from shmem: %w", err)
 	}
 	tag := strings.TrimSpace(r.Latest)
-	if tag == "" || strings.ContainsAny(tag, " \t/") {
+	if !releaseTag.MatchString(tag) {
 		return "", fmt.Errorf("latest from shmem: unusable version %q", r.Latest)
 	}
 	if !strings.HasPrefix(tag, "v") {
