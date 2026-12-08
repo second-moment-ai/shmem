@@ -1,6 +1,7 @@
 package staging
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -43,9 +44,40 @@ func Retarget(root, id, to, defaultTarget string, norm func(string) string, acto
 		return res, err
 	}
 	defer ib.Close()
-	it, err := ib.Get(id)
+
+	// The duplicate check and the write are one step: BEGIN IMMEDIATE
+	// takes the write lock before anything is read, so a scan can't add
+	// a nomination of the same facts for the new target in between.
+	ctx := context.Background()
+	conn, err := ib.db.Conn(ctx)
 	if err != nil {
 		return res, err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return res, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(ctx, "ROLLBACK")
+		}
+	}()
+
+	all, err := listItems(ctx, conn, "")
+	if err != nil {
+		return res, err
+	}
+	var it Item
+	found := false
+	for _, o := range all {
+		if o.ID == id {
+			it, found = o, true
+			break
+		}
+	}
+	if !found {
+		return res, fmt.Errorf("nomination %s not found", id)
 	}
 	if it.Status != StatusStaged {
 		return res, fmt.Errorf("%s is %s, not awaiting review", id, it.Status)
@@ -79,24 +111,24 @@ func Retarget(root, id, to, defaultTarget string, norm func(string) string, acto
 		return res, nil
 	}
 
-	pending, err := ib.List(StatusStaged)
-	if err != nil {
-		return res, err
-	}
 	span := spanHash(it.SourceIDs)
-	for _, o := range pending {
-		if o.ID != it.ID && spanHash(o.SourceIDs) == span && resolve(o.Aim()) == res.To {
+	for _, o := range all {
+		if o.ID != it.ID && o.Status == StatusStaged && spanHash(o.SourceIDs) == span && resolve(o.Aim()) == res.To {
 			return res, fmt.Errorf("these facts are already nominated for %s as %s", res.To, o.ID)
 		}
 	}
 
-	r, err := ib.db.Exec(`UPDATE items SET target_override = ? WHERE id = ? AND status = ?`, override, id, StatusStaged)
+	r, err := conn.ExecContext(ctx, `UPDATE items SET target_override = ? WHERE id = ? AND status = ?`, override, id, StatusStaged)
 	if err != nil {
 		return res, err
 	}
 	if n, _ := r.RowsAffected(); n == 0 {
 		return res, fmt.Errorf("%s is no longer awaiting review", id)
 	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return res, err
+	}
+	committed = true
 
 	_, err = shares.AppendUnder(root, shares.Entry{
 		ActorUser:  actorUser,

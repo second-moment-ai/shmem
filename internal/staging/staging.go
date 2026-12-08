@@ -11,6 +11,7 @@
 package staging
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -424,6 +425,16 @@ func (d *DB) Add(it Item) (bool, error) {
 
 // List returns items, newest first. status "" = all.
 func (d *DB) List(status string) ([]Item, error) {
+	return listItems(context.Background(), d.db, status)
+}
+
+// querier is what listItems reads through: the pool, or one connection
+// holding a transaction (see Retarget).
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func listItems(ctx context.Context, db querier, status string) ([]Item, error) {
 	q := `SELECT id, created, modified, title, summary, rule, project, source_ids, status, memory_id, note, target, placed_id, ship_ids, form, hide, siblings, narrated_why, target_override FROM items`
 	var args []any
 	if status != "" {
@@ -431,7 +442,7 @@ func (d *DB) List(status string) ([]Item, error) {
 		args = append(args, status)
 	}
 	q += ` ORDER BY created DESC`
-	rows, err := d.db.Query(q, args...)
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}

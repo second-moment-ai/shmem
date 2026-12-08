@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/shares"
 )
@@ -124,6 +125,50 @@ func TestRetargetComparesOwnTargetsInOneSpelling(t *testing.T) {
 	}
 	if _, err := Retarget(root, "n-2", "notes", "team", own, "alice", ""); err == nil || !strings.Contains(err.Error(), "n-3") {
 		t.Errorf("eng → notes = %v; want refused naming n-3", err)
+	}
+}
+
+// A move waits for a writer already holding the store (a scan, say)
+// and then sees what it wrote: a nomination of the same facts for the
+// new target that landed meanwhile refuses the move, instead of the two
+// ending up aimed at one target.
+func TestRetargetWaitsForAConcurrentWriter(t *testing.T) {
+	root := t.TempDir()
+	ib, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ib.Add(Item{ID: "n-1", Title: "a moment", SourceIDs: []string{"a"}, Target: "eng"})
+	ib.Close()
+
+	scan, err := sql.Open("sqlite", Path(root)+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scan.Close()
+	tx, err := scan.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO items (id, created, span_hash, source_ids, target) VALUES ('n-2', '2026-01-01T00:00:00Z', ?, '["a"]', 'notes')`, spanHash([]string{"a"})); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := Retarget(root, "n-1", "notes", "team", nil, "alice", "")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("the move finished while a writer held the store: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "already nominated for notes as n-2") {
+		t.Fatalf("move after the writer's commit = %v; want refused naming n-2", err)
 	}
 }
 
