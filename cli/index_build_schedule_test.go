@@ -23,6 +23,11 @@ func fakeIndexBuildJobs(t *testing.T, fail bool) *[]string {
 		t.Skip("no index build scheduler on this platform")
 	}
 	home := t.TempDir()
+	// Ranking on whatever the developer's shell says, and the timer
+	// stamp under the fake home.
+	t.Setenv(qa.RerankEnv, "")
+	t.Setenv(qa.IdentLinksEnv, "")
+	t.Setenv("XDG_DATA_HOME", "")
 	ph, pc, pr := indexBuildHomeDir, indexBuildConfigDir, indexBuildRunCommand
 	t.Cleanup(func() { indexBuildHomeDir, indexBuildConfigDir, indexBuildRunCommand = ph, pc, pr })
 	indexBuildHomeDir = func() (string, error) { return home, nil }
@@ -187,6 +192,21 @@ func TestIndexBuildJob_NotScheduledWhenRankingOff(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Run it when you can") {
 		t.Errorf("output lacks the manual command:\n%s", out.String())
+	}
+}
+
+// An install or upgrade that finds ranking turned off removes a job
+// scheduled before, which wouldn't see the change and would build.
+func TestIndexBuildJob_RemovedWhenRankingTurnedOff(t *testing.T) {
+	fakeIndexBuildJobs(t, false)
+	dbPath, _ := deferScheduled(t)
+	t.Setenv(qa.RerankEnv, "off")
+	t.Setenv(qa.IdentLinksEnv, "off")
+	if err := runIndexBuild(io.Discard, dbPath, indexBuildOpts{auto: true}); err != nil {
+		t.Fatal(err)
+	}
+	if left := jobFilesLeft(); len(left) != 0 {
+		t.Errorf("job left after ranking was turned off: %v", left)
 	}
 }
 

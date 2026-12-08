@@ -96,8 +96,12 @@ func installIndexBuildJob(dbPath string) error {
 	if err := os.WriteFile(plist, []byte(indexBuildPlist(args, indexBuildJobEnv(dbPath))), 0o644); err != nil {
 		return err
 	}
+	target := launchdDomain() + "/" + indexBuildJobLabel
 	if err := indexBuildRunCommand("launchctl", "bootstrap", launchdDomain(), plist); err != nil {
-		if err2 := indexBuildRunCommand("launchctl", "load", "-w", plist); err2 != nil {
+		// The legacy load can exit 0 having loaded nothing: check that
+		// the job is there.
+		if indexBuildRunCommand("launchctl", "load", "-w", plist) != nil ||
+			indexBuildRunCommand("launchctl", "print", target) != nil {
 			_ = os.Remove(plist)
 			return err
 		}

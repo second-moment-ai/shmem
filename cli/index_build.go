@@ -200,6 +200,9 @@ func runIndexBuild(w io.Writer, dbPath string, o indexBuildOpts) error {
 	if hadWork && o.auto {
 		// Turned off: one line, no estimate (it would write), no offer.
 		if why := indexBuildOffReason(st); why != "" {
+			// A job scheduled before it was turned off doesn't see the
+			// shell's settings, and would still build: remove it.
+			indexBuildUnschedule(dbPath)
 			fmt.Fprintf(w, "%s%s Index build not offered (%s). To build later: %s\n", o.indent, markNote(), why, cyan(indexBuildCmd))
 			return nil
 		}

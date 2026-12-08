@@ -65,3 +65,29 @@ func TestSystemdQuote(t *testing.T) {
 		t.Errorf("systemdQuote without variables = %s", got)
 	}
 }
+
+// A timer stamp left by an earlier job is removed on install and on
+// removal, so Persistent=true doesn't start the service at once.
+func TestIndexBuildJob_SystemdStampRemoved(t *testing.T) {
+	fakeIndexBuildJobs(t, false)
+	stamp := indexBuildTimerStampFile()
+	if err := os.MkdirAll(filepath.Dir(stamp), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stamp, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deferScheduled(t)
+	if _, err := os.Stat(stamp); !os.IsNotExist(err) {
+		t.Errorf("stamp left after install: %v", err)
+	}
+	if err := os.WriteFile(stamp, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeIndexBuildJob(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stamp); !os.IsNotExist(err) {
+		t.Errorf("stamp left after removal: %v", err)
+	}
+}

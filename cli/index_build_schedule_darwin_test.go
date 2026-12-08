@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The launchd agent runs this binary's index-build --scheduled at 3:00,
@@ -69,7 +71,33 @@ func TestIndexBuildJob_LaunchdLoadFallback(t *testing.T) {
 		return nil
 	}
 	deferScheduled(t)
-	if last := (*cmds)[len(*cmds)-1]; !strings.HasPrefix(last, "launchctl load -w ") {
+	if !strings.Contains(strings.Join(*cmds, "\n"), "launchctl load -w ") {
 		t.Errorf("commands %q, want load -w after bootstrap failed", *cmds)
+	}
+}
+
+// A load that exits 0 having loaded nothing (print fails) is a failure:
+// the plist goes, and the user is told to run the build by hand.
+func TestIndexBuildJob_LaunchdLoadUnverified(t *testing.T) {
+	cmds := fakeIndexBuildJobs(t, false)
+	indexBuildRunCommand = func(name string, args ...string) error {
+		*cmds = append(*cmds, name+" "+strings.Join(args, " "))
+		if len(args) > 0 && (args[0] == "bootstrap" || args[0] == "print") {
+			return errors.New("failed")
+		}
+		return nil
+	}
+	dbPath := indexBuildStore(t)
+	rewindRankIndex(t, dbPath)
+	fakeIndexBuild(t, 20*time.Minute, true, answerLater)
+	var out bytes.Buffer
+	if err := runIndexBuild(&out, dbPath, indexBuildOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if left := jobFilesLeft(); len(left) != 0 {
+		t.Errorf("plist left after an unverified load: %v", left)
+	}
+	if !strings.Contains(out.String(), "Run it when you can") {
+		t.Errorf("output lacks the manual command:\n%s", out.String())
 	}
 }

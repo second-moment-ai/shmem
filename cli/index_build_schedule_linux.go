@@ -84,6 +84,8 @@ func installIndexBuildJob(dbPath string) error {
 		return err
 	}
 	cleanup := func() {
+		_ = indexBuildRunCommand("systemctl", "--user", "disable", "--now", indexBuildTimerUnit)
+		removeIndexBuildTimerStamp()
 		for _, f := range files {
 			_ = os.Remove(f)
 		}
@@ -101,6 +103,9 @@ func installIndexBuildJob(dbPath string) error {
 		cleanup()
 		return err
 	}
+	// A stamp left by an earlier job would make Persistent=true start
+	// the service at once, as for a missed 3:00.
+	removeIndexBuildTimerStamp()
 	if err := indexBuildRunCommand("systemctl", "--user", "enable", "--now", indexBuildTimerUnit); err != nil {
 		cleanup()
 		return err
@@ -117,6 +122,7 @@ func removeIndexBuildJob() error {
 		return nil
 	}
 	_ = indexBuildRunCommand("systemctl", "--user", "disable", "--now", indexBuildTimerUnit)
+	removeIndexBuildTimerStamp()
 	var first error
 	for _, f := range files {
 		if err := os.Remove(f); err != nil && !os.IsNotExist(err) && first == nil {
@@ -125,4 +131,27 @@ func removeIndexBuildJob() error {
 	}
 	_ = indexBuildRunCommand("systemctl", "--user", "daemon-reload")
 	return first
+}
+
+// indexBuildTimerStampFile is where systemd records the timer's last
+// run for Persistent=true: $XDG_DATA_HOME, or ~/.local/share, then
+// systemd/timers/stamp-<timer>.
+func indexBuildTimerStampFile() string {
+	data := os.Getenv("XDG_DATA_HOME")
+	if data == "" {
+		home, err := indexBuildHomeDir()
+		if err != nil || home == "" {
+			return ""
+		}
+		data = filepath.Join(home, ".local", "share")
+	}
+	return filepath.Join(data, "systemd", "timers", "stamp-"+indexBuildTimerUnit)
+}
+
+// removeIndexBuildTimerStamp deletes the timer's stamp, so a job
+// installed later waits for the next 3:00 instead of starting at once.
+func removeIndexBuildTimerStamp() {
+	if f := indexBuildTimerStampFile(); f != "" {
+		_ = os.Remove(f)
+	}
 }

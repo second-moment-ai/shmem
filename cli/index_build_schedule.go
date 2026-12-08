@@ -110,12 +110,13 @@ func indexBuildJobArgs() ([]string, error) {
 func indexBuildJobEnv(dbPath string) [][2]string {
 	var env [][2]string
 	if root := os.Getenv("SHMEM_ROOT"); root != "" {
-		env = append(env, [2]string{"SHMEM_ROOT", root})
+		env = append(env, [2]string{"SHMEM_ROOT", absDBPath(root)})
 	}
 	return append(env, [2]string{"SHMEM_DB_PATH", absDBPath(dbPath)})
 }
 
 // absDBPath is dbPath made absolute, or as given if that fails.
+// SHMEM_ROOT goes through it too: the job runs from another directory.
 func absDBPath(dbPath string) string {
 	if abs, err := filepath.Abs(dbPath); err == nil {
 		return abs
@@ -207,8 +208,10 @@ func runScheduledIndexBuild(w io.Writer, dbPath string) error {
 		// launchd and systemd stop a job with SIGTERM: stop after the
 		// current batch, keeping what it did.
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
 		done, err := st.BuildRankIndex(ctx, nil)
+		// Let go of SIGTERM before removing the job: under launchd that
+		// removal stops this process, which must then exit.
+		stop()
 		if err != nil {
 			return fmt.Errorf("index build: %w", err)
 		}

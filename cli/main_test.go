@@ -61,6 +61,8 @@ func stubIndexBuildJobs() func() {
 	}
 	indexBuildHomeDir = func() (string, error) { return dir, nil }
 	indexBuildConfigDir = func() (string, error) { return filepath.Join(dir, ".config"), nil }
+	// The timer stamp's directory comes from $XDG_DATA_HOME when set.
+	os.Unsetenv("XDG_DATA_HOME")
 	indexBuildRunCommand = func(string, ...string) error { return errors.New("no launchctl or systemctl in tests") }
 	return func() {
 		if dir != os.DevNull {
