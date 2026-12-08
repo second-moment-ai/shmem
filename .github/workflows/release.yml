@@ -355,16 +355,18 @@ jobs:
       # to it afterwards. That is what an immutable release requires.
       #
       # The binaries and their embedded docs were built by the `build` jobs;
-      # this only writes docs/dist (untracked) and the staging directory, so
-      # it cannot change what the merge below publishes.
+      # this only writes docs/dist and .release/ (both ignored by git) and a
+      # staging directory outside the checkout, so it cannot change what the
+      # merge below publishes. The bundle has to sit inside the checkout, at
+      # a relative path: GoReleaser's extra_files cannot read an absolute one.
       - name: Build docs bundle
         if: github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false'
         run: |
           set -euo pipefail
           VERSION=${GITHUB_REF#refs/tags/}
           STAGING="$RUNNER_TEMP/docs-staging"
-          BUNDLE="$RUNNER_TEMP/shmem-docs-$VERSION.tar.gz"
-          mkdir -p "$STAGING/$VERSION" "$STAGING/latest"
+          BUNDLE=".release/shmem-docs-$VERSION.tar.gz"
+          mkdir -p .release "$STAGING/$VERSION" "$STAGING/latest"
           go run docs/generate.go -base "/docs/$VERSION/" -version "$VERSION"
           cp -r docs/dist/* "$STAGING/$VERSION/"
           go run docs/generate.go -base /docs/latest/ -version "$VERSION"
