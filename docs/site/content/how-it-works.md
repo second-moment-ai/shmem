@@ -216,8 +216,10 @@ version gets a one-time build when shmem is installed or upgraded
 so other processes' writes get the lock, about 2 to 3 minutes per million
 facts. It first finishes the session-tracking backfill, which otherwise
 runs a batch per open. A build estimated at over 5 minutes can be put
-off; the store then records that, and until the build runs the
-background workers index only new facts and leave the old ones to it.
+off, or turned off; the store then records that, and until the build
+runs the background workers index only new facts and leave the old ones
+to it. When it finishes, the build truncates the write-ahead log, which
+would otherwise stay at the size of its largest batch.
 An `ask` never indexes: until the backlog is done, the reranker and
 the links use what is indexed so far. An identifier found in more than 64
 facts is recorded as common and keeps no per-fact rows. Word counts are

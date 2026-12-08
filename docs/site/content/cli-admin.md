@@ -97,14 +97,20 @@ It first prints an estimate, timed on your store: about 2 to 3 minutes per
 million facts.
 
 - **5 minutes or less:** it builds at once, with a progress line.
-- **Longer:** it asks whether to build now or later. Later is the default,
-  and late at night is a good time. Until the build runs, `ask` ranks with
-  what is indexed so far, new facts are indexed as they arrive, and no
-  background process works through the old facts. Your agents remind you
-  once a day, with the estimate and this command.
+- **Longer:** it asks whether to build now, later, or never. Later is the
+  default, and late at night is a good time. Until the build runs, `ask`
+  ranks with what is indexed so far, new facts are indexed as they arrive,
+  and no background process works through the old facts. Your agents
+  remind you once a day, with the estimate and this command.
 - **No terminal** (an agent, a script, `shmem install --yes`): it never
-  asks. A long build is left for later, and the estimate and the command
-  are printed.
+  asks, and builds only when the estimate is under a minute. A longer
+  build is left for later, and the estimate and the command are printed.
+- **Never** (or `--never`): no reminders, and install and upgrade don't
+  offer the build again; they print one line saying how to build it. The
+  old facts stay unindexed until you run this command, which still builds.
+  With `SHMEM_QA_RERANK=off` and `SHMEM_QA_IDENT_LINKS=off` nothing reads
+  the ranking index, and shmem treats the build as turned off the same
+  way.
 
 ```
 $ shmem admin index-build
@@ -119,11 +125,14 @@ Building now. While it runs, agents' hooks may be slow to save memories, and a c
 While it runs, agents' hooks may be slow to save memories, and a capture
 can be dropped: the build writes 25,000 facts at a time, a few seconds
 each, pausing between batches so waiting writes get in. Stopping it keeps
-what it did, and running it again resumes.
+what it did, and running it again resumes. When it finishes it shrinks
+the store's write-ahead log back to nothing, unless another process is
+using the store at that moment.
 
 | Flag | Description |
 |------|-------------|
 | `--yes` | Build now, however long the estimate |
+| `--never` | Don't offer or remind of the build again |
 
 ## shmem admin models
 
