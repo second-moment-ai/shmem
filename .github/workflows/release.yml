@@ -344,6 +344,41 @@ jobs:
           done
           ls dist
 
+      # The docs ship as an asset of the TAP release, so whatever deploys the
+      # site takes the binary and the docs from the same published release
+      # and needs no checkout of this repo.
+      #
+      # Built here, BEFORE GoReleaser publishes, and uploaded by GoReleaser
+      # itself (release.extra_files in .goreleaser.yaml, via DOCS_BUNDLE):
+      # GoReleaser uploads every asset to a draft and publishes last, so the
+      # release is complete the moment it becomes visible and nothing is added
+      # to it afterwards. That is what an immutable release requires.
+      #
+      # The binaries and their embedded docs were built by the `build` jobs;
+      # this only writes docs/dist and .release/ (both ignored by git) and a
+      # staging directory outside the checkout, so it cannot change what the
+      # merge below publishes. The bundle has to sit inside the checkout, at
+      # a relative path: GoReleaser's extra_files cannot read an absolute one.
+      - name: Build docs bundle
+        if: github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+          VERSION=${GITHUB_REF#refs/tags/}
+          STAGING="$RUNNER_TEMP/docs-staging"
+          BUNDLE=".release/shmem-docs-$VERSION.tar.gz"
+          mkdir -p .release "$STAGING/$VERSION" "$STAGING/latest"
+          go run docs/generate.go -base "/docs/$VERSION/" -version "$VERSION"
+          cp -r docs/dist/* "$STAGING/$VERSION/"
+          go run docs/generate.go -base /docs/latest/ -version "$VERSION"
+          cp -r docs/dist/* "$STAGING/latest/"
+          go run docs/generate.go -base /docs/ -version "$VERSION"
+          cp -r docs/dist/* "$STAGING/"
+          tar -C "$STAGING" -czf "$BUNDLE" .
+          # GoReleaser skips an unset DOCS_BUNDLE without complaint, so make
+          # sure this run hands it a real file.
+          test -s "$BUNDLE"
+          echo "DOCS_BUNDLE=$BUNDLE" >> "$GITHUB_ENV"
+
       - name: Merge and publish (GoReleaser Pro)
         if: github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false'
         uses: goreleaser/goreleaser-action@v7.3.0
@@ -384,34 +419,6 @@ jobs:
           npm version --no-git-tag-version "$VERSION"
           npm publish --access public
 
-      # Docs are built here and attached to the TAP release as an asset,
-      # rather than handed to the deploy step through a shared runner
-      # filesystem as they were pre-split. That is what lets the private
-      # deploy workflow stay source-free: it pulls the binary and the docs
-      # from the same published release, exactly as deploy/ already treats
-      # shmem — as a released artifact, not a checkout.
-      - name: Build docs bundle
-        if: github.event_name != 'workflow_dispatch'
-        run: |
-          VERSION=${GITHUB_REF#refs/tags/}
-          mkdir -p /tmp/docs-staging/$VERSION /tmp/docs-staging/latest
-          go run docs/generate.go -base /docs/$VERSION/ -version $VERSION
-          cp -r docs/dist/* /tmp/docs-staging/$VERSION/
-          go run docs/generate.go -base /docs/latest/ -version $VERSION
-          cp -r docs/dist/* /tmp/docs-staging/latest/
-          go run docs/generate.go -base /docs/ -version $VERSION
-          cp -r docs/dist/* /tmp/docs-staging/
-          tar -C /tmp/docs-staging -czf /tmp/shmem-docs-$VERSION.tar.gz .
-
-      - name: Attach docs bundle to the release
-        if: github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false'
-        env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-        run: |
-          VERSION=${GITHUB_REF#refs/tags/}
-          gh release upload "$VERSION" "/tmp/shmem-docs-$VERSION.tar.gz" \
-            --repo second-moment-ai/homebrew-tap --clobber
-
       # Mirror the published artifacts onto THIS repo's releases page.
       #
       # Releases are published to the tap for historical reasons, which left
@@ -439,6 +446,12 @@ jobs:
           mkdir -p /tmp/mirror
           gh release download "$VERSION" \
             --repo second-moment-ai/homebrew-tap --dir /tmp/mirror
+          # The release GoReleaser published must already carry the docs
+          # bundle: nothing attaches it later.
+          if [ ! -s "/tmp/mirror/shmem-docs-$VERSION.tar.gz" ]; then
+            echo "::error::the tap release $VERSION has no shmem-docs-$VERSION.tar.gz" >&2
+            exit 1
+          fi
           # The tap must still list exactly the digests this run built.
           if ! cmp -s dist/checksums.txt /tmp/mirror/checksums.txt; then
             echo "::error::the tap's checksums.txt for $VERSION differs from the one this run built" >&2

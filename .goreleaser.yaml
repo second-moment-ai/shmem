@@ -92,6 +92,14 @@ release:
   skip_upload: false
   make_latest: true
   draft: false
+  # The docs bundle, built by release.yml's publish job just before it runs
+  # GoReleaser and named by DOCS_BUNDLE (a path relative to the checkout;
+  # an absolute one fails to glob). Uploading it here, with the archives,
+  # means the release is complete when it is published. Where DOCS_BUNDLE
+  # is unset (snapshots, dry runs, local builds) the glob is empty and
+  # GoReleaser skips it; a path that doesn't exist is an error.
+  extra_files:
+    - glob: '{{ envOrDefault "DOCS_BUNDLE" "" }}'
   # The release body is a fixed install pointer. It is deliberately NOT a
   # commit log — see the `changelog` block below.
   header: |

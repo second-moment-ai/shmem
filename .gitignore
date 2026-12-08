@@ -1,6 +1,8 @@
 # Go
 bin/
 dist/
+# release.yml stages the docs bundle here for GoReleaser to upload
+.release/
 *.exe
 
 # Python
