@@ -33,8 +33,9 @@ import (
 // nothing else indexes the old facts (rankPending reports none), so the
 // idle backfill and the detached drain do not grind through them in small
 // batches meanwhile. New facts are still indexed as they arrive, and
-// pending rows still merged. The marker is a rank_index row, which older
-// binaries ignore.
+// pending rows still merged. A user who says never to offer the build
+// (SetRankBuildNever) is not reminded or asked again, and the build stays
+// deferred. The markers are rank_index rows, which older binaries ignore.
 
 // The build's batch size and pacing (see above): at most RankBuildBatch
 // facts and about RankBuildMaxBatch a batch, RankBuildPause between
@@ -44,6 +45,13 @@ var (
 	RankBuildMaxBatch = 4 * time.Second
 	RankBuildPause    = 150 * time.Millisecond
 )
+
+// RankCalibrateBatch is the facts an estimate times (EstimateUpgrade):
+// small enough that the first batch, whose time per fact is not known
+// yet, holds the write lock well under a writer's busy timeout even on a
+// slow machine. One batch this size has estimated the whole build within
+// about 15%. A variable so tests can set it.
+var RankCalibrateBatch = 5_000
 
 // Rates an estimate uses before the store's own were measured: about
 // what a laptop takes per fact for the ranking index and for the session
@@ -63,6 +71,9 @@ const (
 	// the last build or calibration measured.
 	rankRateRow    = "build_rank_ns"
 	sessionRateRow = "build_session_ns"
+	// rankNeverRow: the Unix time the user said never to offer the build
+	// again; absent or 0 when they did not.
+	rankNeverRow = "build_never"
 )
 
 // rateSampleMin is the fewest facts a batch must cover for its time per
@@ -98,10 +109,10 @@ func (e UpgradeEstimate) Total() time.Duration { return e.Rank() + e.Session() }
 func (e UpgradeEstimate) Empty() bool { return e.RankFacts == 0 && e.SessionFacts == 0 }
 
 // EstimateUpgrade counts the work left and estimates its time. With
-// calibrate it first runs one batch of each kind, kept as progress, and
-// times it; otherwise it takes the rates an earlier calibration or build
-// measured on this store, or the defaults. A per-fact estimate from one
-// full batch has come within about 5% of the whole build's time.
+// calibrate it first runs one batch of each kind (RankCalibrateBatch
+// facts for the ranking index), kept as progress, and times it; otherwise
+// it takes the rates an earlier calibration or build measured on this
+// store, or the defaults.
 func (s *FactStore) EstimateUpgrade(calibrate bool) (UpgradeEstimate, error) {
 	var e UpgradeEstimate
 	if s.noRankIndex {
@@ -159,7 +170,7 @@ func (s *FactStore) calibrate() (buildRates, bool, error) {
 		}
 	}
 	start := time.Now()
-	n, err := s.rankBuildStep(RankBuildBatch)
+	n, err := s.rankBuildStep(RankCalibrateBatch)
 	if err != nil {
 		return r, false, err
 	}
@@ -233,6 +244,36 @@ func (s *FactStore) saveBuildRates(r buildRates) error {
 // runs, or ends that (off). While it is off nothing changes; while on,
 // see rankPending.
 func (s *FactStore) SetRankBuildDeferred(on bool) error {
+	return s.setStampRow(rankDeferredRow, on)
+}
+
+// RankBuildDeferred reports whether the build is put off, and since when.
+func (s *FactStore) RankBuildDeferred() (since time.Time, deferred bool, err error) {
+	return s.stampRow(rankDeferredRow)
+}
+
+// SetRankBuildNever records that the user does not want the build offered
+// or reminded of again (on), or takes that back (off). It also defers the
+// build (on), so no background process works through the old facts in
+// small batches instead; an explicit build still runs, and clears both.
+func (s *FactStore) SetRankBuildNever(on bool) error {
+	if on {
+		if err := s.SetRankBuildDeferred(true); err != nil {
+			return err
+		}
+	}
+	return s.setStampRow(rankNeverRow, on)
+}
+
+// RankBuildNever reports whether the user said never to offer the build.
+func (s *FactStore) RankBuildNever() (bool, error) {
+	_, never, err := s.stampRow(rankNeverRow)
+	return never, err
+}
+
+// setStampRow sets rank_index row name to the time now (on), or removes
+// it (off).
+func (s *FactStore) setStampRow(name string, on bool) error {
 	if s.readOnly || s.noRankIndex {
 		return nil
 	}
@@ -241,37 +282,37 @@ func (s *FactStore) SetRankBuildDeferred(on bool) error {
 	err := withImmediateTx(s.db, func(c *sql.Conn) error {
 		var err error
 		if on {
-			_, err = c.ExecContext(context.Background(), `INSERT OR REPLACE INTO rank_index(name, value) VALUES (?, ?)`, rankDeferredRow, time.Now().Unix())
+			_, err = c.ExecContext(context.Background(), `INSERT OR REPLACE INTO rank_index(name, value) VALUES (?, ?)`, name, time.Now().Unix())
 		} else {
-			_, err = c.ExecContext(context.Background(), `DELETE FROM rank_index WHERE name = ?`, rankDeferredRow)
+			_, err = c.ExecContext(context.Background(), `DELETE FROM rank_index WHERE name = ?`, name)
 		}
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("set index build deferred: %w", err)
+		return fmt.Errorf("set %s: %w", name, err)
 	}
 	return nil
 }
 
-// RankBuildDeferred reports whether the build is put off, and since when.
-func (s *FactStore) RankBuildDeferred() (since time.Time, deferred bool, err error) {
+// stampRow reads a row setStampRow writes: whether it is set, and when.
+func (s *FactStore) stampRow(name string) (at time.Time, set bool, err error) {
 	if s.noRankIndex {
 		return time.Time{}, false, nil
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var at int64
-	switch err := s.db.QueryRow(`SELECT value FROM rank_index WHERE name = ?`, rankDeferredRow).Scan(&at); err {
+	var v int64
+	switch err := s.db.QueryRow(`SELECT value FROM rank_index WHERE name = ?`, name).Scan(&v); err {
 	case nil:
 	case sql.ErrNoRows:
 		return time.Time{}, false, nil
 	default:
-		return time.Time{}, false, fmt.Errorf("read index build deferred: %w", err)
+		return time.Time{}, false, fmt.Errorf("read %s: %w", name, err)
 	}
-	if at <= 0 {
+	if v <= 0 {
 		return time.Time{}, false, nil
 	}
-	return time.Unix(at, 0), true, nil
+	return time.Unix(v, 0), true, nil
 }
 
 // RankBuildProgress is what BuildRankIndex reports after each batch.
@@ -297,8 +338,9 @@ type RankBuildProgress struct {
 //
 // It stops before a batch not expected to finish by deadline (zero is
 // none), keeping what it did: the next run resumes there. Once done it
-// merges what is pending, clears queued deletes and the deferred marker,
-// and reports true. The rates it measured are stored for later estimates.
+// merges what is pending, clears queued deletes and the deferred and
+// never markers, truncates the WAL (best effort), and reports true. The
+// rates it measured are stored for later estimates.
 func (s *FactStore) BuildRankIndex(deadline time.Time, progress func(RankBuildProgress)) (bool, error) {
 	if s.readOnly || s.noRankIndex {
 		return true, nil
@@ -334,8 +376,13 @@ func (s *FactStore) BuildRankIndex(deadline time.Time, progress func(RankBuildPr
 	if err != nil {
 		return false, err
 	}
+	// Size the first batch from the rate already measured, if any, so it
+	// keeps to RankBuildMaxBatch too.
 	var rates buildRates
-	size, done := RankBuildBatch, 0
+	if r, _, measured, err := s.buildRates(); err == nil && measured {
+		rates.rank = r
+	}
+	size, done := rankBuildSize(rates.rank), 0
 	for {
 		if !deadline.IsZero() && rates.rank > 0 && time.Now().Add(time.Duration(size)*rates.rank).After(deadline) {
 			return false, s.saveBuildRates(rates)
@@ -385,7 +432,40 @@ func (s *FactStore) BuildRankIndex(deadline time.Time, progress func(RankBuildPr
 			return false, err
 		}
 	}
-	return true, s.SetRankBuildDeferred(false)
+	if err := s.SetRankBuildDeferred(false); err != nil {
+		return false, err
+	}
+	if err := s.setStampRow(rankNeverRow, false); err != nil {
+		return false, err
+	}
+	// The WAL keeps the size of the largest batch until something
+	// truncates it; nothing else does.
+	s.truncateWAL()
+	return true, nil
+}
+
+// truncateWAL checkpoints the whole WAL into the database and truncates
+// it to nothing, best effort: when a reader or writer is in the way it
+// skips, rather than wait, and the WAL is reused as is.
+func (s *FactStore) truncateWAL() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx := context.Background()
+	c, err := s.db.Conn(ctx)
+	if err != nil {
+		return
+	}
+	defer c.Close()
+	var timeout int
+	if err := c.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&timeout); err != nil {
+		return
+	}
+	if _, err := c.ExecContext(ctx, "PRAGMA busy_timeout = 0"); err != nil {
+		return
+	}
+	defer c.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout = %d", timeout))
+	var busy, logFrames, done int
+	_ = c.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &done)
 }
 
 // rankBuildSize is the size of the next build batch: RankBuildBatch, or
@@ -435,7 +515,9 @@ func (s *FactStore) rankBuildStep(size int) (int, error) {
 type UpgradeStatus struct {
 	Deferred   bool
 	DeferredAt time.Time
-	Estimate   UpgradeEstimate
+	// Never: the user said not to offer the build again.
+	Never    bool
+	Estimate UpgradeEstimate
 }
 
 // ReadUpgradeStatus reads the upgrade window's state of the store in dir
@@ -463,6 +545,9 @@ func ReadUpgradeStatus(dir string) (UpgradeStatus, error) {
 	}
 	s := &FactStore{db: ro, path: dir, readOnly: true, noFactSession: hasSession < 2}
 	if st.DeferredAt, st.Deferred, err = s.RankBuildDeferred(); err != nil {
+		return st, err
+	}
+	if st.Never, err = s.RankBuildNever(); err != nil {
 		return st, err
 	}
 	st.Estimate, err = s.EstimateUpgrade(false)

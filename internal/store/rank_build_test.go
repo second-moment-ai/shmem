@@ -13,9 +13,9 @@ import (
 // test.
 func setBuild(t *testing.T, batch, sample int, pause time.Duration) {
 	t.Helper()
-	b, m, p := RankBuildBatch, rateSampleMin, RankBuildPause
-	t.Cleanup(func() { RankBuildBatch, rateSampleMin, RankBuildPause = b, m, p })
-	RankBuildBatch, rateSampleMin, RankBuildPause = batch, sample, pause
+	b, c, m, p := RankBuildBatch, RankCalibrateBatch, rateSampleMin, RankBuildPause
+	t.Cleanup(func() { RankBuildBatch, RankCalibrateBatch, rateSampleMin, RankBuildPause = b, c, m, p })
+	RankBuildBatch, RankCalibrateBatch, rateSampleMin, RankBuildPause = batch, batch, sample, pause
 }
 
 // A batch is RankBuildBatch facts unless the last one's time per fact
@@ -78,10 +78,12 @@ func TestEstimateUpgrade_CountsAndRates(t *testing.T) {
 	}
 }
 
-// Calibrating runs the first batch, keeps it as progress, and measures
-// the store's rate from it.
+// Calibrating runs a first batch of RankCalibrateBatch facts, smaller
+// than a build batch, keeps it as progress, and measures the store's rate
+// from it.
 func TestEstimateUpgrade_Calibrates(t *testing.T) {
-	setBuild(t, 100, 50, 0)
+	setBuild(t, 1000, 50, 0)
+	RankCalibrateBatch = 100
 	dir := olderStore(t, 250)
 	s, err := Open(dir)
 	if err != nil {
@@ -93,7 +95,7 @@ func TestEstimateUpgrade_Calibrates(t *testing.T) {
 		t.Fatal(err)
 	}
 	if est.RankFacts != 150 {
-		t.Errorf("facts left after calibrating = %d, want 150 (the first batch of 100 kept)", est.RankFacts)
+		t.Errorf("facts left after calibrating = %d, want 150 (the calibration batch of 100 kept, not a build batch of 1000)", est.RankFacts)
 	}
 	if !est.Measured || est.RankPerFact <= 0 || est.RankPerFact == defaultRankPerFact {
 		t.Errorf("estimate = %+v, want a rate measured on this store", est)
@@ -280,5 +282,72 @@ func TestReadUpgradeStatus(t *testing.T) {
 	after, _ := os.Stat(filepath.Join(dir, "shmem.db"))
 	if before.ModTime() != after.ModTime() {
 		t.Error("ReadUpgradeStatus wrote to the database")
+	}
+}
+
+// The build's first batch is sized from the rate already measured, so a
+// slow store keeps to RankBuildMaxBatch from the start.
+func TestBuildRankIndex_FirstBatchFromStoredRate(t *testing.T) {
+	setBuild(t, 1000, 10, 0)
+	saved := RankBuildMaxBatch
+	t.Cleanup(func() { RankBuildMaxBatch = saved })
+	RankBuildMaxBatch = 100 * time.Millisecond
+	dir := olderStore(t, 300)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// As if calibration had measured 1 ms a fact: 100 facts fit.
+	if err := s.saveBuildRates(buildRates{rank: time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+	var first int
+	if _, err := s.BuildRankIndex(time.Time{}, func(p RankBuildProgress) {
+		if first == 0 {
+			first = p.Done
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if first != 100 {
+		t.Errorf("first batch = %d facts, want 100 (from the stored rate)", first)
+	}
+}
+
+// A finished build truncates the WAL, which otherwise keeps the size of
+// its largest batch; a never marker it finds is cleared.
+func TestBuildRankIndex_TruncatesWALAndClearsNever(t *testing.T) {
+	setBuild(t, 1000, 10, 0)
+	dir := olderStore(t, 600)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.SetRankBuildNever(true); err != nil {
+		t.Fatal(err)
+	}
+	if never, _ := s.RankBuildNever(); !never {
+		t.Fatal("never not recorded")
+	}
+	if _, deferred, _ := s.RankBuildDeferred(); !deferred {
+		t.Error("never did not defer the build")
+	}
+	if st, err := ReadUpgradeStatus(dir); err != nil || !st.Never {
+		t.Errorf("ReadUpgradeStatus = %+v, %v; want never", st, err)
+	}
+	if ok, err := s.BuildRankIndex(time.Time{}, nil); err != nil || !ok {
+		t.Fatalf("BuildRankIndex = %v, %v", ok, err)
+	}
+	if never, _ := s.RankBuildNever(); never {
+		t.Error("never still set after a build")
+	}
+	fi, err := os.Stat(filepath.Join(dir, "shmem.db-wal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Size() != 0 {
+		t.Errorf("WAL after the build = %d bytes, want truncated", fi.Size())
 	}
 }
