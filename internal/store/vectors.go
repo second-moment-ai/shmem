@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -192,57 +193,64 @@ func (s *FactStore) clearLegacyAsync(model string, t vecTable) {
 // claimVecTableLocked returns model's unready vec table for dim, creating
 // it (with its delete trigger) if there is none. One left at another
 // dimension by an interrupted takeover is dropped first. Caller holds s.mu.
+//
+// It reads vec_models before it writes, so it takes the write lock first
+// (see withImmediateTx): a deferred transaction would hold a read snapshot
+// and fail at once, rather than wait, while another process writes.
 func (s *FactStore) claimVecTableLocked(model string, dim int) (vecTable, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return vecTable{}, fmt.Errorf("create vec table: begin: %w", err)
-	}
-	defer tx.Rollback()
-	var id int64
-	var have int
-	err = tx.QueryRow(`SELECT id, dim FROM vec_models WHERE model = ?`, model).Scan(&id, &have)
-	if err == nil && have == dim {
-		return vecTable{name: fmt.Sprintf("main.vec_%d", id), id: id, dim: dim}, nil
-	}
-	if err == nil {
-		if err := dropVecTableTx(tx, model, fmt.Sprintf("vec_%d", id)); err != nil {
-			return vecTable{}, err
+	var t vecTable
+	err := withImmediateTx(s.db, func(c *sql.Conn) error {
+		ctx := context.Background()
+		var id int64
+		var have int
+		err := c.QueryRowContext(ctx, `SELECT id, dim FROM vec_models WHERE model = ?`, model).Scan(&id, &have)
+		if err == nil && have == dim {
+			t = vecTable{name: fmt.Sprintf("main.vec_%d", id), id: id, dim: dim}
+			return nil
 		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return vecTable{}, fmt.Errorf("create vec table: %w", err)
-	}
-	res, err := tx.Exec(`INSERT INTO vec_models (model, dim) VALUES (?, ?)`, model, dim)
-	if err != nil {
-		return vecTable{}, fmt.Errorf("create vec table: %w", err)
-	}
-	newID, _ := res.LastInsertId()
-	name := fmt.Sprintf("vec_%d", newID)
-	if _, err := tx.Exec(vecTableDDL("main."+name, dim)); err != nil {
-		return vecTable{}, fmt.Errorf("create vec table: %w", err)
-	}
-	if _, err := tx.Exec(fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS %s_fact_ad AFTER DELETE ON facts BEGIN
+		if err == nil {
+			if err := dropVecTableOn(c, model, fmt.Sprintf("vec_%d", id)); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		res, err := c.ExecContext(ctx, `INSERT INTO vec_models (model, dim) VALUES (?, ?)`, model, dim)
+		if err != nil {
+			return err
+		}
+		newID, _ := res.LastInsertId()
+		name := fmt.Sprintf("vec_%d", newID)
+		if _, err := c.ExecContext(ctx, vecTableDDL("main."+name, dim)); err != nil {
+			return err
+		}
+		if _, err := c.ExecContext(ctx, fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS %s_fact_ad AFTER DELETE ON facts BEGIN
 		DELETE FROM %s WHERE rid = old.rowid;
 	END`, name, name)); err != nil {
-		return vecTable{}, fmt.Errorf("create vec table trigger: %w", err)
+			return fmt.Errorf("trigger: %w", err)
+		}
+		t = vecTable{name: "main." + name, id: newID, dim: dim}
+		return nil
+	})
+	if err != nil {
+		return vecTable{}, fmt.Errorf("create vec table: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return vecTable{}, fmt.Errorf("create vec table: commit: %w", err)
-	}
-	return vecTable{name: "main." + name, id: newID, dim: dim}, nil
+	return t, nil
 }
 
-// dropVecTableTx drops a main-schema vec table (bare name, e.g. vec_1),
-// its trigger and its vec_models row.
-func dropVecTableTx(tx *sql.Tx, model, bare string) error {
+// dropVecTableOn drops a main-schema vec table (bare name, e.g. vec_1),
+// its trigger and its vec_models row, inside c's transaction.
+func dropVecTableOn(c *sql.Conn, model, bare string) error {
+	ctx := context.Background()
 	for _, stmt := range []string{
 		`DROP TRIGGER IF EXISTS ` + bare + `_fact_ad`,
 		`DROP TABLE IF EXISTS main.` + bare,
 	} {
-		if _, err := tx.Exec(stmt); err != nil {
+		if _, err := c.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("drop vec table: %w", err)
 		}
 	}
-	if _, err := tx.Exec(`DELETE FROM vec_models WHERE model = ?`, model); err != nil {
+	if _, err := c.ExecContext(ctx, `DELETE FROM vec_models WHERE model = ?`, model); err != nil {
 		return fmt.Errorf("drop vec table: %w", err)
 	}
 	return nil
@@ -355,14 +363,15 @@ func (s *FactStore) adoptEmbeddings(t vecTable, model string) error {
 			return fmt.Errorf("adopt embeddings: %w", err)
 		}
 		vecAdoptReadHook()
-		if err := s.inTx(func(tx *sql.Tx) error {
-			ins, err := tx.Prepare(vecInsertSQL(t))
+		if err := s.inTx(func(c *sql.Conn) error {
+			ctx := context.Background()
+			ins, err := c.PrepareContext(ctx, vecInsertSQL(t))
 			if err != nil {
 				return err
 			}
 			defer ins.Close()
 			for _, r := range got {
-				if _, err := ins.Exec(r.rid, r.wk, r.vec, r.ms, r.id); err != nil {
+				if _, err := ins.ExecContext(ctx, r.rid, r.wk, r.vec, r.ms, r.id); err != nil {
 					return err
 				}
 			}
@@ -402,8 +411,8 @@ func (s *FactStore) clearLegacy(model string, t vecTable, stop <-chan struct{}) 
 			if !last.Valid {
 				break
 			}
-			if err := s.inTx(func(tx *sql.Tx) error {
-				_, err := tx.Exec(`DELETE FROM embeddings WHERE rowid > ? AND rowid <= ? AND model = ?`, after, last.Int64, model)
+			if err := s.inTx(func(c *sql.Conn) error {
+				_, err := c.ExecContext(context.Background(), `DELETE FROM embeddings WHERE rowid > ? AND rowid <= ? AND model = ?`, after, last.Int64, model)
 				return err
 			}); err != nil {
 				return fmt.Errorf("clear old vectors: %w", err)
@@ -411,8 +420,8 @@ func (s *FactStore) clearLegacy(model string, t vecTable, stop <-chan struct{}) 
 			after = last.Int64
 		}
 	}
-	return s.inTx(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE vec_models SET legacy = 0 WHERE id = ?`, t.id)
+	return s.inTx(func(c *sql.Conn) error {
+		_, err := c.ExecContext(context.Background(), `UPDATE vec_models SET legacy = 0 WHERE id = ?`, t.id)
 		return err
 	})
 }
@@ -431,19 +440,12 @@ var (
 // waits for the current one.
 var vecClearBatch = 1000
 
-// inTx runs fn in a transaction under s.mu.
-func (s *FactStore) inTx(fn func(*sql.Tx) error) error {
+// inTx runs fn in a write transaction under s.mu, taking the write lock
+// first (see withImmediateTx).
+func (s *FactStore) inTx(fn func(*sql.Conn) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := fn(tx); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return withImmediateTx(s.db, fn)
 }
 
 // sqlVecWeek is vecWeek as an SQL expression over ms.
@@ -589,15 +591,12 @@ func (s *FactStore) ResetVectors(model string) error {
 		_, err := s.db.Exec(`DROP TABLE ` + t.name)
 		return err
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := dropVecTableTx(tx, model, strings.TrimPrefix(t.name, "main.")); err != nil {
-		return fmt.Errorf("reset vectors: %w", err)
-	}
-	return tx.Commit()
+	return withImmediateTx(s.db, func(c *sql.Conn) error {
+		if err := dropVecTableOn(c, model, strings.TrimPrefix(t.name, "main.")); err != nil {
+			return fmt.Errorf("reset vectors: %w", err)
+		}
+		return nil
+	})
 }
 
 // MissingVectorIDs returns the ids of facts with rowid above afterRowID
@@ -692,21 +691,6 @@ func (s *FactStore) SaveVectors(model string, vecs map[types.FactID][]float32) e
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf("save vectors: begin: %w", err)
-	}
-	defer tx.Rollback()
-	del, err := tx.Prepare(fmt.Sprintf(`DELETE FROM %s WHERE rid = ?`, t.name))
-	if err != nil {
-		return fmt.Errorf("save vectors: prepare: %w", err)
-	}
-	defer del.Close()
-	ins, err := tx.Prepare(vecInsertSQL(t))
-	if err != nil {
-		return fmt.Errorf("save vectors: prepare: %w", err)
-	}
-	defer ins.Close()
 	// In time order, so each partition's chunks fill in turn (see
 	// adoptEmbeddings).
 	ids = ids[:0]
@@ -716,21 +700,35 @@ func (s *FactStore) SaveVectors(model string, vecs map[types.FactID][]float32) e
 		}
 	}
 	sort.Slice(ids, func(i, j int) bool { return where[ids[i]].ms < where[ids[j]].ms })
-	for _, id := range ids {
-		rt := where[id]
-		if _, err := del.Exec(rt.rid); err != nil {
-			return fmt.Errorf("save vectors: %w", err)
+	err = withImmediateTx(s.db, func(c *sql.Conn) error {
+		ctx := context.Background()
+		del, err := c.PrepareContext(ctx, fmt.Sprintf(`DELETE FROM %s WHERE rid = ?`, t.name))
+		if err != nil {
+			return fmt.Errorf("prepare: %w", err)
 		}
-		v := unit(vecs[id])
-		if v == nil {
-			continue
+		defer del.Close()
+		ins, err := c.PrepareContext(ctx, vecInsertSQL(t))
+		if err != nil {
+			return fmt.Errorf("prepare: %w", err)
 		}
-		if _, err := ins.Exec(rt.rid, vecWeek(rt.ms), float32sToBlob(v), rt.ms, string(id)); err != nil {
-			return fmt.Errorf("save vectors: %w", err)
+		defer ins.Close()
+		for _, id := range ids {
+			rt := where[id]
+			if _, err := del.ExecContext(ctx, rt.rid); err != nil {
+				return err
+			}
+			v := unit(vecs[id])
+			if v == nil {
+				continue
+			}
+			if _, err := ins.ExecContext(ctx, rt.rid, vecWeek(rt.ms), float32sToBlob(v), rt.ms, string(id)); err != nil {
+				return err
+			}
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("save vectors: commit: %w", err)
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("save vectors: %w", err)
 	}
 	return nil
 }
