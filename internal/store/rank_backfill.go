@@ -461,15 +461,18 @@ func (s *FactStore) rankBacklogged() bool {
 // most RankDrainMaxLife, then returns. It yields the write lock as the
 // backfill does and keeps to RankDrainBusyShare of the time while writes
 // are recent, so the writes of other processes wait on it seldom and
-// briefly. When another drain of dir
-// runs it returns at once. For the detached process a short-lived one
-// starts (see SetRankBackfillSpawner).
+// briefly. When another drain of dir runs it returns at once. For the
+// detached process a short-lived one starts (see SetRankBackfillSpawner).
+//
+// A write that commits while a drain holds its lock asks for no other
+// (requestBackfill), and one that commits within RankBackfillSpawnGap of
+// the request that started it asks for none either. So before it returns,
+// a drain removes the request stamp and releases the lock, then looks
+// once more: work that arrived meanwhile (the next chunk of an import,
+// say) it drains itself, and anything later gets a drain of its own.
+// Where there is no lock (Windows), the stamp is the only throttle on
+// spawns, so it stays and later writes wait out RankBackfillSpawnGap.
 func DrainRankBackfill(dir string) error {
-	release := lockRankBackfill(filepath.Join(dir, rankBackfillLock))
-	if release == nil {
-		return nil
-	}
-	defer release()
 	b := &rankBackfill{dir: dir, act: activityFor(dir), lastSeq: -1, detached: true}
 	defer func() {
 		if b.st != nil {
@@ -478,14 +481,43 @@ func DrainRankBackfill(dir string) error {
 	}()
 	deadline := time.Now().Add(RankDrainMaxLife)
 	for {
+		release := lockRankBackfill(filepath.Join(dir, rankBackfillLock))
+		if release == nil {
+			return nil
+		}
+		finished := b.drainUntil(deadline)
+		if rankBackfillLocks {
+			_ = os.Remove(filepath.Join(dir, rankBackfillStamp))
+		}
+		release()
+		if !finished || b.st == nil || !b.st.rankBacklogged() {
+			return nil
+		}
+	}
+}
+
+// rankDrainDrained, when set, is called each time a drain finds nothing
+// to do, while it still holds its lock. For tests.
+var rankDrainDrained func()
+
+// drainUntil steps the backfill until it finds nothing to do (true), or
+// until deadline or a store it can never work on (false).
+func (b *rankBackfill) drainUntil(deadline time.Time) bool {
+	for {
 		b.drained = false
 		d := b.step()
-		if d == backfillDone || b.drained {
-			return nil
+		if d == backfillDone {
+			return false
+		}
+		if b.drained {
+			if rankDrainDrained != nil {
+				rankDrainDrained()
+			}
+			return true
 		}
 		left := time.Until(deadline)
 		if left <= 0 {
-			return nil
+			return false
 		}
 		time.Sleep(min(d, left))
 	}

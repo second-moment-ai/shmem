@@ -8,6 +8,10 @@ import (
 	"github.com/second-moment-ai/shmem/internal/flock"
 )
 
+// rankBackfillLocks reports whether lockRankBackfill excludes other
+// drains; without it a drain leaves the request stamp in place.
+const rankBackfillLocks = true
+
 // lockRankBackfill takes the drain's lock on path, or returns nil when
 // another process holds it.
 func lockRankBackfill(path string) func() { return flock.TryLock(path) }
