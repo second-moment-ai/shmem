@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,10 +14,9 @@ import (
 )
 
 // fakeIndexBuildJobs points the scheduled build's job files at a fresh
-// temporary home and records the launchctl or systemctl commands, which
-// fail when fail is set. It skips the test where earlier versions
-// installed no job.
-func fakeIndexBuildJobs(t *testing.T, fail bool) *[]string {
+// temporary home and records the launchctl or systemctl commands. It
+// skips the test where earlier versions installed no job.
+func fakeIndexBuildJobs(t *testing.T) *[]string {
 	t.Helper()
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("no index build job on this platform")
@@ -36,9 +34,6 @@ func fakeIndexBuildJobs(t *testing.T, fail bool) *[]string {
 	cmds := []string{}
 	indexBuildRunCommand = func(name string, args ...string) error {
 		cmds = append(cmds, name+" "+strings.Join(args, " "))
-		if fail {
-			return errors.New("unavailable")
-		}
 		return nil
 	}
 	return &cmds
@@ -82,7 +77,7 @@ func jobFilesLeft() []string {
 // A job an earlier version installed runs index-build --scheduled for its
 // store. Building now removes it.
 func TestIndexBuildJob_ScheduledThenRemovedOnBuild(t *testing.T) {
-	fakeIndexBuildJobs(t, false)
+	fakeIndexBuildJobs(t)
 	dbPath := deferScheduled(t)
 	fakeIndexBuild(t, 20*time.Minute, true)
 	if err := runIndexBuild(io.Discard, dbPath, indexBuildOpts{}); err != nil {
@@ -114,7 +109,7 @@ func TestIndexBuildJob_RemovedOtherWays(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fakeIndexBuildJobs(t, false)
+			fakeIndexBuildJobs(t)
 			dbPath := deferScheduled(t)
 			if err := finish(t, dbPath); err != nil {
 				t.Fatal(err)
@@ -128,7 +123,7 @@ func TestIndexBuildJob_RemovedOtherWays(t *testing.T) {
 
 // A job for one store stays when another store's build finishes.
 func TestIndexBuildJob_OtherStoreKept(t *testing.T) {
-	fakeIndexBuildJobs(t, false)
+	fakeIndexBuildJobs(t)
 	dbPath := deferScheduled(t)
 	other := indexBuildStore(t)
 	indexBuildUnschedule(other)
@@ -140,7 +135,7 @@ func TestIndexBuildJob_OtherStoreKept(t *testing.T) {
 // An install or upgrade that finds ranking turned off removes a job
 // scheduled before, which wouldn't see the change and would build.
 func TestIndexBuildJob_RemovedWhenRankingTurnedOff(t *testing.T) {
-	fakeIndexBuildJobs(t, false)
+	fakeIndexBuildJobs(t)
 	dbPath := deferScheduled(t)
 	t.Setenv(qa.RerankEnv, "off")
 	t.Setenv(qa.IdentLinksEnv, "off")
@@ -155,7 +150,7 @@ func TestIndexBuildJob_RemovedWhenRankingTurnedOff(t *testing.T) {
 
 // With no job installed, removing it runs nothing.
 func TestIndexBuildUnschedule_NoneInstalled(t *testing.T) {
-	cmds := fakeIndexBuildJobs(t, false)
+	cmds := fakeIndexBuildJobs(t)
 	indexBuildUnschedule(indexBuildStore(t))
 	if len(*cmds) != 0 {
 		t.Errorf("ran %q with no job installed", *cmds)
@@ -166,7 +161,7 @@ func TestIndexBuildUnschedule_NoneInstalled(t *testing.T) {
 // woke in the morning) it does nothing and stays; at 2:00 it builds
 // without asking, however long the estimate, and removes itself.
 func TestRunScheduledIndexBuild_Window(t *testing.T) {
-	fakeIndexBuildJobs(t, false)
+	fakeIndexBuildJobs(t)
 	dbPath := deferScheduled(t)
 	spawned := fakeIndexBuild(t, 20*time.Hour, false)
 
@@ -200,7 +195,7 @@ func TestInIndexBuildWindow(t *testing.T) {
 
 // A scheduled run after a never only removes the job; nothing is built.
 func TestRunScheduledIndexBuild_NeverRemovesJob(t *testing.T) {
-	fakeIndexBuildJobs(t, false)
+	fakeIndexBuildJobs(t)
 	dbPath := deferScheduled(t)
 	st, err := store.Open(filepath.Join(dbPath, "facts"))
 	if err != nil {

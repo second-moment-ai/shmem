@@ -53,7 +53,7 @@ func writeLegacyIndexBuildJob(t *testing.T, dbPath string) {
 // Removing the agent deletes its plist from ~/Library/LaunchAgents, then
 // unloads it with launchctl bootout.
 func TestIndexBuildJob_LaunchdAgentRemoved(t *testing.T) {
-	cmds := fakeIndexBuildJobs(t, false)
+	cmds := fakeIndexBuildJobs(t)
 	home, _ := indexBuildHomeDir()
 	dbPath := deferScheduled(t)
 	plist := filepath.Join(home, "Library", "LaunchAgents", "ai.secondmoment.shmem.index-build.plist")
@@ -70,12 +70,9 @@ func TestIndexBuildJob_LaunchdAgentRemoved(t *testing.T) {
 	}
 }
 
-// A store path with characters XML escapes still matches its job.
-func TestIndexBuildJob_LaunchdEscapedPath(t *testing.T) {
-	fakeIndexBuildJobs(t, false)
-	dbPath := filepath.Join(t.TempDir(), "a&b <c>")
-	writeLegacyIndexBuildJob(t, dbPath)
-	if !indexBuildJobInstalled(dbPath) {
-		t.Error("the job for an escaped path is not recognized")
+// The environment entry is written as the plist was, XML-escaped.
+func TestIndexBuildEnvEntry_Launchd(t *testing.T) {
+	if got := indexBuildEnvEntry("SHMEM_DB_PATH", "/a&b <c>"); got != "\t\t<key>SHMEM_DB_PATH</key>\n\t\t<string>/a&amp;b &lt;c&gt;</string>\n" {
+		t.Errorf("indexBuildEnvEntry = %q", got)
 	}
 }

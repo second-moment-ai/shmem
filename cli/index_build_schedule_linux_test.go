@@ -32,7 +32,7 @@ func writeLegacyIndexBuildJob(t *testing.T, dbPath string) {
 // Removing the job disables the timer first, then deletes both units and
 // the timer's stamp, and reloads systemd's user manager.
 func TestIndexBuildJob_SystemdTimerRemoved(t *testing.T) {
-	cmds := fakeIndexBuildJobs(t, false)
+	cmds := fakeIndexBuildJobs(t)
 	dbPath := deferScheduled(t)
 	stamp := indexBuildTimerStampFile()
 	if err := os.MkdirAll(filepath.Dir(stamp), 0o755); err != nil {

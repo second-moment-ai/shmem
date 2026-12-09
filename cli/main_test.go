@@ -57,7 +57,7 @@ func TestMain(m *testing.M) {
 func stubIndexBuildJobs() func() {
 	dir, err := os.MkdirTemp("", "shmem-index-build-jobs")
 	if err != nil {
-		dir = os.DevNull // job files then fail to write: no job, as wanted
+		dir = os.DevNull // no job files can be found there
 	}
 	indexBuildHomeDir = func() (string, error) { return dir, nil }
 	indexBuildConfigDir = func() (string, error) { return filepath.Join(dir, ".config"), nil }
