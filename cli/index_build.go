@@ -14,6 +14,7 @@ import (
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/indexjob"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qa"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -164,7 +165,7 @@ func runIndexBuild(w io.Writer, dbPath string, o indexBuildOpts) error {
 	}
 	if est.Empty() {
 		// A job an earlier version scheduled has nothing left to do.
-		indexBuildUnschedule(dbPath)
+		indexjob.Remove(dbPath)
 		if !o.auto {
 			fmt.Fprintf(w, "%sIndexes are up to date; nothing to build.\n", o.indent)
 		}
@@ -174,7 +175,7 @@ func runIndexBuild(w io.Writer, dbPath string, o indexBuildOpts) error {
 		if why := indexBuildOffReason(st); why != "" {
 			// A job scheduled before it was turned off doesn't see the
 			// shell's settings, and would still build: remove it.
-			indexBuildUnschedule(dbPath)
+			indexjob.Remove(dbPath)
 			fmt.Fprintf(w, "%s%s Index build not started (%s). To build: %s\n", o.indent, markNote(), why, cyan(indexBuildCmd))
 			return nil
 		}
@@ -199,7 +200,7 @@ func runIndexBuild(w io.Writer, dbPath string, o indexBuildOpts) error {
 	switch decideIndexBuild(est, o.yes, !o.noPrompt && indexBuildTerminal()) {
 	case indexBuildNothing:
 		// The timing batches were all there was.
-		indexBuildUnschedule(dbPath)
+		indexjob.Remove(dbPath)
 		fmt.Fprintf(w, "%s%s Index build done.\n", o.indent, markOK())
 		return nil
 	case indexBuildBackground:
@@ -234,7 +235,7 @@ func backgroundIndexBuild(w io.Writer, factsDir string, est store.UpgradeEstimat
 		factsDir = abs
 	}
 	indexBuildSpawn(factsDir)
-	indexBuildUnschedule(filepath.Dir(factsDir))
+	indexjob.Remove(filepath.Dir(factsDir))
 	if why != "" {
 		fmt.Fprintf(w, "%s%s\n", indent, why)
 	}
@@ -258,7 +259,7 @@ func neverIndexBuild(w io.Writer, dbPath string) error {
 	if err := st.SetRankBuildNever(true); err != nil {
 		return err
 	}
-	indexBuildUnschedule(dbPath)
+	indexjob.Remove(dbPath)
 	fmt.Fprintln(w, "Facts from before this version won't be indexed in the background; new facts still are, and ask ranks with what is indexed.")
 	fmt.Fprintf(w, "To build it later: %s\n", cyan(indexBuildCmd))
 	return nil
@@ -301,7 +302,7 @@ func buildIndexNow(ctx context.Context, w io.Writer, st *store.FactStore, dbPath
 		fmt.Fprintf(w, "%sStopped before the end; what it built is kept.\n", o.indent)
 		return backgroundIndexBuild(w, filepath.Join(dbPath, "facts"), est, o.indent, "")
 	}
-	indexBuildUnschedule(dbPath)
+	indexjob.Remove(dbPath)
 	fmt.Fprintf(w, "%s%s Index build done in %s.\n", o.indent, markOK(), time.Since(start).Round(time.Second))
 	return nil
 }

@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path/filepath"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/indexjob"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/projects"
@@ -34,6 +36,14 @@ func SpawnEmbedFetch(string) {
 func SpawnRankBackfill(dir string) {
 	_ = loginflow.SpawnShmem("admin", "rank-backfill", "--dir", dir)
 }
+
+// removeIndexBuildJobFor is the CLI's store.SetRankIndexedHook: a
+// background build (a detached drain, or the idle backfill of the
+// dashboard or gateway) that finds the store at the facts directory dir
+// fully indexed removes a nightly job an earlier version installed for
+// it, and the store's reminder stamp. Without a job that is a failed
+// open of the job file.
+func removeIndexBuildJobFor(dir string) { indexjob.Remove(filepath.Dir(dir)) }
 
 // newRankBackfillCmd is the detached process SpawnRankBackfill starts.
 // Hidden: nothing else should need to run it.
@@ -178,7 +188,7 @@ func runRankIndex(w io.Writer, dbPath string) error {
 		return err
 	}
 	if done {
-		indexBuildUnschedule(dbPath)
+		indexjob.Remove(dbPath)
 	}
 	if est.RankFacts > 0 {
 		fmt.Fprintf(w, "Indexed %d facts for ranking in %s.\n", est.RankFacts, time.Since(start).Round(time.Millisecond))
