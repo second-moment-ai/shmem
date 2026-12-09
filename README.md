@@ -1,5 +1,10 @@
 # shmem
 
+**[Website](https://shmem.secondmoment.ai/)** ·
+**[Docs](https://shmem.secondmoment.ai/docs/)** ·
+**[Quick start](https://shmem.secondmoment.ai/docs/get-started/)** ·
+**[Blog](https://shmem.secondmoment.ai/blog/)**
+
 Long-term memory for you and your coding agents. shmem saves every session in
 Claude Code, Codex, and your other agents, and answers questions about that past
 work with answers grounded in, and citing, what was actually said.
