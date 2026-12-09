@@ -5,38 +5,35 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"time"
 )
 
-// The upgrade window. A store that predates the ranking index has a
+// The one-time build. A store that predates the ranking index has a
 // backlog of old facts (below the "low" cursor, see ranking.go), and one
 // that predates session tracking has the session backfill left (see
-// migrateFactSession). The background paths do both a little at a time,
-// in small batches, and on a large store that is slow: every small
-// commit rewrites the hash-keyed index pages it touches, so a million
-// facts cost hundreds of gigabytes of writes. The upgrade window does it
-// in one foreground run instead (BuildRankIndex): the session backfill to
-// the end, then the ranking index in batches of RankBuildBatch facts,
-// about 2 to 3 minutes per million facts.
+// migrateFactSession). In small batches that is slow: every small commit
+// rewrites the hash-keyed index pages it touches, so a million facts cost
+// hundreds of gigabytes of writes. The build (BuildRankIndex) does it in
+// large batches instead: the session backfill to the end, then the
+// ranking index in batches of up to RankBuildBatch facts, about 2 to 3
+// minutes per million facts.
 //
-// A batch that size holds the write lock for seconds, so the build keeps
-// other processes' writes (hooks, with a 5 s busy timeout) from failing:
-// it sizes each batch from the time per fact of the one before so it
-// takes at most about RankBuildMaxBatch, and pauses RankBuildPause between
-// batches, longer than SQLite's busy handler sleeps between retries, so a
-// waiting writer gets the lock before the next batch. Writes during the
-// build may still wait up to a batch.
+// A large batch holds the write lock for a second or more, so the build
+// keeps other processes' writes (hooks, with a 5 s busy timeout) from
+// failing: it sizes each batch from the time per fact of the one before
+// so it takes at most about RankBuildMaxBatch, and pauses RankBuildPause
+// between batches, longer than SQLite's busy handler sleeps between
+// retries, so a waiting writer gets the lock before the next batch.
+// Writes during the build may still wait up to a batch.
 //
-// When the build would take long, the user may put it off. The store then
-// carries a deferred marker (SetRankBuildDeferred): until the build runs,
-// nothing else indexes the old facts (rankPending reports none), so the
-// idle backfill and the detached drain do not grind through them in small
-// batches meanwhile. New facts are still indexed as they arrive, and
-// pending rows still merged. A user who says never to offer the build
-// (SetRankBuildNever) is not reminded or asked again, and the build stays
-// deferred. The markers are rank_index rows, which older binaries ignore.
+// shmem admin index-build runs it in the foreground; the background runs
+// it whenever it finds a large backlog (see rank_backfill.go), in batches
+// of at most RankBackgroundMaxBatch. A user who does not want the old
+// facts indexed (SetRankBuildNever) is not asked again, and the
+// background leaves them; an explicit build still runs, and clears that.
+// Stores written by earlier versions may carry a build_deferred row,
+// which nothing reads any more; a finished build removes it.
 
 // The build's batch size and pacing (see above): at most RankBuildBatch
 // facts and about RankBuildMaxBatch a batch, RankBuildPause between
@@ -47,12 +44,9 @@ var (
 	RankBuildPause    = 150 * time.Millisecond
 )
 
-// RankAutoDeferMin is the fewest facts for which a store that predates
-// the ranking index has its build deferred when the index is created
-// (see migrateRankIndex): about one build batch, below which the
-// background paths' small batches cost little. A variable so tests can
-// set it.
-var RankAutoDeferMin = 25_000
+// rankBuildMergeChunk is the most pending facts one merge step of the
+// build takes: a few hundred milliseconds on a store of a million.
+const rankBuildMergeChunk = 4 * rankPendingChunk
 
 // RankCalibrateBatch is the facts an estimate times (EstimateUpgrade):
 // small enough that the first batch, whose time per fact is not known
@@ -72,15 +66,15 @@ const (
 // rank_index rows of the upgrade window, beside rankIndexRows: optional,
 // so a store without them reads as not deferred and not measured.
 const (
-	// rankDeferredRow: the Unix time the build was put off; absent or 0
-	// when it is not.
+	// rankDeferredRow: the Unix time an earlier version put the build
+	// off. Nothing reads it any more; a finished build removes it.
 	rankDeferredRow = "build_deferred"
 	// rankRateRow and sessionRateRow: the time per fact, in nanoseconds,
 	// the last build or calibration measured.
 	rankRateRow    = "build_rank_ns"
 	sessionRateRow = "build_session_ns"
-	// rankNeverRow: the Unix time the user said never to offer the build
-	// again; absent or 0 when they did not.
+	// rankNeverRow: the Unix time the user said not to index the old
+	// facts until they run the build; absent or 0 when they did not.
 	rankNeverRow = "build_never"
 )
 
@@ -178,7 +172,7 @@ func (s *FactStore) calibrate() (buildRates, bool, error) {
 		}
 	}
 	start := time.Now()
-	n, err := s.rankBuildStep(RankCalibrateBatch)
+	n, err := s.rankBuildStep(RankCalibrateBatch, false)
 	if err != nil {
 		return r, false, err
 	}
@@ -248,32 +242,15 @@ func (s *FactStore) saveBuildRates(r buildRates) error {
 	return nil
 }
 
-// SetRankBuildDeferred puts the build of the old facts off (on) until it
-// runs, or ends that (off). While it is off nothing changes; while on,
-// see rankPending.
-func (s *FactStore) SetRankBuildDeferred(on bool) error {
-	return s.setStampRow(rankDeferredRow, on)
-}
-
-// RankBuildDeferred reports whether the build is put off, and since when.
-func (s *FactStore) RankBuildDeferred() (since time.Time, deferred bool, err error) {
-	return s.stampRow(rankDeferredRow)
-}
-
-// SetRankBuildNever records that the user does not want the build offered
-// or reminded of again (on), or takes that back (off). It also defers the
-// build (on), so no background process works through the old facts in
-// small batches instead; an explicit build still runs, and clears both.
+// SetRankBuildNever records that the user does not want the old facts
+// indexed until they run the build themselves (on): the background then
+// leaves them, and install and upgrade don't start the build. off takes
+// that back. An explicit build still runs, and clears it.
 func (s *FactStore) SetRankBuildNever(on bool) error {
-	if on {
-		if err := s.SetRankBuildDeferred(true); err != nil {
-			return err
-		}
-	}
 	return s.setStampRow(rankNeverRow, on)
 }
 
-// RankBuildNever reports whether the user said never to offer the build.
+// RankBuildNever reports whether the user turned the build off.
 func (s *FactStore) RankBuildNever() (bool, error) {
 	_, never, err := s.stampRow(rankNeverRow)
 	return never, err
@@ -335,46 +312,50 @@ type RankBuildProgress struct {
 	Elapsed time.Duration
 }
 
-// BuildRankIndex does the upgrade window's work in the foreground: the
-// session backfill to the end, then every fact the ranking index lacks,
-// new arrivals first, then the old facts newest first, whether or not the
-// build was deferred. Ranking batches are RankBuildBatch facts, cut to
-// about RankBuildMaxBatch from the time per fact of the batch before,
-// with RankBuildPause between them; each waits for the write lock as any
+// BuildRankIndex does the build in the foreground: the session backfill
+// to the end, then every fact the ranking index lacks, new arrivals
+// first, then the old facts newest first, whether or not the user turned
+// the build off. Ranking batches are RankBuildBatch facts, cut to about
+// RankBuildMaxBatch from the time per fact of the batch before, with
+// RankBuildPause between them; each waits for the write lock as any
 // writer does, commits, and checkpoints the WAL. progress, if set, is
 // called after each batch.
 //
 // It stops before a batch not expected to finish by ctx's deadline, if
 // it has one, and between batches once ctx is done (Ctrl-C, say), keeping
-// what it did: the next run resumes there. Once done it
-// merges what is pending, clears queued deletes and the deferred and
-// never markers, truncates the WAL (best effort), and reports true. The
-// rates it measured are stored for later estimates.
+// what it did: the next run resumes there. Once done it merges what is
+// pending, clears queued deletes and the build_deferred and never rows,
+// truncates the WAL (best effort), and reports true. The rates it
+// measured are stored for later estimates.
 func (s *FactStore) BuildRankIndex(ctx context.Context, progress func(RankBuildProgress)) (bool, error) {
 	if s.readOnly || s.noRankIndex {
 		return true, nil
 	}
-	if progress == nil {
-		progress = func(RankBuildProgress) {}
-	}
-	// A detached drain would only compete in small batches: keep new ones
-	// from starting. One already running finishes its batch and sees the
-	// work gone.
+	// Keep a detached drain from starting meanwhile. One already running
+	// (a background build) takes its share of the batches: each batch
+	// moves the cursor in its own transaction, so the two split the work.
+	// With two builders the pause after a batch may go to the other one
+	// rather than a waiting writer, so this one then keeps to the
+	// background's batch size too.
+	maxBatch := RankBuildMaxBatch
 	if s.dir != "" {
 		if release := lockRankBackfill(filepath.Join(s.dir, rankBackfillLock)); release != nil {
 			defer release()
+		} else {
+			maxBatch = min(maxBatch, RankBackgroundMaxBatch)
 		}
 	}
-	// Mark the build deferred while it runs, so this process's and other
-	// processes' idle backfills leave its facts to it rather than slip
-	// small batches into its pauses. It ignores the marker, clears it once
-	// done, and leaves it set when stopped, so the reminder picks it up.
-	if _, deferred, err := s.RankBuildDeferred(); err != nil {
-		return false, err
-	} else if !deferred {
-		if err := s.SetRankBuildDeferred(true); err != nil {
-			return false, err
-		}
+	return s.buildRankIndex(ctx, progress, maxBatch, false)
+}
+
+// buildRankIndex is BuildRankIndex, its batches cut to about maxBatch.
+// background is a build the background started (see rank_backfill.go):
+// it leaves the old facts while the user turned the build off or nothing
+// reads the index (rankPending), and leaves the never row as it is. The
+// caller holds the drain lock.
+func (s *FactStore) buildRankIndex(ctx context.Context, progress func(RankBuildProgress), maxBatch time.Duration, background bool) (bool, error) {
+	if progress == nil {
+		progress = func(RankBuildProgress) {}
 	}
 	start := time.Now()
 
@@ -397,14 +378,14 @@ func (s *FactStore) BuildRankIndex(ctx context.Context, progress func(RankBuildP
 		return false, err
 	}
 	// Size the first batch from the rate already measured, if any, so it
-	// keeps to RankBuildMaxBatch too. With none, the first batch is a
-	// calibration batch, small enough to stay well under a writer's busy
-	// timeout on a slow machine.
+	// keeps to maxBatch too. With none, the first batch is a calibration
+	// batch, small enough to stay well under a writer's busy timeout on a
+	// slow machine.
 	var rates buildRates
 	if r, _, measured, err := s.buildRates(); err == nil && measured {
 		rates.rank = r
 	}
-	size, done := rankBuildSize(rates.rank), 0
+	size, done := rankBuildSize(rates.rank, maxBatch), 0
 	if rates.rank <= 0 {
 		size = min(size, RankCalibrateBatch)
 	}
@@ -419,7 +400,7 @@ func (s *FactStore) BuildRankIndex(ctx context.Context, progress func(RankBuildP
 			return false, s.saveBuildRates(rates)
 		}
 		t0 := time.Now()
-		n, err := s.rankBuildStep(size)
+		n, err := s.rankBuildStep(size, background)
 		if err != nil {
 			return false, err
 		}
@@ -429,7 +410,7 @@ func (s *FactStore) BuildRankIndex(ctx context.Context, progress func(RankBuildP
 		if n >= rateSampleMin {
 			rates.rank = time.Since(t0) / time.Duration(n)
 		}
-		size = rankBuildSize(rates.rank)
+		size = rankBuildSize(rates.rank, maxBatch)
 		if rates.rank <= 0 {
 			// Still no rate (the batch was a few arrivals): calibrate again.
 			size = min(size, RankCalibrateBatch)
@@ -449,7 +430,10 @@ func (s *FactStore) BuildRankIndex(ctx context.Context, progress func(RankBuildP
 	if err := s.saveBuildRates(rates); err != nil {
 		return false, err
 	}
-	// Merge what writes left pending meanwhile, and clear queued deletes.
+	// Merge what writes left pending meanwhile, and clear queued deletes,
+	// rankBuildMergeChunk facts at a time with a pause between, as the
+	// batches above: a merge costs a few milliseconds a fact on a large
+	// store.
 	for {
 		s.mu.RLock()
 		w, err := s.rankChores()
@@ -460,18 +444,31 @@ func (s *FactStore) BuildRankIndex(ctx context.Context, progress func(RankBuildP
 		if w.pending == 0 && !w.gone {
 			break
 		}
+		if ctx.Err() != nil {
+			return false, nil
+		}
 		s.mu.Lock()
-		err = s.rankChoreStep(false, rankPendingMax)
+		err = s.rankChoreStep(false, rankBuildMergeChunk)
 		s.mu.Unlock()
 		if err != nil {
 			return false, err
 		}
+		time.Sleep(RankBuildPause)
 	}
-	if err := s.SetRankBuildDeferred(false); err != nil {
+	if background {
+		// Old facts left behind on purpose (never, or nothing reads the
+		// index) are not a finished build.
+		if low, err := s.RankBacklog(); err != nil || low > 0 {
+			return false, err
+		}
+	}
+	if err := s.setStampRow(rankDeferredRow, false); err != nil {
 		return false, err
 	}
-	if err := s.setStampRow(rankNeverRow, false); err != nil {
-		return false, err
+	if !background {
+		if err := s.setStampRow(rankNeverRow, false); err != nil {
+			return false, err
+		}
 	}
 	// The WAL keeps the size of the largest batch until something
 	// truncates it; nothing else does.
@@ -505,26 +502,33 @@ func (s *FactStore) truncateWAL() {
 
 // rankBuildSize is the size of the next build batch: RankBuildBatch, or
 // fewer when the last batch's time per fact says that many would take
-// longer than RankBuildMaxBatch, but never so few that the batch stops
-// adding its keys to the main tables directly.
-func rankBuildSize(perFact time.Duration) int {
+// longer than maxBatch, but never so few that the batch stops adding its
+// keys to the main tables directly.
+func rankBuildSize(perFact, maxBatch time.Duration) int {
 	if perFact <= 0 {
 		return RankBuildBatch
 	}
-	return max(rankDirectDF, min(RankBuildBatch, int(RankBuildMaxBatch/perFact)))
+	return max(rankDirectDF, min(RankBuildBatch, int(maxBatch/perFact)))
 }
 
 // rankBuildStep indexes up to size facts the ranking index lacks, new
-// arrivals first, deferred or not, in one transaction that waits for the
-// write lock, checkpoints the WAL, and returns how many facts it read (0
-// when none are left).
-func (s *FactStore) rankBuildStep(size int) (int, error) {
+// arrivals first, in one transaction that waits for the write lock,
+// checkpoints the WAL, and returns how many facts it read (0 when none
+// are left). A background step leaves the old facts that rankPending
+// leaves; a foreground one indexes them regardless.
+func (s *FactStore) rankBuildStep(size int, background bool) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var high, low bool
-	if err := s.db.QueryRow(`SELECT
+	var err error
+	if background {
+		high, low, err = s.rankPending()
+	} else {
+		err = s.db.QueryRow(`SELECT
 		EXISTS (SELECT 1 FROM fact_arrivals WHERE seq > (SELECT value FROM rank_index WHERE name = 'high')),
-		(SELECT value FROM rank_index WHERE name = 'low') > 0`).Scan(&high, &low); err != nil {
+		(SELECT value FROM rank_index WHERE name = 'low') > 0`).Scan(&high, &low)
+	}
+	if err != nil {
 		return 0, fmt.Errorf("index facts for ranking: %w", err)
 	}
 	if !high && !low {
@@ -542,49 +546,4 @@ func (s *FactStore) rankBuildStep(size int) (int, error) {
 		return s.indexRankBatch(false, size, false)
 	}
 	return n, nil
-}
-
-// UpgradeStatus is what the hooks read to remind the user of a build:
-// whether it is deferred, since when, and the estimate from the rates
-// already measured.
-type UpgradeStatus struct {
-	Deferred   bool
-	DeferredAt time.Time
-	// Never: the user said not to offer the build again.
-	Never    bool
-	Estimate UpgradeEstimate
-}
-
-// ReadUpgradeStatus reads the upgrade window's state of the store in dir
-// (a MemoryDB's "facts" directory) without writing: it opens the database
-// read-only, so it runs no migration and takes no write lock. A store
-// that does not exist yet, or has no ranking index, has nothing to build.
-func ReadUpgradeStatus(dir string) (UpgradeStatus, error) {
-	var st UpgradeStatus
-	dbPath := filepath.Join(dir, "shmem.db")
-	if _, err := os.Stat(dbPath); err != nil {
-		return st, nil
-	}
-	ro, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&"+busyTimeoutPragma)
-	if err != nil {
-		return st, err
-	}
-	defer ro.Close()
-	noRank, err := rankIndexMissing(ro)
-	if err != nil || noRank {
-		return st, err
-	}
-	var hasSession int
-	if err := ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('fact_session', 'fact_session_backfill')`).Scan(&hasSession); err != nil {
-		return st, err
-	}
-	s := &FactStore{db: ro, path: dir, readOnly: true, noFactSession: hasSession < 2}
-	if st.DeferredAt, st.Deferred, err = s.RankBuildDeferred(); err != nil {
-		return st, err
-	}
-	if st.Never, err = s.RankBuildNever(); err != nil {
-		return st, err
-	}
-	st.Estimate, err = s.EstimateUpgrade(false)
-	return st, err
 }

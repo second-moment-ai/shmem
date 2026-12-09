@@ -35,7 +35,7 @@ func TestRankBuildSize_CapsBatchTime(t *testing.T) {
 		{time.Millisecond, 4_000},
 		{time.Second, rankDirectDF}, // a slow store still writes directly
 	} {
-		if got := rankBuildSize(c.perFact); got != c.want {
+		if got := rankBuildSize(c.perFact, RankBuildMaxBatch); got != c.want {
 			t.Errorf("rankBuildSize(%s) = %d, want %d", c.perFact, got, c.want)
 		}
 	}
@@ -112,11 +112,11 @@ func TestEstimateUpgrade_Calibrates(t *testing.T) {
 	}
 }
 
-// While the build is deferred, nothing but the build indexes the old
-// facts: not a write, not IndexRanking, not the idle backfill, not a
-// detached drain. New facts are still indexed as they arrive. The build
-// then does them all and clears the marker.
-func TestRankBuildDeferred_OnlyTheBuildIndexesOldFacts(t *testing.T) {
+// While the user has turned the build off, nothing but an explicit build
+// indexes the old facts: not a write, not IndexRanking, not the idle
+// backfill, not a detached drain. New facts are still indexed as they
+// arrive. The build then does them all and clears the marker.
+func TestRankBuildNever_OnlyTheBuildIndexesOldFacts(t *testing.T) {
 	setBuild(t, 100, 10, 0)
 	setBackfillTimes(t, time.Millisecond, 5*time.Millisecond, 5*time.Millisecond, 25*time.Millisecond, 10*time.Millisecond, 10*time.Millisecond)
 	const old = 300
@@ -126,11 +126,11 @@ func TestRankBuildDeferred_OnlyTheBuildIndexesOldFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if err := s.SetRankBuildDeferred(true); err != nil {
+	if err := s.SetRankBuildNever(true); err != nil {
 		t.Fatal(err)
 	}
-	if _, deferred, err := s.RankBuildDeferred(); err != nil || !deferred {
-		t.Fatalf("RankBuildDeferred = %v, %v; want deferred", deferred, err)
+	if never, err := s.RankBuildNever(); err != nil || !never {
+		t.Fatalf("RankBuildNever = %v, %v; want never", never, err)
 	}
 
 	// A write indexes its own fact, and only it.
@@ -156,7 +156,7 @@ func TestRankBuildDeferred_OnlyTheBuildIndexesOldFacts(t *testing.T) {
 			t.Fatal(err)
 		}
 	case <-time.After(30 * time.Second):
-		t.Fatal("drain did not return while the old facts are deferred")
+		t.Fatal("drain did not return while the build is turned off")
 	}
 	// The idle backfill of a long-running process leaves them too.
 	stop := StartRankBackfill(dir)
@@ -167,7 +167,7 @@ func TestRankBuildDeferred_OnlyTheBuildIndexesOldFacts(t *testing.T) {
 	}
 	// Nor does a write ask for a drain for them.
 	if s.rankBacklogged() {
-		t.Error("rankBacklogged with only deferred facts left; a write would spawn a drain for nothing")
+		t.Error("rankBacklogged with only old facts the user turned off left; a write would spawn a drain for nothing")
 	}
 
 	var stages []string
@@ -186,8 +186,8 @@ func TestRankBuildDeferred_OnlyTheBuildIndexesOldFacts(t *testing.T) {
 	if len(stages) != 3 {
 		t.Errorf("progress calls = %v, want one per batch of 100 (3)", stages)
 	}
-	if _, deferred, _ := s.RankBuildDeferred(); deferred {
-		t.Error("deferred marker still set after the build")
+	if never, _ := s.RankBuildNever(); never {
+		t.Error("never marker still set after the build")
 	}
 	st, err := s.TermStats([]string{"step"})
 	if err != nil {
@@ -261,34 +261,6 @@ func TestBuildRankIndex_DeadlineResumes(t *testing.T) {
 	}
 }
 
-// The hooks read the state without opening the store for writing.
-func TestReadUpgradeStatus(t *testing.T) {
-	if st, err := ReadUpgradeStatus(filepath.Join(tempDir(t), "none")); err != nil || st.Deferred || !st.Estimate.Empty() {
-		t.Errorf("missing store: %+v, %v; want nothing to build", st, err)
-	}
-	dir := olderStore(t, 120)
-	s, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SetRankBuildDeferred(true); err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-	before, _ := os.Stat(filepath.Join(dir, "shmem.db"))
-	st, err := ReadUpgradeStatus(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !st.Deferred || st.Estimate.RankFacts != 120 || time.Since(st.DeferredAt) > time.Minute {
-		t.Errorf("status = %+v, want deferred with 120 facts", st)
-	}
-	after, _ := os.Stat(filepath.Join(dir, "shmem.db"))
-	if before.ModTime() != after.ModTime() {
-		t.Error("ReadUpgradeStatus wrote to the database")
-	}
-}
-
 // The build's first batch is sized from the rate already measured, so a
 // slow store keeps to RankBuildMaxBatch from the start.
 func TestBuildRankIndex_FirstBatchFromStoredRate(t *testing.T) {
@@ -335,12 +307,6 @@ func TestBuildRankIndex_TruncatesWALAndClearsNever(t *testing.T) {
 	if never, _ := s.RankBuildNever(); !never {
 		t.Fatal("never not recorded")
 	}
-	if _, deferred, _ := s.RankBuildDeferred(); !deferred {
-		t.Error("never did not defer the build")
-	}
-	if st, err := ReadUpgradeStatus(dir); err != nil || !st.Never {
-		t.Errorf("ReadUpgradeStatus = %+v, %v; want never", st, err)
-	}
 	if ok, err := s.BuildRankIndex(context.Background(), nil); err != nil || !ok {
 		t.Fatalf("BuildRankIndex = %v, %v", ok, err)
 	}
@@ -357,7 +323,7 @@ func TestBuildRankIndex_TruncatesWALAndClearsNever(t *testing.T) {
 }
 
 // With nothing reading the ranking index (SetRankIndexWanted says so),
-// the background paths leave the old facts, as for a deferred build, and
+// the background paths leave the old facts, as for a build turned off, and
 // new arrivals are still indexed. The predicate is asked every time, so
 // turning a reader back on brings the old facts back at once; the build
 // itself ignores it.
@@ -390,8 +356,8 @@ func TestRankIndexWanted_GatesOldFacts(t *testing.T) {
 	if s.rankBacklogged() {
 		t.Error("a write would spawn a drain for facts nothing reads")
 	}
-	if _, deferred, _ := s.RankBuildDeferred(); deferred {
-		t.Error("the predicate persisted a deferred marker")
+	if never, _ := s.RankBuildNever(); never {
+		t.Error("the predicate persisted a never marker")
 	}
 
 	wanted = true
@@ -454,63 +420,51 @@ func TestBuildRankIndex_FirstBatchCalibrates(t *testing.T) {
 	}
 }
 
-// A large store that predates the index, opened by a binary that has it,
-// starts with its build deferred: an upgrade run by an older binary
-// offered no build, and the background paths must not grind through the
-// old facts in small batches meanwhile. A smaller one is left to them.
-func TestRankIndex_LargeOlderStoreDefersOnFirstOpen(t *testing.T) {
-	old := RankAutoDeferMin
-	t.Cleanup(func() { RankAutoDeferMin = old })
-	for _, c := range []struct {
-		facts, min int
-		want       bool
-	}{{300, 200, true}, {300, 400, false}} {
-		RankAutoDeferMin = c.min
-		dir := olderStore(t, c.facts)
-		s, err := Open(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, deferred, err := s.RankBuildDeferred()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if deferred != c.want {
-			t.Errorf("%d facts, min %d: deferred = %v, want %v", c.facts, c.min, deferred, c.want)
-		}
-		if c.want {
-			if more, err := s.IndexRanking(0); err != nil || more {
-				t.Fatalf("IndexRanking = %v, %v", more, err)
-			}
-			if got := backlog(t, s); got != c.facts {
-				t.Errorf("background indexed deferred facts: backlog %d, want %d", got, c.facts)
-			}
-			// A later open of the indexed store does not defer again.
-			if ok, err := s.BuildRankIndex(context.Background(), nil); err != nil || !ok {
-				t.Fatalf("BuildRankIndex = %v, %v", ok, err)
-			}
-			s.Close()
-			if s, err = Open(dir); err != nil {
-				t.Fatal(err)
-			}
-			if _, deferred, _ := s.RankBuildDeferred(); deferred {
-				t.Error("reopened built store is deferred again")
-			}
-		}
-		s.Close()
+// A store that predates the index, however large, is not deferred: a
+// detached drain builds it in the build's large batches (they store a
+// measured rate; idle batches don't), and clears a build_deferred row an
+// earlier version left.
+func TestRankIndex_OlderStoreBuiltInBackground(t *testing.T) {
+	setBuild(t, 1000, 10, 0)
+	dir := olderStore(t, 3000)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.setStampRow(rankDeferredRow, true); err != nil {
+		t.Fatal(err)
+	}
+	if !s.rankBacklogged() {
+		t.Fatal("rankBacklogged = false; a write would spawn no drain")
+	}
+	if err := DrainRankBackfill(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := backlog(t, s); got != 0 {
+		t.Errorf("backlog after the drain = %d, want 0", got)
+	}
+	if _, _, measured, _ := s.buildRates(); !measured {
+		t.Error("no build rate stored: the drain indexed in idle batches, not the build's")
+	}
+	if _, set, _ := s.stampRow(rankDeferredRow); set {
+		t.Error("build_deferred row still set after the background build")
 	}
 }
 
-// While the build is deferred, the background paths leave a backlog of
-// arrivals (an import past its writes' budgets) to the build as well,
-// rather than index it in small batches.
-func TestRankBackfill_DeferredLeavesArrivals(t *testing.T) {
+// The user's never leaves the old facts alone in the background, but not
+// a backlog of new arrivals (an import past its writes' budgets): the
+// drain builds those.
+func TestRankBackfill_NeverStillIndexesArrivals(t *testing.T) {
 	saved := RankIndexWriteBudget
 	RankIndexWriteBudget = time.Nanosecond
 	t.Cleanup(func() { RankIndexWriteBudget = saved })
-	dir := tempDir(t)
+	dir := olderStore(t, 50)
 	s, err := Open(dir)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRankBuildNever(true); err != nil {
 		t.Fatal(err)
 	}
 	ts := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
@@ -522,15 +476,8 @@ func TestRankBackfill_DeferredLeavesArrivals(t *testing.T) {
 	if err := s.AddBatch(facts); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetRankBuildDeferred(true); err != nil {
-		t.Fatal(err)
-	}
-	before := backlog(t, s)
-	if before == 0 {
+	if backlog(t, s) <= 50 {
 		t.Fatal("the import left no backlog; the test needs one")
-	}
-	if s.rankBacklogged() {
-		t.Error("rankBacklogged = true while deferred; a drain would be spawned")
 	}
 	s.Close()
 	if err := DrainRankBackfill(dir); err != nil {
@@ -540,8 +487,11 @@ func TestRankBackfill_DeferredLeavesArrivals(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if got := backlog(t, s); got != before {
-		t.Errorf("drain indexed deferred arrivals: backlog %d, want %d", got, before)
+	if got := backlog(t, s); got != 50 {
+		t.Errorf("backlog after the drain = %d, want the 50 old facts the user turned off", got)
+	}
+	if never, _ := s.RankBuildNever(); !never {
+		t.Error("the background build cleared the user's never")
 	}
 }
 
@@ -585,5 +535,80 @@ func TestBuildRankIndex_RecalibratesAfterFewArrivals(t *testing.T) {
 	})
 	if len(sizes) < 2 || sizes[0] >= rateSampleMin || sizes[1] > RankCalibrateBatch {
 		t.Errorf("batch sizes = %v; want a few arrivals, then at most a calibration batch (%d)", sizes, RankCalibrateBatch)
+	}
+}
+
+// At most RankBackgroundBuilds stores build at once in a process: a store
+// whose backlog is due for the build waits while the slot is taken, and
+// indexes nothing meanwhile. With none allowed, the old facts wait for an
+// explicit build.
+func TestRankBackfill_BuildSlotsLimitBuilds(t *testing.T) {
+	setBuild(t, 1000, 10, 0)
+	setBackfillTimes(t, time.Millisecond, 5*time.Millisecond, 5*time.Millisecond, 25*time.Millisecond, 10*time.Millisecond, time.Minute)
+	dir := olderStore(t, 1500)
+	b := newTestBackfill(t, dir)
+	b.step() // opens the store and sees the arrivals: nothing yet
+	time.Sleep(5 * time.Millisecond)
+
+	if !acquireRankBuildSlot() {
+		t.Fatal("no free build slot at the start")
+	}
+	if d := b.step(); d != RankBuildRetry {
+		t.Errorf("step with the slot taken waits %s, want RankBuildRetry", d)
+	}
+	if got := backlog(t, b.st); got != 1500 {
+		t.Errorf("backlog with the slot taken = %d, want 1500", got)
+	}
+	releaseRankBuildSlot()
+	b.step()
+	if got := backlog(t, b.st); got != 0 {
+		t.Errorf("backlog once the slot is free = %d, want 0", got)
+	}
+
+	SetRankBackgroundBuilds(0)
+	t.Cleanup(func() { SetRankBackgroundBuilds(1) })
+	dir = olderStore(t, 1500)
+	b = newTestBackfill(t, dir)
+	for range 5 {
+		time.Sleep(5 * time.Millisecond)
+		b.step()
+	}
+	if got := backlog(t, b.st); got != 1500 {
+		t.Errorf("backlog with background builds off = %d, want the 1500 old facts left", got)
+	}
+}
+
+// The idle backfill leaves the facts to a build in another process
+// (shmem admin index-build, a drain) that holds the drain lock, rather
+// than build alongside it or slip idle batches into its pauses.
+func TestRankBackfill_LeavesFactsToAnotherBuild(t *testing.T) {
+	setBuild(t, 1000, 10, 0)
+	setBackfillTimes(t, time.Millisecond, 5*time.Millisecond, 5*time.Millisecond, 25*time.Millisecond, 10*time.Millisecond, time.Minute)
+	for _, n := range []int{1500, 200} { // due for the build, and not
+		dir := olderStore(t, n)
+		release := lockRankBackfill(filepath.Join(dir, rankBackfillLock))
+		if release == nil {
+			t.Fatal("drain lock unexpectedly held")
+		}
+		b := newTestBackfill(t, dir)
+		b.step()
+		time.Sleep(5 * time.Millisecond)
+		if d := b.step(); d != RankBuildRetry {
+			t.Errorf("%d facts: step while another process builds waits %s, want RankBuildRetry", n, d)
+		}
+		if got := backlog(t, b.st); got != n {
+			t.Errorf("%d facts: backlog while another process builds = %d, want %d", n, got, n)
+		}
+		release()
+		for range 50 {
+			if backlog(t, b.st) == 0 {
+				break
+			}
+			time.Sleep(time.Millisecond)
+			b.step()
+		}
+		if got := backlog(t, b.st); got != 0 {
+			t.Errorf("%d facts: backlog once the lock is free = %d, want 0", n, got)
+		}
 	}
 }

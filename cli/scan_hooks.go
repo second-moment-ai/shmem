@@ -48,11 +48,11 @@ func maybeSpawnScan(string) {
 
 // deliverHookContext is called from the UserPromptSubmit hook. It
 // prints the Claude Code hook JSON that injects what shmem has to tell
-// the agent as additionalContext, if anything: a nudge to sign in, a
-// reminder of an index build left to run, and the scan delta.
+// the agent as additionalContext, if anything: a nudge to sign in and
+// the scan delta.
 func deliverHookContext(cwd, agent string) {
 	var parts []string
-	for _, p := range []string{signInReminder(cwd, agent), indexBuildReminder(), scanDelta()} {
+	for _, p := range []string{signInReminder(cwd, agent), scanDelta()} {
 		if p != "" {
 			parts = append(parts, p)
 		}

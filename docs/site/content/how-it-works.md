@@ -209,19 +209,23 @@ pauses still lets a small batch through every second. They never wait
 for another process's write lock.
 
 Small batches make a large backlog slow, and costly in disk writes, since
-each one rewrites the index pages it touches. So a store from an older
-version gets a one-time build when shmem is installed or upgraded
-(`shmem admin index-build`, also run by `shmem admin embed`): batches of
-25,000 facts, each kept to about 4 seconds and followed by a 150 ms pause
-so other processes' writes get the lock, about 2 to 3 minutes per million
-facts. It first finishes the session-tracking backfill, which otherwise
-runs a batch per open. A build estimated at over 5 minutes can be put
-off, or turned off; the store then records that, and until the build
-runs the background workers index only new facts and leave the old ones
-to it. They also leave the old facts while both stages that read the
-index are off (`SHMEM_QA_RERANK=off`, `SHMEM_QA_IDENT_LINKS=off`). When
-it finishes, the build truncates the write-ahead log, which
-would otherwise stay at the size of its largest batch.
+each one rewrites the index pages it touches. So a backlog of 1,000 facts
+or more (a store from an older version, a large import) is built in large
+batches instead: up to 25,000 facts, each kept to about a second in the
+background (about 4 seconds for `shmem admin index-build`, which runs the
+same build in the foreground) and followed by a 150 ms pause so other
+processes' writes get the lock, about 2 to 3 minutes per million facts.
+It first finishes the session-tracking backfill, which otherwise runs a
+batch per open. Locally, the detached `shmem admin rank-backfill` runs
+it; a long-running process runs it in place, at most one store at a time
+(`SHMEM_RANK_BUILDS` on `shmem-mcp`). Either way it holds the store's
+`rank-backfill.lock`, and the in-process workers leave a store's facts
+alone while another process holds it. A user can keep the old facts out
+of it (`shmem admin index-build --never`); the workers also leave them
+while both stages that read the index are off (`SHMEM_QA_RERANK=off`,
+`SHMEM_QA_IDENT_LINKS=off`). When it finishes, the build truncates the
+write-ahead log, which would otherwise stay at the size of its largest
+batch.
 An `ask` never indexes: until the backlog is done, the reranker and
 the links use what is indexed so far. An identifier found in more than 64
 facts is recorded as common and keeps no per-fact rows. Word counts are

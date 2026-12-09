@@ -176,10 +176,9 @@ After that, 'shmem upgrade' handles all future updates automatically.
 	if replacedMCP && runtime.GOOS != "windows" {
 		fmt.Println("Running agents switch to it at their next shmem call; no restart needed.")
 	}
-	// The new binary offers the one-time index build an existing store
-	// may need. An upgrade run by a binary older than this call offers
-	// none; the new binary then defers a large store's build when it
-	// first opens it, and the hooks remind the user.
+	// The new binary starts the one-time index build an existing store
+	// may need, in the background. After an upgrade run by a binary older
+	// than this call, the first write starts it instead.
 	if newShmem != "" {
 		postUpgradeIndexBuild(newShmem)
 	}
