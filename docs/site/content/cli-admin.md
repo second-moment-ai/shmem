@@ -135,10 +135,6 @@ to about a second). Stopping it keeps what it did. When it finishes it
 shrinks the store's write-ahead log back to nothing, unless another
 process is using the store at that moment.
 
-Earlier versions could leave the build for later and schedule it for
-3:00 at night. A job they installed still runs once, builds whatever is
-left, and removes itself; any build that finishes first removes it too.
-
 | Flag | Description |
 |------|-------------|
 | `--yes` | Build in the foreground even without a terminal |

@@ -3,51 +3,63 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
-// The launchd agent runs this binary's index-build --scheduled at 3:00,
-// from ~/Library/LaunchAgents, loaded with launchctl bootstrap.
-func TestIndexBuildJob_LaunchdAgent(t *testing.T) {
-	cmds := fakeIndexBuildJobs(t, false)
-	home, _ := indexBuildHomeDir()
-	dbPath, _ := deferScheduled(t)
-	plist := filepath.Join(home, "Library", "LaunchAgents", "ai.secondmoment.shmem.index-build.plist")
-	data, err := os.ReadFile(plist)
-	if err != nil {
+// writeLegacyIndexBuildJob writes the launchd agent an earlier version
+// installed to build dbPath's store at 3:00, as it wrote it.
+func writeLegacyIndexBuildJob(t *testing.T, dbPath string) {
+	t.Helper()
+	plist := indexBuildJobFiles()[0]
+	if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	exe, _ := indexBuildExecutable()
-	for _, want := range []string{
-		"<key>Label</key>\n\t<string>ai.secondmoment.shmem.index-build</string>",
-		"<array>\n\t\t<string>" + exe + "</string>\n\t\t<string>admin</string>\n\t\t<string>index-build</string>\n\t\t<string>--scheduled</string>\n\t</array>",
-		"<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>SHMEM_DB_PATH</key>\n\t\t<string>" + dbPath + "</string>",
-		"<key>StartCalendarInterval</key>\n\t<dict>\n\t\t<key>Hour</key>\n\t\t<integer>3</integer>\n\t\t<key>Minute</key>\n\t\t<integer>0</integer>",
-	} {
-		if !strings.Contains(string(data), want) {
-			t.Errorf("plist lacks %q:\n%s", want, data)
-		}
+	content := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>ai.secondmoment.shmem.index-build</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/shmem</string>
+		<string>admin</string>
+		<string>index-build</string>
+		<string>--scheduled</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>SHMEM_DB_PATH</key>
+		` + plistString(absDBPath(dbPath)) + `
+	</dict>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>3</integer>
+		<key>Minute</key>
+		<integer>0</integer>
+	</dict>
+</dict>
+</plist>
+`
+	if err := os.WriteFile(plist, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if plutil, err := exec.LookPath("plutil"); err == nil {
-		if out, err := exec.Command(plutil, "-lint", plist).CombinedOutput(); err != nil {
-			t.Errorf("plutil -lint: %v: %s", err, out)
-		}
-	}
-	if !filepath.IsAbs(exe) {
-		t.Errorf("program %q is not absolute", exe)
-	}
-	bootstrap := fmt.Sprintf("launchctl bootstrap gui/%d %s", os.Getuid(), plist)
-	if !strings.Contains(strings.Join(*cmds, "\n"), bootstrap) {
-		t.Errorf("commands %q lack %q", *cmds, bootstrap)
-	}
+}
 
-	*cmds = (*cmds)[:0]
+// Removing the agent deletes its plist from ~/Library/LaunchAgents, then
+// unloads it with launchctl bootout.
+func TestIndexBuildJob_LaunchdAgentRemoved(t *testing.T) {
+	cmds := fakeIndexBuildJobs(t, false)
+	home, _ := indexBuildHomeDir()
+	dbPath := deferScheduled(t)
+	plist := filepath.Join(home, "Library", "LaunchAgents", "ai.secondmoment.shmem.index-build.plist")
+	if _, err := os.Stat(plist); err != nil {
+		t.Fatal(err)
+	}
 	indexBuildUnschedule(dbPath)
 	bootout := fmt.Sprintf("launchctl bootout gui/%d/ai.secondmoment.shmem.index-build", os.Getuid())
 	if len(*cmds) != 1 || (*cmds)[0] != bootout {
@@ -58,37 +70,12 @@ func TestIndexBuildJob_LaunchdAgent(t *testing.T) {
 	}
 }
 
-// When bootstrap fails, launchctl load -w is tried.
-func TestIndexBuildJob_LaunchdLoadFallback(t *testing.T) {
-	cmds := fakeIndexBuildJobs(t, false)
-	indexBuildRunCommand = func(name string, args ...string) error {
-		*cmds = append(*cmds, name+" "+strings.Join(args, " "))
-		if len(args) > 0 && args[0] == "bootstrap" {
-			return errors.New("bootstrap failed")
-		}
-		return nil
-	}
-	deferScheduled(t)
-	if !strings.Contains(strings.Join(*cmds, "\n"), "launchctl load -w ") {
-		t.Errorf("commands %q, want load -w after bootstrap failed", *cmds)
-	}
-}
-
-// A load that exits 0 having loaded nothing (print fails) is a failure:
-// the plist goes.
-func TestIndexBuildJob_LaunchdLoadUnverified(t *testing.T) {
-	cmds := fakeIndexBuildJobs(t, false)
-	indexBuildRunCommand = func(name string, args ...string) error {
-		*cmds = append(*cmds, name+" "+strings.Join(args, " "))
-		if len(args) > 0 && (args[0] == "bootstrap" || args[0] == "print") {
-			return errors.New("failed")
-		}
-		return nil
-	}
-	if _, err := scheduleIndexBuild(indexBuildStore(t)); err == nil {
-		t.Error("scheduleIndexBuild succeeded with nothing loaded")
-	}
-	if left := jobFilesLeft(); len(left) != 0 {
-		t.Errorf("plist left after an unverified load: %v", left)
+// A store path with characters XML escapes still matches its job.
+func TestIndexBuildJob_LaunchdEscapedPath(t *testing.T) {
+	fakeIndexBuildJobs(t, false)
+	dbPath := filepath.Join(t.TempDir(), "a&b <c>")
+	writeLegacyIndexBuildJob(t, dbPath)
+	if !indexBuildJobInstalled(dbPath) {
+		t.Error("the job for an escaped path is not recognized")
 	}
 }
