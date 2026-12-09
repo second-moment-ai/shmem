@@ -110,14 +110,20 @@ func inIndexBuildWindow(t time.Time) bool {
 	return h >= indexBuildWindowStart && h < indexBuildWindowEnd
 }
 
-// runScheduledIndexBuild is index-build --scheduled, what the job runs.
-// Outside the night window it does nothing. Inside it, it builds
-// whatever the estimate, without asking, then removes the job; with the
-// build turned off or nothing left, it only removes the job. A build
-// stopped early leaves the job for the next night. Its output goes
-// nowhere a user reads, so it says little.
+// runScheduledIndexBuild is index-build --scheduled, what the job an
+// earlier version installed runs. Outside the night window it only
+// removes the job: a Mac asleep at 3:00 runs the job when it wakes, and
+// would otherwise run it every morning for nothing. The next write
+// starts the background build of whatever is left (see
+// store.SetRankBackfillSpawner); a process started here would not
+// outlive the job.
+// Inside the window it builds whatever the estimate, without asking,
+// then removes the job; with the build turned off or nothing left, it
+// only removes the job. A build stopped early leaves the job for the
+// next night. Its output goes nowhere a user reads, so it says little.
 func runScheduledIndexBuild(w io.Writer, dbPath string) error {
 	if !inIndexBuildWindow(indexBuildClock()) {
+		indexBuildUnschedule(dbPath)
 		return nil
 	}
 	factsDir := filepath.Join(dbPath, "facts")

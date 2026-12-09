@@ -226,12 +226,15 @@ func indexBuildOffReason(st *store.FactStore) string {
 }
 
 // backgroundIndexBuild starts the build in the background, after why, if
-// given, and says so.
+// given, and says so. It removes a job an earlier version installed for
+// the store: the background build does that job's work, and the job
+// might otherwise outlive it (see runScheduledIndexBuild).
 func backgroundIndexBuild(w io.Writer, factsDir string, est store.UpgradeEstimate, indent, why string) error {
 	if abs, err := filepath.Abs(factsDir); err == nil {
 		factsDir = abs
 	}
 	indexBuildSpawn(factsDir)
+	indexBuildUnschedule(filepath.Dir(factsDir))
 	if why != "" {
 		fmt.Fprintf(w, "%s%s\n", indent, why)
 	}

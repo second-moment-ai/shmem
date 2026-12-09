@@ -157,9 +157,11 @@ func TestIndexBuildUnschedule_NoneInstalled(t *testing.T) {
 	}
 }
 
-// The job builds only between 1:00 and 6:00: at 9:00 (a machine that
-// woke in the morning) it does nothing and stays; at 2:00 it builds
-// without asking, however long the estimate, and removes itself.
+// The job builds only between 1:00 and 6:00. At 9:00 (a Mac asleep at
+// 3:00 runs it when it wakes) it builds nothing and removes itself, so
+// it doesn't run every morning for nothing; the next write starts the
+// background build. At 2:00 it builds without asking, however long the
+// estimate, and removes itself.
 func TestRunScheduledIndexBuild_Window(t *testing.T) {
 	fakeIndexBuildJobs(t)
 	dbPath := deferScheduled(t)
@@ -169,10 +171,14 @@ func TestRunScheduledIndexBuild_Window(t *testing.T) {
 	if err := runScheduledIndexBuild(io.Discard, dbPath); err != nil {
 		t.Fatal(err)
 	}
-	if e, _ := buildLeft(t, dbPath); e.Empty() || !indexBuildJobInstalled(dbPath) {
-		t.Errorf("at 9:00: left %+v, job %v; want untouched", e, indexBuildJobInstalled(dbPath))
+	if e, _ := buildLeft(t, dbPath); e.Empty() || len(*spawned) != 0 {
+		t.Errorf("at 9:00: left %+v, background builds %v; want nothing built here", e, *spawned)
+	}
+	if left := jobFilesLeft(); len(left) != 0 {
+		t.Errorf("job left after a run at 9:00: %v", left)
 	}
 
+	writeLegacyIndexBuildJob(t, dbPath)
 	fakeClock(t, 2)
 	if err := runScheduledIndexBuild(io.Discard, dbPath); err != nil {
 		t.Fatal(err)
@@ -182,6 +188,31 @@ func TestRunScheduledIndexBuild_Window(t *testing.T) {
 	}
 	if left := jobFilesLeft(); len(left) != 0 {
 		t.Errorf("job left after the scheduled build: %v", left)
+	}
+}
+
+// Upgrading from the version that installed the job starts the build in
+// the background; that removes the job, which would only redo the
+// background's work.
+func TestIndexBuildJob_RemovedWhenBuildGoesToBackground(t *testing.T) {
+	for name, o := range map[string]indexBuildOpts{
+		"install or upgrade": {auto: true},
+		"no terminal":        {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeIndexBuildJobs(t)
+			dbPath := deferScheduled(t)
+			spawned := fakeIndexBuild(t, 20*time.Minute, false)
+			if err := runIndexBuild(io.Discard, dbPath, o); err != nil {
+				t.Fatal(err)
+			}
+			if len(*spawned) != 1 {
+				t.Fatalf("background builds %v, want one", *spawned)
+			}
+			if left := jobFilesLeft(); len(left) != 0 {
+				t.Errorf("job left after starting the background build: %v", left)
+			}
+		})
 	}
 }
 
