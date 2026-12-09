@@ -173,8 +173,13 @@ reporting.
 
 - **Checksums.** `install.sh` and `shmem upgrade` verify each download against
   the release's `checksums.txt` before installing it.
-- **Provenance.** Release archives carry a build-provenance attestation. To
-  check one: `gh attestation verify <archive> --repo second-moment-ai/shmem`.
+- **Provenance.** From v0.3.48, release archives and the docs bundle carry a
+  build-provenance attestation. To check one:
+  `gh attestation verify <archive> --repo second-moment-ai/shmem --signer-workflow second-moment-ai/shmem/.github/workflows/release.yml --source-ref refs/tags/vX.Y.Z`.
+  The tag ties the check to one release; without it, an archive from any
+  attested release passes.
+  The install script and `shmem upgrade` don't check it; it is there for
+  verifying a download by hand.
 - **Publishing.** Releases publish from a protected environment that only
   version tags can deploy to.
 

@@ -55,6 +55,17 @@ sudo install -m 0755 /tmp/shmem /tmp/shmem-mcp /usr/local/bin/
 shmem install
 ```
 
+To check an archive before installing it, save it to a file first. Every release has a `checksums.txt` beside its archives, and from v0.3.48 each archive also carries a signed record that it was built by this project's release workflow, which the [GitHub CLI](https://cli.github.com) can verify:
+
+```bash
+curl -fsSLO "https://github.com/second-moment-ai/homebrew-tap/releases/download/vX.Y.Z/shmem_X.Y.Z_OS_ARCH.tar.gz"
+gh attestation verify shmem_X.Y.Z_OS_ARCH.tar.gz --repo second-moment-ai/shmem \
+  --signer-workflow second-moment-ai/shmem/.github/workflows/release.yml \
+  --source-ref refs/tags/vX.Y.Z
+```
+
+It exits 0 when the archive was built by that workflow from that tag. Keep `--source-ref`: without it, an archive from any earlier release passes, whatever the file is named. The install script and `shmem upgrade` check the checksum themselves; they don't check the signed record.
+
 **Verify**:
 
 ```bash
