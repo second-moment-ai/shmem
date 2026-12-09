@@ -121,7 +121,7 @@
         {{range nav}}<a href="{{.Href}}">{{template "footlabel" .}}</a>{{end}}
       </div>
       <div class="footer-links footer-legal">
-        <a href="{{.Base}}privacy/">Privacy</a>
+        <a href="{{site}}/privacy/">Privacy</a>
         <a href="{{.Base}}self-hosted-terms/">License</a>
         <a href="{{.Base}}hosted-terms/">Hosted Terms</a>
         <a href="#" id="cookie-prefs">Cookie Preferences</a>
@@ -134,7 +134,7 @@
     <div class="consent-inner">
       <p class="consent-text">
         This website uses Google Analytics to count visitors. You may opt out if you like.
-        See our <a href="{{.Base}}privacy/#tracking-opt-out">privacy policy</a>.
+        See our <a href="{{site}}/privacy/#tracking-opt-out">privacy policy</a>.
       </p>
       <div class="consent-actions">
         <button type="button" class="btn btn-secondary" id="consent-optout">Opt out</button>

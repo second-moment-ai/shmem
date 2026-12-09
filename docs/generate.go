@@ -51,7 +51,6 @@ var mdUnsafe = goldmark.New(
 
 // rawHTMLPages render with mdUnsafe (see above).
 var rawHTMLPages = map[string]bool{
-	"privacy":           true,
 	"self-hosted-terms": true,
 	"hosted-terms":      true,
 }
@@ -222,6 +221,7 @@ func main() {
 		"sidebar": func() []SidebarGroup { return sidebar },
 		"base":    func() string { return base },
 		"version": func() string { return version },
+		"site":    func() string { return defaultSite },
 	}
 
 	layoutTmpl := template.Must(template.New("").Funcs(funcMap).ParseFiles(
