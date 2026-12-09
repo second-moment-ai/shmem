@@ -82,7 +82,7 @@ type SidebarGroup struct {
 }
 
 // buildNav is the site-wide top navigation, shared with the website: the
-// same five items in the same order as the website's header (nav in its
+// same six items in the same order as the website's header (nav in its
 // generate.go). Keep the two in step. It also drives the footer.
 func buildNav(base string) []NavItem {
 	return []NavItem{
@@ -91,11 +91,15 @@ func buildNav(base string) []NavItem {
 		{Title: "Docs", Href: base, Slug: "docs"},
 		{Title: "Blog", Href: defaultSite + "/blog/", Slug: "blog"},
 		{Title: "GitHub", Href: githubURL, Slug: "github"},
+		{Title: "Discord", Href: discordURL, Slug: "discord"},
 	}
 }
 
 // githubURL is the public repository.
 const githubURL = "https://github.com/second-moment-ai/shmem"
+
+// discordURL is the community server's invite.
+const discordURL = "https://discord.gg/shmem"
 
 var sidebarLink = regexp.MustCompile(`^\s*-\s*\[(.+?)\]\((.*?)\)\s*$`)
 
