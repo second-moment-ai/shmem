@@ -1489,50 +1489,53 @@ func membershipsFor(fact types.Fact) []string {
 
 // AddBatch inserts multiple facts in a single transaction.
 func (s *FactStore) AddBatch(facts []types.Fact) error {
+	if len(facts) == 0 {
+		return nil // no write lock to wait for
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf("begin transaction: %w", err)
-	}
-	defer tx.Rollback()
-
-	stmt, err := tx.Prepare(`INSERT INTO facts (` + factInsertColumns + `) VALUES (` + factInsertPlaceholders + `)`)
-	if err != nil {
-		return fmt.Errorf("prepare insert: %w", err)
-	}
-	defer stmt.Close()
-
-	mstmt, err := tx.Prepare(`INSERT OR IGNORE INTO memberships (fact_id, project, actor, ts) VALUES (?, ?, ?, ?)`)
-	if err != nil {
-		return fmt.Errorf("prepare membership insert: %w", err)
-	}
-	defer mstmt.Close()
-
+	// BEGIN IMMEDIATE, not a deferred transaction: the first insert on a
+	// new connection reads the schema, which leaves the transaction
+	// holding a read snapshot, and SQLite won't wait out busy_timeout to
+	// turn a reader into a writer. While another process held the write
+	// lock, even for a few milliseconds, the whole batch failed at once
+	// with "database is locked". Taking the write lock first waits for it.
 	// Membership ts is INSERTION time in UTC (see Add); a per-row
 	// nanosecond offset keeps batch order stable under the ts sort.
 	batchNow := time.Now().UTC()
-	for i, fact := range facts {
-		var metaJSON []byte
-		if len(fact.Metadata) > 0 {
-			metaJSON, err = json.Marshal(fact.Metadata)
-			if err != nil {
-				return fmt.Errorf("marshal metadata: %w", err)
+	err := withImmediateTx(s.db, func(c *sql.Conn) error {
+		ctx := context.Background()
+		stmt, err := c.PrepareContext(ctx, `INSERT INTO facts (`+factInsertColumns+`) VALUES (`+factInsertPlaceholders+`)`)
+		if err != nil {
+			return fmt.Errorf("prepare insert: %w", err)
+		}
+		defer stmt.Close()
+		mstmt, err := c.PrepareContext(ctx, `INSERT OR IGNORE INTO memberships (fact_id, project, actor, ts) VALUES (?, ?, ?, ?)`)
+		if err != nil {
+			return fmt.Errorf("prepare membership insert: %w", err)
+		}
+		defer mstmt.Close()
+		for i, fact := range facts {
+			var metaJSON []byte
+			if len(fact.Metadata) > 0 {
+				if metaJSON, err = json.Marshal(fact.Metadata); err != nil {
+					return fmt.Errorf("marshal metadata: %w", err)
+				}
+			}
+			if _, err = stmt.ExecContext(ctx, insertArgs(fact, metaJSON)...); err != nil {
+				return fmt.Errorf("insert fact %s: %w", fact.ID, err)
+			}
+			for _, project := range membershipsFor(fact) {
+				if _, err = mstmt.ExecContext(ctx, string(fact.ID), project, fact.CallerUser, batchNow.Add(time.Duration(i)).Format(time.RFC3339Nano)); err != nil {
+					return fmt.Errorf("insert membership %s: %w", fact.ID, err)
+				}
 			}
 		}
-		if _, err = stmt.Exec(insertArgs(fact, metaJSON)...); err != nil {
-			return fmt.Errorf("insert fact %s: %w", fact.ID, err)
-		}
-		for _, project := range membershipsFor(fact) {
-			if _, err = mstmt.Exec(string(fact.ID), project, fact.CallerUser, batchNow.Add(time.Duration(i)).Format(time.RFC3339Nano)); err != nil {
-				return fmt.Errorf("insert membership %s: %w", fact.ID, err)
-			}
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit transaction: %w", err)
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	s.indexRankingAfterWrite(len(facts))
 	return nil
