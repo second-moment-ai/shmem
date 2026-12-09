@@ -514,3 +514,19 @@ func TestShareLogRetargetShowsFromAndTo(t *testing.T) {
 		t.Errorf("row = %+v; want a private retarget notes → bob/team", r)
 	}
 }
+
+// A fact in no project was captured under the default project's rules
+// (projects/default/.shmemignore), so a share applies them too: a rule
+// added there after capture still redacts what is shared.
+func TestShareAppliesDefaultProjectIgnoreRules(t *testing.T) {
+	p, ids := newTestPublisher(t)
+	writeProjectIgnore(t, p.Root, "default", "burst clamp\n")
+
+	res, err := p.Share([]string{string(ids[0])}, "team-memories")
+	if err != nil {
+		t.Fatalf("share: %v", err)
+	}
+	if len(res.RedactionNotes) == 0 {
+		t.Fatal("the default project's rule did not fire on a fact in no project")
+	}
+}

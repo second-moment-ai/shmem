@@ -51,7 +51,7 @@ func localProjectCounts() (map[string]int, error) {
 	}
 	out := projects.FoldCounts(counts)
 	for p := range out {
-		if strings.Contains(p, "/") {
+		if projects.IsSharedSpace(p) {
 			delete(out, p)
 		}
 	}

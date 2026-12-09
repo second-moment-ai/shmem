@@ -56,6 +56,15 @@ func IsDefault(name string) bool {
 	return name == "" || name == DefaultProject
 }
 
+// IsSharedSpace reports whether a project tag is another account's
+// space shared into this store ("owner/name"). Listings of the caller's
+// own projects (list_projects, project sync) leave these out; listings of
+// everything in the store (admin project list, the dashboard) keep them,
+// since their facts are there and can be browsed.
+func IsSharedSpace(name string) bool {
+	return strings.Contains(name, "/")
+}
+
 // DisplayName is the name to show for a project tag: "default" for the
 // store's "", any other tag as given.
 func DisplayName(tag string) string {

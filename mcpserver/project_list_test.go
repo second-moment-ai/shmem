@@ -228,3 +228,44 @@ func TestListAllProjectsScopedStaysInRoot(t *testing.T) {
 		}
 	}
 }
+
+// Listing a new account's projects reads its store; it doesn't create
+// one. A root with no db dir lists no projects and still has none after.
+func TestListAllProjectsScopedDoesNotCreateStore(t *testing.T) {
+	listScopedEnv(t)
+	root := t.TempDir()
+	scope := RequestScope{Root: root, User: "alice", Owner: "alice"}
+	result, err := ListAllProjects(scope)
+	if err != nil {
+		t.Fatalf("ListAllProjects: %v", err)
+	}
+	if result != "No projects found." {
+		t.Errorf("expected no projects, got: %s", result)
+	}
+	if _, err := os.Stat(filepath.Join(root, "db")); !os.IsNotExist(err) {
+		t.Errorf("listing created %s (stat err %v)", filepath.Join(root, "db"), err)
+	}
+}
+
+// A projects/default dir (default's ignore rules live there) doesn't
+// make an empty default bucket a project: list_projects agrees with
+// list_project_counts, which leaves it out.
+func TestListAllProjectsScopedSkipsEmptyDefaultDir(t *testing.T) {
+	listScopedEnv(t)
+	root := t.TempDir()
+	scope := RequestScope{Root: root, User: "alice", Owner: "alice"}
+	addScoped(t, newTestLLM(), scope, "alpha", "the staging bucket lives in us-east-1")
+	if err := os.MkdirAll(filepath.Join(root, "projects", "default"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	result, err := ListAllProjects(scope)
+	if err != nil {
+		t.Fatalf("ListAllProjects: %v", err)
+	}
+	if strings.Contains(result, "default (") {
+		t.Errorf("empty default bucket listed: %s", result)
+	}
+	if !strings.Contains(result, "alpha (1 facts)") {
+		t.Errorf("expected alpha with 1 fact, got: %s", result)
+	}
+}

@@ -101,6 +101,11 @@ func newProjectListCmd() *cobra.Command {
 			for _, p := range registered {
 				e, ok := entries[p.Name]
 				if !ok {
+					// An empty default bucket isn't listed, whatever
+					// dirs exist: no other listing shows it either.
+					if projects.IsDefault(p.Name) {
+						continue
+					}
 					e = &projectListEntry{Name: p.Name}
 					entries[p.Name] = e
 				}

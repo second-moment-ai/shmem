@@ -924,8 +924,14 @@ func (p Publisher) shareFilterSet(projectName string) func(types.Fact) (*ignore.
 	}
 	cache := map[string]*ignore.Matcher{}
 	return func(f types.Fact) (*ignore.Matcher, error) {
+		// A fact in no project came from the default project, whose rules
+		// live in projects/default/ as capture reads them; a fact from
+		// another account's space has no source rules here.
 		src := f.Project
-		if projects.IsDefault(src) || strings.Contains(src, "/") {
+		switch {
+		case projects.IsDefault(src):
+			src = projects.DefaultProject
+		case strings.Contains(src, "/"):
 			src = ""
 		}
 		if m, ok := cache[src]; ok {

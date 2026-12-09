@@ -1868,12 +1868,7 @@ func ListSources(l llm.LLM, scope RequestScope) (string, error) {
 // in the registry or as a config dir, at 0, so a project created but
 // still empty appears too.
 func ListAllProjects(scope RequestScope) (string, error) {
-	memDB, _, release, err := cachedDB(llm.NewMockLLM(), scope)
-	if err != nil {
-		return "", fmt.Errorf("failed to list projects: %w", err)
-	}
-	defer release()
-	counts, err := memDB.Store.FactCountsByProject()
+	counts, err := scopedFactCounts(scope)
 	if err != nil {
 		return "", fmt.Errorf("failed to list projects: %w", err)
 	}
@@ -1886,7 +1881,7 @@ func ListAllProjects(scope RequestScope) (string, error) {
 	for name, n := range projects.FoldCounts(counts) {
 		// owner/name is another account's shared space, readable
 		// here but not a project this caller can switch to.
-		if strings.Contains(name, "/") {
+		if projects.IsSharedSpace(name) {
 			continue
 		}
 		entries[name] = &entry{count: n}
@@ -1898,6 +1893,11 @@ func ListAllProjects(scope RequestScope) (string, error) {
 	for _, p := range registered {
 		e, ok := entries[p.Name]
 		if !ok {
+			// An empty default bucket isn't listed, whatever dirs
+			// exist: list_project_counts leaves it out too.
+			if projects.IsDefault(p.Name) {
+				continue
+			}
 			e = &entry{}
 			entries[p.Name] = e
 		}
@@ -1937,6 +1937,23 @@ func ListAllProjects(scope RequestScope) (string, error) {
 	}
 	lines = append(lines, "\n* = current project")
 	return strings.Join(lines, "\n"), nil
+}
+
+// scopedFactCounts is FactCountsByProject for scope's store. A scoped
+// root with no db dir yet has no facts: listing its projects must not
+// create a store for an account that hasn't written anything.
+func scopedFactCounts(scope RequestScope) (map[string]int, error) {
+	if scope.Root != "" {
+		if _, err := os.Stat(filepath.Join(scope.Root, "db")); os.IsNotExist(err) {
+			return nil, nil
+		}
+	}
+	memDB, _, release, err := cachedDB(llm.NewMockLLM(), scope)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return memDB.Store.FactCountsByProject()
 }
 
 // registeredProjects returns the projects known outside the store: the

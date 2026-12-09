@@ -534,7 +534,8 @@ func listProjects(st *store.FactStore) ([]projectJSON, error) {
 		})
 	}
 	for _, p := range registry {
-		if seen[p.Name] || p.Name == "" {
+		// An empty default bucket isn't listed, whatever dirs exist.
+		if seen[p.Name] || projects.IsDefault(p.Name) {
 			continue
 		}
 		result = append(result, projectJSON{
