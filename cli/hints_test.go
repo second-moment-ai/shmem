@@ -163,3 +163,24 @@ func TestPrintPostImportOrientation_NoProjectFactsAreDefault(t *testing.T) {
 		t.Errorf("expected default's own count to include facts in no project\nOUTPUT:\n%s", buf.String())
 	}
 }
+
+// A space shared in from another account ("owner/name") is readable but
+// not a project the user can switch to, so the hint never suggests it,
+// however many facts it holds.
+func TestPrintOtherProjectsHint_SkipsSharedSpaces(t *testing.T) {
+	counts := map[string]int{
+		"alpha":                120,
+		"bob@example.com/team": 300,
+	}
+
+	var buf bytes.Buffer
+	printOtherProjectsHint(&buf, counts, "default", 3)
+	out := buf.String()
+
+	if strings.Contains(out, "bob@example.com/team") {
+		t.Errorf("shared space suggested as a project\nOUTPUT:\n%s", out)
+	}
+	if !strings.Contains(out, "SHMEM_DEFAULT_PROJECT=alpha ") {
+		t.Errorf("expected alpha suggested\nOUTPUT:\n%s", out)
+	}
+}

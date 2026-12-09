@@ -25,7 +25,9 @@ func printOtherProjectsHint(w io.Writer, counts map[string]int, current string, 
 		if name == current {
 			continue
 		}
-		if c == 0 {
+		// Another account's shared space can be read but not
+		// switched to, so it is no project to suggest.
+		if c == 0 || projects.IsSharedSpace(name) {
 			continue
 		}
 		candidates = append(candidates, entry{name: name, count: c})
