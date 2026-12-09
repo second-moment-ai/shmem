@@ -470,6 +470,8 @@ func (s *FactStore) rankBacklogged() bool {
 // a drain removes the request stamp and releases the lock, then looks
 // once more: work that arrived meanwhile (the next chunk of an import,
 // say) it drains itself, and anything later gets a drain of its own.
+// Where there is no lock (Windows), the stamp is the only throttle on
+// spawns, so it stays and later writes wait out RankBackfillSpawnGap.
 func DrainRankBackfill(dir string) error {
 	b := &rankBackfill{dir: dir, act: activityFor(dir), lastSeq: -1, detached: true}
 	defer func() {
@@ -484,7 +486,9 @@ func DrainRankBackfill(dir string) error {
 			return nil
 		}
 		finished := b.drainUntil(deadline)
-		_ = os.Remove(filepath.Join(dir, rankBackfillStamp))
+		if rankBackfillLocks {
+			_ = os.Remove(filepath.Join(dir, rankBackfillStamp))
+		}
 		release()
 		if !finished || b.st == nil || !b.st.rankBacklogged() {
 			return nil
