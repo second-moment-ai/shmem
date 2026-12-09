@@ -110,13 +110,15 @@ started in the background instead, and the command says so; `--yes`
 builds in the foreground anyway. Ctrl-C stops a build after its current
 batch and leaves the rest to the background.
 
-`--never` keeps the old facts out of the background build for good: new
+`--never` keeps the old facts out of the ranking index for good: new
 facts are still indexed as they arrive, install and upgrade don't start
-the build (they print one line saying how to run it), and `ask` ranks with
-what is indexed. Running this command without it still builds, and ends
-that. With `SHMEM_QA_RERANK=off` and `SHMEM_QA_IDENT_LINKS=off` nothing
-reads the ranking index: the background leaves the old facts the same
-way, and turning either back on takes effect at once.
+the ranking build (they print one line saying how to run it), and `ask`
+ranks with what is indexed. Running this command without it still builds,
+and ends that. With `SHMEM_QA_RERANK=off` and `SHMEM_QA_IDENT_LINKS=off`
+nothing reads the ranking index: the background leaves the old facts the
+same way, and turning either back on takes effect at once. Neither holds
+back session tracking: the background still finishes it for the old
+facts, and install and upgrade start it.
 
 ```
 $ shmem admin index-build
@@ -138,7 +140,7 @@ process is using the store at that moment.
 | Flag | Description |
 |------|-------------|
 | `--yes` | Build in the foreground even without a terminal |
-| `--never` | Keep the old facts out of the background build |
+| `--never` | Keep the old facts out of the background ranking build (session tracking still finishes) |
 
 ## shmem admin models
 

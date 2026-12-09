@@ -227,6 +227,44 @@ func TestIndexBuild_Never(t *testing.T) {
 	}
 }
 
+// Never, or both ranking stages off, holds back only the ranking index:
+// with session tracking unfinished, install and upgrade start the
+// background drain for it, and say so.
+func TestIndexBuild_OptOutStillStartsSessionTracking(t *testing.T) {
+	for _, c := range []struct {
+		name, why string
+		optOut    func(t *testing.T, dbPath string)
+	}{
+		{"never", "you chose never", func(t *testing.T, dbPath string) {
+			if err := neverIndexBuild(io.Discard, dbPath); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"ranking off", "are off", func(t *testing.T, _ string) {
+			t.Setenv("SHMEM_QA_RERANK", "off")
+			t.Setenv("SHMEM_QA_IDENT_LINKS", "off")
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dbPath := indexBuildStore(t)
+			rewindRankIndex(t, dbPath)
+			spawned := fakeIndexBuild(t, 20*time.Minute, true)
+			indexBuildEstimate = func(*store.FactStore, bool) (store.UpgradeEstimate, error) {
+				return store.UpgradeEstimate{RankFacts: 1_000_000, SessionFacts: 1_000_000, RankPerFact: time.Microsecond, SessionPerFact: time.Microsecond}, nil
+			}
+			c.optOut(t, dbPath)
+			var out bytes.Buffer
+			if err := runIndexBuild(&out, dbPath, indexBuildOpts{auto: true}); err != nil {
+				t.Fatal(err)
+			}
+			if len(*spawned) != 1 || strings.Count(strings.TrimSpace(out.String()), "\n") != 0 ||
+				!strings.Contains(out.String(), c.why) || !strings.Contains(out.String(), "session tracking") {
+				t.Errorf("install/upgrade with session tracking left: background builds %v, output %q; want one and one line saying so", *spawned, out.String())
+			}
+		})
+	}
+}
+
 // With the reranker and identifier links both off nothing reads the
 // ranking index: install and upgrade don't start the build.
 func TestIndexBuild_RankingStagesOff(t *testing.T) {

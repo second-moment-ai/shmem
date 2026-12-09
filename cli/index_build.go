@@ -57,11 +57,12 @@ progress line: about 2 to 3 minutes per million facts. Without a
 terminal, a build estimated at a minute or more is started in the
 background instead (--yes builds in the foreground anyway).
 
---never keeps the old facts out of the background build for good: new
-facts are still indexed as they arrive, and ask ranks with what is
-indexed. Running this command without it still builds, and ends that.
+--never keeps the old facts out of the background ranking build for
+good: new facts are still indexed as they arrive, and ask ranks with what
+is indexed. Running this command without it still builds, and ends that.
 With SHMEM_QA_RERANK and SHMEM_QA_IDENT_LINKS both off, nothing reads the
 ranking index, and the background leaves the old facts the same way.
+Neither holds back session tracking, which the background still finishes.
 
 While it runs, agents' hooks may be slow to save memories. Stopping it
 (Ctrl-C) keeps what it did; the background does the rest.`,
@@ -77,7 +78,7 @@ While it runs, agents' hooks may be slow to save memories. Stopping it
 		},
 	}
 	cmd.Flags().BoolVar(&yes, "yes", false, "Build in the foreground even without a terminal")
-	cmd.Flags().BoolVar(&never, "never", false, "Keep the old facts out of the background build")
+	cmd.Flags().BoolVar(&never, "never", false, "Keep the old facts out of the background ranking build (session tracking still finishes)")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "Run as install and upgrade do: start the build in the background, quiet with nothing to build")
 	_ = cmd.Flags().MarkHidden("quiet")
 	cmd.Flags().BoolVar(&scheduled, "scheduled", false, "Run as a nightly job installed by an earlier version does")
@@ -176,6 +177,20 @@ func runIndexBuild(w io.Writer, dbPath string, o indexBuildOpts) error {
 			// A job scheduled before it was turned off doesn't see the
 			// shell's settings, and would still build: remove it.
 			indexjob.Remove(dbPath)
+			if est.SessionFacts >= store.RankBuildMinBacklog {
+				// Neither holds back session tracking: start it now
+				// rather than at the next write.
+				if abs, err := filepath.Abs(factsDir); err == nil {
+					factsDir = abs
+				}
+				indexBuildSpawn(factsDir)
+				if est.RankFacts > 0 {
+					fmt.Fprintf(w, "%s%s Older facts not indexed for ranking (%s); session tracking for them finishes in the background. To index them for ranking too: %s\n", o.indent, markNote(), why, cyan(indexBuildCmd))
+				} else {
+					fmt.Fprintf(w, "%s%s Session tracking for older facts finishes in the background. To wait for it instead: %s\n", o.indent, markNote(), cyan(indexBuildCmd))
+				}
+				return nil
+			}
 			fmt.Fprintf(w, "%s%s Index build not started (%s). To build: %s\n", o.indent, markNote(), why, cyan(indexBuildCmd))
 			return nil
 		}
@@ -260,7 +275,10 @@ func neverIndexBuild(w io.Writer, dbPath string) error {
 		return err
 	}
 	indexjob.Remove(dbPath)
-	fmt.Fprintln(w, "Facts from before this version won't be indexed in the background; new facts still are, and ask ranks with what is indexed.")
+	fmt.Fprintln(w, "Facts from before this version won't be indexed for ranking in the background; new facts still are, and ask ranks with what is indexed.")
+	if left, err := st.SessionBackfillLeft(); err == nil && left > 0 {
+		fmt.Fprintln(w, "Session tracking for them still finishes in the background.")
+	}
 	fmt.Fprintf(w, "To build it later: %s\n", cyan(indexBuildCmd))
 	return nil
 }

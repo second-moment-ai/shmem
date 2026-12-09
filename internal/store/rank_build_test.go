@@ -612,3 +612,79 @@ func TestRankBackfill_LeavesFactsToAnotherBuild(t *testing.T) {
 		}
 	}
 }
+
+// sessionPendingStore returns the directory of a store from before both
+// session tracking and the ranking index, with n old facts, opened once
+// so that its session backfill is pending with most of the store left
+// and RankBuildMinBacklog lowered to fit.
+func sessionPendingStore(t *testing.T, n int) string {
+	t.Helper()
+	setBuild(t, 1000, 10, 0)
+	pace(t, 10, 0, 0) // an open backfills one batch of 10 rowids
+	saved := RankBuildMinBacklog
+	RankBuildMinBacklog = 50
+	t.Cleanup(func() { RankBuildMinBacklog = saved })
+	dir := olderStore(t, n)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropFactSession(t, s)
+	s.Close()
+	return dir
+}
+
+// checkSessionDrain checks that with old facts left out of the ranking
+// index (optOut sets that up on the open store), a write still asks for a
+// drain while session tracking is unfinished, and the drain finishes it
+// without indexing the old facts for ranking.
+func checkSessionDrain(t *testing.T, optOut func(*FactStore)) {
+	t.Helper()
+	const old = 200
+	var calls []string
+	setSpawner(t, func(dir string) { calls = append(calls, dir) }, time.Hour)
+	dir := sessionPendingStore(t, old)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	optOut(s)
+	if left, _ := s.SessionBackfillLeft(); left < RankBuildMinBacklog {
+		t.Fatalf("session backfill left %d, want at least %d", left, RankBuildMinBacklog)
+	}
+	if err := s.Add(types.Fact{ID: "new-1", Source: types.SourceLLM, Timestamp: time.Now(), Content: "fresh fact about new_ident"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 1 {
+		t.Fatalf("spawn requests after a write = %v, want one for the session backfill", calls)
+	}
+	if err := DrainRankBackfill(dir); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := s.SessionBackfillLeft(); err != nil || left != 0 {
+		t.Errorf("session backfill left after the drain = %d, %v; want 0", left, err)
+	}
+	if got := backlog(t, s); got != old {
+		t.Errorf("ranking backlog after the drain = %d, want the %d old facts left", got, old)
+	}
+	if s.rankBacklogged() {
+		t.Error("rankBacklogged once session tracking is done; a write would spawn a drain for nothing")
+	}
+}
+
+// With both ranking stages off, the drain still finishes session tracking.
+func TestRankBackfill_SessionDrainWithRankingOff(t *testing.T) {
+	SetRankIndexWanted(func() bool { return false })
+	t.Cleanup(func() { SetRankIndexWanted(nil) })
+	checkSessionDrain(t, func(*FactStore) {})
+}
+
+// With the user's never, the drain still finishes session tracking.
+func TestRankBackfill_SessionDrainWithNever(t *testing.T) {
+	checkSessionDrain(t, func(s *FactStore) {
+		if err := s.SetRankBuildNever(true); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

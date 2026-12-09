@@ -137,55 +137,91 @@ const (
 	sessionRow  = `%[1]s.rowid, ` + sessionID + `, CAST(round(unixepoch(%[1]s.timestamp, 'subsec') * 1000) AS INTEGER)`
 )
 
-// Backfill pacing. A batch of factSessionBatch rowids reads about 50 MB at
-// shmem's typical fact size and holds the write lock for tens of
-// milliseconds. Between batches the backfill sleeps factSessionYield, longer
-// than SQLite's busy handler sleeps between retries (at most 100 ms), so a
-// process waiting for the lock gets it: batches run back to back would
-// leave a gap of microseconds that a waiter almost never wakes into, and
-// it would wait out the whole backfill and fail at busy_timeout. One open
-// spends at most factSessionBudget backfilling and leaves the rest to the
-// next, so no single command, a hook included, stalls for long on a large
-// store. Variables so tests can change them.
+// Backfill pacing. A batch reads every row in its rowid range in full,
+// and how long a rowid takes varies tenfold with fact size and how much
+// of the store is cached, so batches are sized by time, not count: each
+// aims to take about factSessionMaxBatch (less within an open's budget,
+// below), from the time per rowid of the batch before, and covers at most
+// factSessionBatch rowids. The first batch, with no time measured yet,
+// covers factSessionFirst, small enough to take well under a second on a
+// slow store. Between batches the backfill sleeps factSessionYield,
+// longer than SQLite's busy handler sleeps between retries (at most
+// 100 ms), so a process waiting for the lock gets it: batches run back to
+// back would leave a gap of microseconds that a waiter almost never wakes
+// into, and it would wait out the whole backfill and fail at
+// busy_timeout. One open spends about factSessionBudget backfilling and
+// leaves the rest to the next, or to a detached drain a write requests
+// (see rankBacklogged), so no single command, a hook included, stalls for
+// long on a large store. Variables so tests can change them.
 var (
-	factSessionBatch  int64 = 20_000
-	factSessionYield        = 150 * time.Millisecond
-	factSessionBudget       = 400 * time.Millisecond
+	factSessionBatch    int64 = 20_000
+	factSessionFirst    int64 = 2_000
+	factSessionMaxBatch       = time.Second
+	factSessionYield          = 150 * time.Millisecond
+	factSessionBudget         = 400 * time.Millisecond
 )
 
+// factSessionPacer sizes one run's backfill batches from the time per
+// rowid of the last one (see the pacing above). A batch grows to at most
+// 4 times the last, so one that went fast over a sparse rowid range (many
+// deletes) does not size the next to the count cap on a dense one.
+type factSessionPacer struct {
+	perRow time.Duration
+	last   int64
+}
+
+// step runs one batch aimed at taking about target and reports whether
+// the backfill is done.
+func (p *factSessionPacer) step(db *sql.DB, target time.Duration) (bool, error) {
+	n := max(1, min(factSessionFirst, factSessionBatch))
+	if p.perRow > 0 {
+		n = max(1, min(factSessionBatch, 4*p.last, int64(target/p.perRow)))
+	}
+	start := time.Now()
+	done, err := factSessionBatchStep(db, n)
+	if err == nil {
+		p.perRow = max(time.Since(start)/time.Duration(n), time.Nanosecond)
+		p.last = n
+	}
+	return done, err
+}
+
 // factSessionBatchHook, when set, runs inside each backfill batch's
-// transaction, and an error from it fails the batch. Tests use it to make a
-// batch hold the lock longer, or fail.
-var factSessionBatchHook func() error
+// transaction with the batch's size in rowids, and an error from it fails
+// the batch. Tests use it to make a batch hold the lock longer, or fail.
+var factSessionBatchHook func(size int64) error
 
 // backfillFactSession indexes the facts that were in the store before
 // fact_session existed, batch by batch from the resume point in
-// fact_session_backfill, for at most factSessionBudget, and deletes the
-// resume point when it passes the last fact. Each batch reads and advances the resume point inside its own
-// transaction, so a process that stops partway leaves a point the next open
-// resumes from, and two processes opening the store at once take turns
-// rather than repeat work. Rows the triggers already wrote are kept (INSERT
-// OR IGNORE): they come from the same fact, and a fact deleted meanwhile
-// has no row to backfill. A no-op when no backfill is pending.
+// fact_session_backfill, for about factSessionBudget, and deletes the
+// resume point when it passes the last fact. Each batch reads and advances
+// the resume point inside its own transaction, so a process that stops
+// partway leaves a point the next open resumes from, and two processes
+// opening the store at once take turns rather than repeat work. Rows the
+// triggers already wrote are kept (INSERT OR IGNORE): they come from the
+// same fact, and a fact deleted meanwhile has no row to backfill. A no-op
+// when no backfill is pending.
 func backfillFactSession(db *sql.DB) error {
 	start := time.Now()
+	var p factSessionPacer
 	for first := true; ; first = false {
 		if !first {
-			if time.Since(start) >= factSessionBudget {
+			if time.Since(start)+factSessionYield >= factSessionBudget {
 				return nil
 			}
 			time.Sleep(factSessionYield)
 		}
-		done, err := factSessionBatchStep(db)
+		target := min(factSessionMaxBatch, factSessionBudget-time.Since(start))
+		done, err := p.step(db, target)
 		if err != nil || done {
 			return err
 		}
 	}
 }
 
-// factSessionBatchStep runs one backfill batch (see backfillFactSession)
-// and reports whether the backfill is done.
-func factSessionBatchStep(db *sql.DB) (done bool, err error) {
+// factSessionBatchStep runs one backfill batch of size rowids (see
+// backfillFactSession) and reports whether the backfill is done.
+func factSessionBatchStep(db *sql.DB, size int64) (done bool, err error) {
 	err = withImmediateTx(db, func(c *sql.Conn) error {
 		ctx := context.Background()
 		var from int64
@@ -197,9 +233,9 @@ func factSessionBatchStep(db *sql.DB) (done bool, err error) {
 		if err != nil {
 			return fmt.Errorf("backfill fact_session: %w", err)
 		}
-		to := from + factSessionBatch
+		to := from + size
 		if factSessionBatchHook != nil {
-			if err := factSessionBatchHook(); err != nil {
+			if err := factSessionBatchHook(size); err != nil {
 				return err
 			}
 		}
@@ -231,11 +267,17 @@ func factSessionBatchStep(db *sql.DB) (done bool, err error) {
 // counts deleted facts' gaps too. 0 once it is done, or on a store
 // without fact_session.
 func (s *FactStore) SessionBackfillLeft() (int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.sessionBackfillLeftLocked()
+}
+
+// sessionBackfillLeftLocked is SessionBackfillLeft for a caller that
+// holds s.mu.
+func (s *FactStore) sessionBackfillLeftLocked() (int, error) {
 	if s.noFactSession {
 		return 0, nil
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	var left sql.NullInt64
 	err := s.db.QueryRow(`SELECT (SELECT COALESCE(MAX(rowid), 0) FROM facts) - done_rid
 		FROM fact_session_backfill`).Scan(&left)
@@ -249,15 +291,17 @@ func (s *FactStore) SessionBackfillLeft() (int, error) {
 }
 
 // FinishSessionBackfill runs the session-tracking backfill to the end in
-// one call, rather than a batch per open, pausing factSessionYield between
-// batches so other processes' writes get the write lock. It stops early,
-// with the resume point kept, once deadline passes (zero is none), and
-// calls progress, if set, with the facts left after each batch. It
-// reports whether the backfill is done.
-func (s *FactStore) FinishSessionBackfill(ctx context.Context, progress func(left int)) (bool, error) {
+// one call, rather than a batch per open, in batches of about maxBatch
+// each (at most factSessionBatch rowids), pausing factSessionYield
+// between them so other processes' writes get the write lock. It stops
+// early, with the resume point kept, once ctx is done, and calls
+// progress, if set, with the facts left after each batch. It reports
+// whether the backfill is done.
+func (s *FactStore) FinishSessionBackfill(ctx context.Context, maxBatch time.Duration, progress func(left int)) (bool, error) {
 	if s.readOnly || s.noFactSession {
 		return true, nil
 	}
+	var p factSessionPacer
 	for first := true; ; first = false {
 		if !first {
 			if ctx.Err() != nil {
@@ -266,7 +310,7 @@ func (s *FactStore) FinishSessionBackfill(ctx context.Context, progress func(lef
 			time.Sleep(factSessionYield)
 		}
 		s.mu.Lock()
-		done, err := factSessionBatchStep(s.db)
+		done, err := p.step(s.db, maxBatch)
 		s.mu.Unlock()
 		if err != nil {
 			return false, err

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -305,8 +306,10 @@ func TestFactSession_BackfillResumes(t *testing.T) {
 // pace sets the backfill's pacing for one test.
 func pace(t *testing.T, batch int64, yield, budget time.Duration) {
 	t.Helper()
-	b, y, g := factSessionBatch, factSessionYield, factSessionBudget
-	t.Cleanup(func() { factSessionBatch, factSessionYield, factSessionBudget = b, y, g })
+	b, y, g, f, m := factSessionBatch, factSessionYield, factSessionBudget, factSessionFirst, factSessionMaxBatch
+	t.Cleanup(func() {
+		factSessionBatch, factSessionYield, factSessionBudget, factSessionFirst, factSessionMaxBatch = b, y, g, f, m
+	})
 	factSessionBatch, factSessionYield, factSessionBudget = batch, yield, budget
 }
 
@@ -378,7 +381,7 @@ func TestFactSession_BackfillLetsWritersIn(t *testing.T) {
 	dir := storeWithPendingBackfill(t, ids)
 	pace(t, 1, 150*time.Millisecond, time.Minute)
 	// Each batch holds the lock 80 ms, as a batch over large facts does.
-	factSessionBatchHook = func() error { time.Sleep(80 * time.Millisecond); return nil }
+	factSessionBatchHook = func(int64) error { time.Sleep(80 * time.Millisecond); return nil }
 	t.Cleanup(func() { factSessionBatchHook = nil })
 
 	other, err := sql.Open("sqlite", filepath.Join(dir, "shmem.db")+"?_busy_timeout=500")
@@ -482,7 +485,7 @@ func TestFactSession_BackfillErrorDoesNotFailOpen(t *testing.T) {
 	dropFactSession(t, s)
 	s.Close()
 
-	factSessionBatchHook = func() error { return errors.New("database is locked") }
+	factSessionBatchHook = func(int64) error { return errors.New("database is locked") }
 	t.Cleanup(func() { factSessionBatchHook = nil })
 	for range 2 { // the first open creates the schema, the second only resumes
 		s, err = Open(dir)
@@ -533,5 +536,73 @@ func TestFactSession_IncompleteSchemaRecreatesTriggers(t *testing.T) {
 	addSessionFact(t, s, "a1", "A", 0)
 	if got, want := sessionRows(t, s), []string{"a1"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("rows after insert = %v, want %v: the old trigger survived", got, want)
+	}
+}
+
+// Session batches are sized by time, not count: after a small first batch
+// each aims at about the time it is given, from the time per rowid of the
+// one before, so a slow store's batches stay near the cap instead of
+// running a fixed count for seconds. Within an open, the batches keep to
+// about its budget too.
+func TestFactSession_BatchesKeepToTimeCap(t *testing.T) {
+	ids := make([]string, 400)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("f%03d", i)
+	}
+	dir := storeWithPendingBackfill(t, ids)
+	// 1 ms a rowid, as on a slow store; the count cap is far above what
+	// fits in the time.
+	pace(t, 10_000, 0, 0)
+	factSessionFirst = 10
+	var sizes []int64
+	var took []time.Duration
+	factSessionBatchHook = func(size int64) error {
+		start := time.Now()
+		time.Sleep(time.Duration(size) * time.Millisecond)
+		sizes = append(sizes, size)
+		took = append(took, time.Since(start))
+		return nil
+	}
+	t.Cleanup(func() { factSessionBatchHook = nil })
+
+	s, err := Open(dir) // budget 0: the first batch only
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if len(sizes) != 1 || sizes[0] != 10 {
+		t.Fatalf("open's batches = %v, want one first batch of 10", sizes)
+	}
+
+	// An open with a 150 ms budget spends about that, in batches cut to
+	// what is left of it.
+	sizes, took = nil, nil
+	factSessionBudget = 150 * time.Millisecond
+	start := time.Now()
+	if err := backfillFactSession(s.db); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 300*time.Millisecond || len(sizes) < 2 {
+		t.Errorf("open's slice took %v in batches %v; want about its 150 ms budget, in more than one batch", d, sizes)
+	}
+
+	sizes, took = nil, nil
+	ok, err := s.FinishSessionBackfill(context.Background(), 50*time.Millisecond, nil)
+	if err != nil || !ok {
+		t.Fatalf("FinishSessionBackfill = %v, %v", ok, err)
+	}
+	if len(sizes) < 3 {
+		t.Fatalf("batches = %v, want several", sizes)
+	}
+	for i, n := range sizes[1:] {
+		if n > 50 {
+			t.Errorf("batch %d covered %d rowids (%v); want at most the 50 that fit in 50 ms", i+1, n, took[i+1])
+		}
+	}
+	if sizes[1] < 20 {
+		t.Errorf("second batch = %d rowids; want it grown toward the cap from the first", sizes[1])
+	}
+	if left, _ := s.SessionBackfillLeft(); left != 0 {
+		t.Errorf("session backfill left %d, want 0", left)
 	}
 }
