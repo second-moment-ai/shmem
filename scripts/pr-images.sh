@@ -37,7 +37,7 @@ while getopts 'k:r:h' opt; do
   case "$opt" in
     k) key=$OPTARG ;;
     r) repo=$OPTARG ;;
-    h) sed -n '3,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    h) sed -n '3,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "usage: pr-images.sh [-k KEY] [-r OWNER/REPO] IMAGE..." ;;
   esac
 done
