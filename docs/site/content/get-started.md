@@ -60,10 +60,11 @@ To check an archive before installing it, save it to a file first. Every release
 ```bash
 curl -fsSLO "https://github.com/second-moment-ai/homebrew-tap/releases/download/vX.Y.Z/shmem_X.Y.Z_OS_ARCH.tar.gz"
 gh attestation verify shmem_X.Y.Z_OS_ARCH.tar.gz --repo second-moment-ai/shmem \
-  --signer-workflow second-moment-ai/shmem/.github/workflows/release.yml
+  --signer-workflow second-moment-ai/shmem/.github/workflows/release.yml \
+  --source-ref refs/tags/vX.Y.Z
 ```
 
-It exits 0 when the archive matches. The install script and `shmem upgrade` check the checksum themselves; they don't check the signed record.
+It exits 0 when the archive was built by that workflow from that tag. Keep `--source-ref`: without it, an archive from any earlier release passes, whatever the file is named. The install script and `shmem upgrade` check the checksum themselves; they don't check the signed record.
 
 **Verify**:
 
