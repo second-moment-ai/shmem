@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
@@ -583,9 +582,6 @@ func TestRankBackfill_BuildSlotsLimitBuilds(t *testing.T) {
 // (shmem admin index-build, a drain) that holds the drain lock, rather
 // than build alongside it or slip idle batches into its pauses.
 func TestRankBackfill_LeavesFactsToAnotherBuild(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("no drain lock on Windows")
-	}
 	setBuild(t, 1000, 10, 0)
 	setBackfillTimes(t, time.Millisecond, 5*time.Millisecond, 5*time.Millisecond, 25*time.Millisecond, 10*time.Millisecond, time.Minute)
 	for _, n := range []int{1500, 200} { // due for the build, and not

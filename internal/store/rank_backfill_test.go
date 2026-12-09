@@ -7,7 +7,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
@@ -393,19 +392,16 @@ func TestRankBackfill_WriteRequestsSpawn(t *testing.T) {
 		t.Fatalf("second request within the spawn gap: %v", calls)
 	}
 
-	// The gap past, a running drain still stops a request (Windows has
-	// no drain lock).
+	// The gap past, a running drain still stops a request.
 	os.Remove(filepath.Join(dir, rankBackfillStamp))
-	if runtime.GOOS != "windows" {
-		release := lockRankBackfill(filepath.Join(dir, rankBackfillLock))
-		if release == nil {
-			t.Fatal("drain lock unexpectedly held")
-		}
-		addPending(t, s, rankPendingMerge+2, 1)
-		release()
-		if len(calls) != 1 {
-			t.Fatalf("request while a drain runs: %v", calls)
-		}
+	release := lockRankBackfill(filepath.Join(dir, rankBackfillLock))
+	if release == nil {
+		t.Fatal("drain lock unexpectedly held")
+	}
+	addPending(t, s, rankPendingMerge+2, 1)
+	release()
+	if len(calls) != 1 {
+		t.Fatalf("request while a drain runs: %v", calls)
 	}
 
 	// So does this process's own backfill.
@@ -438,17 +434,15 @@ func TestDrainRankBackfill_MergesAndReturns(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if runtime.GOOS != "windows" {
-		release := lockRankBackfill(filepath.Join(dir, rankBackfillLock))
-		start := time.Now()
-		if err := DrainRankBackfill(dir); err != nil {
-			t.Fatal(err)
-		}
-		if d := time.Since(start); d > time.Second {
-			t.Errorf("drain with the lock held took %s, want an immediate return", d)
-		}
-		release()
+	release := lockRankBackfill(filepath.Join(dir, rankBackfillLock))
+	start := time.Now()
+	if err := DrainRankBackfill(dir); err != nil {
+		t.Fatal(err)
 	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("drain with the lock held took %s, want an immediate return", d)
+	}
+	release()
 
 	done := make(chan error, 1)
 	go func() { done <- DrainRankBackfill(dir) }()
@@ -517,7 +511,7 @@ func TestDrainRankBackfill_LeavesNoTail(t *testing.T) {
 	if err := DrainRankBackfill(dir); err != nil {
 		t.Fatal(err)
 	}
-	if runtime.GOOS != "windows" && calls != 1 {
+	if rankBackfillLocks && calls != 1 {
 		t.Errorf("spawn requests while the drain held its lock = %d, want 1", calls)
 	}
 	if n := pending(); n != 0 {
