@@ -475,3 +475,59 @@ func TestDrainRankBackfill_MergesAndReturns(t *testing.T) {
 		t.Errorf("TermStats changed across the drain: %+v then %+v", before, after)
 	}
 }
+
+// A drain leaves no write behind it. A write that commits while the drain
+// holds its lock asks for no drain, so the drain looks again after
+// releasing it and does that work itself; and once it has returned, the
+// next write asks for a drain at once, not RankBackfillSpawnGap after the
+// request that started this one.
+func TestDrainRankBackfill_LeavesNoTail(t *testing.T) {
+	setBackfillTimes(t, time.Millisecond, 5*time.Millisecond, 5*time.Millisecond, 100*time.Millisecond, 10*time.Millisecond, time.Minute)
+	var calls int
+	setSpawner(t, func(string) { calls++ }, time.Hour)
+	dir := tempDir(t)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	pending := func() int64 {
+		t.Helper()
+		var n int64
+		if err := s.db.QueryRow(`SELECT value FROM rank_index WHERE name = 'pending'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	addPending(t, s, 0, rankPendingMerge)
+	if calls != 1 {
+		t.Fatalf("spawn requests = %d, want 1", calls)
+	}
+	// The next chunk of an import commits while the drain, having found
+	// nothing more, still holds its lock.
+	next := 1000
+	rankDrainDrained = func() {
+		if next == 1000 {
+			addPending(t, s, next, rankPendingMerge)
+			next++
+		}
+	}
+	t.Cleanup(func() { rankDrainDrained = nil })
+	if err := DrainRankBackfill(dir); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && calls != 1 {
+		t.Errorf("spawn requests while the drain held its lock = %d, want 1", calls)
+	}
+	if n := pending(); n != 0 {
+		t.Errorf("pending after the drain = %d, want 0: it left a write that landed under its lock", n)
+	}
+
+	// Within the spawn gap of the first request, a new write still gets a
+	// drain.
+	addPending(t, s, 5000, rankPendingMerge)
+	if calls != 2 {
+		t.Errorf("spawn requests after the drain returned = %d, want 2", calls)
+	}
+}
