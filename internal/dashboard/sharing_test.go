@@ -475,3 +475,47 @@ func TestStagingTargetsBoundsProjectInfoFanout(t *testing.T) {
 		t.Errorf("%d project_info calls in flight, want at most %d", peak, projectInfoFanout)
 	}
 }
+
+// The default project is never a share target, so the picker neither
+// asks about it nor offers it, even where a config dir left from before
+// would make project_info report it shared. A budget that is still
+// running when every project has answered reports nothing missing.
+func TestStagingTargetsSkipDefaultProject(t *testing.T) {
+	srv, _ := setupDashboardTest(t)
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	data, _ := json.Marshal(map[string]any{
+		"version": 1, "default": "origin",
+		"remotes": map[string]any{"origin": map[string]any{"url": "https://memory.example.com/mcp", "token": "t"}},
+	})
+	if err := os.WriteFile(filepath.Join(root, "remotes.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	var mu sync.Mutex
+	orig := callShareTool
+	t.Cleanup(func() { callShareTool = orig })
+	callShareTool = func(_ context.Context, tool string, args map[string]any, _ any) (string, error) {
+		switch tool {
+		case "list_projects":
+			return "Available projects:\n  default (2 facts) *\n  team (1 facts)\n", nil
+		case "list_shared_projects":
+			return "No shared projects.", nil
+		case "project_info":
+			mu.Lock()
+			asked = append(asked, args["name"].(string))
+			mu.Unlock()
+			return fmt.Sprintf("Project: %s\n  shared: group=crew perms=r\n", args["name"]), nil
+		}
+		return "", nil
+	}
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/staging/targets", nil))
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, `"own":["team"]`) || !strings.Contains(body, `"own_error":""`) {
+		t.Fatalf("targets: %d %s", rec.Code, body)
+	}
+	if len(asked) != 1 || asked[0] != "team" {
+		t.Errorf("project_info asked about %v, want only team", asked)
+	}
+}

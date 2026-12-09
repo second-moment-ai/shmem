@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/sharestatus"
@@ -493,8 +494,16 @@ func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
 		// list_projects names every project in the store, so an account
 		// with many tags would otherwise send that many project_info
 		// calls at once, all inside one budget.
-		names := parseProjectList(text)
+		// The default project is never a share target (it holds the facts
+		// in no project), so it is not asked about.
+		var names []string
+		for _, name := range parseProjectList(text) {
+			if !projects.IsDefault(name) {
+				names = append(names, name)
+			}
+		}
 		shared := make([]bool, len(names))
+		answered := make([]bool, len(names))
 		sem := make(chan struct{}, projectInfoFanout)
 		var wg sync.WaitGroup
 		for i, name := range names {
@@ -507,7 +516,9 @@ func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				defer func() { <-sem }()
-				shared[i], _ = ownProjectShared(ctx, name)
+				var err error
+				shared[i], err = ownProjectShared(ctx, name)
+				answered[i] = err == nil
 			}()
 		}
 		wg.Wait()
@@ -516,10 +527,20 @@ func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
 				own = append(own, name)
 			}
 		}
-		// A budget that ran out leaves the projects not yet asked about
-		// out of the list; say so rather than show a short list as whole.
+		// A budget that ran out before every project was answered leaves
+		// the rest out of the list; say so rather than show a short list
+		// as whole. A budget that ran out after the last answer is no
+		// loss and goes unreported.
 		if err := ctx.Err(); err != nil {
-			ownErr = fmt.Sprintf("checked only part of %d projects: %v", len(names), err)
+			missed := 0
+			for _, ok := range answered {
+				if !ok {
+					missed++
+				}
+			}
+			if missed > 0 {
+				ownErr = fmt.Sprintf("checked only %d of %d projects: %v", len(names)-missed, len(names), err)
+			}
 		}
 	}
 	writable, sharedErr := []string{}, ""

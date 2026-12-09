@@ -148,7 +148,7 @@ func printPostImportOrientation(w io.Writer, counts map[string]int, imported map
 		top := importedList[0].name
 		fmt.Fprintln(w)
 		fmt.Fprintf(w, "Query the largest:  SHMEM_DEFAULT_PROJECT=%s shmem ask \"...\"\n", top)
-		if current != "" && current != top {
+		if current != top {
 			fmt.Fprintf(w, "(Your current directory resolves to project %q with %d facts.)\n",
 				current, currentCount)
 		}
