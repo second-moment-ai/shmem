@@ -21,5 +21,10 @@
     "memory",
     "ai"
   ],
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/second-moment-ai/shmem.git",
+    "directory": "packages/shmem-opencode"
+  }
 }
