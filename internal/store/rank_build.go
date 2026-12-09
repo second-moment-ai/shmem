@@ -160,14 +160,15 @@ func (s *FactStore) calibrate() (buildRates, bool, error) {
 		return r, false, err
 	}
 	if left > 0 {
+		n := min(left, RankCalibrateBatch, int(factSessionBatch))
 		start := time.Now()
 		s.mu.Lock()
-		_, err := factSessionBatchStep(s.db)
+		_, err := factSessionBatchStep(s.db, int64(n))
 		s.mu.Unlock()
 		if err != nil {
 			return r, false, err
 		}
-		if n := min(left, int(factSessionBatch)); n >= rateSampleMin {
+		if n >= rateSampleMin {
 			r.session = time.Since(start) / time.Duration(n)
 		}
 	}
@@ -365,7 +366,7 @@ func (s *FactStore) buildRankIndex(ctx context.Context, progress func(RankBuildP
 	}
 	if sessLeft > 0 {
 		total := sessLeft
-		done, err := s.FinishSessionBackfill(ctx, func(left int) {
+		done, err := s.FinishSessionBackfill(ctx, maxBatch, func(left int) {
 			progress(RankBuildProgress{Stage: "session", Done: max(0, total-left), Left: left, Elapsed: time.Since(start)})
 		})
 		if err != nil || !done {

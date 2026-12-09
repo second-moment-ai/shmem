@@ -215,15 +215,18 @@ batches instead: up to 25,000 facts, each kept to about a second in the
 background (about 4 seconds for `shmem admin index-build`, which runs the
 same build in the foreground) and followed by a 150 ms pause so other
 processes' writes get the lock, about 2 to 3 minutes per million facts.
-It first finishes the session-tracking backfill, which otherwise runs a
-batch per open. Locally, the detached `shmem admin rank-backfill` runs
+It first finishes the session-tracking backfill, which otherwise runs
+about 400 ms of batches per open, in batches kept to the same time. Locally, the detached `shmem admin rank-backfill` runs
 it; a long-running process runs it in place, at most one store at a time
 (`SHMEM_RANK_BUILDS` on `shmem-mcp`). Either way it holds the store's
 `rank-backfill.lock`, and the in-process workers leave a store's facts
 alone while another process holds it. A user can keep the old facts out
-of it (`shmem admin index-build --never`); the workers also leave them
-while both stages that read the index are off (`SHMEM_QA_RERANK=off`,
-`SHMEM_QA_IDENT_LINKS=off`). When it finishes, the build truncates the
+of the ranking index (`shmem admin index-build --never`); the workers also
+leave them while both stages that read the index are off
+(`SHMEM_QA_RERANK=off`, `SHMEM_QA_IDENT_LINKS=off`). Neither holds back
+session tracking (`SHMEM_RANK_BUILDS=0` on a server does): a write that leaves 1,000 or more facts for it still
+starts the detached build, which finishes session tracking and leaves the
+old facts out of the ranking index. When it finishes, the build truncates the
 write-ahead log, which would otherwise stay at the size of its largest
 batch.
 An `ask` never indexes: until the backlog is done, the reranker and

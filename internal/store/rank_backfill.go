@@ -632,9 +632,17 @@ func (s *FactStore) requestBackfill() {
 }
 
 // rankBacklogged reports, reading only, whether the backfill has work a
-// busy store should not wait for: facts not yet indexed, or
-// rankPendingMerge pending facts to merge.
+// busy store should not wait for: facts not yet indexed, rankPendingMerge
+// pending facts to merge, or a session backfill large enough for the
+// build (RankBuildMinBacklog facts; see buildDue). The last counts
+// whatever the user chose for the ranking index (never, or nothing reads
+// it): the build still finishes session tracking then, and leaves the
+// old facts out of the ranking index. A smaller session backfill the next
+// open's batch finishes. The caller may hold s.mu.
 func (s *FactStore) rankBacklogged() bool {
+	if left, err := s.sessionBackfillLeftLocked(); err == nil && left >= RankBuildMinBacklog {
+		return true
+	}
 	high, low, err := s.rankPending()
 	if err != nil {
 		return false
