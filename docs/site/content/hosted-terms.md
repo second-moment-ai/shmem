@@ -6,7 +6,7 @@ Last updated on July 30, 2026
 
 <h2 id="acceptance">1. Acceptance of These Terms</h2>
 
-These Terms of Use ("Terms") form a binding agreement between Second Moment AI, Inc. ("Second Moment," "we," "us," or "our") and the individual or entity that subscribes to or uses the Service ("you" or "Customer"). By clicking "I agree," submitting payment information, or accessing or using the Service, you agree to these Terms. If you use the Service on behalf of an organization, you represent and warrant that you are authorized to bind that organization, in which case "you" means that organization. These Terms incorporate by reference our privacy policy located at [https://shmem.secondmoment.ai/docs/privacy](/docs/privacy).
+These Terms of Use ("Terms") form a binding agreement between Second Moment AI, Inc. ("Second Moment," "we," "us," or "our") and the individual or entity that subscribes to or uses the Service ("you" or "Customer"). By clicking "I agree," submitting payment information, or accessing or using the Service, you agree to these Terms. If you use the Service on behalf of an organization, you represent and warrant that you are authorized to bind that organization, in which case "you" means that organization. These Terms incorporate by reference our privacy policy located at [https://shmem.secondmoment.ai/privacy](https://shmem.secondmoment.ai/privacy/).
 
 <h2 id="definitions">2. Definitions</h2>
 
