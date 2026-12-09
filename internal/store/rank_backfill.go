@@ -379,11 +379,12 @@ func (b *rankBackfill) step() time.Duration {
 }
 
 // A backfill that finds nothing left to index tells the hook registered
-// with SetRankIndexedHook, once in its life: the CLI and the MCP server
+// with SetRankIndexedHook, once in its life: the CLI and shmem-mcp
 // remove the nightly build job an earlier version installed for the
-// store (see internal/indexjob). A detached drain that ran the build
-// calls it as it finishes; the idle backfill of a long-running process,
-// once its build is done, or at its first look at a store already done.
+// store (see internal/indexjob). A detached drain calls it once it has
+// built the store, or at its first step when the store was done already;
+// the idle backfill of a long-running process, once its build is done or
+// at its first look at a store already done.
 var (
 	indexedHookMu sync.Mutex
 	indexedHook   func(dir string)
@@ -392,10 +393,12 @@ var (
 // SetRankIndexedHook registers f to be called with a store directory
 // when a backfill of it (StartRankBackfill, DrainRankBackfill) first
 // finds the one-time build done: no facts left to index, old or new, and
-// no session tracking left. Old facts the user kept out of the build
-// (SetRankBuildNever), or that nothing reads, count as done; while
-// background builds are off (SetRankBackgroundBuilds(0)) the hook is
-// never called. f runs on the backfill's goroutine and should be quick.
+// no session tracking left. Old facts kept out of the build count as
+// done: the user answered never (SetRankBuildNever), or nothing reads
+// the index as this process sees it (SetRankIndexWanted). While
+// background builds are off in this process (SetRankBackgroundBuilds(0))
+// the hook is never called. f runs on the backfill's goroutine, in a
+// drain while it holds the drain lock, so it should not block for long.
 func SetRankIndexedHook(f func(dir string)) {
 	indexedHookMu.Lock()
 	indexedHook = f

@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/indexjob"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -119,7 +120,7 @@ func Execute(version, commit string) {
 	store.SetRankBackfillSpawner(SpawnRankBackfill)
 	// A background build that finds the store fully indexed removes the
 	// nightly job an earlier version installed for it.
-	store.SetRankIndexedHook(removeIndexBuildJobFor)
+	store.SetRankIndexedHook(indexjob.RemoveForFactsDir)
 
 	// Connect any agent installed since setup, so a new Claude Code or
 	// Codex captures without the user rerunning install. Before the

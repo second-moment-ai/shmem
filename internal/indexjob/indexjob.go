@@ -94,3 +94,11 @@ func Remove(dbPath string) {
 	}
 	_ = removeJob()
 }
+
+// RemoveForFactsDir is Remove for the store whose facts directory is dir:
+// the hook the CLI and shmem-mcp register with store.SetRankIndexedHook,
+// so a background build that finds the store fully indexed removes its
+// job. Without a job it costs one unlink of the stamp and one failed
+// open of the job file; launchctl or systemctl runs only for a job that
+// builds this store.
+func RemoveForFactsDir(dir string) { Remove(filepath.Dir(dir)) }

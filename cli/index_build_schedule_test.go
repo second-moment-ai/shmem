@@ -236,7 +236,7 @@ func TestIndexBuildJob_RemovedWhenBackgroundBuildFinishes(t *testing.T) {
 	prev := store.RankDrainMaxLife
 	store.RankDrainMaxLife = time.Minute
 	t.Cleanup(func() { store.RankDrainMaxLife = prev })
-	store.SetRankIndexedHook(removeIndexBuildJobFor)
+	store.SetRankIndexedHook(indexjob.RemoveForFactsDir)
 	t.Cleanup(func() { store.SetRankIndexedHook(nil) })
 	facts, _ := filepath.Abs(filepath.Join(dbPath, "facts"))
 	if err := store.DrainRankBackfill(facts); err != nil {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"path/filepath"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -36,14 +35,6 @@ func SpawnEmbedFetch(string) {
 func SpawnRankBackfill(dir string) {
 	_ = loginflow.SpawnShmem("admin", "rank-backfill", "--dir", dir)
 }
-
-// removeIndexBuildJobFor is the CLI's store.SetRankIndexedHook: a
-// background build (a detached drain, or the idle backfill of the
-// dashboard or gateway) that finds the store at the facts directory dir
-// fully indexed removes a nightly job an earlier version installed for
-// it, and the store's reminder stamp. Without a job that is a failed
-// open of the job file.
-func removeIndexBuildJobFor(dir string) { indexjob.Remove(filepath.Dir(dir)) }
 
 // newRankBackfillCmd is the detached process SpawnRankBackfill starts.
 // Hidden: nothing else should need to run it.

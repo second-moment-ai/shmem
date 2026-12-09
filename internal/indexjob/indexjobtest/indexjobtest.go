@@ -5,7 +5,6 @@ package indexjobtest
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -14,13 +13,10 @@ import (
 
 // Fake points the job files at a fresh temporary home and records the
 // launchctl or systemctl commands, which it does not run. It returns the
-// home and the commands. It skips the test where earlier versions
-// installed no job.
+// home and the commands. Where earlier versions installed no job,
+// WriteLegacy skips the test.
 func Fake(t testing.TB) (home string, cmds *[]string) {
 	t.Helper()
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		t.Skip("no index build job on this platform")
-	}
 	home = t.TempDir()
 	// The timer stamp under the fake home.
 	t.Setenv("XDG_DATA_HOME", "")

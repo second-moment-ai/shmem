@@ -26,8 +26,6 @@
 package main
 
 import (
-	"path/filepath"
-
 	"github.com/second-moment-ai/shmem/internal/indexjob"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/servermain"
@@ -42,6 +40,6 @@ var (
 func main() {
 	// The server's idle backfill, finding a store fully indexed, removes
 	// the nightly build job an earlier version installed for it.
-	store.SetRankIndexedHook(func(dir string) { indexjob.Remove(filepath.Dir(dir)) })
+	store.SetRankIndexedHook(indexjob.RemoveForFactsDir)
 	servermain.Main(servermain.Options{Version: version, Commit: commit})
 }

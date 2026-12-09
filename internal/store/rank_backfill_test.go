@@ -609,3 +609,79 @@ func TestRankBackfill_IndexedHookOnce(t *testing.T) {
 		t.Errorf("hook called %d times, want once", calls)
 	}
 }
+
+// A store large enough for the background build (the paced batches of
+// build, as an older store of any size takes) calls the hook once the
+// build is done.
+func TestDrainRankBackfill_IndexedHookAfterBuild(t *testing.T) {
+	setBackfillTimes(t, time.Millisecond, 5*time.Millisecond, 5*time.Millisecond, 100*time.Millisecond, 10*time.Millisecond, time.Minute)
+	saved := RankBuildMinBacklog
+	RankBuildMinBacklog = 10
+	t.Cleanup(func() { RankBuildMinBacklog = saved })
+	dir := olderStore(t, rankIndexBatch+7)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var leftAtCall []int
+	setIndexedHook(t, func(string) { leftAtCall = append(leftAtCall, backlog(t, s)) })
+	if err := DrainRankBackfill(dir); err != nil {
+		t.Fatal(err)
+	}
+	if len(leftAtCall) != 1 || leftAtCall[0] != 0 {
+		t.Errorf("hook calls with backlogs %v, want one with nothing left", leftAtCall)
+	}
+}
+
+// Session tracking left to backfill is not done: no hook until it is.
+func TestRankBackfill_NoIndexedHookWithSessionsLeft(t *testing.T) {
+	setBackfillTimes(t, time.Millisecond, 5*time.Millisecond, 5*time.Millisecond, 25*time.Millisecond, time.Second, 5*time.Millisecond)
+	dir := olderStore(t, 7)
+	calls := 0
+	setIndexedHook(t, func(string) { calls++ })
+	b := newTestBackfill(t, dir)
+	b.detached = true
+	b.step() // opens the store, whose Open finishes the small session backfill
+	if _, err := b.st.db.Exec(`DELETE FROM fact_session_backfill; INSERT INTO fact_session_backfill(done_rid) VALUES (0)`); err != nil {
+		t.Fatal(err)
+	}
+	calls = 0
+	for range 20 {
+		b.step()
+	}
+	if calls != 0 {
+		t.Errorf("hook called %d times with session tracking left", calls)
+	}
+	if _, err := b.st.db.Exec(`DELETE FROM fact_session_backfill`); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		b.step()
+	}
+	if calls != 1 {
+		t.Errorf("hook called %d times once session tracking was done, want once", calls)
+	}
+}
+
+// Old facts the user kept out of the build (never) count as done.
+func TestDrainRankBackfill_IndexedHookAfterNever(t *testing.T) {
+	setBackfillTimes(t, time.Millisecond, 5*time.Millisecond, 5*time.Millisecond, 100*time.Millisecond, 10*time.Millisecond, time.Minute)
+	dir := olderStore(t, 7)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.SetRankBuildNever(true); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	setIndexedHook(t, func(string) { calls++ })
+	if err := DrainRankBackfill(dir); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || backlog(t, s) == 0 {
+		t.Errorf("hook calls %d, backlog %d; want one call with the old facts left", calls, backlog(t, s))
+	}
+}
