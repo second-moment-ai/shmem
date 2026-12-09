@@ -3011,20 +3011,6 @@ func (s *FactStore) LogRetrievals(eventType string, factIDs []string, queryStrin
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf("begin retrievals tx: %w", err)
-	}
-	defer tx.Rollback()
-
-	stmt, err := tx.Prepare(
-		`INSERT INTO retrievals (fact_id, query_string, event_type, caller_user, caller_agent) VALUES (?, ?, ?, ?, ?)`,
-	)
-	if err != nil {
-		return fmt.Errorf("prepare retrievals insert: %w", err)
-	}
-	defer stmt.Close()
-
 	// queryString is nullable: store SQL NULL when blank so the
 	// "no query passed" case is distinguishable from "user typed an
 	// empty string" at analysis time.
@@ -3033,13 +3019,25 @@ func (s *FactStore) LogRetrievals(eventType string, factIDs []string, queryStrin
 		qArg = queryString
 	}
 
-	for _, factID := range factIDs {
-		if _, err := stmt.Exec(factID, qArg, eventType, callerUser, callerAgent); err != nil {
-			return fmt.Errorf("insert retrieval row: %w", err)
+	// Write lock first, as for every store write (see withImmediateTx).
+	err := withImmediateTx(s.db, func(c *sql.Conn) error {
+		ctx := context.Background()
+		stmt, err := c.PrepareContext(ctx,
+			`INSERT INTO retrievals (fact_id, query_string, event_type, caller_user, caller_agent) VALUES (?, ?, ?, ?, ?)`,
+		)
+		if err != nil {
+			return fmt.Errorf("prepare retrievals insert: %w", err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit retrievals tx: %w", err)
+		defer stmt.Close()
+		for _, factID := range factIDs {
+			if _, err := stmt.ExecContext(ctx, factID, qArg, eventType, callerUser, callerAgent); err != nil {
+				return fmt.Errorf("insert retrieval row: %w", err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("log retrievals: %w", err)
 	}
 	return nil
 }
