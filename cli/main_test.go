@@ -40,8 +40,9 @@ func TestMain(m *testing.M) {
 	// settings (the connector deny rule); keep tests off the
 	// developer's real ones. Tests of that wiring restore these.
 	stubClaudeAppConnectors()
-	// A deferred index build schedules a launchd or systemd job: keep
-	// tests off the real ones and the real home directory.
+	// A finished index build removes the launchd or systemd job an
+	// earlier version installed: keep tests off the real ones and the
+	// real home directory.
 	cleanup := stubIndexBuildJobs()
 	code := m.Run()
 	cleanup()
@@ -50,14 +51,13 @@ func TestMain(m *testing.M) {
 
 // stubIndexBuildJobs points the scheduled index build's job files at a
 // temporary directory and makes its launchctl and systemctl calls fail,
-// so a deferred build falls back to the reminder as it does where there
-// is no scheduler, and leaves no job behind. Tests of the scheduler
-// install their own (fakeIndexBuildJobs). It returns a function removing
-// the directory.
+// so no test touches a real job. Tests of the job's removal install
+// their own (fakeIndexBuildJobs). It returns a function removing the
+// directory.
 func stubIndexBuildJobs() func() {
 	dir, err := os.MkdirTemp("", "shmem-index-build-jobs")
 	if err != nil {
-		dir = os.DevNull // job files then fail to write: no job, as wanted
+		dir = os.DevNull // no job files can be found there
 	}
 	indexBuildHomeDir = func() (string, error) { return dir, nil }
 	indexBuildConfigDir = func() (string, error) { return filepath.Join(dir, ".config"), nil }

@@ -1,10 +1,10 @@
 package cli
 
 import (
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -14,12 +14,12 @@ import (
 )
 
 // fakeIndexBuildJobs points the scheduled build's job files at a fresh
-// temporary home and records the launchctl or systemctl commands, which
-// fail when fail is set. It skips the test where there is no scheduler.
-func fakeIndexBuildJobs(t *testing.T, fail bool) *[]string {
+// temporary home and records the launchctl or systemctl commands. It
+// skips the test where earlier versions installed no job.
+func fakeIndexBuildJobs(t *testing.T) *[]string {
 	t.Helper()
-	if indexBuildScheduler == nil {
-		t.Skip("no index build scheduler on this platform")
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("no index build job on this platform")
 	}
 	home := t.TempDir()
 	// Ranking on whatever the developer's shell says, and the timer
@@ -34,9 +34,6 @@ func fakeIndexBuildJobs(t *testing.T, fail bool) *[]string {
 	cmds := []string{}
 	indexBuildRunCommand = func(name string, args ...string) error {
 		cmds = append(cmds, name+" "+strings.Join(args, " "))
-		if fail {
-			return errors.New("unavailable")
-		}
 		return nil
 	}
 	return &cmds
@@ -53,21 +50,18 @@ func fakeClock(t *testing.T, hour int) {
 	}
 }
 
-// deferScheduled makes a store with a build left and installs the job
-// for it, as an earlier version's "later" answer did; it returns the
-// store's path and the line telling the user when it runs.
-func deferScheduled(t *testing.T) (string, string) {
+// deferScheduled makes a store with a build left and writes the job
+// files an earlier version's "later" answer installed for it
+// (writeLegacyIndexBuildJob); it returns the store's path.
+func deferScheduled(t *testing.T) string {
 	t.Helper()
 	dbPath := indexBuildStore(t)
 	rewindRankIndex(t, dbPath)
-	when, err := scheduleIndexBuild(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	writeLegacyIndexBuildJob(t, dbPath)
 	if !indexBuildJobInstalled(dbPath) {
-		t.Fatal("scheduleIndexBuild installed no job")
+		t.Fatal("the job an earlier version installed is not recognized")
 	}
-	return dbPath, when
+	return dbPath
 }
 
 func jobFilesLeft() []string {
@@ -83,20 +77,8 @@ func jobFilesLeft() []string {
 // A job an earlier version installed runs index-build --scheduled for its
 // store. Building now removes it.
 func TestIndexBuildJob_ScheduledThenRemovedOnBuild(t *testing.T) {
-	fakeIndexBuildJobs(t, false)
-	dbPath, when := deferScheduled(t)
-	if when != indexBuildScheduledLine {
-		t.Errorf("scheduleIndexBuild says %q, want %q", when, indexBuildScheduledLine)
-	}
-	data, err := os.ReadFile(indexBuildJobFiles()[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"admin", "index-build", indexBuildScheduledFlag, indexBuildEnvEntry("SHMEM_DB_PATH", dbPath)} {
-		if !strings.Contains(string(data), want) {
-			t.Errorf("job lacks %q:\n%s", want, data)
-		}
-	}
+	fakeIndexBuildJobs(t)
+	dbPath := deferScheduled(t)
 	fakeIndexBuild(t, 20*time.Minute, true)
 	if err := runIndexBuild(io.Discard, dbPath, indexBuildOpts{}); err != nil {
 		t.Fatal(err)
@@ -122,15 +104,13 @@ func TestIndexBuildJob_RemovedOtherWays(t *testing.T) {
 				return err
 			}
 			// Put a job back, as one left behind would be.
-			if _, err := scheduleIndexBuild(dbPath); err != nil {
-				return err
-			}
+			writeLegacyIndexBuildJob(t, dbPath)
 			return runIndexBuild(io.Discard, dbPath, indexBuildOpts{})
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fakeIndexBuildJobs(t, false)
-			dbPath, _ := deferScheduled(t)
+			fakeIndexBuildJobs(t)
+			dbPath := deferScheduled(t)
 			if err := finish(t, dbPath); err != nil {
 				t.Fatal(err)
 			}
@@ -143,8 +123,8 @@ func TestIndexBuildJob_RemovedOtherWays(t *testing.T) {
 
 // A job for one store stays when another store's build finishes.
 func TestIndexBuildJob_OtherStoreKept(t *testing.T) {
-	fakeIndexBuildJobs(t, false)
-	dbPath, _ := deferScheduled(t)
+	fakeIndexBuildJobs(t)
+	dbPath := deferScheduled(t)
 	other := indexBuildStore(t)
 	indexBuildUnschedule(other)
 	if !indexBuildJobInstalled(dbPath) {
@@ -155,8 +135,8 @@ func TestIndexBuildJob_OtherStoreKept(t *testing.T) {
 // An install or upgrade that finds ranking turned off removes a job
 // scheduled before, which wouldn't see the change and would build.
 func TestIndexBuildJob_RemovedWhenRankingTurnedOff(t *testing.T) {
-	fakeIndexBuildJobs(t, false)
-	dbPath, _ := deferScheduled(t)
+	fakeIndexBuildJobs(t)
+	dbPath := deferScheduled(t)
 	t.Setenv(qa.RerankEnv, "off")
 	t.Setenv(qa.IdentLinksEnv, "off")
 	fakeIndexBuild(t, 20*time.Minute, true)
@@ -170,44 +150,35 @@ func TestIndexBuildJob_RemovedWhenRankingTurnedOff(t *testing.T) {
 
 // With no job installed, removing it runs nothing.
 func TestIndexBuildUnschedule_NoneInstalled(t *testing.T) {
-	cmds := fakeIndexBuildJobs(t, false)
+	cmds := fakeIndexBuildJobs(t)
 	indexBuildUnschedule(indexBuildStore(t))
 	if len(*cmds) != 0 {
 		t.Errorf("ran %q with no job installed", *cmds)
 	}
 }
 
-// When the scheduler can't load the job, no job file is left behind.
-func TestIndexBuildJob_SchedulerFailsFallsBack(t *testing.T) {
-	cmds := fakeIndexBuildJobs(t, true)
-	dbPath := indexBuildStore(t)
-	if _, err := scheduleIndexBuild(dbPath); err == nil {
-		t.Error("scheduleIndexBuild succeeded with the scheduler failing")
-	}
-	if len(*cmds) == 0 {
-		t.Fatal("the scheduler ran nothing")
-	}
-	if left := jobFilesLeft(); len(left) != 0 {
-		t.Errorf("job files left after a failed load: %v", left)
-	}
-}
-
-// The job builds only between 1:00 and 6:00: at 9:00 (a machine that
-// woke in the morning) it does nothing and stays; at 2:00 it builds
-// without asking, however long the estimate, and removes itself.
+// The job builds only between 1:00 and 6:00. At 9:00 (a Mac asleep at
+// 3:00 runs it when it wakes) it builds nothing and removes itself, so
+// it doesn't run every morning for nothing; the next write starts the
+// background build. At 2:00 it builds without asking, however long the
+// estimate, and removes itself.
 func TestRunScheduledIndexBuild_Window(t *testing.T) {
-	fakeIndexBuildJobs(t, false)
-	dbPath, _ := deferScheduled(t)
+	fakeIndexBuildJobs(t)
+	dbPath := deferScheduled(t)
 	spawned := fakeIndexBuild(t, 20*time.Hour, false)
 
 	fakeClock(t, 9)
 	if err := runScheduledIndexBuild(io.Discard, dbPath); err != nil {
 		t.Fatal(err)
 	}
-	if e, _ := buildLeft(t, dbPath); e.Empty() || !indexBuildJobInstalled(dbPath) {
-		t.Errorf("at 9:00: left %+v, job %v; want untouched", e, indexBuildJobInstalled(dbPath))
+	if e, _ := buildLeft(t, dbPath); e.Empty() || len(*spawned) != 0 {
+		t.Errorf("at 9:00: left %+v, background builds %v; want nothing built here", e, *spawned)
+	}
+	if left := jobFilesLeft(); len(left) != 0 {
+		t.Errorf("job left after a run at 9:00: %v", left)
 	}
 
+	writeLegacyIndexBuildJob(t, dbPath)
 	fakeClock(t, 2)
 	if err := runScheduledIndexBuild(io.Discard, dbPath); err != nil {
 		t.Fatal(err)
@@ -217,6 +188,31 @@ func TestRunScheduledIndexBuild_Window(t *testing.T) {
 	}
 	if left := jobFilesLeft(); len(left) != 0 {
 		t.Errorf("job left after the scheduled build: %v", left)
+	}
+}
+
+// Upgrading from the version that installed the job starts the build in
+// the background; that removes the job, which would only redo the
+// background's work.
+func TestIndexBuildJob_RemovedWhenBuildGoesToBackground(t *testing.T) {
+	for name, o := range map[string]indexBuildOpts{
+		"install or upgrade": {auto: true},
+		"no terminal":        {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeIndexBuildJobs(t)
+			dbPath := deferScheduled(t)
+			spawned := fakeIndexBuild(t, 20*time.Minute, false)
+			if err := runIndexBuild(io.Discard, dbPath, o); err != nil {
+				t.Fatal(err)
+			}
+			if len(*spawned) != 1 {
+				t.Fatalf("background builds %v, want one", *spawned)
+			}
+			if left := jobFilesLeft(); len(left) != 0 {
+				t.Errorf("job left after starting the background build: %v", left)
+			}
+		})
 	}
 }
 
@@ -230,8 +226,8 @@ func TestInIndexBuildWindow(t *testing.T) {
 
 // A scheduled run after a never only removes the job; nothing is built.
 func TestRunScheduledIndexBuild_NeverRemovesJob(t *testing.T) {
-	fakeIndexBuildJobs(t, false)
-	dbPath, _ := deferScheduled(t)
+	fakeIndexBuildJobs(t)
+	dbPath := deferScheduled(t)
 	st, err := store.Open(filepath.Join(dbPath, "facts"))
 	if err != nil {
 		t.Fatal(err)
@@ -253,39 +249,28 @@ func TestRunScheduledIndexBuild_NeverRemovesJob(t *testing.T) {
 	}
 }
 
-// The job always names its store by absolute path, the default store
-// too, so one root's default store is not taken for another's.
-func TestIndexBuildJobEnv(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("SHMEM_ROOT", root)
-	def := filepath.Join(root, "db")
-	env := indexBuildJobEnv(def)
-	if len(env) != 2 || env[0] != [2]string{"SHMEM_ROOT", root} || env[1] != [2]string{"SHMEM_DB_PATH", def} {
-		t.Errorf("default store: env %v, want SHMEM_ROOT and SHMEM_DB_PATH", env)
-	}
+// A job names its store by absolute path, the default store too, so
+// one root's default store is not taken for another's, and a relative
+// path matches the job for its absolute one.
+func TestIndexBuildJobIsFor(t *testing.T) {
+	def := filepath.Join(t.TempDir(), "db")
 	content := indexBuildEnvEntry("SHMEM_DB_PATH", def)
+	if !indexBuildJobIsFor(content, def) {
+		t.Error("a job doesn't match its own store")
+	}
 	if indexBuildJobIsFor(content, filepath.Join(t.TempDir(), "db")) {
 		t.Error("a job for one root's default store matched another's")
 	}
-}
-
-// A relative store path is written absolute, and still matches.
-func TestIndexBuildJobEnv_RelativePath(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	env := indexBuildJobEnv("mystore")
+	t.Chdir(t.TempDir())
 	abs, _ := filepath.Abs("mystore")
-	if got := env[len(env)-1]; got != [2]string{"SHMEM_DB_PATH", abs} {
-		t.Errorf("relative store: %v, want %s", got, abs)
-	}
 	if !indexBuildJobIsFor(indexBuildEnvEntry("SHMEM_DB_PATH", abs), "mystore") {
-		t.Error("the relative path doesn't match its own job")
+		t.Error("a relative path doesn't match its own job")
 	}
 }
 
-// The job's flag is on the command, hidden.
+// The flag the job runs index-build with is still on the command, hidden.
 func TestIndexBuildCmd_ScheduledFlagHidden(t *testing.T) {
-	f := newIndexBuildCmd().Flags().Lookup(strings.TrimPrefix(indexBuildScheduledFlag, "--"))
+	f := newIndexBuildCmd().Flags().Lookup("scheduled")
 	if f == nil || !f.Hidden {
 		t.Errorf("--scheduled flag: %+v, want present and hidden", f)
 	}

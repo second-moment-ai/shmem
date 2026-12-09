@@ -9,67 +9,31 @@ import (
 	"testing"
 )
 
-// The systemd user units run this binary's index-build --scheduled at
-// 3:00 (or on the next boot after a missed run), enabled with systemctl
-// --user.
-func TestIndexBuildJob_SystemdTimer(t *testing.T) {
-	cmds := fakeIndexBuildJobs(t, false)
-	cfg, _ := indexBuildConfigDir()
-	dbPath, _ := deferScheduled(t)
-	dir := filepath.Join(cfg, "systemd", "user")
-	service, err := os.ReadFile(filepath.Join(dir, "ai.secondmoment.shmem.index-build.service"))
-	if err != nil {
+// writeLegacyIndexBuildJob writes the systemd user units an earlier
+// version installed to build dbPath's store at 3:00, as it wrote them.
+func writeLegacyIndexBuildJob(t *testing.T, dbPath string) {
+	t.Helper()
+	files := indexBuildJobFiles()
+	if err := os.MkdirAll(filepath.Dir(files[0]), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	exe, _ := indexBuildExecutable()
-	for _, want := range []string{
-		"Type=oneshot\n",
-		"ExecStart=\"" + exe + "\" \"admin\" \"index-build\" \"--scheduled\"\n",
-		"Environment=\"SHMEM_DB_PATH=" + dbPath + "\"\n",
-	} {
-		if !strings.Contains(string(service), want) {
-			t.Errorf("service lacks %q:\n%s", want, service)
-		}
-	}
-	timer, err := os.ReadFile(filepath.Join(dir, "ai.secondmoment.shmem.index-build.timer"))
-	if err != nil {
+	service := "[Unit]\nDescription=shmem one-time index build\n\n[Service]\nType=oneshot\n" +
+		`ExecStart="/usr/local/bin/shmem" "admin" "index-build" "--scheduled"` + "\n" +
+		indexBuildEnvEntry("SHMEM_DB_PATH", absDBPath(dbPath))
+	timer := "[Unit]\nDescription=shmem one-time index build, at night\n\n[Timer]\nOnCalendar=*-*-* 03:00:00\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
+	if err := os.WriteFile(files[0], []byte(service), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"OnCalendar=*-*-* 03:00:00\n", "Persistent=true\n", "WantedBy=timers.target\n"} {
-		if !strings.Contains(string(timer), want) {
-			t.Errorf("timer lacks %q:\n%s", want, timer)
-		}
-	}
-	got := strings.Join(*cmds, "\n")
-	for _, want := range []string{"systemctl --user daemon-reload", "systemctl --user enable --now ai.secondmoment.shmem.index-build.timer"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("commands %q lack %q", *cmds, want)
-		}
-	}
-
-	*cmds = (*cmds)[:0]
-	indexBuildUnschedule(dbPath)
-	if len(*cmds) == 0 || (*cmds)[0] != "systemctl --user disable --now ai.secondmoment.shmem.index-build.timer" {
-		t.Errorf("removal ran %q, want the timer disabled first", *cmds)
-	}
-	if left := jobFilesLeft(); len(left) != 0 {
-		t.Errorf("units left after removal: %v", left)
+	if err := os.WriteFile(files[1], []byte(timer), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestSystemdQuote(t *testing.T) {
-	if got := systemdQuote(`/a b/"x"/50%/$HOME\`, true); got != `"/a b/\"x\"/50%%/$$HOME\\"` {
-		t.Errorf("systemdQuote = %s", got)
-	}
-	if got := systemdQuote("A=$x", false); got != `"A=$x"` {
-		t.Errorf("systemdQuote without variables = %s", got)
-	}
-}
-
-// A timer stamp left by an earlier job is removed on install and on
-// removal, so Persistent=true doesn't start the service at once.
-func TestIndexBuildJob_SystemdStampRemoved(t *testing.T) {
-	fakeIndexBuildJobs(t, false)
+// Removing the job disables the timer first, then deletes both units and
+// the timer's stamp, and reloads systemd's user manager.
+func TestIndexBuildJob_SystemdTimerRemoved(t *testing.T) {
+	cmds := fakeIndexBuildJobs(t)
+	dbPath := deferScheduled(t)
 	stamp := indexBuildTimerStampFile()
 	if err := os.MkdirAll(filepath.Dir(stamp), 0o755); err != nil {
 		t.Fatal(err)
@@ -77,17 +41,25 @@ func TestIndexBuildJob_SystemdStampRemoved(t *testing.T) {
 	if err := os.WriteFile(stamp, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	deferScheduled(t)
-	if _, err := os.Stat(stamp); !os.IsNotExist(err) {
-		t.Errorf("stamp left after install: %v", err)
+	indexBuildUnschedule(dbPath)
+	want := []string{
+		"systemctl --user disable --now ai.secondmoment.shmem.index-build.timer",
+		"systemctl --user daemon-reload",
 	}
-	if err := os.WriteFile(stamp, nil, 0o644); err != nil {
-		t.Fatal(err)
+	if strings.Join(*cmds, "\n") != strings.Join(want, "\n") {
+		t.Errorf("removal ran %q, want %q", *cmds, want)
 	}
-	if err := removeIndexBuildJob(); err != nil {
-		t.Fatal(err)
+	if left := jobFilesLeft(); len(left) != 0 {
+		t.Errorf("units left after removal: %v", left)
 	}
 	if _, err := os.Stat(stamp); !os.IsNotExist(err) {
 		t.Errorf("stamp left after removal: %v", err)
+	}
+}
+
+// The environment entry is quoted as the unit was written.
+func TestIndexBuildEnvEntry_Systemd(t *testing.T) {
+	if got := indexBuildEnvEntry("SHMEM_DB_PATH", `/a b/"x"/50%/$HOME\`); got != `Environment="SHMEM_DB_PATH=/a b/\"x\"/50%%/$HOME\\"`+"\n" {
+		t.Errorf("indexBuildEnvEntry = %s", got)
 	}
 }

@@ -2,17 +2,11 @@
 
 package cli
 
-import "errors"
-
-// No scheduler here: indexBuildScheduler stays nil, and there is no job
-// to remove.
+// No scheduler here: an earlier version installed no job, and there is
+// none to remove.
 
 func indexBuildJobFiles() []string { return nil }
 
 func indexBuildEnvEntry(k, v string) string { return k + "=" + v }
-
-func installIndexBuildJob(string) error {
-	return errors.New("no scheduler on this platform")
-}
 
 func removeIndexBuildJob() error { return nil }
