@@ -519,3 +519,44 @@ func TestStagingTargetsSkipDefaultProject(t *testing.T) {
 		t.Errorf("project_info asked about %v, want only team", asked)
 	}
 }
+
+// A project_info call that fails, not only one that runs out of time,
+// leaves its project out of the picker, so the picker says how many
+// went unanswered rather than show a short list as whole.
+func TestStagingTargetsReportsFailedProjectInfo(t *testing.T) {
+	srv, _ := setupDashboardTest(t)
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	data, _ := json.Marshal(map[string]any{
+		"version": 1, "default": "origin",
+		"remotes": map[string]any{"origin": map[string]any{"url": "https://memory.example.com/mcp", "token": "t"}},
+	})
+	if err := os.WriteFile(filepath.Join(root, "remotes.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	orig := callShareTool
+	t.Cleanup(func() { callShareTool = orig })
+	callShareTool = func(_ context.Context, tool string, args map[string]any, _ any) (string, error) {
+		switch tool {
+		case "list_projects":
+			return "Available projects:\n  alpha (1 facts)\n  team (1 facts)\n", nil
+		case "list_shared_projects":
+			return "No shared projects.", nil
+		case "project_info":
+			if args["name"] == "alpha" {
+				return "", errors.New("server error: database is locked")
+			}
+			return "Project: team\n  shared: group=crew perms=r\n", nil
+		}
+		return "", nil
+	}
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/staging/targets", nil))
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, `"own":["team"]`) {
+		t.Fatalf("targets: %d %s", rec.Code, body)
+	}
+	if !strings.Contains(body, `"own_error":"checked only 1 of 2 projects: server error: database is locked"`) {
+		t.Errorf("failed project_info not reported: %s", body)
+	}
+}

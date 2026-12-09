@@ -504,6 +504,7 @@ func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
 		}
 		shared := make([]bool, len(names))
 		answered := make([]bool, len(names))
+		errs := make([]error, len(names))
 		sem := make(chan struct{}, projectInfoFanout)
 		var wg sync.WaitGroup
 		for i, name := range names {
@@ -516,9 +517,8 @@ func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				defer func() { <-sem }()
-				var err error
-				shared[i], err = ownProjectShared(ctx, name)
-				answered[i] = err == nil
+				shared[i], errs[i] = ownProjectShared(ctx, name)
+				answered[i] = errs[i] == nil
 			}()
 		}
 		wg.Wait()
@@ -527,20 +527,25 @@ func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
 				own = append(own, name)
 			}
 		}
-		// A budget that ran out before every project was answered leaves
-		// the rest out of the list; say so rather than show a short list
-		// as whole. A budget that ran out after the last answer is no
-		// loss and goes unreported.
-		if err := ctx.Err(); err != nil {
-			missed := 0
-			for _, ok := range answered {
-				if !ok {
-					missed++
+		// A project that wasn't answered, because a call failed or the
+		// budget ran out first, is left out of the list; say so rather
+		// than show a short list as whole. A budget that ran out after
+		// the last answer is no loss and goes unreported.
+		missed := 0
+		var cause error
+		for i, ok := range answered {
+			if !ok {
+				missed++
+				if cause == nil {
+					cause = errs[i]
 				}
 			}
-			if missed > 0 {
-				ownErr = fmt.Sprintf("checked only %d of %d projects: %v", len(names)-missed, len(names), err)
+		}
+		if missed > 0 {
+			if err := ctx.Err(); err != nil {
+				cause = err
 			}
+			ownErr = fmt.Sprintf("checked only %d of %d projects: %v", len(names)-missed, len(names), cause)
 		}
 	}
 	writable, sharedErr := []string{}, ""
