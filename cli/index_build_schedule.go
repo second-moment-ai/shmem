@@ -15,8 +15,8 @@ import (
 	"github.com/second-moment-ai/shmem/internal/store"
 )
 
-// A deferred index build is scheduled to start on its own at 3:00 at
-// night, where the platform has a per-user scheduler: a launchd agent on
+// Earlier versions scheduled a deferred index build to start on its own
+// at 3:00 at night, where the platform has a per-user scheduler: a launchd agent on
 // macOS (index_build_schedule_darwin.go), a systemd user timer on Linux
 // (index_build_schedule_linux.go). The job runs
 // `shmem admin index-build --scheduled`, which builds only between 1:00
@@ -24,7 +24,15 @@ import (
 // doesn't start a long build then; it tries again the next night. Once
 // the build is done, by the job or any other path, or the user answers
 // never, the job is removed. Elsewhere the build waits for the user,
-// whom the hooks remind daily.
+// whom the hooks reminded daily. This version defers nothing, so it
+// schedules no job: scheduleIndexBuild has no caller outside tests, and
+// the install half goes in a follow-up (#417). A job an earlier version
+// installed runs once more, builds what is left, and removes itself, and
+// any build that finishes removes it too.
+
+// indexBuildScheduler is scheduleIndexBuild where the platform has a
+// per-user scheduler (macOS, Linux), nil elsewhere.
+var indexBuildScheduler func(dbPath string) (string, error)
 
 // indexBuildJobLabel names the job: the launchd label, and the systemd
 // unit names' stem.
@@ -220,8 +228,6 @@ func runScheduledIndexBuild(w io.Writer, dbPath string) error {
 			return nil
 		}
 		fmt.Fprintln(w, "Index build done.")
-	} else if _, deferred, _ := st.RankBuildDeferred(); deferred {
-		_ = st.SetRankBuildDeferred(false)
 	}
 	// Removing a launchd job stops it, and this is that job: close the
 	// store first.

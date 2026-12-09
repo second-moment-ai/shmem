@@ -18,7 +18,8 @@ import (
 
 // The idle backfill indexes the ranking index's backlog (see ranking.go),
 // and merges term_df_pending, while nothing else uses the store, so asks
-// and writes seldom wait on it. Long-running processes start it
+// and writes seldom wait on it. A large backlog it hands to the
+// background build instead (see below). Long-running processes start it
 // (StartRankBackfill: the MCP server and the dashboard through db.Cache,
 // the gateway receiver). A short-lived one (a hook, a CLI command) runs
 // none, but its write asks for a detached drain when it leaves work (see
@@ -289,10 +290,27 @@ func (b *rankBackfill) step() time.Duration {
 	if !b.detached && quiet < RankIndexIdleGap && sinceRun < RankIndexMaxWait {
 		return min(RankIndexIdleGap-quiet, RankIndexMaxWait-sinceRun)
 	}
-	high, low, err := b.st.rankPending(true)
+	high, low, err := b.st.rankPending()
 	if err != nil {
 		b.warn(err)
 		return RankIndexIdlePoll
+	}
+	if rankBuildSlotsMax() == 0 {
+		low = false // background builds turned off: old facts wait for one
+	} else {
+		due, err := b.buildDue(high, low)
+		if err != nil {
+			b.warn(err)
+			return RankIndexIdlePoll
+		}
+		if due {
+			return b.build()
+		}
+	}
+	// A build in another process (shmem admin index-build, a drain) has
+	// the facts in hand: small batches would only slip into its pauses.
+	if (high || low) && !b.detached && rankBackfillRunning(b.dir) {
+		return RankBuildRetry
 	}
 	w, err := b.st.rankChores()
 	if err != nil {
@@ -358,6 +376,123 @@ func (b *rankBackfill) step() time.Duration {
 	return max(time.Millisecond, time.Duration(float64(took)*(1/share-1)))
 }
 
+// The background build. A backlog of RankBuildMinBacklog facts or more
+// (old facts below the "low" cursor, arrivals past the writes' budgets,
+// the session-tracking backfill) is indexed in the paced large batches of the one-time build
+// (buildRankIndex), capped at RankBackgroundMaxBatch each, rather than in
+// idle batches: on a large store small commits cost several times the
+// time and many times the disk writes. The idle backfill and the detached
+// drain run it alike, holding the drain lock so no other process builds
+// the same store meanwhile, and at most rankBuildSlotsMax builds run at
+// once in a process, whatever the number of stores it holds (a server
+// after a deploy). A store waiting for a slot, or for another process's
+// build, is left alone meanwhile.
+var (
+	RankBackgroundMaxBatch = time.Second
+	RankBuildMinBacklog    = 1000
+	RankBuildRetry         = 5 * time.Second
+)
+
+var rankBuildSlots = struct {
+	sync.Mutex
+	max, used int
+}{max: 1}
+
+// SetRankBackgroundBuilds sets how many background builds may run at
+// once in this process, across stores: 1 by default, 0 for none, so the
+// old facts wait for shmem admin index-build.
+func SetRankBackgroundBuilds(n int) {
+	rankBuildSlots.Lock()
+	rankBuildSlots.max = max(n, 0)
+	rankBuildSlots.Unlock()
+}
+
+// RankBackgroundBuilds reports the limit SetRankBackgroundBuilds set.
+func RankBackgroundBuilds() int { return rankBuildSlotsMax() }
+
+func rankBuildSlotsMax() int {
+	rankBuildSlots.Lock()
+	defer rankBuildSlots.Unlock()
+	return rankBuildSlots.max
+}
+
+func acquireRankBuildSlot() bool {
+	rankBuildSlots.Lock()
+	defer rankBuildSlots.Unlock()
+	if rankBuildSlots.used >= rankBuildSlots.max {
+		return false
+	}
+	rankBuildSlots.used++
+	return true
+}
+
+func releaseRankBuildSlot() {
+	rankBuildSlots.Lock()
+	rankBuildSlots.used--
+	rankBuildSlots.Unlock()
+}
+
+// buildDue reports whether the store's backlog is one for the build: at
+// least RankBuildMinBacklog facts to index (arrivals, and old facts when
+// low says they are wanted) or left for the session backfill. A smaller
+// one costs little in idle batches, which yield to writes sooner.
+func (b *rankBackfill) buildDue(high, low bool) (bool, error) {
+	left, err := b.st.SessionBackfillLeft()
+	if err != nil || left >= RankBuildMinBacklog || (!high && !low) {
+		return left >= RankBuildMinBacklog, err
+	}
+	var arrivals, old int64
+	err = b.st.db.QueryRow(`SELECT
+		(SELECT COALESCE(MAX(seq), 0) FROM fact_arrivals) - (SELECT value FROM rank_index WHERE name = 'high'),
+		(SELECT value FROM rank_index WHERE name = 'low')`).Scan(&arrivals, &old)
+	if !low {
+		old = 0
+	}
+	return arrivals+old >= int64(RankBuildMinBacklog), err
+}
+
+// build runs the background build of the backfill's store to the end, or
+// until the backfill is stopped (or, in a drain, RankDrainBuildMaxLife
+// passes), when a slot and the drain lock are free; otherwise it leaves
+// the store for RankBuildRetry.
+func (b *rankBackfill) build() time.Duration {
+	if !acquireRankBuildSlot() {
+		return RankBuildRetry
+	}
+	defer releaseRankBuildSlot()
+	if !b.detached { // a drain holds the lock already
+		release := lockRankBackfill(filepath.Join(b.dir, rankBackfillLock))
+		if release == nil {
+			return RankBuildRetry
+		}
+		defer release()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if b.detached {
+		ctx, cancel = context.WithTimeout(context.Background(), RankDrainBuildMaxLife)
+	}
+	defer cancel()
+	if b.stop != nil {
+		go func() {
+			select {
+			case <-b.stop:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
+	_, err := b.st.buildRankIndex(ctx, nil, RankBackgroundMaxBatch, true)
+	b.lastRun = rankClock()
+	if err != nil {
+		if isBusy(err) {
+			return RankIndexIdleGap
+		}
+		b.warn(err)
+		return RankIndexIdlePoll
+	}
+	return RankIndexIdleGap
+}
+
 // A short-lived process (a hook, a CLI command) runs no backfill, and
 // one that merged pending facts itself would make its caller wait: about
 // 5 ms a fact on a store of a million. So a write in such a process that
@@ -377,8 +512,14 @@ var (
 // a backfill for one store. A variable so tests can set it.
 var RankBackfillSpawnGap = 30 * time.Second
 
-// RankDrainMaxLife bounds how long DrainRankBackfill runs.
-var RankDrainMaxLife = 10 * time.Minute
+// RankDrainMaxLife bounds how long DrainRankBackfill runs, and
+// RankDrainBuildMaxLife how long a build in it may: long enough for a
+// store of several million facts, so one the user was told is building
+// in the background is not left part-done until the next write.
+var (
+	RankDrainMaxLife      = 10 * time.Minute
+	RankDrainBuildMaxLife = time.Hour
+)
 
 // RankDrainBusyShare is RankIndexBusyShare for a drain. A drain shares
 // no process with asks, and its batches take the write lock without
@@ -445,7 +586,7 @@ func (s *FactStore) requestBackfill() {
 // busy store should not wait for: facts not yet indexed, or
 // rankPendingMerge pending facts to merge.
 func (s *FactStore) rankBacklogged() bool {
-	high, low, err := s.rankPending(true)
+	high, low, err := s.rankPending()
 	if err != nil {
 		return false
 	}

@@ -164,17 +164,12 @@ func runRankIndex(w io.Writer, dbPath string) error {
 	}
 	defer memDB.Close()
 	// The whole build's work, not just the ranking backlog: the session
-	// backfill may be left, or a deferred marker to clear, with no
-	// ranking backlog.
+	// backfill may be left with no ranking backlog.
 	est, err := memDB.Store.EstimateUpgrade(false)
 	if err != nil {
 		return err
 	}
-	_, deferred, err := memDB.Store.RankBuildDeferred()
-	if err != nil {
-		return err
-	}
-	if est.Empty() && !deferred {
+	if est.Empty() {
 		return nil
 	}
 	start := time.Now()

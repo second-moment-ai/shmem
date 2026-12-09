@@ -4,8 +4,8 @@ package cli
 
 import "errors"
 
-// No scheduler here: indexBuildScheduler stays nil, and a deferred build
-// waits for the user, whom the hooks remind daily.
+// No scheduler here: indexBuildScheduler stays nil, and there is no job
+// to remove.
 
 func indexBuildJobFiles() []string { return nil }
 

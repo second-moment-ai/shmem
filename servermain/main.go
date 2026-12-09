@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,6 +24,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/mcpserver"
 	"github.com/second-moment-ai/shmem/serverauth/accountdb"
@@ -87,6 +89,7 @@ func Main(o Options) {
 
 	config.ApplyRootFlag(os.Args[1:])
 	config.LoadShmemEnv()
+	applyRankBuilds()
 
 	if len(os.Args) > 1 && os.Args[1] == "accounts" {
 		if err := runAccounts(os.Stdout, shmemRoot(), os.Args[2:]); err != nil {
@@ -313,4 +316,22 @@ func configureHTTPEmbedModel(ctx context.Context) {
 		return
 	}
 	log.Printf("embedding model %s (the default) is not downloaded, so recall is keyword-only. Run `shmem admin embed` with this server's environment to download it and embed the store, or set SHMEM_EMBED_MODEL=potion-retrieval-32M to have this server download it, or SHMEM_EMBED_MODEL=off to turn embeddings off", cfg.Label())
+}
+
+// rankBuildsEnv sets how many stores may build their ranking index in the
+// background at once (store.SetRankBackgroundBuilds): 1 by default, 0 for
+// none, leaving old facts to shmem admin index-build.
+const rankBuildsEnv = "SHMEM_RANK_BUILDS"
+
+func applyRankBuilds() {
+	v := os.Getenv(rankBuildsEnv)
+	if v == "" {
+		return
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n < 0 {
+		log.Printf("%s=%q is not a number of builds (0 or more); keeping the default", rankBuildsEnv, v)
+		return
+	}
+	store.SetRankBackgroundBuilds(n)
 }

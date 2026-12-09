@@ -234,8 +234,8 @@ func runInstall(opts installOpts) error {
 		fmt.Printf("  %s no past sessions here. Used shmem elsewhere? %s\n", markNote(), cyan("shmem login"))
 	}
 	// The one-time index build a store from an older version has left,
-	// and whatever a large import left unindexed: built now when short,
-	// otherwise asked about or left for later.
+	// and whatever a large import left unindexed: started in the
+	// background.
 	if err := installIndexBuild(opts.noPrompt); err != nil {
 		fmt.Printf("  %s index build: %v\n", markFail(), err)
 	}

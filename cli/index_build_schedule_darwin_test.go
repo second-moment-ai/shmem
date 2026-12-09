@@ -3,7 +3,6 @@
 package cli
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -11,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // The launchd agent runs this binary's index-build --scheduled at 3:00,
@@ -77,7 +75,7 @@ func TestIndexBuildJob_LaunchdLoadFallback(t *testing.T) {
 }
 
 // A load that exits 0 having loaded nothing (print fails) is a failure:
-// the plist goes, and the user is told to run the build by hand.
+// the plist goes.
 func TestIndexBuildJob_LaunchdLoadUnverified(t *testing.T) {
 	cmds := fakeIndexBuildJobs(t, false)
 	indexBuildRunCommand = func(name string, args ...string) error {
@@ -87,17 +85,10 @@ func TestIndexBuildJob_LaunchdLoadUnverified(t *testing.T) {
 		}
 		return nil
 	}
-	dbPath := indexBuildStore(t)
-	rewindRankIndex(t, dbPath)
-	fakeIndexBuild(t, 20*time.Minute, true, answerLater)
-	var out bytes.Buffer
-	if err := runIndexBuild(&out, dbPath, indexBuildOpts{}); err != nil {
-		t.Fatal(err)
+	if _, err := scheduleIndexBuild(indexBuildStore(t)); err == nil {
+		t.Error("scheduleIndexBuild succeeded with nothing loaded")
 	}
 	if left := jobFilesLeft(); len(left) != 0 {
 		t.Errorf("plist left after an unverified load: %v", left)
-	}
-	if !strings.Contains(out.String(), "Run it when you can") {
-		t.Errorf("output lacks the manual command:\n%s", out.String())
 	}
 }
