@@ -48,13 +48,19 @@ git rev-parse --git-dir >/dev/null 2>&1 || die "run this inside a git checkout"
 
 if [ -z "$repo" ]; then
   url=$(git remote get-url origin 2>/dev/null) || die "no origin remote; pass -r OWNER/REPO"
-  repo=$(printf '%s\n' "$url" | sed -E 's#^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)##; s#\.git$##')
+  # Drop the scheme and any user or token before the host. A remote URL can
+  # carry a credential, so it is never echoed, not even in an error.
+  repo=$(printf '%s\n' "$url" | sed -E 's#^(https://|ssh://)?([^/]*@)?github\.com[:/]##; s#\.git$##')
+  [[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "can't read OWNER/REPO from origin; pass -r OWNER/REPO"
 fi
-[[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "can't read OWNER/REPO from '$repo'; pass -r"
+[[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "-r takes OWNER/REPO"
 
 if [ -z "$key" ]; then
-  key=$(gh pr view --repo "$repo" --json number --jq .number 2>/dev/null) ||
-    die "no pull request for this branch yet; open it first, or pass -k KEY"
+  # gh wants the branch named once --repo is given.
+  branch=$(git branch --show-current)
+  [ -n "$branch" ] || die "not on a branch (detached HEAD); pass -k KEY"
+  key=$(gh pr view "$branch" --repo "$repo" --json number --jq .number 2>/dev/null) ||
+    die "no pull request found for branch '$branch' in $repo; open it first, or pass -k KEY"
 fi
 [[ "$key" =~ ^[A-Za-z0-9._-]+$ ]] || die "key '$key' may only hold letters, digits, '.', '_' and '-'"
 
