@@ -278,9 +278,6 @@ done
 note ""
 note "Installed: $("$TARGET_DIR/shmem" --version 2>&1 | head -n1)"
 note ""
-note "By installing and using shmem you agree to the Self-Hosted Software Terms of Use:"
-note "    https://shmem.secondmoment.ai/docs/self-hosted-terms"
-note ""
 
 # --- Set up ---
 # `shmem install` is the rest of setup, so it runs here: one command for

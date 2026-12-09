@@ -4,7 +4,7 @@ Effective date: July 30, 2026
 
 At Second Moment AI, we take your privacy seriously. Please read this Privacy Policy to learn how we treat your personal data. **By using or accessing our Services in any manner, you acknowledge that you accept the practices and policies outlined below, and you hereby consent that we will collect, use and share your information as described in this Privacy Policy.**
 
-Remember that your use of Second Moment AI'S Services is at all times subject to our Terms of Use, for [self-hosted](/docs/self-hosted-terms) and [hosted software](/docs/hosted-terms), each of which incorporate this Privacy Policy. Any terms we use in this Policy without defining them have the definitions given to them in the Terms of Use.
+Remember that your use of Second Moment AI'S Services is at all times subject to our [Terms of Use](/docs/hosted-terms), which incorporates this Privacy Policy. Any terms we use in this Policy without defining them have the definitions given to them in the Terms of Use.
 
 You may print a copy of this Privacy Policy by <a href="javascript:window.print()">here</a>.
 

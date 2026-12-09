@@ -1,8 +1,6 @@
 # Installing shmem (agent install guide)
 
 > **You're reading this because a user pasted this URL to an AI agent and asked it to install shmem for them.** This page is structured for you, the agent, to act on without follow-up. Humans installing manually should use [Get Started](../get-started/) instead.
->
-> **Terms:** installing shmem constitutes acceptance of the [Self-Hosted Software Terms of Use](/docs/self-hosted-terms). Since you're installing on the user's behalf, surface that link so they're aware.
 
 ## TL;DR
 
