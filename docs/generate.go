@@ -51,8 +51,9 @@ var mdUnsafe = goldmark.New(
 
 // rawHTMLPages render with mdUnsafe (see above).
 var rawHTMLPages = map[string]bool{
-	"privacy":      true,
-	"hosted-terms": true,
+	"privacy":           true,
+	"self-hosted-terms": true,
+	"hosted-terms":      true,
 }
 
 type Page struct {
