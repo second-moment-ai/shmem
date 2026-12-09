@@ -1,36 +1,57 @@
 # shmem
 
-Long-term memory for LLMs. Ask questions about past conversations and get grounded answers.
+Long-term memory for you and your coding agents. shmem saves every session in
+Claude Code, Codex, and your other agents, and answers questions about that past
+work with answers grounded in, and citing, what was actually said.
 
 ```
-You: "When did I last go to the dentist?"
+$ shmem ask "why did we switch the API from sessions to JWTs?"
 
-shmem: "You visited the dentist on March 15th for a routine cleaning.
-        They recommended scheduling a follow-up in 6 months."
+The API has to stay stateless so it can scale horizontally behind the load
+balancer, and server-side sessions would have needed a shared store. You chose
+JWTs with short expiry and a refresh token instead [1], and moved the refresh
+token into an httpOnly cookie after the XSS review [2].
+
+Sources
+  [1] Auth decision: JWT over sessions, API must stay stateless
+      Feb 12 14:10 · api · github.com/acme/api
+  [2] Refresh token moved to httpOnly cookie
+      Mar 3 09:42 · api · github.com/acme/api
 ```
 
-shmem stores every conversation turn as a fact, indexes it for fast retrieval, and answers natural language questions with a grounded QA pipeline — no hallucination, because every answer is backed by stored facts.
+Your agents use the same memory through their own tools, so a new session
+already knows what earlier ones decided.
 
 ## Results
 
-**96.2% QA accuracy** on [LongMemEval](https://arxiv.org/abs/2410.10813) — 500
-questions, 50 max facts, judged by Claude Sonnet 5 (run 2026-09-14, Claude Fable 5.1).
+On [LongMemEval](https://arxiv.org/abs/2410.10813)'s long-haystack set
+(`longmemeval_s`: 500 questions, each buried in about 48 sessions of
+distractors, so shmem has to find the evidence before a model can read it),
+shmem answers **97.4%** correctly with Claude Fable 5.2, **94.8%** with Claude
+Sonnet 5.5, and **91.6%** with Claude Haiku 5.5, judged by Claude Sonnet 5
+(as of 2026-12-01).
 
-Twenty-four models were measured on the same retrieved facts, so the comparison
-isolates reasoning over context rather than retrieval quality. Retrieval itself is
-keyword + temporal (no LLM calls during search). Full leaderboard, per-question-type
-breakdown, and accuracy-vs-cost frontiers: **[benchmarks](https://shmem.secondmoment.ai/docs/latest/benchmarks/)**.
-
-Those numbers are regenerated from the run data on every refresh — the benchmarks
-page is the source, not this README.
+The [benchmarks page](https://shmem.secondmoment.ai/docs/latest/benchmarks/) is
+the source for these numbers. It has the full leaderboard of more than twenty
+models, the oracle-corpus results that measure the answering model alone,
+per-question-type breakdowns, accuracy-versus-cost and latency frontiers, and
+LoCoMo.
 
 ## Key properties
 
-- **LLM-native**: Uses LLM calls for semantic operations (summarization, QA). No vector database or embedding service required — retrieval fuses keyword (FTS5/BM25), temporal recency, and a local in-process embedding index (POTION, no API key) that is on by default.
-- **Single binary**: Go, zero runtime dependencies, cross-platform.
-- **CLI-first, MCP-capable**: `shmem ask` and `shmem query` are first-class for clients with shell access (Claude Code, Codex, Antigravity). An MCP server with 41 tools covers clients without shell access (Claude Desktop, Cursor) and remote/hosted deployments.
-- **Fast**: SQLite-backed storage. Sub-millisecond recall on 6K facts. Batch insert 1K facts in 17ms.
-- **Scalable**: Direct scoring below 10K facts for optimal accuracy; capped index-based retrieval above that.
+- **Local first.** One SQLite database on your machine; no account, no service
+  to run. Sign in only when you want the same memory on other machines or
+  shared with teammates.
+- **No vector database.** Retrieval fuses keyword search (FTS5/BM25), recency,
+  and a small embedding model that runs in-process with no API key. An LLM is
+  used only to write the answer.
+- **Single binary.** Go, cross-platform, no runtime dependencies.
+- **CLI first, MCP too.** Agents with a shell use `shmem ask` and
+  `shmem query`. `shmem-mcp` serves the same memory to clients without one
+  (Claude Desktop, Cursor) and to remote and team deployments.
+- **Your choice of model.** Anthropic, OpenAI, Gemini, Bedrock, Vertex,
+  OpenRouter, any OpenAI-compatible endpoint, a local Ollama model, or a
+  signed-in Claude Code or Codex with no API key at all.
 
 ## Install
 
@@ -39,26 +60,37 @@ page is the source, not this README.
 curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 ```
 
-That installs `shmem` and `shmem-mcp`, then runs `shmem install`, which sets everything up without asking questions: it wires every agent it detects (Claude Code, Codex, Antigravity, OpenCode) with capture hooks, imports their past sessions, and picks an LLM to answer with — an API key in your environment, a local Ollama model, or your signed-in Claude Code or Codex. Then:
+That installs `shmem` and `shmem-mcp` and runs `shmem install`, which sets
+everything up without asking questions. It connects every agent it finds
+(Claude Code, Codex, Antigravity, OpenCode) with hooks that save each session,
+imports the sessions they already have, and picks an LLM to answer with: an API
+key in your environment, a local Ollama model, or your signed-in Claude Code or
+Codex.
+
+Already installed? `shmem upgrade` updates in place.
+
+**From a release archive** (to pin a version, or on a machine without network
+access at install time): download your platform's archive from
+[Releases](https://github.com/second-moment-ai/shmem/releases/latest). The
+binaries are at the top level of the archive:
 
 ```bash
-shmem ask "what was I working on last week?"
-```
-
-Everything stays local; there is no account. `shmem login` is the next step when you want this memory on other machines or shared with teammates.
-
-Already installed? `shmem upgrade`, then `shmem install` once to connect agents you already have. After that, agents you install are connected on their own.
-
-Or download the [latest release tarball](https://github.com/second-moment-ai/homebrew-tap/releases/latest)
-for your platform, then run `shmem install`:
-
-```bash
-tar xzf shmem_*.tar.gz
-cp shmem_*/shmem shmem_*/shmem-mcp /usr/local/bin/   # or anywhere on your PATH
+# VERSION: the release to pin. PLATFORM: darwin_arm64, darwin_amd64, linux_amd64, or linux_arm64
+VERSION=0.3.47 PLATFORM=darwin_arm64
+mkdir shmem-dl && cd shmem-dl
+curl -fsSLO "https://github.com/second-moment-ai/shmem/releases/download/v${VERSION}/shmem_${VERSION}_${PLATFORM}.tar.gz"
+tar xzf "shmem_${VERSION}_${PLATFORM}.tar.gz"
+mkdir -p ~/.local/bin
+install -m 0755 shmem shmem-mcp ~/.local/bin/   # or anywhere on your PATH
 shmem install
 ```
 
-Or build from source:
+On macOS, download with `curl` as above: an archive downloaded in a browser is
+quarantined, and macOS then refuses to run the binaries. Windows archives are
+`.zip`. Each release also carries `checksums.txt`, and its archives can be
+checked with `gh attestation verify <archive> --repo second-moment-ai/shmem`.
+
+**From source** (needs Go and a C compiler, since SQLite is linked through cgo):
 
 ```bash
 git clone https://github.com/second-moment-ai/shmem && cd shmem
@@ -68,162 +100,133 @@ shmem install
 
 ## Getting started
 
-`shmem install` gives each agent it finds capture hooks that auto-save every turn, shmem's memory tools (`ask_memory`, `recall_memory`, …) as an MCP server registered in the agent's user config, and a short note on when to reach for them. Nothing is written into your repos.
+There is nothing else to set up. Work as you normally do: each session in a
+connected agent is saved as it happens, wherever it runs.
 
-To give a repo its own project tag, run `shmem init` inside it. It writes `.shmem/project`, which you can commit so teammates' sessions in the repo land in the same project, and changes nothing else:
+Ask your agent about past work in plain language ("what did we decide about
+retries last week?", "pick up where we left off on the importer"). The note
+`shmem install` added to its instructions tells it when to check memory. Or ask from the shell:
 
 ```bash
-shmem init              # project named after the directory
-shmem init my-app       # or name it
+shmem ask "what was I working on last week?"
+shmem query --since 7d "migration"   # the matching facts themselves, no LLM
+shmem dashboard --open               # browse, search, and ask in a browser
 ```
 
-**First-run note**: shmem stores everything in a single unified database at `~/.shmem/db/`. Project is a *tag* on each fact, not a separate database — so `shmem ask "..."` searches across everything by default. Use `--here` to scope to your current directory's project, `--project NAME` to scope to any tag, or `--mine` to filter to facts you authored. See [docs/site/content/projects.md](docs/site/content/projects.md) for the full model.
+Your imported history is there from the first question.
 
-For detailed setup options (local Ollama, Anthropic API, team server), see [**Get Started**](docs/site/content/get-started.md).
+When you want the same memory on your other machines or in the Claude app, or
+want to share it with teammates, sign in:
+
+```bash
+shmem login
+```
+
+Memory is organized into projects. Imported history is tagged by the repo or
+workspace it came from, and `shmem ask` searches all of it. To give a repo its
+own project, so you can scope questions or share that repo's memory, see
+[Projects](docs/site/content/projects.md).
+
+More: [Get started](docs/site/content/get-started.md),
+[things to try](docs/site/content/try-it.md),
+[choosing a model](docs/site/content/llm-providers.md), and
+[keeping secrets out of memory](docs/site/content/shmemignore.md).
 
 ## CLI
 
-The primary interface for Claude Code and other shell-capable clients:
-
 ```bash
-shmem ask "When did I last have coffee?"               # Ask a question (QA pipeline)
-shmem ask -v "What have I been working on?"            # Verbose: shows timing + fact count
-shmem query coffee -n 5                                # Search memories (multi-index retrieval)
-shmem query -s user --full                             # Filter by source, show full content
-shmem query --since 7d "deployment"                    # Time-filtered search
-shmem add "I had coffee with Sarah today"              # Add a memory (user source)
-shmem add --source llm "User prefers dark mode"        # Add with explicit source tag
-shmem query --ids "old mistake" | shmem delete --stdin # Delete matching facts
-shmem admin status                                     # Project, fact count, setup check
-shmem admin project list                               # List memory projects
-shmem admin project share my-app -g alice/team -p rw   # Share a project with a group
-shmem admin group create team                          # Create a group
-shmem admin group invite alice/team bob                # Invite a user
-shmem import --from files --project notes ~/notes/     # Import a directory of files
-shmem import --from snapshot history.ndjson -p hist    # Load a memory snapshot (NDJSON)
+shmem ask "what did we decide about caching?"      # grounded answer with sources
+shmem ask --here "..."                             # only this repo's project
+shmem query caching -n 5                           # search facts
+shmem query --since 7d --source user "deploy"      # filter by time and source
+shmem add "We pin Postgres to 17 until the upgrade" # save a fact by hand
+shmem query --ids "old mistake" | shmem delete --stdin
+shmem import --from chatgpt                        # a ChatGPT export in ~/Downloads
+shmem admin status                                 # setup check, counts, model
+shmem config show                                  # resolved configuration
+shmem login                                        # sync across machines
+shmem upgrade                                      # self-update
 ```
 
-See [docs/site/content/reference.md](docs/site/content/reference.md) for the full command reference.
+The [CLI reference](docs/site/content/cli.md) covers every command.
 
 ## MCP server
 
-For clients without shell access (Claude Desktop, Cursor) or for remote/team deployments, `shmem-mcp` exposes 41 tools over stdio or HTTP. The core set:
-
-| Tool | Description |
-|------|-------------|
-| `add_memory` | Store a fact with source (user, llm, tool) and optional caller identity |
-| `recall_memory` | Search for facts by keyword relevance, with optional caller/source filters |
-| `ask_memory` | Grounded QA — retrieves facts, formats context, generates a synthesized answer |
-| `delete_memory` | Delete facts by ID |
-| `get_stats` | Fact count, index sizes, operation counts |
-| `list_sources` | Count facts by source type |
-| `list_projects` | List all memory projects |
-| `current_project` | Get the active project name and path |
-| `whoami` | The account identity your token authenticates as (what shares are authorized against) |
-| `create_group` | Create a group for project sharing |
-| `delete_group` | Delete a group you own |
-| `invite_to_group` | Invite a user to your group |
-| `accept_invitation` | Accept a pending group invitation |
-| `list_groups` | List your groups and pending invitations |
-| `share_project` | Share a project with a group (read or read-write) |
-| `unshare_project` | Remove group access from a project |
-| `list_shared_projects` | List projects shared with you |
-
-To register `shmem-mcp` with an MCP client `shmem install` doesn't wire (Claude Desktop, Cursor), add an entry like this:
+`shmem install` already registers `shmem-mcp` with the agents it connects. For
+other MCP clients, such as Claude Desktop or Cursor, add:
 
 ```json
 {
   "mcpServers": {
     "shmem": {
       "command": "shmem-mcp",
-      "env": {
-        "SHMEM_CALLER_AGENT": "claude-desktop"
-      }
+      "env": { "SHMEM_CALLER_AGENT": "claude-desktop" }
     }
   }
 }
 ```
 
-API keys go in `~/.shmem/.env`, not in `.mcp.json`. Caller identity
-(`SHMEM_CALLER_USER`) also lives in `~/.shmem/.env` — `shmem install` writes it
-there, so the server entry carries no one developer's identity. For a shared server (`--transport streamable-http`), put bearer tokens in `keys.json` in the server's root, or set `SHMEM_OAUTH_ISSUER` for per-user login. See [docs/site/content/mcp-server.md](docs/site/content/mcp-server.md) for transport details.
+The core tools are `ask_memory` (grounded answer), `recall_memory` (search
+facts), `add_memory`, and `delete_memory`; the rest cover projects, groups, and
+sharing. API keys belong in `~/.shmem/.env`, not in the client's config.
 
-## How it works
-
-```
-┌────────────────────────────────────────────────┐
-│             MCP / CLI Interface                │
-│    (add_memory, recall_memory, ask_memory)     │
-└───────────────────┬────────────────────────────┘
-                    │
-┌───────────────────▼────────────────────────────┐
-│                MemoryDB                        │
-│   (coordinates storage + indexes + QA pipeline)│
-└───────────────────┬────────────────────────────┘
-                    │
-       ┌────────────┼────────────┐
-       │            │            │
-┌──────▼──────┐ ┌───▼───┐ ┌─────▼───────┐
-│KeywordIndex │ │Tempor.│ │EmbeddingIdx │
-│(FTS5, BM25) │ │ Index │ │ (POTION)    │
-│             │ │       │ │             │
-└─────────────┘ └───────┘ └─────────────┘
-                    │
-┌───────────────────▼────────────────────────────┐
-│             FactStore (SQLite)                 │
-│      (WAL mode, SQLite C library via cgo)      │
-└────────────────────────────────────────────────┘
-```
-
-**Retrieval**: For databases under 10K facts, all facts are scored directly (sub-millisecond). For larger databases, retrieval uses the persisted keyword (FTS5/BM25) and temporal indexes, plus the dense-embedding index.
-
-**Embeddings are on by default.** With nothing configured, shmem uses POTION `potion-retrieval-32M`: a static embedder that runs in-process, with no API key, no daemon and no network at query time. Its model files (~125 MB) are downloaded once from Hugging Face, in the background, the first time a recall needs them, and cached under the user cache directory (override with `GO_POTION_HOME`). Until the model is there, recall runs keyword + temporal only; no read or write waits on the download. Each recall spends up to half a second embedding existing facts that have no vector yet, so a large store fills in over several recalls; `shmem admin embed` does it all at once. Keyword and embedding results are fused by rank (RRF), with the POTION ranking weighted 0.2 against keyword's 0.4; an Ollama or OpenAI embedder you configure keeps 0.4 (`SHMEM_EMBED_WEIGHT` overrides both). An HTTP server (`shmem-mcp --transport streamable-http`) does not download the default model: it logs that recall is keyword-only, and `shmem admin embed`, run with the server's environment, fetches the model and fills the index. `shmem admin status` reports the index's state and coverage on its `Embeds:` line. Set `SHMEM_EMBED_MODEL=off` to turn embeddings off, `SHMEM_EMBED_DOWNLOAD=off` to stop the background download, or `SHMEM_EMBED_MODEL` (with `SHMEM_EMBED_PROVIDER`) to use another model.
-
-**QA pipeline** (`ask_memory`): Classifies the question type (temporal, knowledge-update, multi-session, etc.), retrieves relevant facts, ranks them again without a model call (a light reranker, folding of repeated facts, links between facts that share a rare identifier such as a file path or pull request number, and a lift for newer facts when the question asks about recent work), cuts each to its most question-relevant 4,000 bytes, about 4,000 characters of ASCII text (`SHMEM_QA_SIZE_LIMIT`), formats them with timestamps and session structure, then generates a grounded answer using a type-specific prompt. Each ranking stage has its own setting to turn it off; see [How it works](docs/site/content/how-it-works.md#3-ranking).
+`shmem-mcp` also runs as a shared HTTP server for a team
+(`--transport streamable-http`), with bearer tokens or per-user OIDC login. See
+[MCP server](docs/site/content/mcp-server.md),
+[transports](docs/site/content/transports.md), and
+[team setup](docs/site/content/team-setup.md).
 
 ## Configuration
 
-| Variable | Description | Default |
-|---|---|---|
-| `SHMEM_DEFAULT_PROJECT` | Project tag stamped on writes when no `.shmem/project` marker is found in cwd's walk-up. | — |
-| `SHMEM_PROJECT` | **Deprecated for the `shmem` CLI** — replaced by `SHMEM_DEFAULT_PROJECT` (or a `.shmem/project` marker). Still the canonical config mechanism for `shmem-mcp` server instances in `.mcp.json`. | — |
-| `SHMEM_ROOT` | Root data directory | `~/.shmem` |
-| `SHMEM_LLM_PROVIDER` | `ollama`, `anthropic`, `openai`, `gemini`, or `mock` | `ollama` |
-| `SHMEM_LLM_MODEL` | Model for routing/summarization | `qwen2.5:1.5b` (ollama), `claude-haiku-5-5` (anthropic), `gpt-5.6-luna` (openai), `gemini-3.8-flash` (gemini) |
-| `SHMEM_QA_PROVIDER` | Override provider for QA synthesis | same as `SHMEM_LLM_PROVIDER` |
-| `SHMEM_QA_MODEL` | Override model for QA synthesis | same as `SHMEM_LLM_MODEL` |
-| `SHMEM_EMBED_MODEL` | Embedding model for the dense-embedding index (e.g. `potion-retrieval-32M` for POTION, `nomic-embed-text` for Ollama, `text-embedding-3-small` for OpenAI). `off` turns embeddings off. | `potion-retrieval-32M` (POTION, local) |
-| `SHMEM_EMBED_PROVIDER` | Provider for the embedding index: `potion` (local, in-process), `ollama`, or `openai`. Needed with `SHMEM_EMBED_MODEL` when the QA/LLM provider has no embeddings API (`anthropic`, `bedrock`, `gemini`, …). | `potion` when `SHMEM_EMBED_MODEL` is unset or names a POTION model; otherwise falls back to `SHMEM_QA_PROVIDER` → `SHMEM_LLM_PROVIDER` → `ollama` |
-| `SHMEM_EMBED_WEIGHT` | Rank-fusion weight of the embedding ranking (keyword is 0.4). | `0.2` for POTION, `0.4` for Ollama and OpenAI |
-| `SHMEM_EMBED_DOWNLOAD` | `off` stops the background download of a missing POTION model; recall stays keyword-only until `shmem admin embed` fetches it or it is placed under `GO_POTION_HOME`. | on |
-| `SHMEM_OLLAMA_URL` | Ollama server URL | `http://localhost:11434` |
-| `SHMEM_OPENAI_BASE_URL` | Base URL for OpenAI-compatible APIs (Together AI, Groq, etc.) | `https://api.openai.com/v1` |
-| `SHMEM_NO_MODEL_PROBE` | Disable the live provider model-list lookup used for model verification and replacement suggestions | unset (probing on) |
-| `ANTHROPIC_API_KEY` | Anthropic API key | — |
-| `SHMEM_ANTHROPIC_KEY` | Alternative Anthropic key (avoids env var collisions) | — |
-| `OPENAI_API_KEY` | OpenAI API key | — |
-| `SHMEM_OPENAI_API_KEY` | Alternative OpenAI key | — |
-| `GEMINI_API_KEY` | Google Gemini API key | — |
-| `SHMEM_GEMINI_API_KEY` | Alternative Gemini key | — |
-| `SHMEM_OAUTH_ISSUER` | OIDC issuer; enables per-user login on HTTP transports | — |
-| `SHMEM_SERVER_DOMAIN` | The server's public host; MCP is served at `https://<host>/mcp`. Required with an issuer | — |
-| `SHMEM_API_KEY` | Deprecated: one shared bearer token for HTTP transports. Use `keys.json` | — |
-| `SHMEM_CALLER_USER` | Caller identity (user) | — |
-| `SHMEM_CALLER_AGENT` | Caller identity (agent); set per tool, not globally | detected agent, or `cli` |
+`shmem install` writes its choices to `~/.shmem/.env`, which both binaries
+read; edit that file or set the variables in your shell. Most setups need at
+most these:
 
-The MCP server supports three transports: `--transport stdio` (default), `--transport sse`, and `--transport streamable-http`; a server with accounts needs `streamable-http`. HTTP transports bind to `--host` / `--port` (default `127.0.0.1:8705`). Bearer tokens for HTTP transports live in `<SHMEM_ROOT>/keys.json`.
+| Variable | What it does |
+|---|---|
+| `SHMEM_PROVIDER` | LLM provider for answers: `anthropic`, `openai`, `gemini`, `bedrock`, `vertex`, `openrouter`, `ollama`, `claude-cli`, or `codex-cli`. `shmem install` picks one if unset. |
+| `SHMEM_MODEL` | Model for that provider; each has a default. |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` | Provider keys. A `SHMEM_`-prefixed form of each (`SHMEM_ANTHROPIC_KEY`, `SHMEM_OPENAI_API_KEY`, …) takes precedence, so shmem can use a different key than your other tools. Bedrock and Vertex use the standard AWS and Google credentials. |
+| `SHMEM_OLLAMA_URL` | Ollama server (default `http://localhost:11434`). |
+| `SHMEM_OPENAI_BASE_URL` | Any OpenAI-compatible endpoint (Together AI, Groq, a local server). |
+| `SHMEM_ROOT` | Where memory lives (default `~/.shmem`). |
+| `SHMEM_EMBED_MODEL` | `off` turns off the local embedding index; retrieval is then keyword and recency only. |
+
+The [environment variable reference](docs/site/content/environment.md) is the
+complete list, including per-role models, retrieval tuning, server
+authentication, and telemetry.
+
+## How it works
+
+Every turn of every session is stored as an immutable **fact**: its text, when
+it was said, who said it (you, the agent, or a tool), and which project and
+repository it came from. Facts live in a single SQLite database.
+
+**Retrieval** fuses three rankings: keyword (SQLite FTS5 with BM25), recency,
+and dense embeddings from POTION `potion-retrieval-32M`, a static embedding
+model that runs in-process. Its files (~125 MB) download once, in the
+background, the first time they're needed; until then recall is keyword and
+recency only, and nothing waits on the download.
+
+**Answering** (`shmem ask`, `ask_memory`) classifies the question (temporal,
+knowledge update, multi-session, and so on), retrieves a budget of facts for
+that type, reranks them without a model call, trims each to its most relevant
+part, and has the LLM answer from those facts alone, citing the ones it used.
+
+[How it works](docs/site/content/how-it-works.md) goes through each stage and
+its settings.
 
 ## Development
 
 ```bash
-make build             # Build bin/shmem and bin/shmem-mcp
-make test              # Run all tests
-make install           # Install to $GOPATH/bin
-go test -tags sqlite_fts5 -bench=. -benchmem ./internal/store/ ./benchmarks/  # Benchmarks
+make build    # bin/shmem and bin/shmem-mcp
+make test     # all tests
+make install  # install to $GOPATH/bin
 ```
 
-Building needs a C compiler (cgo): SQLite is the C library. The Makefile sets
-`-tags sqlite_fts5`, which the FTS5 keyword index needs.
+Building needs a C compiler (cgo), because SQLite is the C library; the
+Makefile sets `-tags sqlite_fts5`, which the keyword index needs. See
+[CONTRIBUTING.md](CONTRIBUTING.md) and [GOVERNANCE.md](GOVERNANCE.md).
 
 ## License
 
