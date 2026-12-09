@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/second-moment-ai/shmem/internal/indexjob"
 )
 
 // cliArgsEnv, when set in a test binary's environment, makes the binary
@@ -59,11 +61,11 @@ func stubIndexBuildJobs() func() {
 	if err != nil {
 		dir = os.DevNull // no job files can be found there
 	}
-	indexBuildHomeDir = func() (string, error) { return dir, nil }
-	indexBuildConfigDir = func() (string, error) { return filepath.Join(dir, ".config"), nil }
+	indexjob.HomeDir = func() (string, error) { return dir, nil }
+	indexjob.ConfigDir = func() (string, error) { return filepath.Join(dir, ".config"), nil }
 	// The timer stamp's directory comes from $XDG_DATA_HOME when set.
 	os.Unsetenv("XDG_DATA_HOME")
-	indexBuildRunCommand = func(string, ...string) error { return errors.New("no launchctl or systemctl in tests") }
+	indexjob.RunCommand = func(string, ...string) error { return errors.New("no launchctl or systemctl in tests") }
 	return func() {
 		if dir != os.DevNull {
 			os.RemoveAll(dir)

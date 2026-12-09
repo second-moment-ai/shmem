@@ -4,39 +4,24 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/indexjob"
+	"github.com/second-moment-ai/shmem/internal/indexjob/indexjobtest"
 	"github.com/second-moment-ai/shmem/internal/qa"
 	"github.com/second-moment-ai/shmem/internal/store"
 )
 
-// fakeIndexBuildJobs points the scheduled build's job files at a fresh
-// temporary home and records the launchctl or systemctl commands. It
-// skips the test where earlier versions installed no job.
+// fakeIndexBuildJobs fakes the job files and scheduler of an earlier
+// version (indexjobtest.Fake), and ranks on whatever the developer's
+// shell says. It returns the launchctl or systemctl commands run.
 func fakeIndexBuildJobs(t *testing.T) *[]string {
 	t.Helper()
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		t.Skip("no index build job on this platform")
-	}
-	home := t.TempDir()
-	// Ranking on whatever the developer's shell says, and the timer
-	// stamp under the fake home.
+	_, cmds := indexjobtest.Fake(t)
 	t.Setenv(qa.RerankEnv, "")
 	t.Setenv(qa.IdentLinksEnv, "")
-	t.Setenv("XDG_DATA_HOME", "")
-	ph, pc, pr := indexBuildHomeDir, indexBuildConfigDir, indexBuildRunCommand
-	t.Cleanup(func() { indexBuildHomeDir, indexBuildConfigDir, indexBuildRunCommand = ph, pc, pr })
-	indexBuildHomeDir = func() (string, error) { return home, nil }
-	indexBuildConfigDir = func() (string, error) { return filepath.Join(home, ".config"), nil }
-	cmds := []string{}
-	indexBuildRunCommand = func(name string, args ...string) error {
-		cmds = append(cmds, name+" "+strings.Join(args, " "))
-		return nil
-	}
-	return &cmds
+	return cmds
 }
 
 // fakeClock sets the clock a scheduled run reads to hour:00 today.
@@ -52,24 +37,28 @@ func fakeClock(t *testing.T, hour int) {
 
 // deferScheduled makes a store with a build left and writes the job
 // files an earlier version's "later" answer installed for it
-// (writeLegacyIndexBuildJob); it returns the store's path.
+// (indexjobtest.WriteLegacy), and the reminder stamp it kept; it returns
+// the store's path.
 func deferScheduled(t *testing.T) string {
 	t.Helper()
 	dbPath := indexBuildStore(t)
 	rewindRankIndex(t, dbPath)
-	writeLegacyIndexBuildJob(t, dbPath)
-	if !indexBuildJobInstalled(dbPath) {
+	indexjobtest.WriteLegacy(t, dbPath)
+	if !indexjob.Installed(dbPath) {
 		t.Fatal("the job an earlier version installed is not recognized")
+	}
+	if err := os.WriteFile(filepath.Join(dbPath, "facts", indexjob.RemindStamp), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	return dbPath
 }
 
-func jobFilesLeft() []string {
-	var left []string
-	for _, f := range indexBuildJobFiles() {
-		if _, err := os.Stat(f); err == nil {
-			left = append(left, f)
-		}
+// jobLeft is the job files left, and the store's reminder stamp if it is.
+func jobLeft(dbPath string) []string {
+	left := indexjobtest.Left()
+	stamp := filepath.Join(dbPath, "facts", indexjob.RemindStamp)
+	if _, err := os.Stat(stamp); err == nil {
+		left = append(left, stamp)
 	}
 	return left
 }
@@ -83,7 +72,7 @@ func TestIndexBuildJob_ScheduledThenRemovedOnBuild(t *testing.T) {
 	if err := runIndexBuild(io.Discard, dbPath, indexBuildOpts{}); err != nil {
 		t.Fatal(err)
 	}
-	if left := jobFilesLeft(); len(left) != 0 {
+	if left := jobLeft(dbPath); len(left) != 0 {
 		t.Errorf("job left after the build: %v", left)
 	}
 }
@@ -104,7 +93,7 @@ func TestIndexBuildJob_RemovedOtherWays(t *testing.T) {
 				return err
 			}
 			// Put a job back, as one left behind would be.
-			writeLegacyIndexBuildJob(t, dbPath)
+			indexjobtest.WriteLegacy(t, dbPath)
 			return runIndexBuild(io.Discard, dbPath, indexBuildOpts{})
 		},
 	} {
@@ -114,21 +103,10 @@ func TestIndexBuildJob_RemovedOtherWays(t *testing.T) {
 			if err := finish(t, dbPath); err != nil {
 				t.Fatal(err)
 			}
-			if left := jobFilesLeft(); len(left) != 0 {
+			if left := jobLeft(dbPath); len(left) != 0 {
 				t.Errorf("job left: %v", left)
 			}
 		})
-	}
-}
-
-// A job for one store stays when another store's build finishes.
-func TestIndexBuildJob_OtherStoreKept(t *testing.T) {
-	fakeIndexBuildJobs(t)
-	dbPath := deferScheduled(t)
-	other := indexBuildStore(t)
-	indexBuildUnschedule(other)
-	if !indexBuildJobInstalled(dbPath) {
-		t.Error("another store's build removed the job")
 	}
 }
 
@@ -143,17 +121,8 @@ func TestIndexBuildJob_RemovedWhenRankingTurnedOff(t *testing.T) {
 	if err := runIndexBuild(io.Discard, dbPath, indexBuildOpts{auto: true}); err != nil {
 		t.Fatal(err)
 	}
-	if left := jobFilesLeft(); len(left) != 0 {
+	if left := jobLeft(dbPath); len(left) != 0 {
 		t.Errorf("job left after ranking was turned off: %v", left)
-	}
-}
-
-// With no job installed, removing it runs nothing.
-func TestIndexBuildUnschedule_NoneInstalled(t *testing.T) {
-	cmds := fakeIndexBuildJobs(t)
-	indexBuildUnschedule(indexBuildStore(t))
-	if len(*cmds) != 0 {
-		t.Errorf("ran %q with no job installed", *cmds)
 	}
 }
 
@@ -174,11 +143,11 @@ func TestRunScheduledIndexBuild_Window(t *testing.T) {
 	if e, _ := buildLeft(t, dbPath); e.Empty() || len(*spawned) != 0 {
 		t.Errorf("at 9:00: left %+v, background builds %v; want nothing built here", e, *spawned)
 	}
-	if left := jobFilesLeft(); len(left) != 0 {
+	if left := jobLeft(dbPath); len(left) != 0 {
 		t.Errorf("job left after a run at 9:00: %v", left)
 	}
 
-	writeLegacyIndexBuildJob(t, dbPath)
+	indexjobtest.WriteLegacy(t, dbPath)
 	fakeClock(t, 2)
 	if err := runScheduledIndexBuild(io.Discard, dbPath); err != nil {
 		t.Fatal(err)
@@ -186,7 +155,7 @@ func TestRunScheduledIndexBuild_Window(t *testing.T) {
 	if e, _ := buildLeft(t, dbPath); !e.Empty() || len(*spawned) != 0 {
 		t.Errorf("at 2:00: left %+v, background builds %v; want built in place", e, *spawned)
 	}
-	if left := jobFilesLeft(); len(left) != 0 {
+	if left := jobLeft(dbPath); len(left) != 0 {
 		t.Errorf("job left after the scheduled build: %v", left)
 	}
 }
@@ -209,7 +178,7 @@ func TestIndexBuildJob_RemovedWhenBuildGoesToBackground(t *testing.T) {
 			if len(*spawned) != 1 {
 				t.Fatalf("background builds %v, want one", *spawned)
 			}
-			if left := jobFilesLeft(); len(left) != 0 {
+			if left := jobLeft(dbPath); len(left) != 0 {
 				t.Errorf("job left after starting the background build: %v", left)
 			}
 		})
@@ -244,27 +213,8 @@ func TestRunScheduledIndexBuild_NeverRemovesJob(t *testing.T) {
 	if e, _ := buildLeft(t, dbPath); e.Empty() {
 		t.Error("built after never")
 	}
-	if left := jobFilesLeft(); len(left) != 0 {
+	if left := jobLeft(dbPath); len(left) != 0 {
 		t.Errorf("job left after never: %v", left)
-	}
-}
-
-// A job names its store by absolute path, the default store too, so
-// one root's default store is not taken for another's, and a relative
-// path matches the job for its absolute one.
-func TestIndexBuildJobIsFor(t *testing.T) {
-	def := filepath.Join(t.TempDir(), "db")
-	content := indexBuildEnvEntry("SHMEM_DB_PATH", def)
-	if !indexBuildJobIsFor(content, def) {
-		t.Error("a job doesn't match its own store")
-	}
-	if indexBuildJobIsFor(content, filepath.Join(t.TempDir(), "db")) {
-		t.Error("a job for one root's default store matched another's")
-	}
-	t.Chdir(t.TempDir())
-	abs, _ := filepath.Abs("mystore")
-	if !indexBuildJobIsFor(indexBuildEnvEntry("SHMEM_DB_PATH", abs), "mystore") {
-		t.Error("a relative path doesn't match its own job")
 	}
 }
 
@@ -273,5 +223,32 @@ func TestIndexBuildCmd_ScheduledFlagHidden(t *testing.T) {
 	f := newIndexBuildCmd().Flags().Lookup("scheduled")
 	if f == nil || !f.Hidden {
 		t.Errorf("--scheduled flag: %+v, want present and hidden", f)
+	}
+}
+
+// A store left with a build and a job by the version that deferred it,
+// upgraded by a package manager rather than shmem upgrade: the first
+// write starts the detached drain, which builds the store and, finding
+// it fully indexed, removes the job and the reminder stamp.
+func TestIndexBuildJob_RemovedWhenBackgroundBuildFinishes(t *testing.T) {
+	cmds := fakeIndexBuildJobs(t)
+	dbPath := deferScheduled(t)
+	prev := store.RankDrainMaxLife
+	store.RankDrainMaxLife = time.Minute
+	t.Cleanup(func() { store.RankDrainMaxLife = prev })
+	store.SetRankIndexedHook(indexjob.RemoveForFactsDir)
+	t.Cleanup(func() { store.SetRankIndexedHook(nil) })
+	facts, _ := filepath.Abs(filepath.Join(dbPath, "facts"))
+	if err := store.DrainRankBackfill(facts); err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := buildLeft(t, dbPath); !e.Empty() {
+		t.Fatalf("drain left %+v", e)
+	}
+	if left := jobLeft(dbPath); len(left) != 0 {
+		t.Errorf("left after the background build: %v", left)
+	}
+	if len(*cmds) == 0 {
+		t.Error("the job was not unloaded")
 	}
 }

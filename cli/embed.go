@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/indexjob"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/projects"
@@ -178,7 +179,7 @@ func runRankIndex(w io.Writer, dbPath string) error {
 		return err
 	}
 	if done {
-		indexBuildUnschedule(dbPath)
+		indexjob.Remove(dbPath)
 	}
 	if est.RankFacts > 0 {
 		fmt.Fprintf(w, "Indexed %d facts for ranking in %s.\n", est.RankFacts, time.Since(start).Round(time.Millisecond))

@@ -193,6 +193,7 @@ type rankBackfill struct {
 	warned   bool
 	drained  bool // the last step found nothing it would do now
 	detached bool // runs in a process of its own (DrainRankBackfill)
+	indexed  bool // the indexed hook was called (noteIndexed)
 }
 
 // backfillDone is what step returns when there will never be anything
@@ -326,6 +327,7 @@ func (b *rankBackfill) step() time.Duration {
 		// A drain leaves once nothing is pending; a few left while
 		// writes are recent wait for the store to go idle, as here.
 		b.drained = w.pending == 0
+		b.noteIndexed()
 		if w.pending > 0 {
 			return min(RankIndexIdlePoll, RankIndexIdleLong-quiet)
 		}
@@ -374,6 +376,53 @@ func (b *rankBackfill) step() time.Duration {
 		share = RankIndexIdleShare
 	}
 	return max(time.Millisecond, time.Duration(float64(took)*(1/share-1)))
+}
+
+// A backfill that finds nothing left to index tells the hook registered
+// with SetRankIndexedHook, once in its life: the CLI and shmem-mcp
+// remove the nightly build job an earlier version installed for the
+// store (see internal/indexjob). A detached drain calls it once it has
+// built the store, or at its first step when the store was done already;
+// the idle backfill of a long-running process, once its build is done or
+// at its first look at a store already done.
+var (
+	indexedHookMu sync.Mutex
+	indexedHook   func(dir string)
+)
+
+// SetRankIndexedHook registers f to be called with a store directory
+// when a backfill of it (StartRankBackfill, DrainRankBackfill) first
+// finds the one-time build done: no facts left to index, old or new, and
+// no session tracking left. Old facts kept out of the build count as
+// done: the user answered never (SetRankBuildNever), or nothing reads
+// the index as this process sees it (SetRankIndexWanted). While
+// background builds are off in this process (SetRankBackgroundBuilds(0))
+// the hook is never called. f runs on the backfill's goroutine, in a
+// drain while it holds the drain lock, so it should not block for long.
+func SetRankIndexedHook(f func(dir string)) {
+	indexedHookMu.Lock()
+	indexedHook = f
+	indexedHookMu.Unlock()
+}
+
+// noteIndexed calls the indexed hook, at most once per backfill, when
+// the step that called it found no ranking work and the session-tracking
+// backfill is done too.
+func (b *rankBackfill) noteIndexed() {
+	if b.indexed || rankBuildSlotsMax() == 0 {
+		return
+	}
+	indexedHookMu.Lock()
+	f := indexedHook
+	indexedHookMu.Unlock()
+	if f == nil {
+		return
+	}
+	if left, err := b.st.SessionBackfillLeft(); err != nil || left > 0 {
+		return
+	}
+	b.indexed = true
+	f(b.dir)
 }
 
 // The background build. A backlog of RankBuildMinBacklog facts or more
