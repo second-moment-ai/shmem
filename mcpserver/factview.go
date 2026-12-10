@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html"
 	"net/http"
 	"os"
 	"strings"
@@ -309,11 +310,12 @@ func permalinkFallback() http.Handler {
 		h.Set("Cache-Control", "no-store")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
-		// id is a validated UUID, so it needs no escaping.
+		// id is a validated UUID; it's escaped anyway, as everything a
+		// page writes from a request is.
 		w.Write([]byte(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
 			`<title>shmem fact</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem}code{background:#eee;padding:1px 4px}</style>` +
 			`<h1>A shmem fact</h1><p>This link opens a fact on this shmem server for the people it was shared with.</p>` +
-			`<p>Open it from a terminal signed in to this server:</p><p><code>shmem share show ` + id + `</code></p>` +
+			`<p>Open it from a terminal signed in to this server:</p><p><code>shmem share show ` + html.EscapeString(id) + `</code></p>` +
 			`<p>Or hand the link to your agent, which opens it with the <code>share_show</code> tool.</p>`))
 	})
 }
