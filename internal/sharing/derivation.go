@@ -88,6 +88,16 @@ const (
 	ShippedDistilled = "distilled" // a fact distilled from it
 )
 
+// MetaNarratedFrom names the one fact a narration line narrates (see
+// Publisher.MintNarrated).
+const MetaNarratedFrom = "narrated_from"
+
+// shareKey identifies one share act into one target: its ledger entries
+// share the event ref.
+func shareKey(e shares.Entry) string {
+	return e.Target + "\x00" + e.Refs["event"]
+}
+
 // Shipped is one fact that reached a target on behalf of an original:
 // the original itself, its stand-in, or a line written from it.
 type Shipped struct {
@@ -114,6 +124,7 @@ func (p Publisher) ShippedAs(factID string) []Shipped {
 	}
 	var out []Shipped
 	var others []shares.Entry
+	own := map[string]bool{} // target+event where the fact shipped as itself or a stand-in
 	for _, e := range active {
 		if e.Unit != shares.UnitFact {
 			continue
@@ -121,19 +132,30 @@ func (p Publisher) ShippedAs(factID string) []Shipped {
 		switch {
 		case e.Selector == factID:
 			out = append(out, Shipped{Target: e.Target, FactID: e.Selector, Form: ShippedUnchanged})
+			own[shareKey(e)] = true
 		case e.Refs["redacted_source"] == factID:
 			out = append(out, Shipped{Target: e.Target, FactID: e.Selector, Form: ShippedRedacted})
+			own[shareKey(e)] = true
 		default:
 			others = append(others, e)
 		}
 	}
 	// Distilled facts and narration lines name their sources in
-	// distilled_from. Every line of a narrated record names the whole
-	// span, so a record is linked once per target, by its first line
-	// (the ledger's span_head).
+	// distilled_from. A narrated record is linked once per share: by
+	// this fact's own first line (narrated_from), else by the share's
+	// first narrated line that names it in distilled_from (lines from
+	// before narrated_from, or a record that gave this fact no line of
+	// its own). Every line of a span names the whole span, so in a share
+	// that shipped this fact as itself or a stand-in, its narrated
+	// neighbours aren't its narration.
 	if len(others) > 0 {
 		if memDB, err := db.Open(p.DBPath, llm.NewMockLLM(), nil); err == nil {
-			narrated := map[string]bool{} // target → its record already linked
+			type pick struct {
+				e     shares.Entry
+				index int
+			}
+			named, anyLine := map[string]pick{}, map[string]pick{}
+			var order []string
 			for _, e := range others {
 				f, err := memDB.Store.Get(types.FactID(e.Selector))
 				if err != nil || f == nil {
@@ -146,15 +168,31 @@ func (p Publisher) ShippedAs(factID string) []Shipped {
 					out = append(out, Shipped{Target: e.Target, FactID: e.Selector, Form: ShippedDistilled})
 					continue
 				}
-				head := e.Refs["span_head"]
-				if head == "" {
-					head = e.Selector
+				key := shareKey(e)
+				if own[key] {
+					continue
 				}
-				key := e.Target + "\x00" + head
-				if !narrated[key] {
-					narrated[key] = true
-					out = append(out, Shipped{Target: e.Target, FactID: head, Form: ShippedNarrated})
+				candidate := pick{e: e, index: slices.Index(e.SourceIDs, e.Selector)}
+				better := func(m map[string]pick) bool {
+					cur, ok := m[key]
+					return !ok || (candidate.index >= 0 && (cur.index < 0 || candidate.index < cur.index))
 				}
+				if _, seen := anyLine[key]; !seen {
+					order = append(order, key)
+				}
+				if better(anyLine) {
+					anyLine[key] = candidate
+				}
+				if f.Metadata[MetaNarratedFrom] == factID && better(named) {
+					named[key] = candidate
+				}
+			}
+			for _, key := range order {
+				p, ok := named[key]
+				if !ok {
+					p = anyLine[key]
+				}
+				out = append(out, Shipped{Target: p.e.Target, FactID: p.e.Selector, Form: ShippedNarrated})
 			}
 			memDB.Close()
 		}

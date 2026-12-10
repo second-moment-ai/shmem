@@ -244,7 +244,7 @@ func RedirectAPIClient(w http.ResponseWriter, r *http.Request) bool {
 	if !api {
 		return false
 	}
-	id := types.FactIDFromRef(r.PathValue("id"))
+	id := types.FactIDFromRef(r.URL.Path) // whatever the route calls its wildcard
 	if !types.ValidFactID(id) {
 		writeOpError(w, ops.Wrap(ops.NotFound, errFactNotVisible))
 		return true
@@ -261,7 +261,7 @@ func permalinkFallback() http.Handler {
 		if RedirectAPIClient(w, r) {
 			return
 		}
-		id := types.FactIDFromRef(r.PathValue("id"))
+		id := types.FactIDFromRef(r.URL.Path) // whatever the route calls its wildcard
 		if !types.ValidFactID(id) {
 			http.NotFound(w, r)
 			return
