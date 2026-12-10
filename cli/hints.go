@@ -11,8 +11,8 @@ import (
 // printOtherProjectsHint writes a short block suggesting other projects that
 // have memories, for when the currently-resolved project is empty.
 //
-// `counts` is the unified-DB tag → fact-count map (typically the return value
-// of Store.FactCountsByProject()). `current` is the currently-resolved project
+// `counts` is the folded tag → fact-count map (projects.FoldCounts of
+// Store.FactCountsByProject()). `current` is the currently-resolved project
 // name (suppressed from the list). `limit` caps how many alternatives are
 // shown. Quiet no-op if no other projects have facts.
 func printOtherProjectsHint(w io.Writer, counts map[string]int, current string, limit int) {
@@ -25,7 +25,9 @@ func printOtherProjectsHint(w io.Writer, counts map[string]int, current string, 
 		if name == current {
 			continue
 		}
-		if c == 0 {
+		// Another account's shared space can be read but not
+		// switched to, so it is no project to suggest.
+		if c == 0 || projects.IsSharedSpace(name) {
 			continue
 		}
 		candidates = append(candidates, entry{name: name, count: c})
@@ -82,9 +84,11 @@ func printLegacyMigrationHint(w io.Writer, factCount int) {
 // rather than gaslighting them about an empty current-directory project.
 //
 // `counts` is the unified-DB project tag → fact-count map (post-import, after
-// memDB.Save()). `imported` is the per-project newly-imported fact count from
+// memDB.Save()), as Store.FactCountsByProject returns it: facts in no project
+// under "". `imported` is the per-project newly-imported fact count from
 // this import run (project → new fact count, dupes excluded). `current` is
-// the project the user's cwd / env resolves to.
+// the project the user's cwd / env resolves to. Both maps are folded here
+// (projects.FoldCounts), so facts in no project are listed as "default".
 //
 // Behavior:
 //   - If `imported` is non-empty and the user's cwd does NOT resolve to one of
@@ -96,6 +100,9 @@ func printLegacyMigrationHint(w io.Writer, factCount int) {
 //     already lives in the largest imported project, fall back to printing
 //     the current-directory resolution and the legacy "other projects" hint.
 func printPostImportOrientation(w io.Writer, counts map[string]int, imported map[string]int, current string) {
+	counts = projects.FoldCounts(counts)
+	imported = projects.FoldCounts(imported)
+	current = projects.DisplayName(current)
 	currentCount := counts[current]
 
 	// Sort imported projects by newly-imported count, descending; ties broken
@@ -143,7 +150,7 @@ func printPostImportOrientation(w io.Writer, counts map[string]int, imported map
 		top := importedList[0].name
 		fmt.Fprintln(w)
 		fmt.Fprintf(w, "Query the largest:  SHMEM_DEFAULT_PROJECT=%s shmem ask \"...\"\n", top)
-		if current != "" && current != top {
+		if current != top {
 			fmt.Fprintf(w, "(Your current directory resolves to project %q with %d facts.)\n",
 				current, currentCount)
 		}

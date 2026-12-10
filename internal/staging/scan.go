@@ -13,6 +13,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -1333,8 +1334,8 @@ func unaimedWhy(cfg RulesConfig, nom Nomination) string {
 			return fmt.Sprintf("no target: rule %q names none%s, or give the rule one with: shmem share rules --edit", nom.Rule, pick)
 		}
 	}
-	if nom.Project == "" {
-		return fmt.Sprintf("no target: the moment's facts have no project, so only global rules aim it, and %q isn't one%s", nom.Rule, pick)
+	if projects.IsDefault(nom.Project) {
+		return fmt.Sprintf("no target: the moment's facts have no project, so only global rules and the %q project's rules aim it, and %q isn't one%s", projects.DefaultProject, nom.Rule, pick)
 	}
 	return fmt.Sprintf("no target: rule %q isn't one of project %q's rules or a global one, so nothing aims it%s", nom.Rule, nom.Project, pick)
 }

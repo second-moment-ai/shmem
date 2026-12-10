@@ -116,6 +116,15 @@ func (f *shareFlags) resolveTargets(ctx context.Context) ([]string, error) {
 		return []string{""}, nil
 	}
 	for _, t := range f.to {
+		// An empty --to is the configured default target, which the
+		// server resolves; only a target naming the default project,
+		// bare or with this account as owner, is refused here, as
+		// share_facts refuses both.
+		if t != "" {
+			if err := projects.ShareTargetError(sharing.Publisher{}.OwnTarget(t)); err != nil {
+				return nil, err
+			}
+		}
 		if _, _, isForeign := permissions.ParseProjectRef(t); isForeign || f.create {
 			continue // foreign refs are checked by the server against your grant
 		}
@@ -262,7 +271,7 @@ func runShareDistill(ctx context.Context, f *shareFlags) error {
 	if f.about != "" {
 		args["about"] = f.about
 	}
-	if project := projects.GetCurrentProject(); project != "default" {
+	if project := projects.GetCurrentProject(); !projects.IsDefault(project) {
 		args["project"] = project
 	}
 	if len(targets) == 1 && targets[0] != "" {

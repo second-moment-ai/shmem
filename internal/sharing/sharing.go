@@ -179,6 +179,11 @@ func (p Publisher) Share(factIDs []string, target string) (Result, error) {
 	// OwnTarget): placed, checked for conflicts and recorded under the
 	// bare name, like any share to it.
 	target = p.OwnTarget(target)
+	// Refused before anything is minted or created: a rule, the default
+	// target setting or a retarget can aim here as well as share_facts.
+	if err := projects.ShareTargetError(target); err != nil {
+		return Result{}, err
+	}
 	_, projectName, isForeign := permissions.ParseProjectRef(target)
 
 	srcFacts, err := p.getFacts(factIDs)
@@ -924,8 +929,14 @@ func (p Publisher) shareFilterSet(projectName string) func(types.Fact) (*ignore.
 	}
 	cache := map[string]*ignore.Matcher{}
 	return func(f types.Fact) (*ignore.Matcher, error) {
+		// A fact in no project came from the default project, whose rules
+		// live in projects/default/ as capture reads them; a fact from
+		// another account's space has no source rules here.
 		src := f.Project
-		if src == "default" || strings.Contains(src, "/") {
+		switch {
+		case projects.IsDefault(src):
+			src = projects.DefaultProject
+		case strings.Contains(src, "/"):
 			src = ""
 		}
 		if m, ok := cache[src]; ok {

@@ -16,6 +16,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/staging"
@@ -240,6 +241,11 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				return nil, nil, err
 			}
 			p := ws.Pub
+			if input.To != "" {
+				if err := projects.ShareTargetError(p.OwnTarget(input.To)); err != nil {
+					return nil, nil, err
+				}
+			}
 
 			ids := input.FactIDs
 			preAimed := ""
@@ -302,6 +308,12 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			}
 			// The account's own name as owner is its own project.
 			target = p.OwnTarget(target)
+			if terr := projects.ShareTargetError(target); terr != nil {
+				if minted != "" {
+					_, _ = DeleteMemory(llm.NewMockLLM(), ws.Scope, []string{minted})
+				}
+				return nil, nil, terr
+			}
 			res, err := p.Share(ids, target)
 			if err != nil {
 				// A failed share must leave no residue: delete the fact we
@@ -438,6 +450,9 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			to := strings.TrimSpace(input.To)
 			if to != "" {
 				to = p.OwnTarget(to)
+				if err := projects.ShareTargetError(to); err != nil {
+					return nil, nil, err
+				}
 				if chk := p.TargetResolver().Check(to); chk.Status == sharing.TargetUnknown {
 					return nil, nil, fmt.Errorf("unknown target %s — %s", to, chk.Hint())
 				}
@@ -1031,6 +1046,9 @@ func targetWarnings(pub sharing.Publisher, pending []staging.Item, cfg staging.R
 			add(fmt.Sprintf("%s aims at %q, which the remote doesn't know (%s) — fix share-rules.yml",
 				rt.Where, rt.Target, chk.Hint()))
 		}
+	}
+	for _, w := range cfg.Warnings() {
+		add(w)
 	}
 	return out
 }

@@ -514,3 +514,49 @@ func TestShareLogRetargetShowsFromAndTo(t *testing.T) {
 		t.Errorf("row = %+v; want a private retarget notes → bob/team", r)
 	}
 }
+
+// A fact in no project was captured under the default project's rules
+// (projects/default/.shmemignore), so a share applies them too: a rule
+// added there after capture still redacts what is shared.
+func TestShareAppliesDefaultProjectIgnoreRules(t *testing.T) {
+	p, ids := newTestPublisher(t)
+	writeProjectIgnore(t, p.Root, "default", "burst clamp\n")
+
+	res, err := p.Share([]string{string(ids[0])}, "team-memories")
+	if err != nil {
+		t.Fatalf("share: %v", err)
+	}
+	if len(res.RedactionNotes) == 0 {
+		t.Fatal("the default project's rule did not fire on a fact in no project")
+	}
+}
+
+// A share aimed at the default project, from a rule, the default target
+// setting or a retarget as well as share_facts, is refused before
+// anything is minted: no redacted stand-in is left behind.
+func TestShareToDefaultRefusedBeforeMinting(t *testing.T) {
+	p, ids := newTestPublisher(t)
+	p.Account = "dan@example.com"
+	writeProjectIgnore(t, p.Root, "default", "burst clamp\n") // would mint a redacted stand-in
+	for _, to := range []string{"default", "dan@example.com/default"} {
+		if _, err := p.Share([]string{string(ids[0])}, to); err == nil || !strings.Contains(err.Error(), `cannot share to "default"`) {
+			t.Errorf("Share(%q) = %v, want the default-target refusal", to, err)
+		}
+	}
+	memDB, err := db.Open(p.DBPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	counts, err := memDB.Store.FactCountsByProject()
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, n := range counts {
+		total += n
+	}
+	if total != len(ids) {
+		t.Errorf("store holds %d facts after refused shares, want %d (nothing minted)", total, len(ids))
+	}
+}

@@ -46,12 +46,7 @@ func (c SyncChoice) Syncs(project string) bool {
 
 // ProjectLabel names a fact's primary project as the CLI does: the
 // default project has no membership row, so its facts carry "".
-func ProjectLabel(p string) string {
-	if p == "" {
-		return projects.DefaultProject
-	}
-	return p
-}
+func ProjectLabel(p string) string { return projects.DisplayName(p) }
 
 // ProjectCount is one project's share of this machine's memory.
 type ProjectCount struct {
