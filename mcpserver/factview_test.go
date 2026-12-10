@@ -239,6 +239,7 @@ func TestPermalinkRouteProbe(t *testing.T) {
 	for pattern, want := range map[string]bool{
 		"GET /f/{id}": true, "GET /f/{ref}": true, "/f/{id}": true, "GET /f/{id...}": true, "/f/": true,
 		"GET /v1/embedded/": false, "GET /fx/{id}": false, "POST /f/{id}": false,
+		"GET /": false, "/": false, "GET /{path...}": false,
 	} {
 		if got := routesServe(map[string]http.Handler{pattern: page}, http.MethodGet, "/f/0b6f2c1e-4a8d-4f2b-9c3e-7d5a1b2c3d4e"); got != want {
 			t.Errorf("routesServe(%q) = %v, want %v", pattern, got, want)
@@ -247,7 +248,10 @@ func TestPermalinkRouteProbe(t *testing.T) {
 
 	isolateProjectEnv(t)
 	SetExtraRoutes(func(*accountdb.DB) map[string]http.Handler {
-		return map[string]http.Handler{"GET /f/{ref}": http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		return map[string]http.Handler{"GET /f/{ref}": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if RedirectAPIClient(w, r) {
+				return
+			}
 			w.Write([]byte("the build's page"))
 		})}
 	})
@@ -255,5 +259,9 @@ func TestPermalinkRouteProbe(t *testing.T) {
 	srv, _ := authHTTPServer(t, nil, map[string]keysfile.Entry{"k": {User: "alice", Root: t.TempDir()}})
 	if _, body := get(t, srv.URL+"/f/0b6f2c1e-4a8d-4f2b-9c3e-7d5a1b2c3d4e", map[string]string{"Accept": "text/html"}); body != "the build's page" {
 		t.Errorf("a build route spelled GET /f/{ref} = %q, want the build's page", body)
+	}
+	// Its page sends an agent on to the API, whatever the wildcard is called.
+	if resp, _ := get(t, srv.URL+"/f/0b6f2c1e-4a8d-4f2b-9c3e-7d5a1b2c3d4e", map[string]string{"Accept": "application/json"}); resp.StatusCode != http.StatusTemporaryRedirect || resp.Header.Get("Location") != "/v1/facts/0b6f2c1e-4a8d-4f2b-9c3e-7d5a1b2c3d4e" {
+		t.Errorf("an API client at a GET /f/{ref} page: %d to %q, want 307 to the fact API", resp.StatusCode, resp.Header.Get("Location"))
 	}
 }

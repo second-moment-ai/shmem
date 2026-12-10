@@ -127,3 +127,33 @@ func TestVisibilityOfMissingFact(t *testing.T) {
 		t.Errorf("VisibilityOf(missing) = %v, want ErrFactNotFound", err)
 	}
 }
+
+// In a share where only part of a span was narrated, a fact that shipped
+// as itself gets no narrated link, and the narrated fact's link is its
+// own first line, not the share's first fact.
+func TestShippedAsPartlyNarrated(t *testing.T) {
+	p, ids := newTestPublisher(t)
+	src, err := p.LoadFacts([]string{string(ids[1])})
+	if err != nil || len(src) != 1 {
+		t.Fatalf("load: %v", err)
+	}
+	span := []string{string(ids[0]), string(ids[1])}
+	l1, err := p.MintNarrated(src[0], types.SourceUser, "They chose the burst clamp.", src[0].Timestamp, span, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l2, err := p.MintNarrated(src[0], types.SourceLLM, "Agent confirmed it.", src[0].Timestamp, span, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Share([]string{string(ids[0]), string(l1), string(l2)}, "team-memories"); err != nil {
+		t.Fatalf("share: %v", err)
+	}
+	grantProject(t, "team-memories")
+	if got, want := p.ShippedAs(string(ids[0])), []Shipped{{"team-memories", string(ids[0]), ShippedUnchanged}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the fact shipped as itself: got %+v, want %+v", got, want)
+	}
+	if got, want := p.ShippedAs(string(ids[1])), []Shipped{{"team-memories", string(l1), ShippedNarrated}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the narrated fact: got %+v, want %+v (its own first line, not the share's first fact)", got, want)
+	}
+}
