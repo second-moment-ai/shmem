@@ -1900,42 +1900,32 @@ func ListAllProjects(scope RequestScope) (string, error) {
 
 // listProjectsScoped lists projects within a user's scoped root.
 func listProjectsScoped(scope RequestScope) (string, error) {
-	projectsRoot := filepath.Join(scope.Root, "projects")
-	entries, err := os.ReadDir(projectsRoot)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "No projects found.", nil
-		}
-		return "", fmt.Errorf("read projects dir: %w", err)
-	}
-
 	current := scope.Project
 	if current == "" {
 		current = projects.DefaultProject
 	}
+	p, err := scopedProjects(scope.Root, current)
+	if err != nil {
+		return "", err
+	}
+	return renderScopedProjects(p), nil
+}
 
-	var lines []string
-	lines = append(lines, "Available projects:")
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if projects.ValidateProjectName(name) != nil {
-			continue
-		}
+// renderScopedProjects is list_projects' text for an account's projects.
+func renderScopedProjects(p Projects) string {
+	if len(p.Projects) == 0 {
+		return "No projects found."
+	}
+	lines := []string{"Available projects:"}
+	for _, e := range p.Projects {
 		marker := ""
-		if name == current {
+		if e.Current {
 			marker = " *"
 		}
-		lines = append(lines, fmt.Sprintf("  %s%s", name, marker))
-	}
-
-	if len(lines) == 1 {
-		return "No projects found.", nil
+		lines = append(lines, fmt.Sprintf("  %s%s", e.Name, marker))
 	}
 	lines = append(lines, "\n* = current project")
-	return strings.Join(lines, "\n"), nil
+	return strings.Join(lines, "\n")
 }
 
 // CurrentProjectScoped returns info about the currently active project.

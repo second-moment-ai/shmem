@@ -139,6 +139,18 @@ settings of the machine itself.
 | `POST /v1/projects/{project}/grants` | Grant a group access to a project: `{"group", "permission"}` (`share_project`) |
 | `DELETE /v1/projects/{project}/grants?group=` | Revoke a group's access, or every group's (`unshare_project`) |
 | `GET /v1/shared-projects` | Projects shared with the caller through their groups (`list_shared_projects`) |
+| `GET /v1/groups` | Groups you own, belong to, and are invited to (`list_groups`) |
+| `POST /v1/groups` | Create a group you own: `{"name"}` (`create_group`) |
+| `DELETE /v1/groups/{owner}/{name}` | Delete a group you own (`delete_group`) |
+| `POST /v1/groups/{owner}/{name}/invitations` | Invite an account: `{"user"}` (`invite_to_group`) |
+| `POST /v1/groups/{owner}/{name}/accept` | Accept an invitation (`accept_invitation`) |
+| `GET /v1/groups/{owner}/{name}/members` | A group's roster, with display names (`members_of_group`) |
+| `GET /v1/people` | Display names of you and the people in your groups (`people`) |
+| `GET /v1/projects` | Your projects (`list_projects`) |
+| `POST /v1/projects` | Register a project: `{"name", "description"}` (`create_project`) |
+| `GET /v1/projects/{name}` | A project's fact count and grants (`project_info`) |
+| `PATCH /v1/projects/{name}` | Rename a project: `{"to"}` (`rename_project`) |
+| `DELETE /v1/projects/{name}` | Delete a project and every fact in it, irreversibly (`delete_project`) |
 
 More operations move onto the API release by release, as the MCP tools are
 built on them.

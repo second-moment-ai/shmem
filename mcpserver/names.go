@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"sort"
 	"sync/atomic"
 
@@ -100,19 +99,6 @@ func jsonResult(v any) (*mcp.CallToolResult, any, error) {
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, nil, nil
 }
 
-// namedRoster is members_of_group's answer when asked for names.
-// Pending invitees are listed without names: see peopleVisibleTo.
-func namedRoster(scope RequestScope, group string, members, pending []string) (*mcp.CallToolResult, any, error) {
-	names := namesFor(scope)
-	always := func(string) bool { return true }
-	never := func(string) bool { return false }
-	return jsonResult(struct {
-		Group   string   `json:"group"`
-		Members []Person `json:"members"`
-		Pending []Person `json:"pending"`
-	}{group, people(names, members, always), people(names, pending, never)})
-}
-
 // registerPeopleTool adds people, which a local server's sync uses to
 // learn the display names it renders with.
 func registerPeopleTool(server *mcp.Server) {
@@ -122,18 +108,12 @@ func registerPeopleTool(server *mcp.Server) {
 			Annotations: annReadOnly,
 			Description: "Use on multi-user servers to look up the display names of you and the people in your groups. Returns JSON: {\"people\": [{\"account\", \"name\"}]}; name is omitted when unknown, and for invitees who have not joined.",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			if scope.User == "" {
-				return nil, nil, fmt.Errorf("requires authenticated access")
-			}
-			accounts, confirmed, err := peopleVisibleTo(scope.User)
+		func(ctx context.Context, request *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+			p, err := opPeopleList.Run(ctx, callerOf(request), struct{}{})
 			if err != nil {
 				return nil, nil, err
 			}
-			return jsonResult(struct {
-				People []Person `json:"people"`
-			}{people(namesFor(scope), accounts, func(a string) bool { return confirmed[a] })})
+			return jsonResult(p)
 		},
 	)
 }
