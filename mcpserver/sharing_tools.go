@@ -404,14 +404,10 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			Description: "Discard a pending nomination the user does not want to share. Recorded privately; the same facts are never re-nominated. To clear a nomination without that lasting no (say, to have it proposed afresh under changed rules), use forget_nomination.\n\n" +
 				"Args:\n    nomination_id: the nomination (n-…)",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			NominationID string `json:"nomination_id"`
 		}) (*mcp.CallToolResult, any, error) {
-			ws, err := ownWorkspaceFor(request)
-			if err != nil {
-				return nil, nil, err
-			}
-			if err := staging.Discard(ws.Root(), input.NominationID, ws.Pub.ActorUser, ws.Pub.ActorAgent); err != nil {
+			if _, err := opNominationsDiscard.Run(ctx, callerOf(request), factsGetIn{ID: input.NominationID}); err != nil {
 				return nil, nil, err
 			}
 			return text("Discarded " + input.NominationID)
@@ -501,29 +497,12 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"Read-only and always safe. Use when the user asks what has been shared or what changed. Optional: project (filter to one space), since (a window), include_private (add this machine's discard judgments, which never leave it).\n\n" +
 				"Args:\n    project: only events from this shared project (optional)\n    since: only events after this — relative like '7d', '48h', '2w', or a date (optional)\n    include_private: include local-only discard judgments (optional)",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
-			Project        string `json:"project,omitempty"`
-			Since          string `json:"since,omitempty"`
-			IncludePrivate bool   `json:"include_private,omitempty"`
-		}) (*mcp.CallToolResult, any, error) {
-			ws, err := ownWorkspaceFor(request)
+		func(ctx context.Context, request *mcp.CallToolRequest, input sharesLogIn) (*mcp.CallToolResult, any, error) {
+			l, err := opSharesLog.Run(ctx, callerOf(request), input)
 			if err != nil {
 				return nil, nil, err
 			}
-			var since time.Time
-			if input.Since != "" {
-				t, err := parseSince(input.Since, time.Now())
-				if err != nil {
-					return nil, nil, err
-				}
-				since = t
-			}
-			backfillShareTitles(ws.Pub.Root)
-			rows, err := ws.Pub.ShareLog(input.Project, since, input.IncludePrivate)
-			if err != nil {
-				return nil, nil, err
-			}
-			out, _ := json.MarshalIndent(map[string]any{"log": rows}, "", "  ")
+			out, _ := json.MarshalIndent(l, "", "  ")
 			return text(string(out))
 		},
 	)
@@ -541,86 +520,37 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"Long content is paged by CHARACTER: the response carries a window of the body plus its total character count. To read further, call again with `offset` set to the returned next_offset.\n\n" +
 				"Args:\n    fact_id: the fact or nomination id, or a fact link, to inspect\n    to: for a nomination, preview sharing it to this target instead of its own (as share_facts' to would); a target the server doesn't know is refused, with the spelling it most likely meant\n    offset: first body character to return (default 0)\n    limit: max body characters to return (default 8000)",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			FactID string `json:"fact_id"`
 			To     string `json:"to,omitempty"`
 			Offset int    `json:"offset,omitempty"`
 			Limit  int    `json:"limit,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			ws, err := ownWorkspaceFor(request)
-			if err != nil {
-				return nil, nil, err
-			}
+			// The operations behind it: nominations.get and facts.get,
+			// which the HTTP API serves too.
+			c := callerOf(request)
 			input.FactID = types.FactIDFromRef(input.FactID)
-			out := map[string]any{}
+			var view any
 			var body string
-			if input.To != "" && !strings.HasPrefix(input.FactID, "n-") {
+			switch {
+			case strings.HasPrefix(input.FactID, "n-"):
+				v, err := opNominationsGet.Run(ctx, c, nominationsGetIn{ID: input.FactID, To: input.To})
+				if err != nil {
+					return nil, nil, err
+				}
+				view, body = v, v.Content
+			case input.To != "":
 				return nil, nil, fmt.Errorf("to applies only to a nomination id (n-…)")
-			}
-			if strings.HasPrefix(input.FactID, "n-") {
-				to := ""
-				if input.To != "" {
-					// Checked here, before anyone commits to the share,
-					// rather than when share_facts fails at it.
-					to = ws.Pub.OwnTarget(input.To)
-					if chk := ws.Pub.TargetResolver().Check(to); chk.Status == sharing.TargetUnknown {
-						return nil, nil, fmt.Errorf("target %q is unknown on the server — %s", input.To, chk.Hint())
-					}
-				}
-				p, err := staging.PreviewNominationTo(ws.Pub, input.FactID, to)
+			default:
+				v, err := opFactsGet.Run(ctx, c, factsGetIn{ID: input.FactID})
 				if err != nil {
 					return nil, nil, err
 				}
-				if to != "" {
-					out["previewed_target"] = to // what to the preview was computed for
-				}
-				out["kind"] = "nomination"
-				out["id"] = p.ID
-				out["title"] = p.Title
-				out["rule"] = p.Rule
-				out["target"] = p.Target
-				out["status"] = p.Status
-				out["staged"] = p.Status == staging.StatusStaged // false once shared/discarded
-				out["distilled"] = p.Distilled
-				if p.NarratedWhy != "" {
-					out["narrated_why"] = p.NarratedWhy // why it ships narrated, not raw or redacted
-				}
-				out["redacted"] = p.Redacted
-				out["source_count"] = p.SourceCount
-				// What ships, in the words every list uses, counting the
-				// facts below rather than the span they came from.
-				out["ships"] = len(p.Facts)
-				out["form"] = p.Kind()
-				if len(p.Dropped) > 0 {
-					out["dropped"] = p.Dropped // fact ids a drop rule would block from shipping
-				}
-				body = nominationBody(p.Facts)
-				// The facts one by one, for a client building its own
-				// edit buffer, and every id sharing it would place.
-				var ids []string
-				// call says whether the fact is a tool call (a subagent's
-				// report included), as sharing decides it: an imported
-				// file's paragraphs are tool facts too, but not calls.
-				var facts []map[string]any
-				for _, f := range p.Facts {
-					ids = append(ids, string(f.ID))
-					facts = append(facts, map[string]any{"id": string(f.ID), "content": f.Content, "source": string(f.Source),
-						"call": sharing.IsToolCall(f) || types.IsSubagentReport(f)})
-				}
-				out["fact_ids"] = append(ids, p.Dropped...)
-				out["facts"] = facts
-				if fact, err := sharedFactOf(ws.Root(), input.FactID); err == nil && fact != "" {
-					out["shared_fact"] = fact // what unshare_facts names
-				}
-			} else {
-				v, err := viewFact(ws.Scope, ws.Pub.ActorAgent, input.FactID)
-				if err != nil {
-					return nil, nil, err
-				}
-				b, _ := json.Marshal(v)
-				_ = json.Unmarshal(b, &out)
-				body = v.Content
+				view, body = v, v.Content
 			}
+			out := map[string]any{}
+			b, _ := json.Marshal(view)
+			_ = json.Unmarshal(b, &out)
 			window, total, hasMore, next := windowContent(body, input.Offset, input.Limit)
 			out["content"] = window
 			out["content_total_chars"] = total
@@ -632,8 +562,8 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			// The same fields as structured content, for clients that
 			// decode it: for a fact, GET /v1/facts/{id}'s FactView plus
 			// the content window.
-			b, _ := json.MarshalIndent(out, "", "  ")
-			return structured(string(b), out)
+			pretty, _ := json.MarshalIndent(out, "", "  ")
+			return structured(string(pretty), out)
 		},
 	)
 

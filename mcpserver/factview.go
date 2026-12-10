@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/ops"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/serverauth"
@@ -177,11 +177,7 @@ func displayName(scope RequestScope, account string) string {
 	return account
 }
 
-// --- The HTTP API (/v1) ---
-
-// FactAPIPattern is the route of the fact API: one fact as JSON, for
-// any client the server authenticates.
-const FactAPIPattern = "GET /v1/facts/{id}"
+// --- The HTTP API (/v1): authentication. The routes are httpapi.go's. ---
 
 // PermalinkPattern is the route of a fact's permalink (see
 // types.PermalinkPath). The server answers it with a plain page; a
@@ -193,21 +189,21 @@ const PermalinkPattern = "GET /f/{id}"
 var apiAuth serverauth.RequestAuthenticator
 
 // SetAPIAuth has the /v1 API also accept requests a authenticates, such
-// as a browser session, for GET and HEAD only: a session is a read-only
-// credential until a write endpoint checks for cross-site requests.
-// Bearer tokens are always accepted, and MCP never consults a. Call
-// before NewHTTPHandler.
+// as a browser session. Such a request's writes must also pass the
+// cross-site check (RequestHeader). Bearer tokens are always accepted,
+// and MCP never consults a. Call before NewHTTPHandler.
 func SetAPIAuth(a serverauth.RequestAuthenticator) { apiAuth = a }
 
-// identityKey carries the identity apiAuth resolved to the handler.
-type identityKey struct{}
+// sessionKey carries the identity apiAuth resolved to the handler.
+type sessionKey struct{}
 
-// requestIdentity is the caller a /v1 request was authenticated as.
-func requestIdentity(r *http.Request) serverauth.Identity {
-	if id, ok := r.Context().Value(identityKey{}).(serverauth.Identity); ok {
-		return id
+// requestCaller is the caller a /v1 request was authenticated as.
+func requestCaller(r *http.Request) ops.Caller {
+	if id, ok := r.Context().Value(sessionKey{}).(serverauth.Identity); ok {
+		return ops.Caller{User: id.User, Root: id.Root, Agent: id.Agent, Session: true}
 	}
-	return serverauth.IdentityFromTokenInfo(auth.TokenInfoFromContext(r.Context()))
+	id := serverauth.IdentityFromTokenInfo(auth.TokenInfoFromContext(r.Context()))
+	return ops.Caller{User: id.User, Root: id.Root, Agent: id.Agent}
 }
 
 // withAPIAuth wraps a /v1 handler: a request with a bearer token goes
@@ -220,15 +216,14 @@ func withAPIAuth(bearer func(http.Handler) http.Handler, h http.Handler) http.Ha
 			viaBearer.ServeHTTP(w, r)
 			return
 		}
-		if apiAuth != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		if apiAuth != nil {
 			id, ok, err := apiAuth.AuthenticateRequest(r)
 			if err != nil {
-				w.Header().Set("Retry-After", "30")
-				writeAPIError(w, http.StatusServiceUnavailable, serverauth.ErrUnavailable.Error())
+				writeOpError(w, ops.Wrap(ops.Unavailable, serverauth.ErrUnavailable))
 				return
 			}
 			if ok && id.User != "" {
-				h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, id)))
+				h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, id)))
 				return
 			}
 		}
@@ -236,39 +231,6 @@ func withAPIAuth(bearer func(http.Handler) http.Handler, h http.Handler) http.Ha
 		// tells an OAuth client where to sign in.
 		viaBearer.ServeHTTP(w, r)
 	})
-}
-
-// factAPI serves FactAPIPattern.
-func factAPI() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := types.FactIDFromRef(r.PathValue("id"))
-		if !types.ValidFactID(id) {
-			writeAPIError(w, http.StatusNotFound, errFactNotVisible.Error())
-			return
-		}
-		who := requestIdentity(r)
-		v, err := viewFact(RequestScope{Root: who.Root, User: who.User}, who.Agent, id)
-		switch {
-		case errors.Is(err, errFactNotVisible):
-			writeAPIError(w, http.StatusNotFound, err.Error())
-			return
-		case err != nil:
-			writeAPIError(w, http.StatusServiceUnavailable, err.Error())
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "private, no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		json.NewEncoder(w).Encode(v)
-	})
-}
-
-func writeAPIError(w http.ResponseWriter, status int, msg string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
 // RedirectAPIClient sends a permalink request from an API client (one
@@ -284,7 +246,7 @@ func RedirectAPIClient(w http.ResponseWriter, r *http.Request) bool {
 	}
 	id := types.FactIDFromRef(r.PathValue("id"))
 	if !types.ValidFactID(id) {
-		writeAPIError(w, http.StatusNotFound, errFactNotVisible.Error())
+		writeOpError(w, ops.Wrap(ops.NotFound, errFactNotVisible))
 		return true
 	}
 	http.Redirect(w, r, "/v1/facts/"+id, http.StatusTemporaryRedirect)

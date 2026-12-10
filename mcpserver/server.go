@@ -2273,7 +2273,9 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 		if routes == nil {
 			routes = map[string]http.Handler{}
 		}
-		routes[FactAPIPattern] = withAPIAuth(serverauth.RequireBearerToken(v, opts), factAPI())
+		for pattern, h := range apiRoutes(serverauth.RequireBearerToken(v, opts)) {
+			routes[pattern] = h
+		}
 		if !routesServe(routes, http.MethodGet, types.PermalinkPath+"00000000-0000-4000-8000-000000000000") {
 			routes[PermalinkPattern] = permalinkFallback()
 		}
