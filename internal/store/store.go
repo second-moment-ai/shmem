@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/projectname"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/warn"
 
@@ -1482,7 +1482,7 @@ func insertArgs(fact types.Fact, metaJSON []byte) []any {
 // Project field addresses ("" and "default" mean the default project —
 // no row at all).
 func membershipsFor(fact types.Fact) []string {
-	if projects.IsDefault(fact.Project) {
+	if projectname.IsDefault(fact.Project) {
 		return nil
 	}
 	return []string{fact.Project}
@@ -1554,7 +1554,7 @@ func (s *FactStore) RenameProject(from, to string) (int, error) {
 	// every membership-less fact, and renaming TO default deletes the
 	// source rows (writing the literal string 'default' would create
 	// facts no project filter can see).
-	if projects.IsDefault(from) {
+	if projectname.IsDefault(from) {
 		result, err := s.db.Exec(
 			`INSERT OR IGNORE INTO memberships (fact_id, project, actor, ts)
 			 SELECT id, ?, caller_user, ? FROM facts
@@ -1567,7 +1567,7 @@ func (s *FactStore) RenameProject(from, to string) (int, error) {
 		rows, _ := result.RowsAffected()
 		return int(rows), nil
 	}
-	if projects.IsDefault(to) {
+	if projectname.IsDefault(to) {
 		result, err := s.db.Exec(`DELETE FROM memberships WHERE project = ?`, from)
 		if err != nil {
 			return 0, fmt.Errorf("rename project: %w", err)
@@ -1608,7 +1608,7 @@ func (s *FactStore) FactCountsByProject() (map[string]int, error) {
 	// Index-only totals, then the share events among them (from their
 	// partial index) taken off. A project whose rows are all share events
 	// comes back with 0; callers that list projects drop it
-	// (projects.FoldCounts).
+	// (projectname.FoldCounts).
 	out := make(map[string]int)
 	add := func(q string, sign int) error {
 		rows, err := s.db.Query(q)
