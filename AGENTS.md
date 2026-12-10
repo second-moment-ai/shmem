@@ -90,6 +90,28 @@ them: what is ready to try (with the commands, if you gave any), what you are
 waiting on them for, and any question they haven't answered. Don't assume they
 will scroll back past the interruption to find it.
 
+### Images in a PR description
+
+When a change is visible (a page, a dashboard, terminal output worth
+showing), put a screenshot in the PR description. GitHub has no API for the
+attachments its web editor makes, so use `scripts/pr-images.sh`, once the PR
+is open:
+
+```bash
+scripts/pr-images.sh before.png after.png
+```
+
+It pushes the images to `refs/pr-assets/<PR number>` and prints a markdown
+line for each, to paste into the description with `gh pr edit`. That ref is
+not a branch: it doesn't show in the branch list, isn't fetched by a clone,
+and needs no cleanup after the merge. Don't put images on a branch, and
+don't send them to an outside image host.
+
+The script works in any repository you can push to (`-r OWNER/REPO`, or run
+it from that checkout). The images are as visible as the repository, so
+here they are public: the hygiene rules below apply to what a screenshot
+shows, too.
+
 ### Attribution
 
 GitHub shows a **comment** (on an issue, PR, or review thread) as coming from
