@@ -2284,9 +2284,9 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 	return withAuthRoutes(handler, version, routes)
 }
 
-// routesServe reports whether any of routes would serve a method request
-// for path: a build's own permalink page, however its pattern is spelled,
-// replaces the server's.
+// routesServe reports whether one of routes is a permalink page that
+// would serve a method request for path: a build's own page replaces the
+// server's however its pattern is spelled, but a catch-all doesn't.
 func routesServe(routes map[string]http.Handler, method, path string) bool {
 	mux := http.NewServeMux()
 	for pattern, h := range routes {
@@ -2296,8 +2296,10 @@ func routesServe(routes map[string]http.Handler, method, path string) bool {
 	if err != nil {
 		return false
 	}
+	// A catch-all ("GET /") matches too, but isn't a permalink page: only
+	// a route that names /f/ itself replaces the server's.
 	_, pattern := mux.Handler(req)
-	return pattern != ""
+	return strings.Contains(pattern, types.PermalinkPath)
 }
 
 // ErrSSEWithAuth is why a server with accounts refuses the sse

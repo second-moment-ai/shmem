@@ -1051,6 +1051,11 @@ func (p Publisher) MintNarrated(src types.Fact, speaker types.Source, content st
 	}
 	s.Metadata[types.MetaNarrated] = "true"
 	s.Metadata["distilled_from"] = strings.Join(span, ",")
+	// The one fact this line narrates: a span's lines all name the whole
+	// span above, which can't say whose narration a line is when only
+	// part of a span was narrated (see ShippedAs). Author-side, like
+	// distilled_from: the wire metadata allowlist leaves it out.
+	s.Metadata[MetaNarratedFrom] = string(src.ID)
 	s.OwnerUser = p.Account
 	s.Project = src.Project
 	if err := p.insertLocal(s); err != nil {
