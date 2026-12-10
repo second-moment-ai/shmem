@@ -629,8 +629,11 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				out["has_more"] = true
 				out["next_offset"] = next
 			}
+			// The same fields as structured content, for clients that
+			// decode it: for a fact, GET /v1/facts/{id}'s FactView plus
+			// the content window.
 			b, _ := json.MarshalIndent(out, "", "  ")
-			return text(string(b))
+			return structured(string(b), out)
 		},
 	)
 

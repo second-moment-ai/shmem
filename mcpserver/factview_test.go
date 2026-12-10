@@ -72,6 +72,14 @@ func TestShareShowPermalinks(t *testing.T) {
 	if own.Created.IsZero() {
 		t.Error("view carries no creation time")
 	}
+	// The structured result is the same FactView the HTTP API returns.
+	var typed FactView
+	if _, err := w.alice.CallToolStructured(context.Background(), "share_show", map[string]any{"fact_id": w.shared}, &typed); err != nil {
+		t.Fatal(err)
+	}
+	if typed.ID != w.shared || len(typed.Permalinks) != 1 || typed.Permalinks[0].URL != link || typed.Content == "" {
+		t.Errorf("structured share_show = %+v", typed)
+	}
 
 	var kept FactView
 	if err := json.Unmarshal([]byte(call(t, w.alice, "share_show", map[string]any{"fact_id": w.kept})), &kept); err != nil {
