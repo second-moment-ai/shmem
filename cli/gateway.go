@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"os/signal"
@@ -126,6 +127,8 @@ func runGatewayServe(addr, path, project, token string, includeSystem, verbose b
 		return fmt.Errorf("open memory db at %s: %w", dbPath, err)
 	}
 	defer memDB.Close()
+	// A long-running receiver: index the ranking backlog while idle.
+	defer db.StartRankBackfill(dbPath)()
 
 	ing := &ingestor{
 		memDB:   memDB,
@@ -201,20 +204,34 @@ func (i *ingestor) handleLogs(token string) http.HandlerFunc {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		// A browser is never an OTLP exporter, but any page the user
+		// visits can aim a request here, and what lands is stored as the
+		// user's own memory. Browsers always send Origin on such a
+		// request and exporters don't, so refuse it; and require the
+		// OTLP protobuf content type, which a page can only send after a
+		// CORS preflight this endpoint never answers.
+		if r.Header.Get("Origin") != "" {
+			http.Error(w, "requests from a browser are not accepted", http.StatusForbidden)
+			return
+		}
 		if token != "" && !bearerEquals(r.Header.Get("Authorization"), token) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		ct := r.Header.Get("Content-Type")
+		if mt, _, _ := mime.ParseMediaType(ct); mt != "application/x-protobuf" && mt != "application/protobuf" {
+			if strings.Contains(ct, "json") {
+				// OTLP/JSON is legal but agentgateway sends protobuf; refuse
+				// loudly rather than silently storing nothing.
+				http.Error(w, "OTLP/JSON is not supported yet; configure protocol: http (protobuf)", http.StatusUnsupportedMediaType)
+				return
+			}
+			http.Error(w, "send OTLP/HTTP protobuf (Content-Type: application/x-protobuf)", http.StatusUnsupportedMediaType)
 			return
 		}
 		body, err := io.ReadAll(io.LimitReader(r.Body, maxOTLPBody))
 		if err != nil {
 			http.Error(w, "read body", http.StatusBadRequest)
-			return
-		}
-		ct := r.Header.Get("Content-Type")
-		if strings.Contains(ct, "json") {
-			// OTLP/JSON is legal but agentgateway sends protobuf; refuse
-			// loudly rather than silently storing nothing.
-			http.Error(w, "OTLP/JSON is not supported yet; configure protocol: http (protobuf)", http.StatusUnsupportedMediaType)
 			return
 		}
 		recs, err := otlp.Decode(body)

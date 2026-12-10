@@ -62,6 +62,86 @@ Setup: OK — capturing from Claude Code (hooks and MCP server)
 | `--no-probe` | Skip the live model verification (no network calls) |
 | `--json` | Machine-readable probe; adds `qa_model` and `qa_model_status` (`ok` / `expiring` / `dead` / `unverified` / `skipped`) |
 
+## shmem admin embed
+
+Fills the embedding index now: downloads the embedding model if it isn't on
+disk (POTION `potion-retrieval-32M`, ~125 MB, once), then embeds every fact
+that has no vector.
+
+```
+$ shmem admin embed
+Downloading the potion/potion-retrieval-32M model (once; ~125 MB)...
+Embedded 25712 facts in 1.9s; 25712/25712 facts have vectors (potion/potion-retrieval-32M).
+```
+
+You don't need to run it: the model downloads in the background the first
+time a recall needs it, and each recall embeds part of the backlog. Run it
+after a large import, on a server, or on a machine with
+`SHMEM_EMBED_DOWNLOAD=off`. The `Embeds:` line of `shmem admin status` shows
+how much of the store is embedded. `SHMEM_EMBED_MODEL=off` turns embeddings
+off.
+
+It first finishes the one-time index build, as
+[`shmem admin index-build`](#shmem-admin-index-build) does, without asking.
+
+## shmem admin index-build
+
+Runs, now, the one-time index build for facts stored before a version
+that added an index: session tracking (which facts belong to which agent
+session) and the ranking index (each fact's identifiers and word counts,
+which `ask`'s reranker and identifier links read; see
+[How it works](how-it-works.md)).
+
+You don't need to run it. shmem builds these in the background on its
+own: the first write after an upgrade starts a detached process that
+indexes the old facts and exits, so no command or hook waits on it.
+`shmem install` and `shmem upgrade` start it too, and a long-running
+`shmem-mcp` (stdio or HTTP) builds the stores it holds in place, one at
+a time (`SHMEM_RANK_BUILDS` on a server). Until it is done, `ask` ranks
+with what is indexed so far. Run this command to have it done now, in
+the foreground, with a progress line. Run as another user (`sudo shmem
+upgrade`), install and upgrade skip the build and print the command to
+run as the store's owner.
+
+It first prints an estimate, timed on your store: about 2 to 3 minutes per
+million facts. On a terminal it then builds, however long the estimate.
+Without one (an agent, a script), a build estimated at a minute or more is
+started in the background instead, and the command says so; `--yes`
+builds in the foreground anyway. Ctrl-C stops a build after its current
+batch and leaves the rest to the background.
+
+`--never` keeps the old facts out of the ranking index for good: new
+facts are still indexed as they arrive, install and upgrade don't start
+the ranking build (they print one line saying how to run it), and `ask`
+ranks with what is indexed. Running this command without it still builds,
+and ends that. With `SHMEM_QA_RERANK=off` and `SHMEM_QA_IDENT_LINKS=off`
+nothing reads the ranking index: the background leaves the old facts the
+same way, and turning either back on takes effect at once. Neither holds
+back session tracking: the background still finishes it for the old
+facts, and install and upgrade start it.
+
+```
+$ shmem admin index-build
+Timing the one-time index build on this store...
+This store has a one-time index build left (980,000 facts to scan for session tracking, 975,000 facts to index for ranking): about 3 minutes.
+Building now. While it runs, agents' hooks may be slow to save memories. Ctrl-C stops it; the background does the rest.
+  session tracking: 980,000 of 980,000 facts
+  ranking index: 975,000 of 975,000 facts
+✓ Index build done in 2m48s.
+```
+
+While it runs, agents' hooks may be slow to save memories: the build
+writes up to 25,000 facts at a time, a few seconds each, pausing between
+batches so waiting writes get in (the background build keeps its batches
+to about a second). Stopping it keeps what it did. When it finishes it
+shrinks the store's write-ahead log back to nothing, unless another
+process is using the store at that moment.
+
+| Flag | Description |
+|------|-------------|
+| `--yes` | Build in the foreground even without a terminal |
+| `--never` | Keep the old facts out of the background ranking build (session tracking still finishes) |
+
 ## shmem admin models
 
 Lists the models a provider serves right now, marking the one shmem is

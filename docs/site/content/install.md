@@ -1,8 +1,6 @@
 # Installing shmem (agent install guide)
 
 > **You're reading this because a user pasted this URL to an AI agent and asked it to install shmem for them.** This page is structured for you, the agent, to act on without follow-up. Humans installing manually should use [Get Started](../get-started/) instead.
->
-> **Terms:** installing shmem constitutes acceptance of the [Self-Hosted Software Terms of Use](/docs/self-hosted-terms). Since you're installing on the user's behalf, surface that link so they're aware.
 
 ## TL;DR
 
@@ -42,6 +40,7 @@ Each step is idempotent; re-running picks up a newly installed agent or a newly 
    5. only when none of those exists and the machine doesn't sync with a hosted server: a running Ollama with a model pulled. Install warns that local answers are slower and noticeably worse; relay that line.
 
    With none of these, install prints a note saying how to add a key, an agent sign-in, or a local model, and still exits 0: capture works without an LLM, only answers wait.
+5. **Starts the one-time index build** a store from an older version needs (`shmem admin index-build`) in the background, and prints one line saying so: relay it. Nothing waits on it, and `ask` ranks with what is indexed until it is done, about 2 to 3 minutes per million facts.
 
 Flags, for when you need them:
 
@@ -154,7 +153,7 @@ Keep the container's `shmem-mcp` and the host's `shmem` on the same release.
 
 The install script detects OS and architecture, downloads the latest release from the public `homebrew-tap` repo, and installs to `~/.local/bin` when that's on `$PATH` (otherwise `/usr/local/bin`, with sudo). Overrides: `SHMEM_INSTALL_DIR=...`, `SHMEM_NO_SUDO=1`, `SHMEM_VERSION=vX.Y.Z`, and `SHMEM_NO_SETUP=1` to install the binaries without running `shmem install`.
 
-**Manual tarball (any platform, including Windows):** download `shmem_<version>_<os>_<arch>.tar.gz` from `https://github.com/second-moment-ai/homebrew-tap/releases` (`darwin_amd64`, `darwin_arm64`, `linux_amd64`, `linux_arm64`, `windows_amd64`), put `shmem` and `shmem-mcp` on `$PATH`, and run `shmem install`.
+**Manual tarball (any platform, including Windows):** download `shmem_<version>_<os>_<arch>.tar.gz` from `https://github.com/second-moment-ai/homebrew-tap/releases` (`darwin_amd64`, `darwin_arm64`, `linux_amd64`, `linux_arm64`, `windows_amd64`), put `shmem` and `shmem-mcp` on `$PATH`, and run `shmem install`. To verify a downloaded archive (v0.3.48 and later): `gh attestation verify <archive> --repo second-moment-ai/shmem --signer-workflow second-moment-ai/shmem/.github/workflows/release.yml --source-ref refs/tags/vX.Y.Z`, which exits 0 when the archive was built by the project's release workflow from that tag.
 
 Stripped containers sometimes lack `curl`/`wget` or `tar`; install them first (`apt-get install -y curl`, `apk add curl`, `dnf install -y curl`).
 
@@ -208,4 +207,4 @@ Check `~/.shmem/.env` for the config that's loaded and `shmem admin status` for 
 
 - **Hosted accounts and the Claude app.** See [Hosted](../hosted/) and [The Claude app](../claude-app/).
 - **Per-repo projects.** `shmem init` inside a repo gives it its own project tag (it writes `.shmem/project` and nothing else); it isn't part of getting started. See [Projects](../projects/).
-- **Removing shmem** (`rm -rf ~/.local/bin/shmem ~/.local/bin/shmem-mcp ~/.shmem/`). If the user changes their mind, point them at this; don't auto-uninstall.
+- **Removing shmem** (`rm -rf ~/.local/bin/shmem ~/.local/bin/shmem-mcp ~/.shmem/`). If the user changes their mind, point them at this; don't auto-uninstall. If an earlier version left an index build for later, first remove its nightly job too. On macOS: `launchctl bootout gui/$(id -u)/ai.secondmoment.shmem.index-build; rm -f ~/Library/LaunchAgents/ai.secondmoment.shmem.index-build.plist`. On Linux: `systemctl --user disable --now ai.secondmoment.shmem.index-build.timer; rm -f ~/.config/systemd/user/ai.secondmoment.shmem.index-build.{service,timer}`.

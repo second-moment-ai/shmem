@@ -37,8 +37,8 @@ shmem is an external memory system for LLMs with multi-index retrieval. Single-b
 - **MemoryDB**: Multi-index database coordinating FactStore and multiple indexes for intelligent retrieval.
 - **KeywordIndex**: Keyword retrieval over a persisted SQLite FTS5 index (BM25 ranking, porter stemming), maintained at write time by triggers — no rebuild-from-scan on load.
 - **TemporalIndex**: Time-sorted index for recency queries and context expansion (grep -C style).
-- **EmbeddingIndex** *(opt-in)*: Dense-vector similarity via a pluggable embedder (`SHMEM_EMBED_MODEL`). Vectors are persisted in SQLite and embedded incrementally (no re-embed on reload). Off by default.
-- **QAPipeline**: Grounded QA over MemoryDB — classifies questions, retrieves facts, formats context, generates answers via LLM.
+- **EmbeddingIndex**: Dense-vector similarity via a pluggable embedder, on by default with in-process POTION `potion-retrieval-32M` (`SHMEM_EMBED_MODEL` overrides; `off` disables; off under `go test` unless a test sets it). Vectors are persisted in SQLite and embedded incrementally (no re-embed on reload), at most `db.RecallEmbedBudget` per recall; `shmem admin embed` backfills. A missing model is fetched out of band and never blocks a read or write.
+- **QAPipeline**: Grounded QA over MemoryDB — classifies questions, retrieves facts, ranks them again without a model (`internal/qa/ranking.go`: recency prior, light reranker, repeat folding, identifier links, each with an `off` setting; the reranker and links read the store's ranking index, `internal/store/ranking.go`), formats context, generates answers via LLM.
 
 ## Development Workflow
 
@@ -89,6 +89,28 @@ the async result, then restate what was still open from your last reply to
 them: what is ready to try (with the commands, if you gave any), what you are
 waiting on them for, and any question they haven't answered. Don't assume they
 will scroll back past the interruption to find it.
+
+### Images in a PR description
+
+When a change is visible (a page, a dashboard, terminal output worth
+showing), put a screenshot in the PR description. GitHub has no API for the
+attachments its web editor makes, so use `scripts/pr-images.sh`, once the PR
+is open:
+
+```bash
+scripts/pr-images.sh before.png after.png
+```
+
+It pushes the images to `refs/pr-assets/<PR number>` and prints a markdown
+line for each, to paste into the description with `gh pr edit`. That ref is
+not a branch: it doesn't show in the branch list, isn't fetched by a clone,
+and needs no cleanup after the merge. Don't put images on a branch, and
+don't send them to an outside image host.
+
+The script works in any repository you can push to (`-r OWNER/REPO`, or run
+it from that checkout). The images are as visible as the repository, so
+here they are public: the hygiene rules below apply to what a screenshot
+shows, too.
 
 ### Attribution
 
@@ -191,7 +213,8 @@ internal/
   index/                 # TemporalIndex, EmbeddingIndex
   db/                    # MemoryDB: multi-index coordinator (FTS5-backed keyword)
   llm/                   # LLM interface + providers: Ollama, Anthropic, OpenAI, Gemini, OpenRouter, Mock
-  qa/                    # QA pipeline: classify, format, prompt, extract
+  qa/                    # QA pipeline: classify, rank, format, prompt, extract
+  rankterms/             # Words and identifiers the model-free ranking reads (no model)
   config/                # Env file loading (~/.shmem/.env)
   ignore/                # .shmemignore pattern filtering (redact, substitute, drop)
   projects/              # Project management (~/.shmem/projects/)
@@ -204,7 +227,7 @@ docs/site/content/       # The published docs, also embedded in the binary (`shm
 ## Key Design Decisions
 
 - **SQLite for facts** via `mattn/go-sqlite3` (the C library, cgo; built with `-tags sqlite_fts5`). Registered as the `sqlite` driver by `internal/sqlitedrv`, which also runs `_pragma=` DSN parameters on each connection
-- **Keyword index persisted in SQLite (FTS5)**, maintained at write time; the temporal index is in-memory and built lazily on first recall; the opt-in embedding index persists vectors in SQLite
+- **Keyword index persisted in SQLite (FTS5)**, maintained at write time; the temporal index is in-memory and built lazily on first recall; the embedding index persists vectors in SQLite
 - **Disk is ground truth**: MCP server reloads from disk on every operation
 - **Full-scan for small datasets**: Below 10K facts, direct scoring achieves optimal accuracy
 - **SHMEM_QA_PROVIDER**: Separate LLM provider for QA synthesis vs routing

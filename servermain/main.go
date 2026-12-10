@@ -14,10 +14,17 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
+	"syscall"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/config"
+	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/mcpserver"
 	"github.com/second-moment-ai/shmem/serverauth"
@@ -45,7 +52,9 @@ type Options struct {
 	// enforcing its own auth. It is called once at startup with the
 	// account database, which is nil when neither OIDC nor a bearer
 	// provider is configured, or when auth.db failed to open (the server
-	// logs why). Routes must handle nil, by answering 503, say.
+	// logs why). Routes must handle nil, by answering 503, say. The paths
+	// /health, /ready and /v1/ping are reserved: a route claiming one,
+	// with any method, stops the server at startup.
 	Routes func(accounts *accountdb.DB) map[string]http.Handler
 	// APIAuth has the HTTP API (/v1) also accept requests it
 	// authenticates, such as a browser session a build's own sign-in
@@ -71,7 +80,14 @@ func Main(o Options) {
 		mcpserver.SetBearerProvider(o.BearerProvider)
 	}
 	if o.Routes != nil {
-		mcpserver.SetExtraRoutes(o.Routes)
+		routes := o.Routes
+		mcpserver.SetExtraRoutes(func(accounts *accountdb.DB) map[string]http.Handler {
+			m := routes(accounts)
+			if err := mcpserver.CheckRoutes(m); err != nil {
+				log.Fatalf("Options.Routes: %v", err)
+			}
+			return m
+		})
 	}
 	if o.APIAuth != nil {
 		mcpserver.SetAPIAuth(o.APIAuth)
@@ -84,6 +100,7 @@ func Main(o Options) {
 
 	config.ApplyRootFlag(os.Args[1:])
 	config.LoadShmemEnv()
+	applyRankBuilds()
 
 	if len(os.Args) > 1 && os.Args[1] == "accounts" {
 		if err := runAccounts(os.Stdout, shmemRoot(), os.Args[2:]); err != nil {
@@ -130,12 +147,16 @@ func Main(o Options) {
 	telemetry.Version = version
 	mcpserver.SendHeartbeat(l)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-
 	log.Printf("Starting shmem MCP server v%s (transport=%s)", version, *transport)
 
 	if *transport == "stdio" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+
+		// A local install fetches a missing embedding model out of band,
+		// like the CLI. HTTP servers: see configureHTTPEmbedModel.
+		llm.SetModelFetcher(fetchEmbedModel(ctx))
+
 		// STDIO is a local install serving the user's own database:
 		// when a hosted remote is configured, keep that replica current
 		// (pre-read pulls plus a background ticker). The HTTP branch
@@ -153,6 +174,7 @@ func Main(o Options) {
 				stopSync()
 				<-tickerDone
 				disableSync()
+				mcpserver.StopRankBackfills()
 			})
 		}
 		err := mcpserver.RunSTDIO(ctx, server, mcpserver.StdioOptions{BeforeReplace: stopBackground})
@@ -163,7 +185,16 @@ func Main(o Options) {
 		return
 	}
 
-	// HTTP transports (sse or streamable-http)
+	// HTTP transports (sse or streamable-http). SIGTERM, which service
+	// managers and container orchestrators send, stops the server like
+	// Ctrl-C. serveCtx outlives the signal, so auth and other background
+	// work keep running while in-flight requests finish.
+	stopCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	serveCtx, endServe := context.WithCancel(context.Background())
+	defer endServe()
+
+	configureHTTPEmbedModel(serveCtx)
 	apiKey := os.Getenv("SHMEM_API_KEY")
 	root := shmemRoot()
 	keysFile, err := keysFilePath(root)
@@ -176,11 +207,19 @@ func Main(o Options) {
 	// userRegistry, and so OIDC and API keys can place auth.db and new
 	// users' data roots. The keys.json read and userRegistry rebuild
 	// happen inside NewHTTPHandler, so nothing is loaded twice here.
-	if _, oidcOn := oidcauth.ConfigFromEnv(); keysFile != "" || oidcOn || o.BearerProvider != nil {
+	accounts := mcpserver.AccountAuth(keysFile)
+	if accounts {
 		mcpserver.SetServerRoot(root)
 	}
+	if *transport == "sse" && accounts {
+		log.Fatal(mcpserver.ErrSSEWithAuth)
+	}
+	if err := checkAuthMarker(root, accounts || apiKey != ""); err != nil {
+		log.Fatal(err)
+	}
 
-	handler := mcpserver.NewHTTPHandler(ctx, server, *transport, apiKey, keysFile, version)
+	mcpserver.SetReadyRoot(root)
+	handler := mcpserver.NewHTTPHandler(serveCtx, server, *transport, apiKey, keysFile, version)
 
 	addr := net.JoinHostPort(*host, fmt.Sprintf("%d", *port))
 	httpServer := &http.Server{
@@ -188,15 +227,20 @@ func Main(o Options) {
 		Handler: handler,
 	}
 
-	// Graceful shutdown on interrupt
-	go func() {
-		<-ctx.Done()
-		log.Println("Shutting down...")
-		httpServer.Close()
-	}()
-
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatalf("Server error: %v", err)
+	}
 	log.Printf("Listening on %s", addr)
-	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	drain, grace := shutdownDrain(), shutdownTimeout()
+	err = serve(stopCtx, httpServer, ln, drain, grace, func() {
+		stopSignals() // a second signal kills the process
+		log.Printf("Shutting down: /ready now fails; serving %s more, then waiting up to %s for in-flight requests", drain, grace)
+		mcpserver.BeginShutdown()
+	})
+	mcpserver.StopRankBackfills()
+	endServe()
+	if err != nil {
 		log.Fatalf("Server error: %v", err)
 	}
 }
@@ -222,4 +266,83 @@ func keysFilePath(root string) (string, error) {
 		return "", nil
 	}
 	return path, nil
+}
+
+// fetchEmbedModel is the stdio server's model fetcher: the detached
+// `shmem admin embed --background` the CLI uses, which also embeds the
+// backlog. When there is no shmem CLI beside this binary, or the one found
+// is too old to have that command (it exits non-zero; the command itself
+// exits 0 even when the download fails), it downloads in this long-lived
+// process instead.
+func fetchEmbedModel(ctx context.Context) func(model string) {
+	return func(model string) {
+		c, err := loginflow.StartShmem("admin", "embed", "--background")
+		if err != nil {
+			go downloadEmbedModel(ctx, model)
+			return
+		}
+		go func() {
+			if err := c.Wait(); err != nil {
+				log.Printf("shmem admin embed failed (%v); downloading the embedding model in this process", err)
+				downloadEmbedModel(ctx, model)
+			}
+		}()
+	}
+}
+
+// downloadEmbedModel downloads the embedding model in this process. Recall
+// embeds the backlog a budget at a time once it is there.
+func downloadEmbedModel(ctx context.Context, model string) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	if err := llm.FetchPotionModel(ctx, model); err != nil {
+		log.Printf("embedding model download failed (recall stays keyword-only; retried in 30 minutes): %v", err)
+		return
+	}
+	log.Printf("embedding model %s downloaded", model)
+}
+
+// configureHTTPEmbedModel decides what an HTTP server does about a missing
+// potion model. A model someone configured (SHMEM_EMBED_MODEL) downloads
+// in this process in the background, as configured servers always got it
+// on first use. The built-in default does not: a server shouldn't start
+// fetching 125 MB because the default changed, so it logs once how to get
+// the model or turn embeddings off, and recall runs keyword-only.
+func configureHTTPEmbedModel(ctx context.Context) {
+	cfg := llm.EmbedConfigFromEnv()
+	if cfg.Off || !strings.EqualFold(cfg.Provider, "potion") {
+		return
+	}
+	e := llm.EmbedderFromEnv()
+	if e == nil || llm.EmbedderReady(e) {
+		return
+	}
+	if !cfg.Default {
+		if !llm.AutoFetchAllowed() {
+			log.Printf("embedding model %s is not downloaded and SHMEM_EMBED_DOWNLOAD is off, so recall is keyword-only. Run `shmem admin embed` with this server's environment, or put the model under GO_POTION_HOME", cfg.Label())
+			return
+		}
+		log.Printf("embedding model %s is not downloaded; downloading it in the background on first recall (recall is keyword-only until then)", cfg.Label())
+		llm.SetModelFetcher(func(model string) { go downloadEmbedModel(ctx, model) })
+		return
+	}
+	log.Printf("embedding model %s (the default) is not downloaded, so recall is keyword-only. Run `shmem admin embed` with this server's environment to download it and embed the store, or set SHMEM_EMBED_MODEL=potion-retrieval-32M to have this server download it, or SHMEM_EMBED_MODEL=off to turn embeddings off", cfg.Label())
+}
+
+// rankBuildsEnv sets how many stores may build their ranking index in the
+// background at once (store.SetRankBackgroundBuilds): 1 by default, 0 for
+// none, leaving old facts to shmem admin index-build.
+const rankBuildsEnv = "SHMEM_RANK_BUILDS"
+
+func applyRankBuilds() {
+	v := os.Getenv(rankBuildsEnv)
+	if v == "" {
+		return
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n < 0 {
+		log.Printf("%s=%q is not a number of builds (0 or more); keeping the default", rankBuildsEnv, v)
+		return
+	}
+	store.SetRankBackgroundBuilds(n)
 }

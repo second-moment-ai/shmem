@@ -36,6 +36,9 @@ permissions:
 
 env:
   GOFLAGS: -tags=sqlite_fts5
+  # Embeddings are on by default, and a recall that finds the model missing
+  # starts a ~125 MB download in the background. CI must not download it.
+  SHMEM_EMBED_DOWNLOAD: "off"
 
 jobs:
   check:
@@ -50,9 +53,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # No shared cache: this job runs an unpinned npm package (below).
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
 
       - uses: actions/setup-node@v7.1.0
         with:

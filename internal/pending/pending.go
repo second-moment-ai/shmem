@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	_ "github.com/second-moment-ai/shmem/internal/sqlitedrv"
+	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
 
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/warn"
@@ -72,6 +72,9 @@ func Open(dir string) (*Queue, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("pending: read schema version: %w", err)
 	}
+	// The first query opened the database in WAL mode, creating its
+	// files under the umask; it holds memory content, so keep it private.
+	sqlitedrv.RestrictFileModes(path)
 	if onDisk > CurrentSchemaVersion {
 		_ = db.Close()
 		return nil, fmt.Errorf(

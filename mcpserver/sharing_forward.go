@@ -47,10 +47,11 @@ var forwardRemote = shareclient.Remote
 // projectArgs names, per relayed tool, the argument that names one of
 // the caller's own projects for it to write to (or to share).
 var projectArgs = map[string]string{
-	"share_facts":    "to",
-	"unshare_facts":  "from",
-	"share_project":  "project",
-	"create_project": "name",
+	"share_facts":         "to",
+	"retarget_nomination": "to",
+	"unshare_facts":       "from",
+	"share_project":       "project",
+	"create_project":      "name",
 }
 
 // localOnlyTarget is the project a relayed call would write to on the

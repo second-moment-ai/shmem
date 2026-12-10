@@ -98,13 +98,21 @@ code, pre, kbd { font-family: var(--mono); }
 .nav-version { font-family: var(--mono); font-size: 12px; color: var(--muted); border: 1px solid var(--line); padding: 1px 6px; border-radius: var(--radius); }
 .nav-links { display: flex; align-items: center; gap: 4px; }
 .nav-link {
-  color: var(--muted); text-decoration: none; font-weight: 500; font-size: 15px;
+  color: var(--muted); text-decoration: none; font-weight: 500; font-size: 15px; white-space: nowrap;
   padding: 6px 12px; border-radius: var(--radius);
 }
 .nav-link:hover { color: var(--fg); }
 .nav-link.active { color: var(--fg); box-shadow: inset 0 -2px 0 var(--accent); border-radius: 0; }
+/* GitHub and Discord, the last two items: outlined buttons, as on the landing page */
+.nav-link.nav-gh {
+  display: inline-flex; align-items: center; gap: 8px; margin-left: 8px;
+  color: var(--fg); border: 1px solid var(--fg); padding: 5px 12px;
+}
+.nav-link.nav-gh:hover { border-color: var(--accent); }
+.nav-link.nav-gh + .nav-link.nav-gh { margin-left: 4px; }
+.nav-link.nav-gh svg { width: 16px; height: 16px; flex: none; }
 .nav-toggle-input, .nav-hamburger { display: none; }
-@media (max-width: 640px) {
+@media (max-width: 780px) {
   .nav-hamburger { display: flex; flex-direction: column; gap: 5px; cursor: pointer; padding: 8px; }
   .nav-hamburger span { width: 20px; height: 2px; background: var(--fg); }
   .nav-links {
@@ -115,6 +123,7 @@ code, pre, kbd { font-family: var(--mono); }
   .nav-toggle-input:checked ~ .nav-links { display: flex; }
   .nav-link { padding: 10px 0; }
   .nav-link.active { box-shadow: none; }
+  .nav-link.nav-gh, .nav-link.nav-gh + .nav-link.nav-gh { margin: 8px 0 0; padding: 10px 12px; justify-content: center; }
 }
 
 /* ---- Buttons ---- */

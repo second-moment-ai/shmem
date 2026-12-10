@@ -2,7 +2,8 @@
 
 **Outside contributions:** please open issues. We don't accept pull requests
 right now; [GOVERNANCE.md](GOVERNANCE.md) explains why and what's most useful
-in an issue.
+in an issue. Everyone taking part in issues and discussions here follows the
+[Code of Conduct](CODE_OF_CONDUCT.md).
 
 This file describes how the maintainers work, published so you can see how a
 change gets from idea to release. Most changes are written with coding agents;
@@ -85,5 +86,7 @@ A maintainer cuts a release by pushing an annotated `vX.Y.Z` tag on `main`.
 `release.yml` checks that CI passed on `main` for the tagged commit (waiting
 for it if it is still running), builds each OS's binaries in parallel, and
 publishes the binaries, the Homebrew tap, the npm package, and the docs
-bundle. Tag a commit that was the head of a push to `main` (with squash
+bundle. The publishing job runs in the `release` environment, which holds
+the publishing credentials and waits for a maintainer to approve the run, so
+a tag alone ships nothing. Tag a commit that was the head of a push to `main` (with squash
 merges, any merge commit): CI runs only for those.

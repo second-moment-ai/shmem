@@ -51,7 +51,6 @@ var mdUnsafe = goldmark.New(
 
 // rawHTMLPages render with mdUnsafe (see above).
 var rawHTMLPages = map[string]bool{
-	"privacy":           true,
 	"self-hosted-terms": true,
 	"hosted-terms":      true,
 }
@@ -81,24 +80,25 @@ type SidebarGroup struct {
 	Links []NavItem
 }
 
-// buildNav is the site-wide top navigation.
-//
-// Interim: the website (a separate repo) is not served in production yet, so
-// its paths hit the hosted API (401). Until it is, Home and Blog are left out
-// and Quick Start points at this site's Get Started page. This list also
-// drives the footer. When the website is live, restore the four items it
-// shares:
-//
-//	{Title: "Home", Href: defaultSite + "/", Slug: "home"},
-//	{Title: "Quick Start", Href: defaultSite + "/quick-start/", Slug: "quick-start"},
-//	{Title: "Docs", Href: base, Slug: "docs"},
-//	{Title: "Blog", Href: defaultSite + "/blog/", Slug: "blog"},
+// buildNav is the site-wide top navigation, shared with the website: the
+// same six items in the same order as the website's header (nav in its
+// generate.go). Keep the two in step. It also drives the footer.
 func buildNav(base string) []NavItem {
 	return []NavItem{
-		{Title: "Quick Start", Href: base + "get-started/", Slug: "quick-start"},
+		{Title: "Home", Href: defaultSite + "/", Slug: "home"},
+		{Title: "Quick Start", Href: defaultSite + "/quick-start/", Slug: "quick-start"},
 		{Title: "Docs", Href: base, Slug: "docs"},
+		{Title: "Blog", Href: defaultSite + "/blog/", Slug: "blog"},
+		{Title: "GitHub", Href: githubURL, Slug: "github"},
+		{Title: "Discord", Href: discordURL, Slug: "discord"},
 	}
 }
+
+// githubURL is the public repository.
+const githubURL = "https://github.com/second-moment-ai/shmem"
+
+// discordURL is the community server's invite.
+const discordURL = "https://discord.gg/shmem"
 
 var sidebarLink = regexp.MustCompile(`^\s*-\s*\[(.+?)\]\((.*?)\)\s*$`)
 
@@ -221,6 +221,7 @@ func main() {
 		"sidebar": func() []SidebarGroup { return sidebar },
 		"base":    func() string { return base },
 		"version": func() string { return version },
+		"site":    func() string { return defaultSite },
 	}
 
 	layoutTmpl := template.Must(template.New("").Funcs(funcMap).ParseFiles(

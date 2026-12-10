@@ -17,9 +17,10 @@ type Preview struct {
 	ID          string       `json:"id"`
 	Title       string       `json:"title"`
 	Rule        string       `json:"rule"`
-	Target      string       `json:"target"` // pre-aimed target, "" = default at share time
+	Target      string       `json:"target"` // where it is aimed (Item.Aim), "" = default at share time
 	Status      string       `json:"status"` // staged / shared / discarded / auto_shared
 	Distilled   bool         `json:"distilled"`
+	Redacted    bool         `json:"redacted"`               // ships its span with redacted stand-ins
 	NarratedWhy string       `json:"narrated_why,omitempty"` // why a narrated nomination is narrated
 	SourceCount int          `json:"source_count"`
 	Facts       []types.Fact `json:"facts"`             // what would ship, post-redaction
@@ -35,6 +36,13 @@ func PreviewNomination(root, dbPath, nomID, actorUser, actorAgent string) (Previ
 
 // PreviewNominationWith is PreviewNomination for the workspace pub names.
 func PreviewNominationWith(pub sharing.Publisher, nomID string) (Preview, error) {
+	return PreviewNominationTo(pub, nomID, "")
+}
+
+// PreviewNominationTo is PreviewNominationWith against target instead of
+// the nomination's own aim: what sharing it there (share_facts' to)
+// would publish, under that target's share filters. "" keeps the aim.
+func PreviewNominationTo(pub sharing.Publisher, nomID, target string) (Preview, error) {
 	root := pub.Root
 	ib, err := Open(root)
 	if err != nil {
@@ -57,13 +65,15 @@ func PreviewNominationWith(pub sharing.Publisher, nomID string) (Preview, error)
 	// appear in the preview and a fact a drop rule would block is flagged
 	// rather than shown as shippable. Best-effort: if the filters can't be
 	// loaded we fall back to the raw facts rather than hide the content.
-	target := it.Target
 	if target == "" {
-		if cfg, cerr := LoadRulesConfig(root); cerr == nil {
+		target = it.Aim()
+	}
+	if target == "" {
+		if cfg, cerr := LoadRulesConfigFor(pub); cerr == nil {
 			target = cfg.DefaultTarget()
 		}
 	}
-	if cfg, cerr := LoadRulesConfig(root); cerr == nil {
+	if cfg, cerr := LoadRulesConfigFor(pub); cerr == nil {
 		pub.CollapseTools = cfg.CollapseTools(it.Rule, it.Project)
 		pub.ScrubPaths = true
 	} else {
@@ -78,12 +88,21 @@ func PreviewNominationWith(pub sharing.Publisher, nomID string) (Preview, error)
 		ID:          it.ID,
 		Title:       it.Title,
 		Rule:        it.Rule,
-		Target:      it.Target,
+		Target:      it.Aim(),
 		Status:      it.Status,
 		Distilled:   it.Narrated(),
+		Redacted:    it.Redacted(),
 		NarratedWhy: narratedWhy(it, it.NarratedWhy),
 		SourceCount: len(it.SourceIDs),
 		Facts:       facts,
 		Dropped:     dropped,
 	}, nil
+}
+
+// Kind words what the nomination ships (see KindOf), counting the
+// facts the preview lists: what ships after the share filters, which
+// can be fewer than the span (a drop rule) or more (a fact shipped as
+// several narrated lines).
+func (p Preview) Kind() string {
+	return KindOf(p.SourceCount, p.Distilled, p.Redacted, len(p.Facts))
 }

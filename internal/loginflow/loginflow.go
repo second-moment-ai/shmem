@@ -183,6 +183,11 @@ type Checked struct {
 // goes through remotes.json, where next isn't yet. A rejected
 // credential's session is ended.
 func Check(ctx context.Context, t *Target, next remotes.Remote, plan *login.Plan, warn io.Writer) (*Checked, error) {
+	// Checked before the credential is first sent: an operator token
+	// arrives here without a sign-in that would have refused plain http.
+	if err := remotes.CheckURL(next.URL); err != nil {
+		return nil, err
+	}
 	c := &Checked{Target: t, Next: next, Plan: plan}
 	// Who this machine synced as on this server. Same server means
 	// same scheme and host: a saved URL spelled differently (a trailing

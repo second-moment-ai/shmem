@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"sort"
 	"strings"
 	"time"
@@ -281,7 +282,10 @@ func (r Record) project(opt Options) string {
 		keys = DefaultProjectKeys
 	}
 	for _, k := range keys {
-		if v := strings.TrimSpace(r.Attrs[k]); v != "" {
+		// A record's attributes are whatever the sender put there, and
+		// the tag becomes a path component (the project's .shmemignore):
+		// take only a value that is a project tag.
+		if v := strings.TrimSpace(r.Attrs[k]); v != "" && projects.ValidTag(v) == nil {
 			return v
 		}
 	}

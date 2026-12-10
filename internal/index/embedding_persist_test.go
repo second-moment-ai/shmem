@@ -53,9 +53,10 @@ type fakeVectorStore struct {
 	data  map[string]map[types.FactID][]float32 // model -> id -> vec
 	gets  int                                   // facts read through GetMany
 
-	readOnly bool  // SaveVectors fails, as on a store this process can't write
-	prepares int   // PrepareVectors calls
-	prepErr  error // PrepareVectors fails with this
+	readOnly  bool  // SaveVectors fails, as on a store this process can't write
+	saveFails int   // the next saveFails SaveVectors calls fail on a writable store
+	prepares  int   // PrepareVectors calls
+	prepErr   error // PrepareVectors fails with this
 	// legacy plays an older store's vectors, which PrepareVectors takes over.
 	legacy map[types.FactID][]float32
 
@@ -115,6 +116,10 @@ func (f *fakeVectorStore) GetMany(ids []types.FactID) ([]types.Fact, error) {
 func (f *fakeVectorStore) SaveVectors(model string, vecs map[types.FactID][]float32) error {
 	if f.readOnly {
 		return fmt.Errorf("attempt to write a readonly database")
+	}
+	if f.saveFails > 0 {
+		f.saveFails--
+		return fmt.Errorf("database is locked")
 	}
 	if f.data[model] == nil {
 		f.data[model] = map[types.FactID][]float32{}

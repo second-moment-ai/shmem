@@ -4,10 +4,12 @@ package db
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -143,9 +145,48 @@ func DefaultMemoryConfig() MemoryConfig {
 		ScoreCombination:    "", // automatic: see scoreCombination
 		KeywordWeight:       0.4,
 		TemporalWeight:      0.2,
-		SemanticWeight:      0.4,
+		SemanticWeight:      semanticWeightFromEnv(),
 	}
 }
+
+// DefaultSemanticWeight is the embedding index's rank-fusion weight for
+// local potion embeddings (the default embedder), against the keyword
+// index's 0.4. In a retrieval study over labelled questions on coding-agent
+// stores, with potion-retrieval-32M, 0.2 gave the best essential-fact
+// recall and 0.4 scored 2.9 points lower. The weight was tuned on one
+// store; SHMEM_EMBED_WEIGHT overrides it, so a replay can check it on
+// others.
+const DefaultSemanticWeight = 0.2
+
+// ConfiguredSemanticWeight is the weight for an embedder other than potion
+// (ollama, openai). The study measured potion only, so those keep the
+// weight they had before potion became the default.
+const ConfiguredSemanticWeight = 0.4
+
+// semanticWeightFromEnv returns SHMEM_EMBED_WEIGHT when it is a positive
+// number, else the default for the configured embedder.
+func semanticWeightFromEnv() float64 {
+	def := DefaultSemanticWeight
+	if cfg := llm.EmbedConfigFromEnv(); !cfg.Off && !strings.EqualFold(cfg.Provider, llm.DefaultEmbedProvider) {
+		def = ConfiguredSemanticWeight
+	}
+	if v := strings.TrimSpace(os.Getenv("SHMEM_EMBED_WEIGHT")); v != "" {
+		if w, err := strconv.ParseFloat(v, 64); err == nil && w > 0 && !math.IsInf(w, 0) {
+			return w
+		}
+		warn.Warnf("config", "SHMEM_EMBED_WEIGHT=%q is not a positive number; using %g", v, def)
+	}
+	return def
+}
+
+// RecallEmbedBudget bounds how long one recall spends embedding facts that
+// have no vector yet (see index.EmbeddingIndex.SetPassBudget). A store with
+// a large backlog is embedded over several recalls, or at once by
+// BackfillEmbeddings (`shmem admin embed`), rather than stalling one read.
+// Local potion embeds roughly 13,000 facts a second, so this is several
+// thousand facts per recall. A variable so benchmarks, which need every fact
+// embedded before they measure, can set it to 0 (no bound).
+var RecallEmbedBudget = 500 * time.Millisecond
 
 // MemoryStats holds MemoryDB statistics.
 type MemoryStats struct {
@@ -214,10 +255,14 @@ func NewMemoryDB(path string, l llm.LLM, config MemoryConfig) (*MemoryDB, error)
 		db.keywordIndex = newFTSKeywordIndex(factStore, 2.0)
 	}
 
-	// Embedding index is opt-in via SHMEM_EMBED_MODEL. Lazy-built — no cost for write-only processes (hooks):
-	// Insert only embeds once the index is built, and building happens on
-	// first recall, so `shmem add` never loads a model. Measured at 200
-	// inserts: 28.1ms with embedding off, 25.3ms with it on.
+	// Embedding index: on by default (local potion), configured or turned
+	// off by SHMEM_EMBED_MODEL (see llm.EmbedConfigFromEnv). Lazy-built — no
+	// cost for write-only processes (hooks): Insert only embeds once the
+	// index is built, and building happens on first recall, so `shmem add`
+	// never loads a model. Measured at 200 inserts: 28.1ms with embedding
+	// off, 25.3ms with it on. A recall embeds the backlog for at most
+	// RecallEmbedBudget, and a model that is still downloading leaves recall
+	// keyword-only until it arrives.
 	//
 	// The embedder is SHARED, owned by internal/llm, and must not be closed
 	// here. MemoryDB is rebuilt per operation in long-running processes
@@ -229,6 +274,7 @@ func NewMemoryDB(path string, l llm.LLM, config MemoryConfig) (*MemoryDB, error)
 		// corpus on every process start / cache reload.
 		db.embeddingIndex = index.NewPersistentEmbeddingIndex(embedder, factStore)
 		db.embeddingIndex.SetBuildLock(filepath.Join(path, "facts", "embed-build.lock"))
+		db.embeddingIndex.SetPassBudget(RecallEmbedBudget)
 	}
 
 	return db, nil
@@ -488,6 +534,29 @@ type RecallOptions struct {
 	// nil, so the default retrieval path — and the benchmark/LongMemEval
 	// floor — is byte-for-byte unchanged.
 	CandidatePool int
+
+	// RecencyHalfLife, when positive, lifts newer facts: each candidate's
+	// combined score is multiplied by RecencyLift(age, RecencyHalfLife),
+	// with ages measured from RecencyNow (zero means the time of the
+	// recall). Facts that only the full-scan floor added are not lifted,
+	// so the lift reorders matches without promoting non-matches. The QA
+	// pipeline sets it for questions about recent work.
+	RecencyHalfLife time.Duration
+	RecencyNow      time.Time
+}
+
+// RecencyLift is the factor RecallOptions.RecencyHalfLife multiplies a
+// fact's score by: 1 + 2^(-age/halfLife), so a fact from just now scores
+// double and one a half-life old scores 1.5 times. A negative age (a fact
+// stamped after the question) reads as 0; halfLife <= 0 gives 1.
+func RecencyLift(age, halfLife time.Duration) float64 {
+	if halfLife <= 0 {
+		return 1
+	}
+	if age < 0 {
+		age = 0
+	}
+	return 1 + math.Exp2(-float64(age)/float64(halfLife))
 }
 
 // defaultDownweightPool is the candidate pool queried from the keyword index
@@ -699,6 +768,10 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// floor has to sit under the smallest score any fusion scheme can
 	// produce, which for RRF is weight/(k+storeLen) and shrinks as the store
 	// grows; a fixed 0.001 would outrank genuine matches in a large store.
+	//
+	// padFloor is the score the floor gave the facts it added, 0 when it
+	// added none.
+	var padFloor float64
 	if fullScan && !fallbackScored && db.keywordIndex != nil {
 		floor := floorScore
 		if combination == "rrf" {
@@ -713,6 +786,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 				allResults[fid] = floor
 			}
 		}
+		padFloor = floor
 	}
 
 	// Fallback: if no results but store has facts, try keyword scoring.
@@ -737,14 +811,26 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// (e.g. captured tool outputs / past-answer echoes for a synthesis query)
 	// fall below substantive facts and don't survive the top-N truncation.
 	// Requires the candidate's content, so materialize the pool once here.
-	if recallOpts.Downweight != nil && len(allResults) > 0 {
+	// RecallOptions.RecencyHalfLife lifts newer facts in the same pass.
+	lift := recallOpts.RecencyHalfLife > 0
+	recencyNow := recallOpts.RecencyNow
+	if recencyNow.IsZero() {
+		recencyNow = time.Now()
+	}
+	if (recallOpts.Downweight != nil || lift) && len(allResults) > 0 {
 		ids := make([]types.FactID, 0, len(allResults))
 		for fid := range allResults {
 			ids = append(ids, fid)
 		}
 		if cands, err := db.Store.GetMany(ids); err == nil {
 			for i := range cands {
-				w := recallOpts.Downweight(cands[i])
+				w := 1.0
+				if recallOpts.Downweight != nil {
+					w = recallOpts.Downweight(cands[i])
+				}
+				if lift && allResults[cands[i].ID] > padFloor {
+					w *= RecencyLift(recencyNow.Sub(cands[i].Timestamp), recallOpts.RecencyHalfLife)
+				}
 				if w != 1.0 {
 					allResults[cands[i].ID] *= w
 				}
@@ -863,6 +949,9 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// it to keep the result full.
 	var facts []types.Fact
 	var tokensUsed int
+	// unmatched marks the facts the full-scan floor added (or that the
+	// read-time weights pushed down to it).
+	var unmatched map[types.FactID]bool
 
 	if tokenBudget > 0 {
 		// Token-budgeted selection using greedy packing.
@@ -907,12 +996,19 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		tokensUsed = used
 	} else {
 		// Traditional max_facts selection
-		facts, _, err = db.memoryFacts(rankedList, maxFacts)
+		var scores []float64
+		facts, scores, err = db.memoryFacts(rankedList, maxFacts)
 		if err != nil {
 			return types.RecallResult{Query: query}, err
 		}
-		for _, f := range facts {
+		for i, f := range facts {
 			tokensUsed += f.TokenCount()
+			if padFloor > 0 && scores[i] <= padFloor {
+				if unmatched == nil {
+					unmatched = map[types.FactID]bool{}
+				}
+				unmatched[f.ID] = true
+			}
 		}
 	}
 
@@ -922,6 +1018,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		LLMCalls:    0,
 		TokenBudget: tokenBudget,
 		TokensUsed:  tokensUsed,
+		Unmatched:   unmatched,
 	}, nil
 }
 
@@ -1189,6 +1286,29 @@ func (db *MemoryDB) Stats() (MemoryStats, error) {
 		ms.EmbeddingIndexSize = db.embeddingIndex.Len()
 	}
 	return ms, nil
+}
+
+// EmbeddingModel returns the model id the embedding index stores vectors
+// under, "" when the index is off.
+func (db *MemoryDB) EmbeddingModel() string {
+	if db.embeddingIndex == nil {
+		return ""
+	}
+	return db.embeddingIndex.ModelID()
+}
+
+// BackfillEmbeddings embeds every fact that has no vector yet, in the
+// foreground and without the per-recall budget, and returns how many it
+// embedded. The embedder's model must be ready (see llm.FetchEmbedder).
+// progress, when non-nil, is called after each batch. A no-op when the
+// embedding index is off.
+func (db *MemoryDB) BackfillEmbeddings(progress func(done, total int)) (int, error) {
+	if db.embeddingIndex == nil {
+		return 0, nil
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	return db.embeddingIndex.Backfill(progress)
 }
 
 // Len returns the number of facts in the store.

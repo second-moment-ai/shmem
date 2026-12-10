@@ -4,8 +4,6 @@ shmem runs on your machine and stores memories locally — there is no account. 
 
 ## Install
 
-> By installing and using shmem you agree to the [Self-Hosted Software Terms of Use](/docs/self-hosted-terms).
-
 > **Installed with Homebrew?** Homebrew is deprecated. Check `shmem --version`. On v0.2.25 or earlier, run `brew uninstall shmem` *before* the one-liner below, because those versions refuse to be replaced. On v0.2.26 or later, see [Migrating from Homebrew](#migrating-from-homebrew).
 
 **One-liner** (macOS, Linux, Windows/WSL; amd64 + arm64):
@@ -57,6 +55,17 @@ sudo install -m 0755 /tmp/shmem /tmp/shmem-mcp /usr/local/bin/
 shmem install
 ```
 
+To check an archive before installing it, save it to a file first. Every release has a `checksums.txt` beside its archives, and from v0.3.48 each archive also carries a signed record that it was built by this project's release workflow, which the [GitHub CLI](https://cli.github.com) can verify:
+
+```bash
+curl -fsSLO "https://github.com/second-moment-ai/homebrew-tap/releases/download/vX.Y.Z/shmem_X.Y.Z_OS_ARCH.tar.gz"
+gh attestation verify shmem_X.Y.Z_OS_ARCH.tar.gz --repo second-moment-ai/shmem \
+  --signer-workflow second-moment-ai/shmem/.github/workflows/release.yml \
+  --source-ref refs/tags/vX.Y.Z
+```
+
+It exits 0 when the archive was built by that workflow from that tag. Keep `--source-ref`: without it, an archive from any earlier release passes, whatever the file is named. The install script and `shmem upgrade` check the checksum themselves; they don't check the signed record.
+
 **Verify**:
 
 ```bash
@@ -73,6 +82,8 @@ shmem upgrade --version v0.2.13   # pin a specific version
 ```
 
 `shmem upgrade` fetches the latest release and replaces the running binaries in place. Works the same on every platform shmem supports. The once-per-day update-check nag points at this command directly.
+
+When a release adds an index that facts already in your store need, the upgrade starts a one-time build ([`shmem admin index-build`](cli-admin.md#shmem-admin-index-build)) in the background, about 2 to 3 minutes per million facts; nothing waits on it.
 
 Agents already connected to shmem don't need a restart: on macOS and Linux, each running `shmem-mcp` switches to the new binary at its next request, keeping the agent's session.
 

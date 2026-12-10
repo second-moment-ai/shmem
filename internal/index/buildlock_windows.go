@@ -13,3 +13,12 @@ func lockBuild(string) (func(), error) {
 	buildMu.Lock()
 	return buildMu.Unlock, nil
 }
+
+// tryLockBuild takes the build lock without waiting; held reports that
+// another holder has it.
+func tryLockBuild(string) (release func(), held bool) {
+	if !buildMu.TryLock() {
+		return nil, true
+	}
+	return buildMu.Unlock, false
+}

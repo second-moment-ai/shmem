@@ -2,8 +2,10 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +16,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/sharing"
+	"github.com/second-moment-ai/shmem/internal/staging"
 )
 
 func TestResolveTargetsValidatesExplicitTo(t *testing.T) {
@@ -304,5 +307,196 @@ func TestUnshareTakesALink(t *testing.T) {
 	}
 	if unshared != id {
 		t.Errorf("unshare_facts got %q, want the id from the link", unshared)
+	}
+}
+
+// runShareForget runs `shmem share forget` against a fake server that
+// holds staged and discarded nominations, answering the confirmation
+// with answer. It returns the calls the server saw.
+func runShareForget(t *testing.T, answer bool, args ...string) (calls []map[string]any, asked []string, err error) {
+	t.Helper()
+	hostedRoot(t, &fakeShareServer{})
+	shareTool = func(_ context.Context, tool string, a map[string]any, dst any) (string, error) {
+		if tool != "forget_nomination" {
+			return "", nil
+		}
+		calls = append(calls, maps.Clone(a)) // the command reuses its request map
+		out := `{"forgotten":[{"id":"n-1","title":"one","status":"staged"},{"id":"n-2","title":"two","status":"staged"},{"id":"n-3","title":"three","status":"discarded"}],"minted_deleted":1}`
+		if dst != nil {
+			if err := json.Unmarshal([]byte(out), dst); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return out, nil
+	}
+	origConfirm := confirm
+	confirm = func(q string) bool { asked = append(asked, q); return answer }
+	t.Cleanup(func() { confirm = origConfirm })
+	cmd := NewRootCmd("test")
+	cmd.SetArgs(append([]string{"share", "forget"}, args...))
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	err = cmd.Execute()
+	return calls, asked, err
+}
+
+func TestShareForget(t *testing.T) {
+	// --all asks first, with the count from a dry run, then forgets.
+	calls, asked, err := runShareForget(t, true, "--all", "--discarded")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 || !strings.Contains(asked[0], "2 nomination(s) awaiting review and 1 discarded") {
+		t.Errorf("confirmation = %q", asked)
+	}
+	// The forget names what the dry run listed, so nothing nominated
+	// while the question waited goes with it.
+	confirmed, _ := calls[len(calls)-1]["nomination_ids"].([]string)
+	if len(calls) != 2 || calls[0]["dry_run"] != true || calls[0]["all"] != true || calls[0]["include_discarded"] != true ||
+		calls[1]["dry_run"] != nil || calls[1]["all"] != nil || !slices.Equal(confirmed, []string{"n-1", "n-2", "n-3"}) {
+		t.Errorf("calls = %v, want a dry run then a forget of the ids it listed", calls)
+	}
+
+	// A no changes nothing.
+	calls, _, err = runShareForget(t, false, "--all")
+	if err != nil || len(calls) != 1 || calls[0]["dry_run"] != true {
+		t.Errorf("declined: calls = %v, err = %v; want only the dry run", calls, err)
+	}
+
+	// --yes skips the question; ids go through as given.
+	calls, asked, err = runShareForget(t, true, "--yes", "n-1", "n-2")
+	if err != nil || len(asked) != 0 || len(calls) != 1 || calls[0]["dry_run"] != nil {
+		t.Fatalf("--yes: calls = %v, asked = %q, err = %v", calls, asked, err)
+	}
+	if ids, _ := calls[0]["nomination_ids"].([]string); len(ids) != 2 || ids[0] != "n-1" || calls[0]["all"] != false {
+		t.Errorf("--yes call = %v", calls[0])
+	}
+
+	// Nothing named, both named, or --discarded without --all: refused
+	// before the server hears of it.
+	for _, bad := range [][]string{{}, {"--all", "n-1"}, {"--discarded", "n-1"}} {
+		if calls, _, err := runShareForget(t, true, bad...); err == nil || len(calls) != 0 {
+			t.Errorf("share forget %v: calls = %v, err = %v; want a usage error", bad, calls, err)
+		}
+	}
+}
+
+// The header names the form that ships and counts the facts the body
+// lists, so a redaction that ships a fact as several lines, or a drop
+// rule that holds some back, doesn't leave the two disagreeing.
+func TestNominationPreviewHeaderMatchesWhatShips(t *testing.T) {
+	type fact = struct {
+		ID      string `json:"id"`
+		Content string `json:"content"`
+	}
+	for _, tc := range []struct {
+		name            string
+		redacted        bool
+		sources, ships  int
+		dropped         []string
+		want, mustNotBe string
+	}{
+		{"redacted, more ship", true, 3, 9, nil, "· redacted span of 3 fact(s), ships as 9 (narrated in part) ·", ""},
+		{"redacted, same count", true, 3, 3, nil, "· redacted span of 3 fact(s) ·", "ships as"},
+		{"span, some dropped", false, 6, 4, []string{"a", "b"}, "· span of 6 fact(s), 4 ship ·", ""},
+		{"span, all ship", false, 6, 6, nil, "· span of 6 fact(s) ·", "ship ·"},
+	} {
+		v := showView{ID: "n-1", Title: "t", Rule: "r", Staged: true, Redacted: tc.redacted, SourceCount: tc.sources, Dropped: tc.dropped, Content: "body"}
+		v.Facts = make([]fact, tc.ships)
+		var b strings.Builder
+		renderNominationPreview(&b, v)
+		got := b.String()
+		if !strings.Contains(got, tc.want) || (tc.mustNotBe != "" && strings.Contains(got, tc.mustNotBe)) {
+			t.Errorf("%s: header = %q, want %q", tc.name, got, tc.want)
+		}
+		if len(tc.dropped) > 0 && !strings.Contains(got, "⚠ 2 fact(s) blocked by a drop rule") {
+			t.Errorf("%s: the dropped-by-rule warning is gone: %q", tc.name, got)
+		}
+	}
+}
+
+// A replay sends auto_share only when asked, and says which mode the
+// server answered with, including a server too old to nominate only.
+func TestShareScanSinceSaysItsMode(t *testing.T) {
+	hostedRoot(t, &fakeShareServer{})
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		answer string
+		sent   bool
+		want   string
+	}{
+		{"nominates", []string{"share", "scan", "--since", "28d"}, `{"until":"2026-11-01T00:00:00Z","auto_share":false}`, false, "It only nominates"},
+		{"auto-share", []string{"share", "scan", "--since", "28d", "--auto-share"}, `{"until":"2026-11-01T00:00:00Z","auto_share":true}`, true, "Auto-share is on"},
+		{"older server", []string{"share", "scan", "--since", "28d"}, `{"until":"2026-11-01T00:00:00Z"}`, false, "predates nominate-only replays"},
+	} {
+		var got map[string]any
+		shareTool = func(_ context.Context, tool string, args map[string]any, out any) (string, error) {
+			got = args
+			return "", json.Unmarshal([]byte(tc.answer), out)
+		}
+		cmd := NewRootCmd("test")
+		cmd.SetArgs(tc.args)
+		var err error
+		printed := captureStdout(t, func() { err = cmd.Execute() })
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if _, sent := got["auto_share"]; sent != tc.sent {
+			t.Errorf("%s: sent %v; auto_share sent = %v, want %v", tc.name, got, sent, tc.sent)
+		}
+		if !strings.Contains(printed, tc.want) {
+			t.Errorf("%s: printed %q, want %q", tc.name, printed, tc.want)
+		}
+	}
+
+	cmd := NewRootCmd("test")
+	cmd.SetArgs([]string{"share", "scan", "--auto-share"})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "use it with --since") {
+		t.Errorf("--auto-share without --since: err = %v; want it refused", err)
+	}
+}
+
+func TestReplayLineSaysItsMode(t *testing.T) {
+	r := staging.ReplayState{Segments: []staging.ReplaySegment{{Total: 10, Facts: 5}}}
+	if got := replayLine(r, false); !strings.Contains(got, "(nominating only): 5 of 10 facts read") {
+		t.Errorf("replay line = %q", got)
+	}
+	r.AutoShare = true
+	if got := replayLine(r, false); !strings.Contains(got, "(auto-sharing under share-mode rules)") {
+		t.Errorf("replay line = %q", got)
+	}
+	// A server that didn't say is one that shares: never "nominating only".
+	r.AutoShare = false
+	if got := replayLine(r, true); strings.Contains(got, "nominating only") || !strings.Contains(got, "predates nominate-only replays") {
+		t.Errorf("replay line for an older server = %q", got)
+	}
+}
+
+// `shmem share` reads a replay that doesn't say whether it auto-shares
+// as an older server's, which shares: it must not report "nominating
+// only". A replay that says so is taken at its word.
+func TestShareStatusReplayLineForAnOlderServer(t *testing.T) {
+	hostedRoot(t, &fakeShareServer{})
+	orig := shareTool
+	t.Cleanup(func() { shareTool = orig })
+	for _, tc := range []struct{ name, replay, want, mustNot string }{
+		{"older server", `{"segments":[{"total":10,"facts":5}]}`, "predates nominate-only replays", "nominating only"},
+		{"nominates", `{"segments":[{"total":10,"facts":5}],"auto_share":false}`, "(nominating only)", "predates"},
+		{"auto-shares", `{"segments":[{"total":10,"facts":5}],"auto_share":true}`, "(auto-sharing under share-mode rules)", "predates"},
+	} {
+		shareTool = func(context.Context, string, map[string]any, any) (string, error) {
+			return `{"replay":` + tc.replay + `}`, nil
+		}
+		cmd := NewRootCmd("test")
+		cmd.SetArgs([]string{"share"})
+		var err error
+		printed := captureStdout(t, func() { err = cmd.Execute() })
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if !strings.Contains(printed, tc.want) || strings.Contains(printed, tc.mustNot) {
+			t.Errorf("%s: printed %q, want %q and not %q", tc.name, printed, tc.want, tc.mustNot)
+		}
 	}
 }

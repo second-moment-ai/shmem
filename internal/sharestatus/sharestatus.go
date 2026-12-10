@@ -33,6 +33,11 @@ type Summary struct {
 	LastScan     time.Time         `json:"last_scan,omitempty"`
 	// Replay is a history replay still under way (shmem share scan --since).
 	Replay *staging.ReplayState `json:"replay,omitempty"`
+	// ReplayModeUnknown is set by a reader of another server's summary
+	// whose replay didn't say whether it auto-shares: a server from
+	// before replays could only nominate, which shares what a
+	// share-mode rule matches.
+	ReplayModeUnknown bool `json:"-"`
 	// Unreadable counts facts scans skipped because the model's answer
 	// could not be read; UnreadableAt is the latest skip.
 	Unreadable   int       `json:"unreadable,omitempty"`
@@ -132,7 +137,7 @@ func LoadFor(pub sharing.Publisher, you []string, roster Roster) (Summary, error
 	if err := staging.EnsureRulesFile(root); err != nil {
 		return Summary{}, err
 	}
-	cfg, _ := staging.LoadRulesConfig(root)
+	cfg, _ := staging.LoadRulesConfigFor(pub)
 	ib, err := staging.Open(root)
 	if err != nil {
 		return Summary{}, err
@@ -140,6 +145,15 @@ func LoadFor(pub sharing.Publisher, you []string, roster Roster) (Summary, error
 	pending, _ := ib.List(staging.StatusStaged)
 	autoShared, _ := ib.List(staging.StatusAutoShared)
 	ib.Close()
+	// One space per project, however an item's target spells its owner.
+	for _, items := range [][]staging.Item{pending, autoShared} {
+		for i := range items {
+			items[i].Target = pub.OwnTarget(items[i].Target)
+			if items[i].TargetOverride != "" {
+				items[i].TargetOverride = pub.OwnTarget(items[i].TargetOverride)
+			}
+		}
+	}
 
 	log, err := pub.ShareLog("", time.Time{}, false)
 	if err != nil {
@@ -229,8 +243,8 @@ func Compute(in Input) Summary {
 		space(g)
 	}
 	for _, it := range in.Pending {
-		if it.Target != "" {
-			space(it.Target)
+		if aim := it.Aim(); aim != "" {
+			space(aim)
 		}
 	}
 	// A space you have shared into is one you share with, rule or not.

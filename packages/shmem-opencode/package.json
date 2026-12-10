@@ -21,5 +21,20 @@
     "memory",
     "ai"
   ],
-  "license": "MIT"
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/second-moment-ai/shmem.git",
+    "directory": "packages/shmem-opencode"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.2",
+    "glob": "^14.0.6",
+    "minimatch": "^11.0.8",
+    "tar": "^8.0.2",
+    "zod": "^4.6.7",
+    "@opencode-ai/plugin": {
+      "effect": "4.1.0"
+    }
+  }
 }

@@ -1,14 +1,7 @@
-# Release — the PUBLIC half of the old "Release & Deploy" workflow.
-#
-# This file is installed into the public repo by cutover/seed-public-repo.sh.
-# It is NOT active in the private repo; the private repo keeps deploy.yml
-# until the cutover, at which point deploy.yml loses everything above the
-# "Configure AWS credentials" step and keeps only the hosted deploy.
-#
-# The split point is exactly that step. Everything before it — build, test,
-# publish to the tap, publish npm, build docs — needs no credentials of ours
-# beyond the tap token, and belongs with the source. Everything after it
-# touches our AWS account and stays private.
+# Release: build, test, and publish a tagged version — binaries to the tap,
+# the npm package, and the docs bundle. It needs no credentials beyond the
+# publishing ones in the release environment. Deploying the hosted service
+# is not part of it.
 #
 # Note releases publish to second-moment-ai/homebrew-tap, not to this repo.
 # That is deliberate and predates the split: install.sh and `shmem upgrade`
@@ -26,8 +19,9 @@ on:
         required: false
         default: ''
       # Rehearse the release from any branch: the per-OS snapshot builds and
-      # the merge, with no npm, docs, or mirror steps. The merge runs with
-      # this run's read-only token, so it cannot publish to the tap.
+      # the merge (the dry-run job), with no npm, docs, or mirror steps. That
+      # job has a read-only token and no release secrets, so it cannot
+      # publish anywhere.
       dry_run:
         description: 'Dry run: build and merge a snapshot, publish nothing'
         type: boolean
@@ -176,7 +170,9 @@ jobs:
         uses: goreleaser/goreleaser-action@v7.3.0
         with:
           distribution: goreleaser-pro
-          version: '~> v2'
+          # An exact version, bumped by hand: a range would run whatever
+          # GoReleaser published last. Keep ci.yml's cross-build in step.
+          version: 'v2.20.3'
           args: release --clean --split ${{ inputs.dry_run && '--snapshot' || '' }}
         env:
           GGOOS: ${{ matrix.goos }}
@@ -188,18 +184,99 @@ jobs:
           name: split-${{ matrix.goos }}
           path: dist/${{ matrix.goos }}
           if-no-files-found: error
+          # As long as publish can wait for its approval (30 days).
+          retention-days: 30
+
+  # The dry run's merge: the same `continue --merge` as publish, on snapshot
+  # builds. It is its own job so that a rehearsal from any branch never enters
+  # the release environment or holds a token that can write.
+  dry-run:
+    needs: [e2e, build]
+    if: ${{ inputs.dry_run }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Collect the per-OS builds into dist/
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: split-*
+          path: ${{ runner.temp }}/split
+
+      - name: Lay them out as dist/<goos>
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for goos in darwin linux windows; do
+            mv "$RUNNER_TEMP/split/split-$goos" "dist/$goos"
+          done
+          ls dist
+
+      # A stand-in for the docs bundle, so the rehearsal exercises the
+      # DOCS_BUNDLE path into checksums.txt that publish relies on. (A
+      # snapshot skips the release step, so the upload itself isn't covered.)
+      - name: Stage a stand-in docs bundle
+        run: |
+          mkdir -p .release
+          echo "dry run" > .release/shmem-docs-dry-run.tar.gz
+          echo "DOCS_BUNDLE=.release/shmem-docs-dry-run.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Merge the snapshot (GoReleaser Pro)
+        uses: goreleaser/goreleaser-action@v7.3.0
+        with:
+          distribution: goreleaser-pro
+          version: 'v2.20.3'
+          args: continue --merge
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GORELEASER_KEY: ${{ secrets.GORELEASER_KEY }}
+
+      - name: The stand-in is listed in checksums.txt
+        run: |
+          cat dist/checksums.txt
+          grep -q "  shmem-docs-dry-run.tar.gz\$" dist/checksums.txt
+
+      # Same step as publish's: fails the rehearsal if the merge stops
+      # writing dist/checksums.txt, which the attest job depends on.
+      - name: Keep this run's checksums
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-checksums
+          path: dist/checksums.txt
+          if-no-files-found: error
           retention-days: 7
 
   # Merge the per-OS builds and publish. Linux: nothing here compiles.
   publish:
     needs: [ci-passed, e2e, build]
-    # A dry run skips ci-passed; the npm-only dispatch skips build.
+    # The npm-only dispatch skips build. A dry run never gets here.
     if: >-
-      ${{ !cancelled() && needs.e2e.result == 'success' && (
-          (github.event_name == 'workflow_dispatch' && !inputs.dry_run && needs.ci-passed.result == 'success') ||
-          (needs.build.result == 'success' &&
-           (needs.ci-passed.result == 'success' || inputs.dry_run))) }}
+      ${{ !cancelled() && !inputs.dry_run &&
+          needs.ci-passed.result == 'success' && needs.e2e.result == 'success' &&
+          (github.event_name == 'workflow_dispatch' || needs.build.result == 'success') }}
     runs-on: ubuntu-latest
+    # Everything that can publish runs in the `release` environment: the tap
+    # token is an environment secret, the environment admits only v* tags and
+    # main, and a maintainer approves each run before this job starts. So a
+    # workflow edited on a branch cannot reach the token, and pushing a tag
+    # is not enough on its own to ship to every user.
+    #
+    # That holds only with the environment set up in the repository's
+    # settings: required reviewers, a deployment policy of `v*` tags and
+    # `main`, HOMEBREW_TAP_TOKEN as an environment secret, and no
+    # repository-level secret of that name left behind, since any job on any
+    # branch can read one of those.
+    environment: release
     # contents: write is for the mirrored release on THIS repo (last step).
     # Scoped to this job rather than the workflow, since nothing else here
     # writes to this repository — GoReleaser publishes to the tap with its
@@ -216,7 +293,7 @@ jobs:
       # The npm step below is continue-on-error, so a dispatch with nothing
       # to do must fail here, not finish green.
       - name: Check the dispatch inputs
-        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run
+        if: github.event_name == 'workflow_dispatch'
         env:
           NPM_VERSION: ${{ inputs.npm_version }}
         run: |
@@ -265,14 +342,14 @@ jobs:
       # A rerun on an existing tag stops here: `build` has rebuilt the
       # artifacts, and the release page is immutable and already in place.
       - name: Collect the per-OS builds into dist/
-        if: (github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false') || inputs.dry_run
+        if: github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false'
         uses: actions/download-artifact@v8.0.2
         with:
           pattern: split-*
           path: ${{ runner.temp }}/split
 
       - name: Lay them out as dist/<goos>
-        if: (github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false') || inputs.dry_run
+        if: github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false'
         run: |
           set -euo pipefail
           mkdir -p dist
@@ -281,20 +358,67 @@ jobs:
           done
           ls dist
 
+      # The docs ship as an asset of the TAP release, so whatever deploys the
+      # site takes the binary and the docs from the same published release
+      # and needs no checkout of this repo.
+      #
+      # Built here, BEFORE GoReleaser publishes, and uploaded by GoReleaser
+      # itself (release.extra_files in .goreleaser.yaml, via DOCS_BUNDLE):
+      # GoReleaser uploads every asset to a draft and publishes last, so the
+      # release is complete the moment it becomes visible and nothing is added
+      # to it afterwards. That is what an immutable release requires.
+      #
+      # The binaries and their embedded docs were built by the `build` jobs;
+      # this only writes docs/dist and .release/ (both ignored by git) and a
+      # staging directory outside the checkout, so it cannot change what the
+      # merge below publishes. The bundle has to sit inside the checkout, at
+      # a relative path: GoReleaser's extra_files cannot read an absolute one.
+      - name: Build docs bundle
+        if: github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+          VERSION=${GITHUB_REF#refs/tags/}
+          STAGING="$RUNNER_TEMP/docs-staging"
+          BUNDLE=".release/shmem-docs-$VERSION.tar.gz"
+          mkdir -p .release "$STAGING/$VERSION" "$STAGING/latest"
+          go run docs/generate.go -base "/docs/$VERSION/" -version "$VERSION"
+          cp -r docs/dist/* "$STAGING/$VERSION/"
+          go run docs/generate.go -base /docs/latest/ -version "$VERSION"
+          cp -r docs/dist/* "$STAGING/latest/"
+          go run docs/generate.go -base /docs/ -version "$VERSION"
+          cp -r docs/dist/* "$STAGING/"
+          tar -C "$STAGING" -czf "$BUNDLE" .
+          # GoReleaser skips an unset DOCS_BUNDLE without complaint, so make
+          # sure this run hands it a real file.
+          test -s "$BUNDLE"
+          echo "DOCS_BUNDLE=$BUNDLE" >> "$GITHUB_ENV"
+
       - name: Merge and publish (GoReleaser Pro)
-        if: (github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false') || inputs.dry_run
+        if: github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false'
         uses: goreleaser/goreleaser-action@v7.3.0
         with:
           distribution: goreleaser-pro
-          version: '~> v2'
+          version: 'v2.20.3'
           args: continue --merge
         env:
-          GITHUB_TOKEN: ${{ inputs.dry_run && github.token || secrets.HOMEBREW_TAP_TOKEN }}
-          HOMEBREW_TAP_TOKEN: ${{ !inputs.dry_run && secrets.HOMEBREW_TAP_TOKEN || '' }}
+          GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           GORELEASER_KEY: ${{ secrets.GORELEASER_KEY }}
 
+      # The digests of the archives this run built, kept for the attest job
+      # and for the mirror step's comparison. The dry-run job uploads its own
+      # the same way, so a rehearsal proves the file is where this expects it.
+      - name: Keep this run's checksums
+        if: github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-checksums
+          path: dist/checksums.txt
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Publish shmem-opencode to npm
-        if: (steps.release_exists.outputs.exists == 'false' || github.event_name == 'workflow_dispatch') && !inputs.dry_run
+        if: steps.release_exists.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
           VERSION: ${{ github.event.inputs.npm_version }}
@@ -308,34 +432,6 @@ jobs:
           cd packages/shmem-opencode
           npm version --no-git-tag-version "$VERSION"
           npm publish --access public
-
-      # Docs are built here and attached to the TAP release as an asset,
-      # rather than handed to the deploy step through a shared runner
-      # filesystem as they were pre-split. That is what lets the private
-      # deploy workflow stay source-free: it pulls the binary and the docs
-      # from the same published release, exactly as deploy/ already treats
-      # shmem — as a released artifact, not a checkout.
-      - name: Build docs bundle
-        if: github.event_name != 'workflow_dispatch'
-        run: |
-          VERSION=${GITHUB_REF#refs/tags/}
-          mkdir -p /tmp/docs-staging/$VERSION /tmp/docs-staging/latest
-          go run docs/generate.go -base /docs/$VERSION/ -version $VERSION
-          cp -r docs/dist/* /tmp/docs-staging/$VERSION/
-          go run docs/generate.go -base /docs/latest/ -version $VERSION
-          cp -r docs/dist/* /tmp/docs-staging/latest/
-          go run docs/generate.go -base /docs/ -version $VERSION
-          cp -r docs/dist/* /tmp/docs-staging/
-          tar -C /tmp/docs-staging -czf /tmp/shmem-docs-$VERSION.tar.gz .
-
-      - name: Attach docs bundle to the release
-        if: github.event_name != 'workflow_dispatch' && steps.release_exists.outputs.exists == 'false'
-        env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-        run: |
-          VERSION=${GITHUB_REF#refs/tags/}
-          gh release upload "$VERSION" "/tmp/shmem-docs-$VERSION.tar.gz" \
-            --repo second-moment-ai/homebrew-tap --clobber
 
       # Mirror the published artifacts onto THIS repo's releases page.
       #
@@ -364,6 +460,25 @@ jobs:
           mkdir -p /tmp/mirror
           gh release download "$VERSION" \
             --repo second-moment-ai/homebrew-tap --dir /tmp/mirror
+          # The release GoReleaser published must already carry the docs
+          # bundle: nothing attaches it later.
+          if [ ! -s "/tmp/mirror/shmem-docs-$VERSION.tar.gz" ]; then
+            echo "::error::the tap release $VERSION has no shmem-docs-$VERSION.tar.gz" >&2
+            exit 1
+          fi
+          # The tap must still list exactly the digests this run built.
+          if ! cmp -s dist/checksums.txt /tmp/mirror/checksums.txt; then
+            echo "::error::the tap's checksums.txt for $VERSION differs from the one this run built" >&2
+            diff dist/checksums.txt /tmp/mirror/checksums.txt >&2 || true
+            exit 1
+          fi
+          # The docs bundle must be one of them, and every file the tap
+          # serves must match its digest.
+          if ! grep -q "  shmem-docs-$VERSION.tar.gz\$" /tmp/mirror/checksums.txt; then
+            echo "::error::checksums.txt for $VERSION doesn't list shmem-docs-$VERSION.tar.gz" >&2
+            exit 1
+          fi
+          (cd /tmp/mirror && sha256sum --check --strict checksums.txt)
           # Heredoc, not an inline --notes string: the body contains a fenced
           # code block, and this run: block's YAML indentation would be
           # carried into every line of it.
@@ -399,6 +514,37 @@ jobs:
             echo "mirror incomplete: $got of $want assets reached $GITHUB_REPOSITORY" >&2
             exit 1
           fi
+
+  # Record, signed by GitHub, that this workflow run built the release's
+  # archives: one attestation covering every digest in the checksums.txt that
+  # publish's GoReleaser step wrote in this run. The digests come from the
+  # run's own artifact, never from a file downloaded back from the tap, so
+  # the signature can only vouch for what was built here. Anyone can check a
+  # download with
+  #   gh attestation verify <archive> --repo second-moment-ai/shmem
+  #
+  # Its own job, so a failure here neither fails publish nor skips
+  # verify-published, and "Re-run failed jobs" retries just this: the
+  # artifact from publish is still there. Attestations need a public
+  # repository on this plan, hence the guard.
+  attest:
+    needs: publish
+    if: github.event_name != 'workflow_dispatch' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: release-checksums
+          path: ${{ runner.temp }}/release
+
+      - name: Attest the published archives
+        uses: actions/attest-build-provenance@v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/release/checksums.txt
 
   # Now that the artifacts exist, test the paths a user actually takes. This
   # cannot gate the release — it runs after — so a failure here means roll

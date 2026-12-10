@@ -2,6 +2,8 @@
 
 For teams that want to run their own shmem server. Each developer signs in to it, and the server stamps every memory with the authenticated caller. With an identity provider configured (`SHMEM_OAUTH_ISSUER`, see [Transports](../transports/)), developers sign in with `shmem login --remote`, like the hosted server; without one, the operator issues each developer a token from `keys.json`.
 
+Before exposing it to your network, read the [security checklist for running a server](https://github.com/second-moment-ai/shmem/blob/main/SECURITY.md#running-a-server): `streamable-http` only, TLS in front, never without auth.
+
 ## 1. Deploy the server
 
 ```bash

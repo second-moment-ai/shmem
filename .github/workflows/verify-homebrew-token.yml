@@ -24,6 +24,9 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    # The token is a secret of the release environment, so this job has to
+    # run there, and a maintainer approves it like a release.
+    environment: release
     steps:
       - name: Token authenticates to GitHub API
         env:

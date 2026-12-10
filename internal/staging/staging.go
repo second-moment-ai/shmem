@@ -1,14 +1,17 @@
 // Package staging is the staging area for sharing: a scan proposes
 // NOMINATIONS — share-worthy moments surfaced by the user's
 // natural-language rules — which are
-// STAGED here until they are shared or discarded. A nomination is either
+// STAGED here until they are shared, discarded or forgotten. A nomination is either
 // a SPAN of existing facts (shared as-is) or points at a DISTILLED fact
 // the scan minted (a new fact with distilled_from provenance). Rules
 // nominate; only rules the user explicitly set to share mode publish —
-// loudly. Discards are recorded and the same span never re-nominates.
+// loudly. Discards are recorded and the same span never re-nominates;
+// a forgotten nomination leaves no row, so a later scan may propose its
+// facts again.
 package staging
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -21,7 +24,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	_ "github.com/second-moment-ai/shmem/internal/sqlitedrv"
+	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
 )
 
 // Item statuses.
@@ -83,7 +86,14 @@ type Item struct {
 	// Target pre-aims the nomination at a project (from the matched
 	// rule's target:). "" = the default target at share time.
 	Target string `json:"target,omitempty"`
-	Note   string `json:"note,omitempty"` // e.g. "blocked by rule" on a failed auto-share
+	// TargetOverride is where the user chose to send the nomination
+	// instead of Target (see Retarget); "" = Target. It is kept apart
+	// from Target because a nomination is unique per (span, Target) and
+	// a scan dedups on that: writing the choice over Target would free
+	// the old key, and the next scan would nominate the span again for
+	// the old target.
+	TargetOverride string `json:"target_override,omitempty"`
+	Note           string `json:"note,omitempty"` // e.g. "blocked by rule" on a failed auto-share
 	// PlacedID names the fact a share of the nomination placed, the one
 	// to retract. It differs from the nomination's own fact when the
 	// share was edited or redacted. "" until shared, and for shares
@@ -98,21 +108,40 @@ type Sibling struct {
 	Target string `json:"target"`
 }
 
+// Aim is where sharing the nomination sends it when no target is
+// given: the target the user chose for it, else its own (Target). ""
+// = the default target at share time.
+func (it Item) Aim() string {
+	if it.TargetOverride != "" {
+		return it.TargetOverride
+	}
+	return it.Target
+}
+
 // Narrated reports whether the item ships a narration: a narrated span,
 // or an older nomination's one distilled fact.
 func (it Item) Narrated() bool { return it.DistilledID != "" || it.Form == FormNarrate }
 
+// Redacted reports whether the item ships its span redacted: minted
+// stand-ins among its facts, and not a narration.
+func (it Item) Redacted() bool { return !it.Narrated() && len(it.ShipIDs) > 0 }
+
 // Kind says what the item ships, worded as every list of nominations
 // words it (see KindOf).
 func (it Item) Kind() string {
-	narrated := it.Narrated()
-	return KindOf(len(it.SourceIDs), narrated, !narrated && len(it.ShipIDs) > 0, len(it.Shipping()))
+	return KindOf(len(it.SourceIDs), it.Narrated(), it.Redacted(), len(it.Shipping()))
 }
 
 // KindOf words what a nomination of sources facts ships: the span as
-// is, redacted, or narrated (as ships facts, when known and more than
-// one). Status, scan output, share show, and the agents' update notices
-// all use it, so a nomination reads the same everywhere.
+// is, redacted, or narrated. ships is how many facts sharing it places,
+// 0 when that isn't known; it is said when it differs from sources (a
+// narration: when more than one), so a count in a header matches the
+// facts listed under it: a redaction can ship a fact as several
+// narrated lines, which the header says so that a reader expecting the
+// span's own words knows some are rewritten, and a drop rule can hold
+// some back. Status, scan
+// output, share show, and the agents' update notices all use it, so a
+// nomination reads the same everywhere.
 func KindOf(sources int, narrated, redacted bool, ships int) string {
 	switch {
 	case narrated:
@@ -122,9 +151,27 @@ func KindOf(sources int, narrated, redacted bool, ships int) string {
 		}
 		return k
 	case redacted:
-		return fmt.Sprintf("redacted span of %d fact(s)", sources)
+		return fmt.Sprintf("redacted span of %d fact(s)", sources) + RedactedShips(sources, ships)
 	}
-	return fmt.Sprintf("span of %d fact(s)", sources)
+	k := fmt.Sprintf("span of %d fact(s)", sources)
+	if ships > 0 && ships != sources {
+		k += fmt.Sprintf(", %d ship", ships)
+	}
+	return k
+}
+
+// RedactedShips is what a redacted span's wording adds when the facts
+// it ships aren't as many as the span holds: more, when some of it
+// ships as narrated lines, several to a fact; fewer, when a drop rule
+// holds some back. Empty when the counts match or ships isn't known.
+func RedactedShips(sources, ships int) string {
+	switch {
+	case ships > sources:
+		return fmt.Sprintf(", ships as %d (narrated in part)", ships)
+	case ships > 0 && ships < sources:
+		return fmt.Sprintf(", %d ship", ships)
+	}
+	return ""
 }
 
 // shipForm is how the item ships: FormNarrate for a narration (an older
@@ -186,7 +233,11 @@ func Path(root string) string { return filepath.Join(root, "staging.db") }
 // would ignore the column and share the span unredacted, so it must not
 // open the store. hide and siblings are what a merge re-mints the item
 // with.
-const CurrentSchemaVersion = 3
+//
+// v4: target_override, the target the user chose for a nomination. An
+// older binary would ignore it and share the nomination to the target
+// it was nominated for, not the one the user chose.
+const CurrentSchemaVersion = 4
 
 // Open opens (creating if needed) the staging store under a shmem root.
 func Open(root string) (*DB, error) {
@@ -208,6 +259,9 @@ func Open(root string) (*DB, error) {
 		d.Close()
 		return nil, fmt.Errorf("read staging schema version: %w", err)
 	}
+	// The first query opened the database in WAL mode, creating its
+	// files under the umask; it holds memory content, so keep it private.
+	sqlitedrv.RestrictFileModes(Path(root))
 	if onDisk > CurrentSchemaVersion {
 		d.Close()
 		return nil, fmt.Errorf(
@@ -246,8 +300,9 @@ func Open(root string) (*DB, error) {
 		}
 	}
 
-	// v3: the columns added since v2, each added where it's missing.
-	for _, col := range []string{"ship_ids", "form", "hide", "siblings", "narrated_why"} {
+	// v3 and v4: the columns added since v2, each added where it's
+	// missing.
+	for _, col := range []string{"ship_ids", "form", "hide", "siblings", "narrated_why", "target_override"} {
 		var has int
 		if err := d.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('items') WHERE name = ?`, col).Scan(&has); err != nil {
 			d.Close()
@@ -296,7 +351,8 @@ CREATE TABLE IF NOT EXISTS items (
 	form       TEXT NOT NULL DEFAULT '', -- how a nomination with ship_ids ships (see Item.Form)
 	hide       TEXT NOT NULL DEFAULT '', -- JSON array: what a minted nomination leaves out (see Item.Hide)
 	siblings   TEXT NOT NULL DEFAULT '',  -- JSON array: the other targets' rules for the moment (see Item.Siblings)
-	narrated_why TEXT NOT NULL DEFAULT ''  -- why a narrated nomination is narrated (see Item.NarratedWhy)
+	narrated_why TEXT NOT NULL DEFAULT '', -- why a narrated nomination is narrated (see Item.NarratedWhy)
+	target_override TEXT NOT NULL DEFAULT '' -- the target the user chose instead of target (see Item.TargetOverride)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_items_span_target ON items(span_hash, target);
 CREATE INDEX IF NOT EXISTS idx_items_status ON items(status, created);
@@ -353,10 +409,10 @@ func (d *DB) Add(it Item) (bool, error) {
 	}
 	created := it.Created.UTC().Format(time.RFC3339Nano)
 	_, err = d.db.Exec(
-		`INSERT INTO items (id, created, modified, title, summary, rule, project, source_ids, span_hash, status, memory_id, note, target, ship_ids, form, hide, siblings, narrated_why)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO items (id, created, modified, title, summary, rule, project, source_ids, span_hash, status, memory_id, note, target, ship_ids, form, hide, siblings, narrated_why, target_override)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		it.ID, created, created, it.Title, it.Summary, it.Rule,
-		it.Project, string(src), spanHash(it.SourceIDs), it.Status, it.DistilledID, it.Note, it.Target, jsonList(it.ShipIDs), it.Form, jsonList(it.Hide), jsonList(it.Siblings), it.NarratedWhy,
+		it.Project, string(src), spanHash(it.SourceIDs), it.Status, it.DistilledID, it.Note, it.Target, jsonList(it.ShipIDs), it.Form, jsonList(it.Hide), jsonList(it.Siblings), it.NarratedWhy, it.TargetOverride,
 	)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
@@ -369,14 +425,24 @@ func (d *DB) Add(it Item) (bool, error) {
 
 // List returns items, newest first. status "" = all.
 func (d *DB) List(status string) ([]Item, error) {
-	q := `SELECT id, created, modified, title, summary, rule, project, source_ids, status, memory_id, note, target, placed_id, ship_ids, form, hide, siblings, narrated_why FROM items`
+	return listItems(context.Background(), d.db, status)
+}
+
+// querier is what listItems reads through: the pool, or one connection
+// holding a transaction (see Retarget).
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func listItems(ctx context.Context, db querier, status string) ([]Item, error) {
+	q := `SELECT id, created, modified, title, summary, rule, project, source_ids, status, memory_id, note, target, placed_id, ship_ids, form, hide, siblings, narrated_why, target_override FROM items`
 	var args []any
 	if status != "" {
 		q += ` WHERE status = ?`
 		args = append(args, status)
 	}
 	q += ` ORDER BY created DESC`
-	rows, err := d.db.Query(q, args...)
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -385,8 +451,13 @@ func (d *DB) List(status string) ([]Item, error) {
 	for rows.Next() {
 		var it Item
 		var created, modified, src, ship, hide, sibs string
-		if err := rows.Scan(&it.ID, &created, &modified, &it.Title, &it.Summary, &it.Rule, &it.Project, &src, &it.Status, &it.DistilledID, &it.Note, &it.Target, &it.PlacedID, &ship, &it.Form, &hide, &sibs, &it.NarratedWhy); err != nil {
+		if err := rows.Scan(&it.ID, &created, &modified, &it.Title, &it.Summary, &it.Rule, &it.Project, &src, &it.Status, &it.DistilledID, &it.Note, &it.Target, &it.PlacedID, &ship, &it.Form, &hide, &sibs, &it.NarratedWhy, &it.TargetOverride); err != nil {
 			return nil, err
+		}
+		if it.TargetOverride != "" && strings.HasPrefix(it.Note, unaimedNotePrefix) {
+			// The user picked a target, so "no target" no longer holds.
+			// The stored note stays, for when the choice is undone.
+			it.Note = ""
 		}
 		it.Created, _ = time.Parse(time.RFC3339Nano, created)
 		if modified != "" {
@@ -515,15 +586,40 @@ func (d *DB) discardSpan(sourceIDs []string, target string) (bool, error) {
 
 // shareSpan marks shared the staged item for a span aimed at target, or
 // unaimed when target is the default target, recording distilledID and
-// the placed fact, and reports whether there was one.
+// the placed fact, and reports whether there was one. An item's aim is
+// the target the user chose for it when there is one (see Item.Aim).
 func (d *DB) shareSpan(sourceIDs []string, target, defaultTarget, distilledID, placedID string) (bool, error) {
-	res, err := d.db.Exec(`UPDATE items SET status = ?, memory_id = ?, placed_id = ?, modified = ? WHERE span_hash = ? AND (target = ? OR (target = '' AND ? = ?)) AND status = ?`,
-		StatusShared, distilledID, placedID, nowStamp(), spanHash(sourceIDs), target, target, defaultTarget, StatusStaged)
+	res, err := d.db.Exec(`UPDATE items SET status = ?, memory_id = ?, placed_id = ?, modified = ? WHERE span_hash = ? AND (
+		(target_override <> '' AND target_override = ?) OR
+		(target_override = '' AND (target = ? OR (target = '' AND ? = ?)))) AND status = ?`,
+		StatusShared, distilledID, placedID, nowStamp(), spanHash(sourceIDs), target, target, target, defaultTarget, StatusStaged)
 	if err != nil {
 		return false, err
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+// Remove deletes the items with these ids, all or none. Nothing of them
+// stays for a later scan to dedup against (see Forget). Only an item
+// awaiting review or discarded goes: one shared since the caller looked
+// fails the call, so a shared nomination's row is never lost.
+func (d *DB) Remove(ids []string) error {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		res, err := tx.Exec(`DELETE FROM items WHERE id = ? AND status IN (?, ?)`, id, StatusStaged, StatusDiscarded)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("nomination %s was shared or removed meanwhile; nothing was forgotten, so try again", id)
+		}
+	}
+	return tx.Commit()
 }
 
 // StagedCount is a cheap badge count for surfaces (dashboard, nudges).
@@ -551,6 +647,11 @@ type refreshState struct {
 	// ReReadAfter resumes rows read for their receipt time past this
 	// rowid, when the last window was cut among them.
 	ReReadAfter int64 `json:"reread_after,omitempty"`
+	// Floor is the earliest fact time the backlog's windows read, held
+	// from the window that started it until it clears: each window
+	// records LastEval as now, and a floor recomputed from that would
+	// step past facts of a backlog older than lateGrace.
+	Floor time.Time `json:"floor,omitzero"`
 	// Unreadable counts facts a scan skipped because the model's answer
 	// for their window could not be read; UnreadableAt is the latest.
 	// Every save keeps them (see saveScanState).

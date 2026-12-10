@@ -93,11 +93,11 @@ func TestCanonicalAuthor(t *testing.T) {
 			// An account id may itself contain "@". Canonicalizing must
 			// not try to parse it apart.
 			name:        "email-shaped account is used whole",
-			account:     "dan@secondmoment.ai",
+			account:     "dan@example.com",
 			authorStamp: "dan@laptop",
 			fact:        types.Fact{CallerUser: "dan@laptop", OwnerUser: "dan@laptop"},
-			wantCaller:  "dan@secondmoment.ai",
-			wantOwner:   "dan@secondmoment.ai",
+			wantCaller:  "dan@example.com",
+			wantOwner:   "dan@example.com",
 			wantStamped: "dan@laptop",
 		},
 		{

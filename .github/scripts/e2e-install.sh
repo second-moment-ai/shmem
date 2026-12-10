@@ -25,6 +25,11 @@ SHMEM_ROOT="$(mktemp -d)"
 export SHMEM_ROOT
 export HOME="$SHMEM_ROOT/home"
 mkdir -p "$HOME"
+# Embeddings are on by default; a recall that finds the model missing
+# starts a ~125 MB background download. Keep the default, stop the
+# download, and use an empty model cache.
+export SHMEM_EMBED_DOWNLOAD=off
+export GO_POTION_HOME="$SHMEM_ROOT/potion-cache"
 cleanup() { rm -rf "$SHMEM_ROOT"; }
 trap cleanup EXIT
 

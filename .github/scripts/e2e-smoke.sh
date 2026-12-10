@@ -93,6 +93,14 @@ export SHMEM_CALLER_AGENT=ci
 # by hand outside CI.
 export SHMEM_TELEMETRY=off
 
+# Embeddings are on by default, and a recall that finds the model missing
+# starts a ~125 MB download. CI must not download it: this keeps the
+# default configuration (so the model-missing, keyword-only path is what
+# runs) and stops only the download. GO_POTION_HOME points the model cache
+# at an empty directory, so a model cached on the machine isn't used either.
+export SHMEM_EMBED_DOWNLOAD=off
+export GO_POTION_HOME="$SHMEM_ROOT/potion-cache"
+
 # Project routing via a .shmem/project marker file in a working directory
 # we own — the canonical replacement for the deprecated SHMEM_PROJECT
 # env var. cd'ing into that dir means the cwd walkup finds the marker
@@ -142,6 +150,12 @@ echo ""
 echo "--- Status ---"
 assert_output_matches "status shows >= 3 facts" "Facts:[[:space:]]+[3-9]" "$SHMEM" admin status
 assert_output_contains "status shows project name" "e2e-test" "$SHMEM" admin status
+# The weekly canary runs this script against the last published binary,
+# which may predate embeddings being on by default: check the status line
+# only on a binary that has `shmem admin embed`.
+if "$SHMEM" admin embed --help 2>/dev/null | grep -q "shmem admin embed"; then
+  assert_output_contains "status says recall is keyword-only until the model arrives" "model not downloaded yet" "$SHMEM" admin status
+fi
 
 echo ""
 echo "--- Hook simulation ---"

@@ -2,10 +2,12 @@ package db
 
 import (
 	"fmt"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/store"
 )
 
 // Cache holds a long-lived *MemoryDB and invalidates it lazily when
@@ -70,6 +72,11 @@ type Cache struct {
 	refs    map[*MemoryDB]int
 	retired map[*MemoryDB]bool
 
+	// stopBackfill stops the store's idle ranking backfill, which NewCache
+	// starts: a Cache is held by a long-running process, the kind that
+	// may run one (store.StartRankBackfill).
+	stopBackfill func()
+
 	// loadCount is bumped every time Open() is invoked to fill the
 	// cache. Tests assert on it to confirm the hit path doesn't
 	// reload; production code shouldn't need to look at it.
@@ -88,7 +95,24 @@ func NewCache(path string, l llm.LLM) (*Cache, error) {
 	if err := c.load(); err != nil {
 		return nil, err
 	}
+	c.stopBackfill = StartRankBackfill(path)
 	return c, nil
+}
+
+// StartRankBackfill starts the idle backfill of the ranking index for
+// the MemoryDB at path (see store.StartRankBackfill) and returns the
+// function that stops it. For long-running processes only; NewCache
+// calls it.
+func StartRankBackfill(path string) (stop func()) {
+	return store.StartRankBackfill(filepath.Join(path, "facts"))
+}
+
+// StopBackfill stops the idle ranking backfill NewCache started, waiting
+// for a batch in progress, and leaves the cache usable. Idempotent.
+func (c *Cache) StopBackfill() {
+	if c.stopBackfill != nil {
+		c.stopBackfill()
+	}
 }
 
 // NewCacheFromDB wraps an already-open *MemoryDB. Tests use this to
@@ -302,6 +326,7 @@ func (c *Cache) Path() string {
 // borrower's release if Get handed it out. Idempotent; safe to call
 // multiple times.
 func (c *Cache) Close() error {
+	c.StopBackfill()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.db == nil {

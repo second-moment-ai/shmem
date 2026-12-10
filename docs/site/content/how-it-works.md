@@ -9,13 +9,14 @@ Agent (Claude Code, Cursor, etc.)
   │                      │
   │                      ├──→ KeywordIndex (SQLite FTS5, BM25 + porter)
   │                      ├──→ TemporalIndex (time-sorted, recency)
-  │                      └──→ EmbeddingIndex (dense vectors, opt-in)
+  │                      └──→ EmbeddingIndex (dense vectors)
   │
   ├── recall_memory ──→ Multi-index retrieval ──→ Ranked facts
   │
   └── ask_memory ──→ Question-Answering Pipeline
                        ├── Classify question type
                        ├── Retrieve facts (multi-index)
+                       ├── Cut each fact to its relevant ~4,000 bytes
                        ├── Format context (timestamps, sessions)
                        ├── Build type-specific prompt
                        ├── Generate answer (LLM)
@@ -32,7 +33,7 @@ Facts are the atomic unit of memory. Each fact is a piece of text with metadata:
 - **Source**: `user`, `llm`, or `tool`
 - **Timestamp**: When the fact was stored
 - **Caller**: Who stored it (user identity + agent name)
-- **Metadata**: String key/value pairs, including the agent's `session_id` and the provenance stamps below
+- **Metadata**: String key/value pairs, including the agent's `session_id` and the provenance stamps below. Hooks also record `subagent_id` (Claude Code, for a fact captured inside a subagent) and `transcript_path` (home-relative) when the agent sends them. Like `session_id`, these stay with the author when a fact is shared
 
 #### Provenance stamps
 
@@ -80,7 +81,7 @@ Switch projects via a `.shmem/project` file at your repo root (written by `shmem
 
 ## Retrieval
 
-shmem uses a keyword index and a temporal index by default (plus an opt-in embedding index). Each captures a different signal:
+shmem uses a keyword index, a temporal index, and an embedding index by default. Each captures a different signal:
 
 ### Keyword index
 
@@ -96,15 +97,19 @@ Time-sorted index for recency queries and context expansion.
 
 - Returns recent facts with recency scoring (most recent = highest score)
 - Supports range queries (facts between two timestamps)
-- Context expansion: given an anchor fact, retrieves surrounding facts within a time window (like `grep -C`)
+- Context expansion: given an anchor fact, retrieves the facts around it (like `grep -C`). For a fact with a `session_id` these are its neighbours in the same session, in the order they were captured; for one without, its neighbours in time across the store
 
-### Embedding index (opt-in)
+### Embedding index
 
-**Off by default.** A fresh install runs keyword + temporal retrieval only — that's the intended zero-config setup (no embedding service, no per-fact embedding cost), not a broken one. This index is an optional extra.
+**On by default.** A dense-vector similarity index that bridges the vocabulary gap keyword search can't — matching facts by meaning even when they share no words with the query. With nothing configured it uses POTION `potion-retrieval-32M`: a static embedder that runs in-process, with no API key, no daemon and no network at query time. Its model files (~125 MB) are downloaded once from Hugging Face and cached under the user cache directory (override with `GO_POTION_HOME`).
 
-When enabled, it's a dense-vector similarity index that bridges the vocabulary gap keyword search can't — matching facts by meaning even when they share no words with the query. Backed by a pluggable embedder (in-process POTION, local Ollama, or a hosted API), enabled by setting `SHMEM_EMBED_MODEL`. If your QA/LLM provider has no embeddings API (`anthropic`, `bedrock`, `gemini`, …), also set `SHMEM_EMBED_PROVIDER` to route the embedder elsewhere. The recommended setup is `SHMEM_EMBED_PROVIDER=potion` with `SHMEM_EMBED_MODEL=potion-retrieval-32M`: a static embedder that runs in-process, with no API key, no daemon and no network at query time. Its model files (~123 MB resident) are downloaded from Hugging Face on first use and cached under the user cache directory (override with `GO_POTION_HOME`). `shmem admin status` reports the index's state on its `Embeds:` line.
+The download never holds up a read or a write. The first recall that needs the model finds it missing, starts a detached `shmem admin embed` to fetch it, and runs keyword + temporal only; a failed or offline attempt is retried after 30 minutes. Hooks don't recall, so capture never touches the model. `SHMEM_EMBED_DOWNLOAD=off` stops the background download. An HTTP server (`shmem-mcp --transport streamable-http`) does not download the default model: it logs at startup that recall is keyword-only, and `shmem admin embed`, run with the server's environment, fetches the model and embeds the store. A server whose `SHMEM_EMBED_MODEL` names a POTION model explicitly downloads it in the background on first recall, as it did before POTION became the default.
+
+Set `SHMEM_EMBED_MODEL` to use another embedder (local Ollama or a hosted API); if your QA/LLM provider has no embeddings API (`anthropic`, `bedrock`, `gemini`, …), also set `SHMEM_EMBED_PROVIDER`. `SHMEM_EMBED_MODEL=off` turns the index off. `shmem admin status` reports the index's state and how much of the store is embedded on its `Embeds:` line.
 
 - Facts are embedded once; vectors are persisted in SQLite and only new facts are embedded on later runs (no re-embedding the whole corpus)
+- A recall spends at most half a second embedding facts that have no vector yet, so a store with a large backlog (an upgrade, a big import) is embedded over several recalls; `shmem admin embed` embeds it all at once
+- Keyword and embedding rankings are fused by rank (RRF), the POTION ranking weighted 0.2 against keyword's 0.4 (`SHMEM_EMBED_WEIGHT` overrides). The weight was the best of those tried with POTION in a retrieval study over coding-agent stores, where 0.4 scored lower; Ollama and OpenAI embedders, which the study did not measure, keep 0.4
 - Queries are ranked by brute-force cosine similarity against the stored vectors; an approximate-nearest-neighbor index (e.g. `sqlite-vec`) is the next step if that becomes a bottleneck at scale
 - Its ranking is fused with the keyword index's by rank (reciprocal rank fusion), since BM25 and cosine scores aren't on one scale
 
@@ -116,7 +121,7 @@ When you query `recall_memory`, shmem runs the enabled indexes and merges result
 
 1. Keyword index returns BM25-ranked matches
 2. Temporal index returns recency-scored facts
-3. Embedding index (if enabled) returns similarity-ranked facts
+3. Embedding index returns similarity-ranked facts (none while the model is downloading, or with embeddings off)
 4. Results are deduplicated and ranked by combined score
 5. Token budget packing selects the highest-scoring facts that fit within the budget
 
@@ -140,9 +145,97 @@ The question is classified into one of five types:
 
 ### 2. Fact retrieval
 
-Multi-index retrieval finds the most relevant facts for the question.
+Multi-index retrieval finds the most relevant facts for the question. A
+question about recent work ("what was the last thing we worked on?") lifts
+newer facts as it does: each match's score is multiplied by
+1 + 2^(−age / 6 hours).
 
-### 3. Context formatting
+### 3. Ranking
+
+Before the fact budget is cut, the facts are ranked again, with no model
+call:
+
+1. **Light reranker.** The top 300 are rescored from three things: their
+   place in the fused ranking, BM25 of the question's words against the
+   fact, and the fact's length as the reader will get it, so a long fact
+   must earn the budget it takes. Facts that matched nothing, which a
+   small store's full scan adds below the matches, keep their places.
+   For a question about recent work, the recency lift is applied again to
+   the rescored order, so the rescoring does not undo it.
+2. **Repeat folding.** Exact repeats captured within 10 minutes of each
+   other fold into one: the same text after case-folding and collapsing
+   whitespace, so punctuation, signs, operators, numbers and word order
+   all count (`err == nil` and `err != nil` stay apart). The newest copy
+   is kept, in the place of the highest-ranked one. The same text further
+   apart in time is an event that happened again, and every copy is kept.
+3. **Identifier links.** The top 20 facts (not counting any that matched
+   nothing in the question) pass part of their score to the
+   facts that share a rare identifier with them: a file path, a commit
+   hash, a pull request number like `#392`, a `snake_case` or `camelCase`
+   name found in at most 20 facts of the store. Facts that answer a
+   question together, such as a change and the review that names the same
+   file, can then enter the budget even when each matches the question
+   weakly. At most 20 facts enter this way, none that repeats a fact
+   already ranked, and the budget does not grow.
+4. The list is cut to the fact budget.
+
+In a retrieval study on labelled questions over real coding-agent stores,
+measured with the others on, the identifier links added 2.5 points of
+essential-fact recall, the recency prior 1.6, the reranker 0.9 on one
+store, and repeat folding 0.2. Each stage has its own setting
+(`SHMEM_QA_RECENCY_PRIOR`, `SHMEM_QA_RERANK`, `SHMEM_QA_IDENT_LINKS`,
+`SHMEM_QA_FOLD_REPEATS`; see
+[Environment](environment.md)), and `off` turns it off.
+
+The reranker and the links read a **ranking index** kept in side tables of
+the store: each fact's identifiers (`fact_idents`), and how many facts
+each word appears in (`term_df`), so no question has to scan the store.
+Every write indexes the facts it adds, within 100 ms. Because a fact's
+identifiers and words land all over those tables, a write appends them
+to two small pending tables instead (`ident_pending`, `term_df_pending`),
+which costs a page or two, and they are moved into the main tables
+hundreds of facts at a time; questions read the pending part too, so
+they see exactly what they would if every write had gone straight in.
+Whatever a write leaves (a store written before the index existed, a
+large import, facts an older shmem wrote) is indexed in the background by
+the long-running processes, the MCP server, the dashboard, and
+`shmem gateway serve`, newest facts first, and they also move the pending
+part in. Where none runs (hooks only), a write that leaves such work, or
+256 facts pending, starts a detached `shmem admin rank-backfill` that does
+it and exits, so a hook never waits on it. They work only once nothing has used the store for 200 ms, in
+batches of about 5 ms while writes are recent, and of about 100 ms once
+the store has been quiet for 2 seconds; a stream of writes that never
+pauses still lets a small batch through every second. They never wait
+for another process's write lock.
+
+Small batches make a large backlog slow, and costly in disk writes, since
+each one rewrites the index pages it touches. So a backlog of 1,000 facts
+or more (a store from an older version, a large import) is built in large
+batches instead: up to 25,000 facts, each kept to about a second in the
+background (about 4 seconds for `shmem admin index-build`, which runs the
+same build in the foreground) and followed by a 150 ms pause so other
+processes' writes get the lock, about 2 to 3 minutes per million facts.
+It first finishes the session-tracking backfill, which otherwise runs
+about 400 ms of batches per open, in batches kept to the same time. Locally, the detached `shmem admin rank-backfill` runs
+it; a long-running process runs it in place, at most one store at a time
+(`SHMEM_RANK_BUILDS` on `shmem-mcp`). Either way it holds the store's
+`rank-backfill.lock`, and the in-process workers leave a store's facts
+alone while another process holds it. A user can keep the old facts out
+of the ranking index (`shmem admin index-build --never`); the workers also
+leave them while both stages that read the index are off
+(`SHMEM_QA_RERANK=off`, `SHMEM_QA_IDENT_LINKS=off`). Neither holds back
+session tracking (`SHMEM_RANK_BUILDS=0` on a server does): a write that leaves 1,000 or more facts for it still
+starts the detached build, which finishes session tracking and leaves the
+old facts out of the ranking index. When it finishes, the build truncates the
+write-ahead log, which would otherwise stay at the size of its largest
+batch.
+An `ask` never indexes: until the backlog is done, the reranker and
+the links use what is indexed so far. An identifier found in more than 64
+facts is recorded as common and keeps no per-fact rows. Word counts are
+not reduced when a fact is deleted. The `facts` table itself is unchanged,
+so an older shmem keeps working on the same store.
+
+### 4. Context formatting
 
 Facts are grouped by date and session, with timestamps:
 
@@ -159,11 +252,11 @@ Facts are grouped by date and session, with timestamps:
 
 Sessions are detected automatically: a gap of 30+ minutes between facts starts a new session.
 
-### 4. Answer generation
+### 5. Answer generation
 
 A type-specific prompt is built and sent to the LLM. Temporal questions get chain-of-thought reasoning. Aggregative questions are told to count across sessions. Knowledge-update questions focus on the most recent information.
 
-### 5. Answer extraction
+### 6. Answer extraction
 
 The raw LLM response is parsed to extract a clean answer — stripping chain-of-thought reasoning, removing preambles, and cleaning up formatting.
 

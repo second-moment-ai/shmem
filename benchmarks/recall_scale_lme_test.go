@@ -22,6 +22,7 @@ package benchmarks
 // build measures its own copy. Embeddings follow SHMEM_EMBED_MODEL.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -96,9 +97,12 @@ func TestRecallScaleLMESeed(t *testing.T) {
 	n, _ := mdb.Store.Len()
 	t.Logf("seeded %d sessions, %d facts in %v", len(seen), n, time.Since(start).Round(time.Second))
 
-	if llm.EmbedderFromEnv() != nil {
+	if e := llm.EmbedderFromEnv(); e != nil {
+		if err := llm.FetchEmbedder(context.Background(), e); err != nil {
+			t.Fatal(err)
+		}
 		start = time.Now()
-		if _, err := mdb.Recall("warm", 1, 0); err != nil {
+		if _, err := mdb.BackfillEmbeddings(nil); err != nil {
 			t.Fatal(err)
 		}
 		t.Logf("embedded in %v", time.Since(start).Round(time.Second))
@@ -118,6 +122,11 @@ func TestRecallScaleLMEMeasure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mdb.Close()
+	// A store seeded by an older binary predates the ranking index; asks
+	// do not index, so index it all before measuring.
+	if _, err := mdb.Store.IndexRanking(0); err != nil {
+		t.Fatal(err)
+	}
 	n, _ := mdb.Store.Len()
 	if _, err := mdb.Recall("warm", 1, 0); err != nil {
 		t.Fatal(err)

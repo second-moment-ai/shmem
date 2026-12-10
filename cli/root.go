@@ -9,8 +9,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/indexjob"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/update"
 )
@@ -109,6 +111,16 @@ func Execute(version, commit string) {
 		versionStr = fmt.Sprintf("%s (%s)", version, commit)
 	}
 	root := NewRootCmd(versionStr)
+
+	// A recall that finds the embedding model missing starts a detached
+	// download rather than waiting on it (see SpawnEmbedFetch).
+	llm.SetModelFetcher(SpawnEmbedFetch)
+	// A write that leaves the ranking index's backlog starts a detached
+	// backfill rather than merging it itself (see SpawnRankBackfill).
+	store.SetRankBackfillSpawner(SpawnRankBackfill)
+	// A background build that finds the store fully indexed removes the
+	// nightly job an earlier version installed for it.
+	store.SetRankIndexedHook(indexjob.RemoveForFactsDir)
 
 	// Connect any agent installed since setup, so a new Claude Code or
 	// Codex captures without the user rerunning install. Before the

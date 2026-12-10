@@ -24,23 +24,25 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	_ "github.com/second-moment-ai/shmem/internal/sqlitedrv"
+	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
 )
 
 // Action is what happened.
 type Action string
 
 const (
-	ActionPublish           Action = "publish"            // a memory/fact was published to an audience
-	ActionRevoke            Action = "revoke"             // a prior publication was revoked
-	ActionRuleCreate        Action = "rule-create"        // a standing rule was created (project on-write, NL rule)
-	ActionRuleDelete        Action = "rule-delete"        // a standing rule was removed
-	ActionProjectShare      Action = "project-share"      // a whole project was shared with a group
-	ActionProjectUnshare    Action = "project-unshare"    // project sharing revoked
-	ActionNominationShare   Action = "nomination-share"   // a staged nomination was shared
-	ActionNominationDiscard Action = "nomination-discard" // a staged nomination was discarded
-	ActionNudgeAccept       Action = "nudge-accept"       // an agent nudge was accepted
-	ActionNudgeDismiss      Action = "nudge-dismiss"      // an agent nudge was dismissed
+	ActionPublish            Action = "publish"             // a memory/fact was published to an audience
+	ActionRevoke             Action = "revoke"              // a prior publication was revoked
+	ActionRuleCreate         Action = "rule-create"         // a standing rule was created (project on-write, NL rule)
+	ActionRuleDelete         Action = "rule-delete"         // a standing rule was removed
+	ActionProjectShare       Action = "project-share"       // a whole project was shared with a group
+	ActionProjectUnshare     Action = "project-unshare"     // project sharing revoked
+	ActionNominationShare    Action = "nomination-share"    // a staged nomination was shared
+	ActionNominationDiscard  Action = "nomination-discard"  // a staged nomination was discarded
+	ActionNominationForget   Action = "nomination-forget"   // a nomination was removed from staging, free to be nominated again
+	ActionNominationRetarget Action = "nomination-retarget" // a staged nomination was aimed at another target (Refs: from, to)
+	ActionNudgeAccept        Action = "nudge-accept"        // an agent nudge was accepted
+	ActionNudgeDismiss       Action = "nudge-dismiss"       // an agent nudge was dismissed
 )
 
 // Unit is what kind of thing the action applies to.
@@ -137,6 +139,9 @@ func Open(root string) (*Ledger, error) {
 		db.Close()
 		return nil, fmt.Errorf("read shares ledger schema version: %w", err)
 	}
+	// The first query opened the database in WAL mode, creating its
+	// files under the umask; it holds memory content, so keep it private.
+	sqlitedrv.RestrictFileModes(Path(root))
 	if onDisk > CurrentSchemaVersion {
 		db.Close()
 		return nil, fmt.Errorf(

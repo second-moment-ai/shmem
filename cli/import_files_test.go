@@ -126,7 +126,7 @@ func TestExpandInputPath_File(t *testing.T) {
 	}
 
 	// Explicitly-named files are returned regardless of extension filter.
-	got, err := expandInputPath(p, []string{".md", ".txt"})
+	got, _, err := expandInputPath(p, []string{".md", ".txt"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestExpandInputPath_DirectoryRecursion(t *testing.T) {
 	mkfile("sub/skip.log", "x")
 	mkfile("sub/skip.tmp", "x")
 
-	got, err := expandInputPath(dir, []string{".md"})
+	got, _, err := expandInputPath(dir, []string{".md"})
 	if err != nil {
 		t.Fatal(err)
 	}

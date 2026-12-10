@@ -2,6 +2,17 @@
   'use strict';
 
   const $ = (sel, ctx) => (ctx || document).querySelector(sel);
+  // esc, renderMarkdown and renderShipFact live in markdown.js.
+  const { esc, renderMarkdown, renderShipFact } = window.shmemMarkdown;
+  // The share preview's Pretty switches (prettyprint.js). The page
+  // setting lives in this controller, so it survives Refresh.
+  const shipPretty = window.shmemPretty.createShipPretty({
+    storage: () => window.localStorage,
+    render: f => renderShipFact(f.content, f.source, f.call),
+    Observer: window.IntersectionObserver || null,
+    idle: cb => (window.requestIdleCallback ? window.requestIdleCallback(cb, { timeout: 500 }) : setTimeout(cb, 16)),
+    now: () => performance.now(),
+  });
 
   // "5 memories shared here", or "12 memories shared here, in 4 shares"
   // when some shares carry several memories. An older server sends no
@@ -27,7 +38,7 @@
 
   // --- Router ---
 
-  const pages = { overview, activity, insights, users, search, ask, projects, prune, sharing };
+  const pages = { overview, activity, insights, users, search, ask, projects, prune, sharing, history: historyPage };
 
   function route() {
     const hash = location.hash.replace('#/', '') || 'overview';
@@ -43,6 +54,12 @@
   }
 
   window.addEventListener('hashchange', route);
+  // Clicking the tab you are on loads it again: the hash doesn't change,
+  // so nothing else would.
+  document.addEventListener('click', e => {
+    const link = e.target.closest && e.target.closest('.nav-link');
+    if (link && link.getAttribute('href') === (location.hash || '#/')) route();
+  });
 
   // --- Init ---
 
@@ -50,6 +67,15 @@
     // Fetch server config to get the default project
     const config = await fetch('/api/config').then(r => r.json());
     currentProject = config.default_project || '';
+    // Say whose memory this is and which server it syncs with, so two
+    // dashboards open side by side can be told apart.
+    const who = [config.account, config.server].filter(Boolean).join(' · ');
+    if (who) {
+      const el = $('#whoami');
+      el.textContent = who;
+      el.title = 'The account and server this dashboard reads';
+      el.hidden = false;
+    }
 
     const data = await api('/api/projects');
     const sel = $('#project-select');
@@ -655,42 +681,38 @@
         content = esc(text.length > 500 ? text.slice(0, 500) + '…' : text);
       }
 
-      if (highlightQuery) {
-        const words = highlightQuery.split(/\s+/).filter(Boolean);
-        words.forEach(w => {
-          const re = new RegExp(`(${escRegex(w)})`, 'gi');
-          content = content.replace(re, '<mark>$1</mark>');
-        });
-      }
       div.innerHTML = `
         <div>
           <div class="fact-meta">
             <span>${ts}</span>
-            <span class="badge badge-${f.source}">${f.source}</span>
+            <span class="badge badge-${esc(f.source)}">${esc(f.source)}</span>
             <span>${esc(f.caller_user || f.caller_agent || '')}</span>
           </div>
           <div class="fact-content">${content}</div>
         </div>
         <div>
-          <button class="delete-btn" data-id="${f.id}" title="Delete fact">&#x1f5d1;</button>
+          <button class="delete-btn" data-id="${esc(f.id)}" title="Delete fact">&#x1f5d1;</button>
         </div>`;
+      if (highlightQuery) {
+        markWords(div.querySelector('.fact-content'), highlightQuery.split(/\s+/).filter(Boolean));
+      }
       container.appendChild(div);
     });
 
     // Delete handlers
     container.querySelectorAll('.delete-btn').forEach(btn => {
-      btn.addEventListener('click', function () {
+      btn.addEventListener('click', function onDeleteClick() {
         const id = this.dataset.id;
         const item = this.closest('.fact-item');
         const actionsDiv = this.parentElement;
         actionsDiv.innerHTML = `
           <div class="confirm-delete">
             <span>Delete?</span>
-            <button class="btn-danger" data-confirm="${id}">Delete</button>
+            <button class="btn-danger" data-confirm="${esc(id)}">Delete</button>
             <button data-cancel>Cancel</button>
           </div>`;
         actionsDiv.querySelector('[data-confirm]').addEventListener('click', async () => {
-          const data = await api(`/api/facts/${id}`, { method: 'DELETE' });
+          const data = await api(`/api/facts/${encodeURIComponent(id)}`, { method: 'DELETE' });
           // "fact not found" means it is already gone (another tab, the
           // CLI): the row should go too. Any other error keeps the row.
           if (data.error && data.error !== 'fact not found') {
@@ -700,9 +722,9 @@
           item.remove();
         });
         actionsDiv.querySelector('[data-cancel]').addEventListener('click', () => {
-          actionsDiv.innerHTML = `<button class="delete-btn" data-id="${id}" title="Delete fact">&#x1f5d1;</button>`;
-          // Re-attach handler
-          actionsDiv.querySelector('.delete-btn').addEventListener('click', arguments.callee);
+          actionsDiv.innerHTML = `<button class="delete-btn" data-id="${esc(id)}" title="Delete fact">&#x1f5d1;</button>`;
+          // Re-attach handler (by name: arguments.callee throws in strict mode)
+          actionsDiv.querySelector('.delete-btn').addEventListener('click', onDeleteClick);
         });
       });
     });
@@ -801,7 +823,9 @@
     container.innerHTML = html;
   }
 
-  function renderBarChart(container, activity) {
+  // renderBarChart draws one bar per {date, count}; unit and prefix word
+  // each bar's tooltip ("<prefix><date>: <count> <unit>").
+  function renderBarChart(container, activity, unit = 'facts', prefix = '') {
     if (!activity || activity.length === 0) {
       container.innerHTML = '<div class="muted">No activity data.</div>';
       return;
@@ -829,7 +853,7 @@
     html += '<div class="bar-bars">';
     activity.forEach(d => {
       const h = Math.max(2, (d.count / max) * 100);
-      html += `<div class="bar-bar" title="${d.date}: ${d.count} facts" style="height:${h}%"></div>`;
+      html += `<div class="bar-bar" title="${prefix}${d.date}: ${d.count} ${unit}" style="height:${h}%"></div>`;
     });
     html += '</div></div>';
     html += '</div>';
@@ -840,8 +864,9 @@
     html += '<div class="bar-x-axis">';
     for (let i = 0; i < activity.length; i += step) {
       const d = activity[i].date;
-      const label = d.slice(5); // MM-DD
-      const pct = (i / (activity.length - 1)) * 100;
+      // MM-DD, unless the chart crosses a year
+      const label = activity[0].date.slice(0, 4) === activity[activity.length - 1].date.slice(0, 4) ? d.slice(5) : d;
+      const pct = activity.length > 1 ? (i / (activity.length - 1)) * 100 : 50;
       html += `<span class="bar-x-label" style="left:${pct}%">${label}</span>`;
     }
     html += '</div>';
@@ -1034,6 +1059,9 @@
       distilled: 'Written from these facts',
       redacted: 'A filtered copy of this fact',
       nominated: 'The facts this nomination came from',
+      // A staged nomination's card, which shows what would be shared above this list.
+      private: 'The private facts this was written from: they are not shared',
+      captured: 'These facts as captured: what would be shared of them is the text above',
     }[kind || data.derived] || 'Shared as written';
     const items = srcs.map(c => c.missing ? `
       <li>
@@ -1125,72 +1153,18 @@
     return f;
   }
 
-  // --- Markdown-lite renderer ---
-
-  function renderMarkdown(raw) {
-    // Escape HTML first
-    const lines = esc(raw).split('\n');
-    const out = [];
-    let inList = false;
-
-    for (let i = 0; i < lines.length; i++) {
-      let line = lines[i];
-
-      // Bold: **text** or __text__
-      line = line.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-      line = line.replace(/__(.+?)__/g, '<strong>$1</strong>');
-
-      // Italic: *text* or _text_ (but not inside words for _)
-      line = line.replace(/(?<!\w)\*(.+?)\*(?!\w)/g, '<em>$1</em>');
-      line = line.replace(/(?<!\w)_(.+?)_(?!\w)/g, '<em>$1</em>');
-
-      // Inline code: `text`
-      line = line.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
-
-      // Headers: ## text
-      const hMatch = line.match(/^(#{1,3})\s+(.+)$/);
-      if (hMatch) {
-        const level = hMatch[1].length;
-        if (inList) { out.push(`</${inList}>`); inList = false; }
-        out.push(`<div class="md-h${level}">${hMatch[2]}</div>`);
-        continue;
-      }
-
-      // Bullet list: - item or * item
-      const bulletMatch = line.match(/^[\s]*[-*]\s+(.+)$/);
-      if (bulletMatch) {
-        if (!inList) { out.push('<ul class="md-list">'); inList = 'ul'; }
-        out.push(`<li>${bulletMatch[1]}</li>`);
-        continue;
-      }
-
-      // Numbered list: 1. item
-      const numMatch = line.match(/^[\s]*\d+[.)]\s+(.+)$/);
-      if (numMatch) {
-        if (!inList) { out.push('<ol class="md-list">'); inList = 'ol'; }
-        out.push(`<li>${numMatch[1]}</li>`);
-        continue;
-      }
-
-      // Empty lines inside a list are just spacing — don't close
-      if (line.trim() === '') {
-        if (!inList) out.push('<div class="md-break"></div>');
-        continue;
-      }
-
-      // Close list on non-empty, non-list line
-      if (inList) { out.push(`</${inList}>`); inList = false; }
-
-      out.push(`<div>${line}</div>`);
-    }
-    if (inList) out.push(`</${inList}>`);
-    return out.join('\n');
-  }
-
   // --- Utilities ---
 
 
+  // Loaded share previews by nomination id. A re-render after a discard
+  // or forget reuses them; opening the page or Refresh loads them anew,
+  // since rules or filters may have changed what would ship.
+  const shipPreviews = new Map();
+  let keepShipPreviews = false;
+
   async function sharing() {
+    if (!keepShipPreviews) shipPreviews.clear();
+    keepShipPreviews = false;
     const app = $('#app');
     app.innerHTML = '<div class="spinner"></div>';
     const [stagingData, memData, sharesData, spaceData] = await Promise.all([
@@ -1211,10 +1185,16 @@
     const autoRules = rules.filter(r => (r.Mode || r.mode) === 'share').length;
 
     app.innerHTML = `
-      <div class="section">
-        <h2>Status — share nominations <span class="badge">${items.length} pending</span></h2>
+      <div class="section" id="sharing-nominations">
+        <h2 class="sharing-head"><span class="sharing-title">Status — share nominations <span class="badge" id="sharing-pending">${items.length} pending</span></span>
+          <span class="sharing-controls"><button type="button" class="refresh" id="sharing-refresh" title="Load nominations and logs again">Refresh</button>
+          <span class="nomination-toolbar" id="nomination-toolbar"></span>
+          <button type="button" class="pretty-switch" id="ship-pretty-all" role="switch" aria-checked="false" title="Render every fact's Markdown; off shows the exact text that ships">
+            <span class="pretty-switch-label">Pretty-print all</span>
+            <span class="pretty-switch-track" aria-hidden="true"><span class="pretty-switch-text pretty-switch-on">on</span><span class="pretty-switch-knob"></span><span class="pretty-switch-text pretty-switch-off">off</span></span>
+          </button></span></h2>
         <p class="muted">Detected by your share rules${rules.length ? ` (${rules.length} rule${rules.length > 1 ? 's' : ''})` : ''} + the default prompt.
-        Draft rules nominate; share rules publish loudly. Drafts are ready — share from the CLI or an agent.
+        Draft rules nominate; share rules publish loudly. Drafts are ready — share from a card, the CLI, or an agent.
         Auto-share: ${esc(autoSummary) || 'off'}${autoRules ? ` · ${autoRules} share rule(s)` : ''}.</p>
         <div id="staging-items"></div>
         <div id="auto-shared"></div>
@@ -1231,11 +1211,14 @@
       </div>
       <div class="section">
         <h2>Private audit log</h2>
-        <p class="muted">Every sharing action, including your private judgments (discards), which no one else sees.</p>
+        <p class="muted">Every sharing action, including your private judgments (discards and forgets), which no one else sees.</p>
         <div id="shares-log"></div>
       </div>`;
 
-    renderStagingItems($('#staging-items'), items);
+    $('#sharing-refresh').addEventListener('click', sharing);
+    shipPretty.attach($('#sharing-nominations'), $('#ship-pretty-all'));
+    $('#ship-pretty-all').addEventListener('click', () => shipPretty.flipPage());
+    renderStagingItems($('#staging-items'), items, stagingData.default_target || '');
     renderAutoShared($('#auto-shared'), autoShared);
     renderMemoryList($('#memory-list'), memories);
     renderSpaceLog($('#space-log'), spaceData);
@@ -1281,46 +1264,738 @@
       </table>`;
   }
 
-  function renderStagingItems(container, items) {
+  // How a nomination ships, from its listing: narrated or redacted (the
+  // scan minted the text that ships), else its span as written.
+  function nominationForm(it) {
+    if (it.distilled_id || it.form === 'narrate') return 'narrate';
+    return (it.ship_ids || []).length ? 'redact' : 'raw';
+  }
+
+  // The facts a staged nomination came from, labelled by how it ships. A
+  // narration or redaction leaves them private; a span shared as written
+  // places these same facts, as the preview shows them (tool output left
+  // out, filters applied), so they are not called private.
+  function stagedSourcesDetails(it) {
+    const minted = nominationForm(it) !== 'raw';
+    return sourcesDetails(`sources=${encodeURIComponent(it.source_ids.join(','))}`,
+      minted ? `source facts (private, not what's shared)` : 'source facts as captured (before tool output is left out and filters apply)',
+      minted ? 'private' : 'captured');
+  }
+
+  // What sharing a nomination would publish, as the server previews it:
+  // the text of each fact that ships, after tool-output collapse, share
+  // filters and path scrubbing. The card shows it as is; nothing here
+  // rewrites it.
+  // A preview at the nomination's own target is cached for the life of
+  // the list (shipPreviews, which the prefetch fills); one at a target
+  // picked with Change is asked for afresh, since it is checked there.
+  async function fetchShipPreview(id, to) {
+    if (!to && shipPreviews.has(id)) return shipPreviews.get(id);
+    let p;
+    try {
+      p = await api(`/api/staging/preview?id=${encodeURIComponent(id)}${to ? `&to=${encodeURIComponent(to)}` : ''}`);
+    } catch (e) {
+      p = { error: e.message };
+    }
+    if (!to && !p.error) shipPreviews.set(id, p);
+    return p;
+  }
+
+  async function loadShipPreview(box, id, form, to) {
+    showShipPreview(box, await fetchShipPreview(id, to), form);
+  }
+
+  // previewCard loads a card's preview at to and shows it, unless a
+  // newer load for the same card started meanwhile: answers can arrive
+  // out of order, and the card must show the target it names.
+  async function previewCard(card, st, to) {
+    const seq = st.previewSeq = (st.previewSeq || 0) + 1;
+    const d = $('.ship-preview-toggle', card);
+    d.dataset.loaded = '1';
+    const p = await fetchShipPreview(card.dataset.id, to);
+    if (seq !== st.previewSeq) return null;
+    showShipPreview($('.ship-preview', d), p, d.dataset.form);
+    return p;
+  }
+
+  function showShipPreview(box, p, form) {
+    if (p.error) {
+      box.innerHTML = `<div class="warning">Couldn't load what would be shared: ${esc(p.error)}</div>`;
+      return;
+    }
+    const facts = p.facts || [];
+    const dropped = p.dropped || [];
+    const n = p.source_count;
+    const from = `${n} source fact${n === 1 ? '' : 's'}`;
+    let how;
+    if (p.distilled || form === 'narrate') {
+      how = `<strong>Narrated</strong> from ${from}: this text was written for sharing, and the sources stay private.`;
+      if (p.narrated_why) how += ` Narrated because: ${esc(p.narrated_why)}`;
+    } else if (form === 'redact') {
+      how = `<strong>Redacted</strong> copy of ${from}: the originals stay private.`;
+    } else {
+      how = `${facts.length} fact${facts.length === 1 ? '' : 's'}, as ${facts.length === 1 ? 'it' : 'they'} would be shared: tool output left out where the rule collapses it, share filters applied, paths scrubbed.`;
+    }
+    const blocked = dropped.length ? `
+      <div class="warning ship-dropped">Blocked by a drop rule, not shared:
+        ${dropped.map(d => factLink(d, d.slice(0, 8) + '…')).join(' ')}</div>` : '';
+    // Each fact shows the exact text that ships. Its Pretty switch, or
+    // the page's, shows it rendered instead (Markdown; a tool call as its
+    // command), drawn the first time it is wanted (see prettyprint.js).
+    // An older server sends no source, and then a tool call is told by
+    // its call line.
+    const body = facts.length ? facts.map((f, i) => `
+      <div class="ship-fact">
+        <div class="ship-fact-head">
+          <span>${facts.length > 1 ? `${i + 1}/${facts.length} · ` : ''}${factLink(f.id, (f.id || '').slice(0, 8) + '…')}</span>
+          ${f.source ? `<span class="badge badge-${esc(f.source)}">${esc(f.source)}</span>` : ''}
+          <button type="button" class="pretty-switch ship-pretty" role="switch" aria-checked="false" title="Render this fact's Markdown; off shows the exact text that ships"><span class="pretty-switch-label">Pretty</span><span class="pretty-switch-track" aria-hidden="true"><span class="pretty-switch-knob"></span></span></button>
+        </div>
+        <div class="ship-rendered"></div>
+        <div class="fact-content ship-raw">${esc(f.content)}</div>
+      </div>`).join('') : '<p class="muted">Nothing would be shared.</p>';
+    box.innerHTML = `<p class="ship-how muted">${how}</p>${blocked}<div class="ship-facts">${body}</div>`;
+    shipPretty.adopt(box, facts);
+    $$('.ship-pretty', box).forEach(btn => btn.addEventListener('click', () => {
+      shipPretty.toggleFact(btn.closest('.ship-fact'));
+    }));
+  }
+
+  // How many previews the background prefetch loads at once. It leaves
+  // room under the browser's six connections per host for a card that's
+  // scrolled to, and for the page's other requests.
+  const PREVIEW_PREFETCH = 3;
+
+  // The preview is open on every card: one server call per nomination.
+  // After the list renders, previews prefetch top-down a few at a time,
+  // so reading down the list stays ahead of them. A card that nears the
+  // viewport first jumps the queue and loads at once. A closed card
+  // waits until it is opened.
+  function wireShipPreviews(container) {
+    const all = $$('details.ship-preview-toggle', container);
+    let running = 0;
+    let next = 0;
+    // load starts a card's preview, once, and resolves when it is in.
+    const load = d => {
+      if (d.dataset.loaded || !d.open || !d.isConnected) return null;
+      const st = cardState.get(d.dataset.id) || {};
+      return previewCard(d.closest('.staging-item'), st, '');
+    };
+    const pump = () => {
+      while (running < PREVIEW_PREFETCH && next < all.length) {
+        const p = load(all[next++]);
+        if (!p) continue;
+        running++;
+        p.finally(() => { running--; pump(); });
+      }
+    };
+    const near = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
+      entries.forEach(en => {
+        if (!en.isIntersecting) return;
+        near.unobserve(en.target);
+        en.target.dataset.seen = '1';
+        load(en.target);
+      });
+    }, { rootMargin: '400px' }) : null;
+    all.forEach(d => {
+      // A <details> inserted open fires toggle on its own, for every
+      // card at once; so toggle loads only a card already in view, which
+      // is the one a reader opened.
+      d.addEventListener('toggle', () => { if (d.dataset.seen) load(d); });
+      if (near) near.observe(d); else d.dataset.seen = '1';
+    });
+    pump();
+  }
+
+  // A nomination card's state between server calls. The card is drawn
+  // once; each action repaints only its own head, notice and buttons, so
+  // the previews and source facts keep whatever the reader opened. Where
+  // a nomination is aimed is the server's (it.target_override, set by
+  // retarget); the card keeps only what this page did to it.
+  //   prev:     where it was aimed before the last change made here
+  //             (undefined = none); Undo aims it back there
+  //   shared:   {to, count} once shared from this card, until unshared
+  //   gone:     'discarded' or 'forgotten'
+  //   busy:     the action in flight ('share', 'unshare', 'retarget', …)
+  const cardState = new Map();
+  let shareTargets = null; // /api/staging/targets, fetched on first Change
+
+  // The nomination's own aim: its rule's target, else the default.
+  function nominationAim(it, defaultTarget) {
+    return it.target || defaultTarget || '';
+  }
+
+  // Where sharing it sends it now: the target chosen for it, else its own.
+  function nominationTo(it, defaultTarget) {
+    return it.target_override || nominationAim(it, defaultTarget);
+  }
+
+  // decidedElsewhere reads a refused move: what became of a nomination
+  // another surface decided since the page loaded ('shared', 'discarded',
+  // 'forgotten', or 'decided' when the server didn't say), else ''.
+  function decidedElsewhere(error) {
+    const m = /\bis (shared|auto_shared|discarded), not awaiting review/.exec(error || '');
+    if (m) return m[1] === 'discarded' ? 'discarded' : 'shared';
+    if (/\bnomination \S+ not found/.test(error || '')) return 'forgotten';
+    if (/\bis no longer awaiting review/.test(error || '')) return 'decided';
+    return '';
+  }
+
+  function nominationHead(it, st, defaultTarget) {
+    const aim = nominationAim(it, defaultTarget);
+    if (st.shared) {
+      const to = st.shared.to ? ` to <strong>${esc(st.shared.to)}</strong>` : '';
+      return `<span class="badge-shared">Shared</span>${to} <span class="muted">${st.shared.elsewhere ? 'from elsewhere' : 'just now'}</span>`;
+    }
+    if (st.gone) return '';
+    const quiet = st.picker || st.busy;
+    const change = quiet ? '' : ` <button type="button" class="linkbtn" data-act="change">Change</button>`;
+    const undo = quiet || (st.prev === undefined && !it.target_override) ? '' : ' <button type="button" class="linkbtn" data-act="undo">Undo</button>';
+    const to = nominationTo(it, defaultTarget);
+    // "changed from" names where Undo goes: the last aim this page saw,
+    // else (after a reload) the nomination's own.
+    const from = st.prev !== undefined ? st.prev : aim;
+    if (from !== to && (st.prev !== undefined || it.target_override)) {
+      return `Shares to <strong class="target-changed">${esc(to || 'no target')}</strong> <span class="muted">(changed from ${esc(from || 'no target')})</span>${change}${undo}`;
+    }
+    if (it.target) return `Shares to <strong>${esc(it.target)}</strong>${change}${undo}`;
+    if (defaultTarget) return `Shares to <strong>${esc(defaultTarget)}</strong> <span class="muted">(your default target)</span>${change}${undo}`;
+    return `Shares to your default target${change}${undo}`;
+  }
+
+  function nominationActions(it, st, defaultTarget) {
+    if (st.shared) {
+      if (!st.shared.to) return '';
+      return `<button class="btn-unshare" data-act="unshare" ${st.busy ? 'disabled' : ''} title="Unshare it from ${esc(st.shared.to)} and put it back in review">${st.busy === 'unshare' ? 'Unsharing…' : 'Unshare'}</button>`;
+    }
+    const to = it.target_override;
+    const cmd = `shmem share ${it.id}`;
+    const off = st.busy || st.picker || st.loading ? 'disabled' : '';
+    const label = st.busy === 'share' ? 'Sharing…' : (to ? `Share to ${to}` : 'Share');
+    return `
+      <button class="btn-accept" data-act="share" ${off} title="Same as: ${esc(cmd)}">${esc(label)}</button>
+      <button class="btn-discard" data-act="forget" ${st.busy ? 'disabled' : ''} title="Clear it without deciding: a later scan may nominate it again">${st.busy === 'forget' ? 'Forgetting…' : 'Forget'}</button>
+      <button class="btn-discard" data-act="discard" ${st.busy ? 'disabled' : ''} title="Turn it down for good: these facts are never nominated again">${st.busy === 'discard' ? 'Discarding…' : 'Discard'}</button>`;
+  }
+
+  // The picker: your projects and the spaces shared with you, filtered
+  // by what's typed. Any text is allowed; the server checks it on use.
+  function nominationPicker(it, st, defaultTarget) {
+    const pk = st.picker;
+    const current = nominationTo(it, defaultTarget);
+    // Filter only once the reader types: the box opens holding the
+    // current target, which would otherwise hide every other choice.
+    const q = pk.typed ? pk.value.trim().toLowerCase() : '';
+    const opt = (t, tag) => (q && !t.toLowerCase().includes(q)) ? '' :
+      `<button type="button" class="target-opt${t === pk.value ? ' sel' : ''}" data-act="pick" data-val="${esc(t)}"><span>${esc(t)}</span><span class="muted">${esc(tag)}</span></button>`;
+    const targets = shareTargets || pk.targets;
+    let opts;
+    if (!targets) {
+      opts = '<p class="muted">Loading targets…</p>';
+    } else {
+      const own = (targets.own || []).map(t => opt(t, [t === defaultTarget ? 'default target' : '', t === current ? 'current' : ''].filter(Boolean).join(' · '))).join('');
+      const shared = (targets.shared || []).map(t => opt(t, t === current ? 'current' : '')).join('');
+      opts = (own ? `<div class="target-group">Your projects</div>${own}` : '') +
+        (shared ? `<div class="target-group">Shared with you</div>${shared}` : '') +
+        (targets.own_error ? `<div class="target-group">Couldn't list your projects: ${esc(targets.own_error)}</div>` : '') +
+        (targets.shared_error ? `<div class="target-group">Couldn't list shared spaces: ${esc(targets.shared_error)}</div>` : '') +
+        (!own && !shared ? '<div class="target-group">No match — Use this target checks what you typed</div>' : '');
+    }
+    // The server's unknown-target hint names its suggestion in quotes;
+    // offer it as a button that fills it in.
+    let bad = '';
+    if (pk.error) {
+      const m = pk.error.match(/did you mean "([^"]+)"\?/);
+      bad = `<div class="target-bad">${esc(pk.error)}${m ? ` <button type="button" class="linkbtn" data-act="pick" data-val="${esc(m[1])}">Use ${esc(m[1])}</button>` : ''}</div>`;
+    }
+    return `
+      <div class="target-picker">
+        <label for="pick-${esc(it.id)}">Share to</label>
+        <div class="target-row">
+          <input id="pick-${esc(it.id)}" value="${esc(pk.value)}" autocomplete="off" spellcheck="false" ${pk.error ? 'aria-invalid="true" class="bad"' : ''}>
+          <button type="button" data-act="use" ${pk.checking ? 'disabled' : ''}>${pk.checking ? 'Checking…' : 'Use this target'}</button>
+          <button type="button" class="ghost" data-act="cancel">Cancel</button>
+        </div>
+        ${bad}
+        <div class="target-opts" role="listbox" aria-label="Targets you can share to">${opts}</div>
+      </div>`;
+  }
+
+  // Grouping by target. A card's group is where sharing it sends it now;
+  // '' is no target at all (no rule target and no default target).
+  const ALL_GROUPS = '*all*';
+  const GROUP_KEY = 'shmem.nominations.group';
+  function savedGroup() {
+    // '' is a group of its own (No target), so only a missing key means All.
+    try { return localStorage.getItem(GROUP_KEY) ?? ALL_GROUPS; } catch (e) { return ALL_GROUPS; }
+  }
+  function saveGroup(g) {
+    try { localStorage.setItem(GROUP_KEY, g); } catch (e) { /* a convenience only */ }
+  }
+  function groupLabel(g) { return g || 'No target'; }
+
+  function renderStagingItems(container, items, defaultTarget) {
     if (!items.length) {
       container.innerHTML = '<p class="muted">No nominations pending — working tree clean. (Your server scans new facts after they arrive; <code>shmem share scan</code> runs a scan now.)</p>';
       return;
     }
-    container.innerHTML = items.map(it => `
+    const byID = new Map(items.map(it => [it.id, it]));
+    // Each render starts from what the server lists: a card listed here
+    // is pending, whatever it showed before (shared from this page and
+    // since put back in review elsewhere, say). Only Undo's record of
+    // where a card was aimed before survives a Refresh.
+    const prevAim = new Map([...cardState].filter(([, st]) => st.prev !== undefined).map(([id, st]) => [id, st.prev]));
+    cardState.clear();
+    items.forEach(it => cardState.set(it.id, prevAim.has(it.id) ? { prev: prevAim.get(it.id) } : {}));
+    shareTargets = null; // projects and grants may have changed
+    // The target picker sits in the section's heading, beside Refresh.
+    const toolbar = $('#nomination-toolbar') || container;
+    toolbar.innerHTML = `<label for="nomination-group">Sharing target</label> <select id="nomination-group"></select>`;
+    container.innerHTML = `
+      <div class="nomination-list">${items.map(it => `
       <div class="fact-item staging-item" data-id="${esc(it.id)}">
         <div class="fact-meta">
+          <span class="nomination-target"></span>
+          <span class="muted">rule: ${esc(it.rule || 'default')}</span>
           <span class="fact-source">${esc(it.id)}</span>
           <span>${timeAgo(it.created)}</span>
-          <span class="muted">rule: ${esc(it.rule || 'default')}</span>
           <span class="muted">${(it.source_ids || []).length} facts</span>
           ${it.note ? `<span class="muted">— ${esc(it.note)}</span>` : ''}
         </div>
-        <div class="fact-content"><strong>${esc(it.title)}</strong> — ${esc(it.summary)}</div>
-        ${(it.source_ids || []).length ? sourcesDetails(`sources=${encodeURIComponent(it.source_ids.join(','))}`, 'sources', 'nominated') : ''}
-        <div class="staging-actions">
-          <span class="muted">share: <code>shmem share ${esc(it.id)} [--to &lt;project&gt;]</code></span>
-          <button class="btn-discard" data-id="${esc(it.id)}">Discard</button>
-        </div>
-      </div>`).join('');
-    wireSourcesDetails(container);
+        <div class="staging-picker"></div>
+        <div class="fact-content"><strong>${esc(it.title)}</strong></div>
+        ${it.summary ? `<div class="nomination-why"><span class="nomination-why-label">Why it was nominated</span> ${esc(it.summary)}</div>` : ''}
+        <details class="ship-preview-toggle" data-id="${esc(it.id)}" data-form="${esc(nominationForm(it))}" open>
+          <summary>What will be shared <span class="ship-for muted"></span></summary>
+          <div class="ship-preview"><p class="muted">Loading…</p></div>
+        </details>
+        ${(it.source_ids || []).length ? stagedSourcesDetails(it) : ''}
+        <div class="staging-notice"></div>
+        <div class="staging-actions"></div>
+      </div>`).join('')}</div>`;
+    const list = $('.nomination-list', container);
+    const select = $('#nomination-group', toolbar);
+    // Every card's element, kept across layouts so a card moved between
+    // groups keeps its open previews; a discarded or forgotten card's is
+    // the line that replaced it. Placeholders mark where a moved card was.
+    const cardEls = new Map($$('.staging-item', list).map(el => [el.dataset.id, el]));
+    const placeholders = new Map();
+    wireSourcesDetails(list);
+    wireShipPreviews(list);
+    items.forEach(it => paintNomination(cardEls.get(it.id), it, defaultTarget));
+
+    const groupOf = it => nominationTo(it, defaultTarget);
+    // Still to decide: neither shared from this page nor gone.
+    const pending = it => { const st = cardState.get(it.id); return !st.shared && !st.gone; };
+    let shown = savedGroup();
+
+    // A moved card's placeholder sits in the group it left, while Undo
+    // would take it back there.
+    function placeholderFor(it) {
+      const st = cardState.get(it.id);
+      if (st.prev === undefined || st.prev === groupOf(it)) return null;
+      let el = placeholders.get(it.id);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'staging-moved muted';
+        el.dataset.id = it.id;
+        placeholders.set(it.id, el);
+      }
+      const to = st.shared && st.shared.to ? st.shared.to : groupOf(it);
+      let tail = st.busy === 'retarget' ? ' Moving back…'
+        : st.shared ? (st.shared.elsewhere ? ' Shared from elsewhere.' : ' Shared there.')
+        : st.gone ? ` ${st.gone[0].toUpperCase()}${st.gone.slice(1)} there.`
+        : ' <button type="button" class="linkbtn" data-act="undo">Undo</button>';
+      if (st.error && !st.shared && !st.gone) tail += ` <span class="warning-inline">${esc(st.error)}</span>`;
+      el.innerHTML = `Moved “${esc(it.title)}” to <strong>${esc(groupLabel(to))}</strong>.${tail}`;
+      return { el, from: st.prev };
+    }
+
+    function layout() {
+      const counts = new Map();
+      items.forEach(it => {
+        const g = groupOf(it);
+        if (!counts.has(g)) counts.set(g, 0);
+        if (pending(it)) counts.set(g, counts.get(g) + 1);
+      });
+      if (shown !== ALL_GROUPS && !counts.has(shown)) {
+        // A group emptied by moves stays selectable; a remembered one
+        // that no nomination is in any more falls back to all.
+        if (!select.options.length) shown = ALL_GROUPS;
+        else counts.set(shown, 0);
+      }
+      const keys = [...counts.keys()].sort((a, b) =>
+        (a === '') - (b === '') || (b === defaultTarget) - (a === defaultTarget) || a.localeCompare(b));
+      const total = items.filter(pending).length;
+      select.innerHTML = `<option value="${ALL_GROUPS}">All targets (${total})</option>` + keys.map(g =>
+        `<option value="${esc(g)}">${esc(groupLabel(g))} (${counts.get(g)}${g && g === defaultTarget ? ', default target' : ''})</option>`).join('');
+      select.value = shown;
+      // The heading's count follows the picked target.
+      const badge = $('#sharing-pending');
+      if (badge) {
+        badge.textContent = shown === ALL_GROUPS ? `${total} pending`
+          : `${counts.get(shown)} pending in ${groupLabel(shown)} · ${total} in all`;
+      }
+
+      const nodes = [];
+      for (const g of (shown === ALL_GROUPS ? keys : [shown])) {
+        const here = [];
+        for (const it of items) {
+          if (groupOf(it) === g) {
+            here.push(cardEls.get(it.id));
+          } else if (shown !== ALL_GROUPS) {
+            const ph = placeholderFor(it);
+            if (ph && ph.from === g) here.push(ph.el);
+          }
+        }
+        if (shown === ALL_GROUPS) {
+          if (!here.length) continue;
+          const h = document.createElement('h3');
+          h.className = 'nomination-group-head';
+          h.textContent = `${groupLabel(g)} (${counts.get(g)})`;
+          nodes.push(h);
+        } else if (!items.some(it => groupOf(it) === g && pending(it))) {
+          const p = document.createElement('p');
+          p.className = 'muted nomination-group-empty';
+          p.textContent = `No nominations left for ${groupLabel(g)}.`;
+          nodes.push(p);
+        }
+        nodes.push(...here);
+      }
+      list.replaceChildren(...nodes);
+    }
+    layout();
+
+    select.addEventListener('change', () => {
+      shown = select.value;
+      saveGroup(shown);
+      layout();
+    });
+
+    const cardOf = el => {
+      const host = el.closest('.staging-item, .staging-moved');
+      if (!host) return [];
+      const id = host.dataset.id;
+      return [cardEls.get(id), byID.get(id), cardState.get(id)];
+    };
+
+    // retarget aims the nomination at to on the server and records where
+    // it was aimed before, for Undo. undo=true is Undo itself: it aims it
+    // back and forgets that record.
+    async function retarget(card, it, st, to, undo) {
+      const before = nominationTo(it, defaultTarget);
+      st.busy = 'retarget';
+      st.error = st.notice = '';
+      paintNomination(card, it, defaultTarget);
+      layout();
+      // Back to its own aim clears the choice, which needs no check of
+      // the target (an own project may hold no facts yet).
+      const send = to === nominationAim(it, defaultTarget) ? '' : to;
+      const res = await postJSON('/api/staging/retarget', { id: it.id, to: send });
+      st.busy = '';
+      if (res.error) {
+        // Decided elsewhere (the CLI, an agent, a scan's share rule)
+        // since this page loaded: show it as decided, which also takes
+        // Undo off its placeholder.
+        const decided = decidedElsewhere(res.error);
+        if (decided === 'shared') {
+          // Where it went isn't known here: the card offers no Unshare,
+          // which would have to name the space.
+          st.shared = { to: '', elsewhere: true };
+          st.notice = 'Already shared from elsewhere, so its target can no longer change. Refresh to see where it went.';
+        } else if (decided) {
+          st.gone = decided;
+          const gone = document.createElement('div');
+          gone.className = 'staging-gone muted';
+          gone.dataset.id = it.id;
+          gone.innerHTML = `<code>${esc(it.id)}</code> · “${esc(it.title)}” was ${esc(decided)} elsewhere.`;
+          cardEls.set(it.id, gone);
+          card.replaceWith(gone);
+          layout();
+          return false;
+        } else {
+          st.error = `Couldn't change the target: ${res.error}`;
+        }
+        paintNomination(card, it, defaultTarget);
+        layout();
+        return false;
+      }
+      it.target_override = res.target_override || '';
+      shipPreviews.delete(it.id); // its preview at the old aim is stale
+      if (undo) delete st.prev;
+      else if (!res.unchanged) st.prev = before;
+      paintNomination(card, it, defaultTarget);
+      layout();
+      return true;
+    }
 
     container.addEventListener('click', async e => {
-      const discardBtn = e.target.closest('.btn-discard');
-      if (!discardBtn) return;
-      const id = discardBtn.dataset.id;
-      discardBtn.disabled = true;
-      discardBtn.textContent = 'Discarding…';
-      const res = await fetch('/api/staging/discard', {
+      const btn = e.target.closest('[data-act]');
+      if (!btn || !container.contains(btn)) return;
+      const [card, it, st] = cardOf(btn);
+      if (!it) return;
+      const act = btn.dataset.act;
+      if (act === 'change') {
+        st.picker = { value: nominationTo(it, defaultTarget), selectAll: true };
+        st.notice = st.error = '';
+        paintNomination(card, it, defaultTarget, true);
+        if (!shareTargets) loadShareTargets(container, byID, defaultTarget);
+      } else if (act === 'cancel') {
+        st.picker = null;
+        paintNomination(card, it, defaultTarget);
+      } else if (act === 'pick' || act === 'use') {
+        if (act === 'pick') st.picker.value = btn.dataset.val;
+        await useTarget(card, it, st, defaultTarget, retarget);
+      } else if (act === 'undo') {
+        const back = st.prev !== undefined ? st.prev : nominationAim(it, defaultTarget);
+        if (await retarget(card, it, st, back, true)) reloadPreview(card, it, st, defaultTarget);
+      } else if (act === 'share') {
+        await shareNomination(card, it, st, defaultTarget);
+        layout();
+      } else if (act === 'unshare') {
+        await unshareNomination(card, it, st, defaultTarget);
+        layout();
+      } else if (act === 'forget' || act === 'discard') {
+        st.busy = act;
+        st.error = '';
+        paintNomination(card, it, defaultTarget);
+        const res = await postJSON(act === 'forget' ? '/api/staging/forget' : '/api/staging/discard', { id: it.id });
+        st.busy = '';
+        if (res.error) {
+          st.error = res.error;
+          paintNomination(card, it, defaultTarget);
+          return;
+        }
+        st.gone = act === 'forget' ? 'forgotten' : 'discarded';
+        const gone = document.createElement('div');
+        gone.className = 'staging-gone muted';
+        gone.dataset.id = it.id;
+        gone.innerHTML = `${act === 'forget' ? 'Forgot' : 'Discarded'} <code>${esc(it.id)}</code> · “${esc(it.title)}”${act === 'forget' ? '. A later scan may nominate it again.' : '. These facts won’t be nominated again.'}`;
+        cardEls.set(it.id, gone);
+        card.replaceWith(gone);
+        layout();
+      }
+    });
+    container.addEventListener('input', e => {
+      if (!e.target.matches('.target-picker input')) return;
+      const [card, it, st] = cardOf(e.target);
+      if (!st || !st.picker) return;
+      st.picker.value = e.target.value;
+      st.picker.typed = true;
+      st.picker.error = '';
+      paintNomination(card, it, defaultTarget, true);
+    });
+    container.addEventListener('keydown', e => {
+      if (!e.target.matches('.target-picker input')) return;
+      const [card, it, st] = cardOf(e.target);
+      if (!st || !st.picker) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (!st.picker.checking) useTarget(card, it, st, defaultTarget, retarget);
+      } else if (e.key === 'Escape') {
+        st.picker = null;
+        paintNomination(card, it, defaultTarget);
+      }
+    });
+  }
+
+  // loadShareTargets fetches the picker's targets once per render and
+  // repaints every card whose picker is open. A failure isn't kept: the
+  // next Change asks again.
+  let shareTargetsLoading = null;
+  function loadShareTargets(container, byID, defaultTarget) {
+    if (shareTargetsLoading) return;
+    shareTargetsLoading = fetch('/api/staging/targets').then(r => r.json())
+      .catch(err => ({ error: err.message }))
+      .then(t => {
+        shareTargetsLoading = null;
+        if (t.error) {
+          t = { own: [], shared: [], own_error: t.error };
+        } else {
+          shareTargets = t;
+        }
+        $$('.staging-item', container).forEach(card => {
+          const st = cardState.get(card.dataset.id);
+          if (!st || !st.picker) return;
+          st.picker.targets = t;
+          paintNomination(card, byID.get(card.dataset.id), defaultTarget);
+        });
+      });
+  }
+
+  async function postJSON(path, body) {
+    try {
+      return await fetch(path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id }),
+        body: JSON.stringify(body),
       }).then(r => r.json());
-      if (res.error) {
-        discardBtn.textContent = 'Error: ' + res.error;
-        return;
+    } catch (e) {
+      return { error: e.message };
+    }
+  }
+
+  // paintNomination redraws one card's head, picker, notice and buttons
+  // from its state. focusPicker keeps the caret in the picker's input.
+  // movedDraftWarning: a redacted or narrated nomination was written to
+  // follow its own target's "never share" rules. A move doesn't redo
+  // that for the new one, so the card says so.
+  function movedDraftWarning(it, st, defaultTarget) {
+    const minted = it.distilled_id || (it.ship_ids && it.ship_ids.length);
+    if (st.shared || !it.target_override || !minted) return '';
+    const own = nominationAim(it, defaultTarget) || 'its own target';
+    const kind = it.form === 'redact' ? 'redacted' : 'narrated';
+    return `<div class="warning">This was ${kind} to follow ${esc(own)}’s never-share rules. Moving it doesn’t check it against ${esc(it.target_override)}’s, so read what will be shared before you share it.</div>`;
+  }
+
+  function paintNomination(card, it, defaultTarget, focusPicker) {
+    const st = cardState.get(it.id) || {};
+    if (!card || st.gone) return;
+    $('.nomination-target', card).innerHTML = nominationHead(it, st, defaultTarget);
+    const slot = $('.staging-picker', card);
+    const input = $('.target-picker input', card);
+    const caret = input && document.activeElement === input ? input.selectionStart : null;
+    slot.innerHTML = st.picker ? nominationPicker(it, st, defaultTarget) : '';
+    if (st.picker && (focusPicker || caret !== null)) {
+      const el = $('.target-picker input', slot);
+      el.focus();
+      if (st.picker.selectAll) {
+        // Opened on the current target: selected, so typing replaces it.
+        el.select();
+        st.picker.selectAll = false;
+      } else {
+        const at = caret !== null ? caret : el.value.length;
+        el.setSelectionRange(at, at);
       }
-      sharing();
-    }, { once: false });
+    }
+    $('.staging-notice', card).innerHTML =
+      (st.notice ? `<div class="staging-ok">${st.notice}</div>` : '') +
+      (st.error ? `<div class="warning">${esc(st.error)}</div>` : '') +
+      movedDraftWarning(it, st, defaultTarget);
+    $('.staging-actions', card).innerHTML = nominationActions(it, st, defaultTarget);
+    card.classList.toggle('is-shared', !!st.shared);
+    const to = st.shared ? st.shared.to : nominationTo(it, defaultTarget);
+    const summary = $('.ship-preview-toggle > summary', card);
+    if (summary) {
+      summary.firstChild.textContent = st.shared ? 'What was shared ' : 'What will be shared ';
+      $('.ship-for', summary).textContent = to ? `to ${to}` : '';
+    }
+  }
+
+  // useTarget checks the typed target by previewing the nomination there:
+  // the server refuses one it doesn't know (with its near-match hint)
+  // and a bare name that isn't one of your projects. Only a target that
+  // previews is taken: retarget then aims the nomination there on the
+  // server, and its preview replaces the card's.
+  async function useTarget(card, it, st, defaultTarget, retarget) {
+    const val = st.picker.value.trim();
+    if (!val) {
+      st.picker.error = 'Type a project, or pick one from the list.';
+      paintNomination(card, it, defaultTarget, true);
+      return;
+    }
+    const aim = nominationAim(it, defaultTarget);
+    if (val === nominationTo(it, defaultTarget)) {
+      st.picker = null;
+      paintNomination(card, it, defaultTarget);
+      return;
+    }
+    const pk = st.picker;
+    if (pk.checking) return;
+    pk.checking = true;
+    paintNomination(card, it, defaultTarget, true);
+    const to = val === aim ? '' : val;
+    const p = await fetchShipPreview(it.id, to);
+    // Cancelled, or closed and opened again, while this check ran: the
+    // answer belongs to a picker that's gone.
+    if (st.picker !== pk) return;
+    pk.checking = false;
+    if (p.error) {
+      pk.error = p.error;
+      paintNomination(card, it, defaultTarget, true);
+      return;
+    }
+    const picker = st.picker;
+    st.picker = null;
+    if (!await retarget(card, it, st, val, false)) {
+      // Refused (say, these facts are already nominated there): the
+      // picker comes back with the reason.
+      st.picker = { ...picker, checking: false, error: st.error.replace(/^Couldn't change the target: /, '') };
+      st.error = '';
+      paintNomination(card, it, defaultTarget, true);
+      return;
+    }
+    if (!to) {
+      // Back to its own target: p was built for the target it just
+      // left, since the server previews '' where the item is aimed.
+      reloadPreview(card, it, st, defaultTarget);
+      return;
+    }
+    st.loading = false;
+    st.previewSeq = (st.previewSeq || 0) + 1; // older loads must not land on this one
+    const d = $('.ship-preview-toggle', card);
+    d.dataset.loaded = '1';
+    showShipPreview($('.ship-preview', d), p, d.dataset.form);
+  }
+
+  function reloadPreview(card, it, st, defaultTarget) {
+    st.loading = true;
+    paintNomination(card, it, defaultTarget);
+    $('.ship-preview', card).innerHTML = '<p class="muted">Loading…</p>';
+    previewCard(card, st, '').then(p => {
+      if (!p) return; // a newer load took over
+      st.loading = false;
+      paintNomination(card, it, defaultTarget);
+    });
+  }
+
+  async function shareNomination(card, it, st, defaultTarget) {
+    st.busy = 'share';
+    st.notice = st.error = '';
+    paintNomination(card, it, defaultTarget);
+    // No target: the server sends it where it is aimed, the chosen
+    // target included, as `shmem share <n-id>` would. expect is where
+    // this card says it goes: refused if it was moved elsewhere since.
+    const res = await postJSON('/api/staging/accept', { id: it.id, expect: nominationTo(it, defaultTarget) });
+    st.busy = '';
+    if (res.error) {
+      st.error = `Couldn't share: ${res.error}`;
+      paintNomination(card, it, defaultTarget);
+      return;
+    }
+    const n = (res.fact_ids || []).length;
+    st.shared = { to: res.target || nominationTo(it, defaultTarget), count: n };
+    if (res.grant_warning) st.notice = `Shared, but: ${esc(res.grant_warning)}`;
+    paintNomination(card, it, defaultTarget);
+  }
+
+  // unshareNomination undoes a share made from this card: what it placed
+  // leaves every space first, then the nomination is back in review.
+  async function unshareNomination(card, it, st, defaultTarget) {
+    st.busy = 'unshare';
+    st.error = st.notice = '';
+    paintNomination(card, it, defaultTarget);
+    const res = await postJSON('/api/staging/unshare', { id: it.id, from: st.shared.to });
+    st.busy = '';
+    if (res.error) {
+      st.error = `Couldn't unshare: ${res.error}`;
+      paintNomination(card, it, defaultTarget);
+      return;
+    }
+    const from = st.shared.to;
+    if (!res.restaged) {
+      // It stays decided: either the unshare didn't reach the space, or
+      // it did and returning the nomination to review failed. Unshare
+      // again finishes either one.
+      st.error = (res.failed || []).length
+        ? `Couldn't unshare from ${from}: ${res.failed.join('; ')}. It stays shared; try Unshare again.`
+        : `Unshared from ${from}, but couldn't put it back in review. Click Unshare again to finish.`;
+      paintNomination(card, it, defaultTarget);
+      return;
+    }
+    st.shared = null;
+    st.notice = `Unshared ${res.count} fact${res.count === 1 ? '' : 's'} from <strong>${esc(from)}</strong>. Teammates' copies drop on their next sync. It's back in review.`;
+    paintNomination(card, it, defaultTarget);
   }
 
   function renderMemoryList(container, memories) {
@@ -1366,6 +2041,296 @@
         </tbody>
       </table>`;
   }
+  // --- History ---
+  //
+  // A space read back as moments, one per share, dated by the facts it
+  // holds rather than when it was shared. The server rebuilds moments from
+  // the space's log (/api/history); text is what this machine holds.
+
+  const historyState = { space: '', order: 'newest', q: '' };
+
+  async function historyPage() {
+    const app = $('#app');
+    app.innerHTML = '<div class="spinner"></div>';
+    const q = historyState.space ? `?space=${encodeURIComponent(historyState.space)}` : '';
+    let res, data;
+    try {
+      res = await fetch(`/api/history${q}`);
+      data = await res.json();
+    } catch (e) {
+      data = { error: e.message };
+    }
+    if (res && res.status === 403) {
+      app.innerHTML = `
+        <div class="section">
+          <h2>History</h2>
+          <p>History reads back what you have shared, space by space: one moment per share, on a timeline, with the text and an unshare for each.</p>
+          <p class="muted">${esc(data.error || 'Sharing is not available.')}</p>
+        </div>`;
+      return;
+    }
+    if (data.error) {
+      app.innerHTML = `<div class="section"><h2>History</h2><div class="warning">${esc(data.error)}</div></div>`;
+      return;
+    }
+    const spaces = data.spaces || [];
+    if (!spaces.length) {
+      app.innerHTML = `
+        <div class="section">
+          <h2>History</h2>
+          <p class="muted">You haven't shared into any space yet. Once you do (<code>shmem share</code>, a share rule, or <code>shmem share scan --since all</code> to replay your history), each space's shares are read back here.</p>
+        </div>`;
+      return;
+    }
+    historyState.space = data.space;
+    const moments = data.moments || [];
+    const facts = moments.reduce((n, m) => n + m.fact_ids.length, 0);
+    const range = moments.length
+      ? `${fmtDay(moments[0].start)} – ${fmtDay(moments[moments.length - 1].end)}`
+      : '';
+
+    app.innerHTML = `
+      <div class="section">
+        <div class="history-head">
+          <h2>History</h2>
+          <label class="muted">Space
+            <select class="field" id="history-space">
+              ${spaces.map(s => `<option value="${esc(s.name)}"${s.name === data.space ? ' selected' : ''}>${esc(s.name)} (${s.shared})</option>`).join('')}
+            </select>
+          </label>
+        </div>
+        <p class="muted">What <strong>${esc(data.space)}</strong> holds from you and others, one moment per share, dated by when the work happened.
+        A moment keeps only the facts still in the space: unsharing removes them.</p>
+        <div class="cards history-cards">
+          <div class="card"><div class="value">${moments.length}</div><div class="label">Moments</div></div>
+          <div class="card"><div class="value">${facts}</div><div class="label">Facts</div></div>
+          <div class="card"><div class="value history-range">${esc(range) || '—'}</div><div class="label">Span</div></div>
+        </div>
+        <div id="history-timeline"></div>
+      </div>
+      <div class="section">
+        <div class="history-controls">
+          <input class="field" id="history-q" type="search" placeholder="Search this space's moments" value="${esc(historyState.q)}">
+          <div class="insights-controls">
+            <button class="range-btn${historyState.order === 'newest' ? ' active' : ''}" data-order="newest">Newest first</button>
+            <button class="range-btn${historyState.order === 'oldest' ? ' active' : ''}" data-order="oldest">Oldest first</button>
+          </div>
+        </div>
+        <div id="history-list"></div>
+      </div>`;
+
+    $('#history-space').addEventListener('change', e => {
+      historyState.space = e.target.value;
+      historyPage();
+    });
+    $$('[data-order]').forEach(b => b.addEventListener('click', () => {
+      historyState.order = b.dataset.order;
+      $$('[data-order]').forEach(x => x.classList.toggle('active', x === b));
+      renderHistoryList(moments);
+    }));
+    $('#history-q').addEventListener('input', e => {
+      historyState.q = e.target.value;
+      renderHistoryList(moments);
+    });
+
+    renderHistoryTimeline($('#history-timeline'), moments);
+    renderHistoryList(moments);
+  }
+
+  // weekOf is the Monday (local time) starting the week ts falls in.
+  function weekOf(ts) {
+    const d = new Date(ts);
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+    return d;
+  }
+  const weekKey = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const fmtDay = ts => new Date(ts).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+
+  function renderHistoryTimeline(container, moments) {
+    if (!moments.length) {
+      container.innerHTML = '';
+      return;
+    }
+    // Every week from the first moment to the last, empty ones included,
+    // so the gaps read as gaps.
+    const counts = {};
+    moments.forEach(m => { const k = weekKey(weekOf(m.start)); counts[k] = (counts[k] || 0) + 1; });
+    const weeks = [];
+    const last = weekOf(moments[moments.length - 1].start);
+    for (let d = weekOf(moments[0].start); d <= last; d.setDate(d.getDate() + 7)) {
+      const k = weekKey(d);
+      weeks.push({ date: k, count: counts[k] || 0 });
+    }
+    container.innerHTML = '<h3 class="history-sub muted">Moments per week</h3><div class="history-chart"></div>';
+    renderBarChart($('.history-chart', container), weeks, 'moments', 'Week of ');
+    $$('.bar-bar', container).forEach((bar, i) => {
+      if (!weeks[i].count) return;
+      bar.classList.add('bar-link');
+      bar.addEventListener('click', () => {
+        historyState.q = '';
+        $('#history-q').value = '';
+        renderHistoryList(moments);
+        const el = document.getElementById(`week-${weeks[i].date}`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    });
+  }
+
+  function momentMatches(m, words) {
+    if (!words.length) return true;
+    const hay = [m.title, m.shared_by || '', ...m.facts.map(f => f.content)].join('\n').toLowerCase();
+    return words.every(w => hay.includes(w));
+  }
+
+  function renderHistoryList(all) {
+    const container = $('#history-list');
+    if (!container) return;
+    const words = historyState.q.toLowerCase().split(/\s+/).filter(Boolean);
+    let moments = all.filter(m => momentMatches(m, words));
+    if (historyState.order === 'newest') moments = moments.slice().reverse();
+    if (!all.length) {
+      container.innerHTML = '<p class="muted empty-pad">Nothing of what was shared here is still in the space.</p>';
+      return;
+    }
+    if (!moments.length) {
+      container.innerHTML = '<p class="muted empty-pad">No moment matches.</p>';
+      return;
+    }
+    // Moments come in order, so a week's moments are consecutive.
+    const groups = [];
+    moments.forEach(m => {
+      const k = weekKey(weekOf(m.start));
+      if (!groups.length || groups[groups.length - 1].key !== k) groups.push({ key: k, moments: [] });
+      groups[groups.length - 1].moments.push(m);
+    });
+    const byID = new Map(moments.map(m => [m.id, m]));
+    container.innerHTML = `
+      ${words.length ? `<div class="search-info">${moments.length} of ${all.length} moments match</div>` : ''}
+      ${groups.map(g => `
+        <div class="history-week" id="week-${g.key}">
+          <h3 class="history-sub muted">Week of ${fmtDay(g.key + 'T00:00:00')} <span>· ${g.moments.length} moment${g.moments.length === 1 ? '' : 's'}</span></h3>
+          ${g.moments.map(momentHTML).join('')}
+        </div>`).join('')}`;
+
+    // Full text is filled in when a moment is opened.
+    $$('details.moment-text', container).forEach(d => d.addEventListener('toggle', () => {
+      if (!d.open || d.dataset.filled) return;
+      d.dataset.filled = '1';
+      const m = byID.get(d.closest('.moment').dataset.id);
+      $('.moment-facts', d).innerHTML = m.facts.map(f => `
+        <div class="moment-fact">
+          <div class="fact-meta">
+            <span>${new Date(f.timestamp).toLocaleString()}</span>
+            <span class="badge badge-${esc(f.source)}">${esc(f.source)}</span>
+            ${factLink(f.id, f.id.slice(0, 12))}
+          </div>
+          <div class="fact-content">${highlight(f.content || '', words)}</div>
+        </div>`).join('') +
+        (m.missing ? `<p class="muted">${m.missing} more fact${m.missing === 1 ? '' : 's'} not on this machine yet: they arrive with sync.</p>` : '');
+    }));
+
+    $$('.btn-unshare', container).forEach(btn => btn.addEventListener('click', () => confirmUnshare(btn, byID.get(btn.dataset.id))));
+  }
+
+  // highlight escapes text, marking the search words: matched on the raw
+  // text, so a word never lands inside an entity or an earlier <mark>.
+  // markWords wraps each match of words in el's text in <mark>. It
+  // works on text nodes, so it never matches inside markup or an
+  // escaped entity (&#39;), whatever built el.
+  function markWords(el, words) {
+    if (!el || !words.length) return;
+    const re = new RegExp(words.map(escRegex).join('|'), 'gi');
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    for (const node of nodes) {
+      const text = node.nodeValue;
+      let at = 0, any = false;
+      const frag = document.createDocumentFragment();
+      for (const m of text.matchAll(re)) {
+        if (!m[0]) continue;
+        any = true;
+        frag.appendChild(document.createTextNode(text.slice(at, m.index)));
+        const mark = document.createElement('mark');
+        mark.textContent = m[0];
+        frag.appendChild(mark);
+        at = m.index + m[0].length;
+      }
+      if (!any) continue;
+      frag.appendChild(document.createTextNode(text.slice(at)));
+      node.parentNode.replaceChild(frag, node);
+    }
+  }
+
+  function highlight(text, words) {
+    if (!words.length) return esc(text);
+    const re = new RegExp(words.map(escRegex).join('|'), 'gi');
+    let out = '', at = 0;
+    for (const m of text.matchAll(re)) {
+      if (!m[0]) continue;
+      out += esc(text.slice(at, m.index)) + `<mark>${esc(m[0])}</mark>`;
+      at = m.index + m[0].length;
+    }
+    return out + esc(text.slice(at));
+  }
+
+  function momentHTML(m) {
+    const n = m.fact_ids.length;
+    const when = m.start.slice(0, 10) === m.end.slice(0, 10) ? fmtDay(m.start) : `${fmtDay(m.start)} – ${fmtDay(m.end)}`;
+    const title = m.title || (m.missing === n ? 'Not on this machine yet' : m.head);
+    return `
+      <div class="fact-item moment" data-id="${esc(m.id)}">
+        <div>
+          <div class="fact-meta">
+            <span title="${m.dated_by_share ? 'Dated by when it was shared: its facts are not on this machine' : 'When its facts were written'}">${esc(when)}${m.dated_by_share ? ' (shared)' : ''}</span>
+            <span class="badge">${n} fact${n === 1 ? '' : 's'}</span>
+            <span>${m.own ? 'shared by you' : `shared by ${esc(m.shared_by || 'a teammate')}`}</span>
+            <span title="${esc(m.shared_at)}">shared ${timeAgo(m.shared_at)}</span>
+          </div>
+          <div class="fact-content"><strong>${highlight(title, historyState.q.toLowerCase().split(/\s+/).filter(Boolean))}</strong></div>
+          <details class="moment-text"><summary class="muted">full text</summary><div class="moment-facts"></div></details>
+        </div>
+        <div class="moment-actions">
+          ${m.own ? `<button class="btn-unshare" data-id="${esc(m.id)}" title="Pull this moment back out of the space">Unshare</button>` : ''}
+        </div>
+      </div>`;
+  }
+
+  function confirmUnshare(btn, m) {
+    const box = btn.parentElement;
+    const n = m.fact_ids.length;
+    box.innerHTML = `
+      <div class="confirm-delete">
+        <span>Unshare ${n} fact${n === 1 ? '' : 's'} from ${esc(historyState.space)}? Readers drop ${n === 1 ? 'it' : 'them'} on their next sync; the unshare stays on the space's record.</span>
+        <button class="btn-danger" data-confirm>Unshare</button>
+        <button data-cancel>Cancel</button>
+      </div>`;
+    $('[data-cancel]', box).addEventListener('click', () => {
+      box.innerHTML = `<button class="btn-unshare" data-id="${esc(m.id)}" title="Pull this moment back out of the space">Unshare</button>`;
+      $('.btn-unshare', box).addEventListener('click', e => confirmUnshare(e.currentTarget, m));
+    });
+    $('[data-confirm]', box).addEventListener('click', async e => {
+      e.currentTarget.disabled = true;
+      e.currentTarget.textContent = 'Unsharing…';
+      let res;
+      try {
+        res = await fetch('/api/history/unshare', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ space: historyState.space, id: m.id }),
+        }).then(r => r.json());
+      } catch (err) {
+        res = { error: err.message };
+      }
+      if (res.error) {
+        box.innerHTML = `<span class="text-danger">${esc(res.error)}</span>`;
+        return;
+      }
+      historyPage();
+    });
+  }
+
   // pruneSummary renders a bulk delete's result: facts deleted, shared
   // spaces they were retracted from, and facts kept because a space the
   // user can only read still holds them.
@@ -1381,13 +2346,6 @@
       msg += ` ${data.not_found} already deleted elsewhere.`;
     }
     return msg;
-  }
-
-  function esc(s) {
-    if (!s) return '';
-    const div = document.createElement('div');
-    div.textContent = s;
-    return div.innerHTML;
   }
 
   function escRegex(s) {

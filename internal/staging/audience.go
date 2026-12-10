@@ -58,6 +58,7 @@ func audienceFor(pub sharing.Publisher, target string) Audience {
 		// No account to look the target up for.
 		return Audience{Target: target}
 	}
+	target = pub.OwnTarget(target)
 	key := pub.Root + "\x00" + target
 	readersCache.Lock()
 	e, ok := readersCache.m[key]

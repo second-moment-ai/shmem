@@ -1,6 +1,6 @@
 # shmem import
 
-Import conversation history or local files into shmem. Seven sources today:
+Import conversation history or local files into shmem from these sources:
 
 | `--from` | What it imports |
 |----------|-----------------|
@@ -11,6 +11,7 @@ Import conversation history or local files into shmem. Seven sources today:
 | `chatgpt` | One-shot import from a ChatGPT export `.zip` (auto-detected under `~/Downloads/`) |
 | `github` | The auth'd user's PRs, issues, and review comments via the `gh` CLI |
 | `files` | One fact per paragraph from `.md` / `.txt` (or anything via `--include`) files and directories. Pipe-friendly — accepts paths via positional args or stdin. |
+| `snapshot` | A project's memory exported as NDJSON, one fact per line, keeping each fact's original date and metadata. Reads a file, or `-` for stdin. |
 | `agentgateway` | LLM conversations from an [agentgateway](https://agentgateway.dev) request-log database (`--db`) |
 
 Common flags:
@@ -169,3 +170,25 @@ shmem import --from files --include .md,.org ~/notes              # custom exten
 One fact per paragraph (paragraphs separated by blank lines). Paragraphs shorter than 10 characters are skipped. Each fact carries `source_file=<path>` metadata. Timestamps come from each file's mtime so re-importing the same file dedupes correctly.
 
 If no positional args are given, `shmem import --from files` reads newline-separated paths from stdin until EOF — designed for `find ... | xargs ...` and `find ... | shmem import ...` workflows.
+
+Symlinks: a link inside a folder you import is followed only when its target is inside that folder too, so a linked notes vault imports whole while a link out to, say, `~/.aws/credentials` does not. A symlinked file passed directly (including from `find`) is skipped and listed; pass its target to import it. A symlinked folder passed directly is imported from its target.
+
+## `--from snapshot`
+
+```bash
+shmem import --from snapshot shmem-history.ndjson --project shmem-history   # into a project of its own
+shmem import --from snapshot --dry-run shmem-history.ndjson                  # count, write nothing
+cat history.ndjson | shmem import --from snapshot -p history -               # from stdin
+```
+
+A snapshot is a project's memory as a file, such as one downloaded from a public history page: NDJSON, one fact per line. Each line is a JSON object:
+
+| Field | Required | Meaning |
+|-------|----------|---------|
+| `content` | yes | The fact's text |
+| `timestamp` | no | RFC 3339 time or `YYYY-MM-DD`. Facts keep their own dates, so the history keeps its shape; a missing or unreadable time becomes now |
+| `source` | no | `user`, `llm`, or `tool` (default `tool`) |
+| `id` | no | The fact's id in the snapshot, kept as `snapshot_id` metadata |
+| `metadata` | no | Key/value pairs; string values are kept, others dropped. Keys that record the exporting store's own state (`via`, `replica`, `author_stamp`, and copies of the identity fields below) are dropped too |
+
+Rows saved from the `list_facts_since` MCP tool load as they are. Their ownership and placement fields (`owner_user`, `caller_user`, `caller_agent`, `project`, `dedup_key`) are ignored: you own what you import (facts are stamped with your `SHMEM_CALLER_USER`, like other imports), and it lands in `--project`, or your current project if you don't pass one. Pass `--project` to keep a memory you load apart from your own. Records whose `metadata.kind` is `share-event` are sharing bookkeeping and are skipped, as are lines that aren't a JSON object with `content`. Each fact gets `imported_from=snapshot` and an `import_key` derived from the record, and loading the same snapshot twice imports nothing new.

@@ -363,6 +363,9 @@ func TestCachedState_JSONShape(t *testing.T) {
 // real network, and pre-warms the telemetry sync.Once cache to enabled
 // so no subtest can flip it off for the rest of the binary.
 func TestMain(m *testing.M) {
+	latestURL = "http://127.0.0.1:1/unroutable"
+	os.Unsetenv("SHMEM_UPDATE_CHECK_URL")
+	releasesLatestURL = "http://127.0.0.1:1/unroutable"
 	releasesAPIURL = "http://127.0.0.1:1/unroutable"
 	// Pre-warm against a scratch HOME so a developer's real
 	// ~/.shmem/telemetry opt-out can't flip the cached value.

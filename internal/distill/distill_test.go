@@ -274,7 +274,7 @@ func TestRedactRecords(t *testing.T) {
 		"<<record 2>>\nThe contract with [client] is [amount] a year. [omitted]\n\n" +
 		"<<record 3>>\n[Bash] grep -n total contract.txt\n[output omitted]"
 	l := newFake(answer)
-	got, failed, err := RedactRecords(l, records, []string{"client names", "amounts"}, 0)
+	got, failed, _, err := RedactRecords(l, records, []string{"client names", "amounts"}, 0)
 	if err != nil || failed[0] != nil || failed[1] != nil || failed[2] != nil {
 		t.Fatal(err, failed)
 	}
@@ -296,14 +296,14 @@ func TestRedactRecords(t *testing.T) {
 	// A record left with nothing becomes [omitted], and keeps its place.
 	l = newFake("<<record 1>>\nCan you check the [client] contract?\n\n<<record 2>>\n[omitted]\n\n" +
 		"<<record 3>>\n[Bash] grep -n total contract.txt\n[output omitted]")
-	if got, _, err := RedactRecords(l, records, []string{"client names", "the contract's terms"}, 0); err != nil || got[1] != Omitted {
+	if got, _, _, err := RedactRecords(l, records, []string{"client names", "the contract's terms"}, 0); err != nil || got[1] != Omitted {
 		t.Errorf("an emptied record = %q, %v; want %q", got, err, Omitted)
 	}
 
 	// A swallowed marker garbles the whole answer.
 	swallowed := "<<record 1>>\nCan you check the [client] contract?\n\n[omitted]\n\n" +
 		"<<record 3>>\n[Bash] grep -n total contract.txt\n[output omitted]"
-	if _, _, err := RedactRecords(newFake(swallowed), records, []string{"client names"}, 0); !errors.Is(err, ErrCannotRedact) {
+	if _, _, _, err := RedactRecords(newFake(swallowed), records, []string{"client names"}, 0); !errors.Is(err, ErrCannotRedact) {
 		t.Errorf("marker swallowed: err = %v, want ErrCannotRedact", err)
 	}
 }
@@ -321,7 +321,7 @@ func TestRedactRecordsRetriesOnlyTheFailingRecord(t *testing.T) {
 		"<<record 3>>\n[Bash] grep -n total contract.txt\n[output omitted]"
 
 	l := newFake(first, "<<record 1>>\nCan you check the [client] contract?")
-	got, failed, err := RedactRecords(l, records, []string{"client names"}, 0)
+	got, failed, _, err := RedactRecords(l, records, []string{"client names"}, 0)
 	if err != nil || failed[0] != nil || got[0] != "Can you check the [client] contract?" || !strings.HasPrefix(got[1], "The contract with [client]") {
 		t.Fatalf("retry should fix record 1 and keep the others: %q %v %v", got, failed, err)
 	}
@@ -330,7 +330,7 @@ func TestRedactRecordsRetriesOnlyTheFailingRecord(t *testing.T) {
 	}
 
 	// Still wrong on the retry: record 1 comes back failed, the others kept.
-	got, failed, err = RedactRecords(newFake(first, "<<record 1>>\nPlease check it."), records, []string{"client names"}, 0)
+	got, failed, _, err = RedactRecords(newFake(first, "<<record 1>>\nPlease check it."), records, []string{"client names"}, 0)
 	if err != nil || failed[0] == nil || got[0] != "" || failed[1] != nil || got[2] != records[2] {
 		t.Errorf("want record 1 failed and the rest kept: %q %v %v", got, failed, err)
 	}
@@ -405,7 +405,7 @@ func TestRedactRecordsWordLimitsAreTheSpans(t *testing.T) {
 		"The migration plan is ready: copy in batches of 5,000, then delete the old rows in the background, and watch the write latency while it runs.",
 	}
 	answer := "<<record 1>>\nLoop in [person] and [person] from [company].\n\n<<record 2>>\n" + records[1]
-	got, failed, err := RedactRecords(newFake(answer), records, []string{"names of people and companies"}, 0)
+	got, failed, _, err := RedactRecords(newFake(answer), records, []string{"names of people and companies"}, 0)
 	if err != nil || failed[0] != nil || got[0] != "Loop in [person] and [person] from [company]." {
 		t.Errorf("got %q, %v, %v; want the short message redacted", got, failed, err)
 	}
@@ -417,11 +417,65 @@ func TestRedactRecordsRetriesATrim(t *testing.T) {
 	records := []string{"Please check the batch job.", long}
 	first := "<<record 1>>\nPlease check a job.\n\n<<record 2>>\n[omitted]"
 	l := newFake(first, "<<record 1>>\nPlease check the batch job.")
-	got, failed, err := RedactRecords(l, records, nil, 400)
+	got, failed, _, err := RedactRecords(l, records, nil, 400)
 	if len(*l.prompts) != 2 {
 		t.Fatalf("want a retry, got %d prompts (%v %v)", len(*l.prompts), failed, err)
 	}
 	if err == nil && failed[0] == nil && got[0] != records[0] {
 		t.Errorf("the retried record = %q", got[0])
+	}
+}
+
+func TestTitle(t *testing.T) {
+	const text = "(user) Please look at the importer.\n(tool) [Bash] make test\n[output omitted]"
+	for _, tc := range []struct{ answer, want string }{
+		{"TITLE: Looked at the importer", "Looked at the importer"},
+		{"Here you go:\n\n**Title:** \"Looked at the importer\"\n", "Looked at the importer"},
+		{"Looked at the importer", ""},                // no TITLE line
+		{"TITLE: " + titlePlaceholder, ""},            // the placeholder copied back
+		{"TITLE: " + strings.Repeat("long ", 60), ""}, // not a headline
+		{"TITLE:", ""},
+	} {
+		l := newFake(tc.answer)
+		got, err := Title(l, text, "Importer drops rows")
+		if got != tc.want || (err == nil) != (tc.want != "") {
+			t.Errorf("Title with answer %q = %q, %v; want %q", tc.answer, got, err, tc.want)
+		}
+	}
+	l := newFake("TITLE: x")
+	if _, err := Title(l, text, "Importer drops rows"); err != nil {
+		t.Fatal(err)
+	}
+	if p := (*l.prompts)[0]; !strings.Contains(p, "CURRENT HEADLINE: Importer drops rows") || !strings.Contains(p, text) {
+		t.Errorf("prompt lacks the headline to keep or the text:\n%s", p)
+	}
+	l = newFake("TITLE: x")
+	_, _ = Title(l, text, "")
+	if strings.Contains((*l.prompts)[0], "CURRENT HEADLINE") {
+		t.Errorf("no headline to keep, but the prompt names one:\n%s", (*l.prompts)[0])
+	}
+	if _, err := Title(newFake("TITLE: x"), "  ", ""); err == nil {
+		t.Error("nothing to title must be an error")
+	}
+}
+
+// A redaction's answer may open with a headline for what it left; it is
+// returned apart from the records, and a retry's is not taken.
+func TestRedactRecordsReturnsTheTitle(t *testing.T) {
+	records := []string{"Closed the pilot with Acme Corp today.", "Next step: send the invoice."}
+	l := newFake("TITLE: Pilot closed\n<<record 1>>\nClosed the pilot with [client] today.\n<<record 2>>\nNext step: send the invoice.")
+	got, failed, title, err := RedactRecords(l, records, []string{"client names"}, 0)
+	if err != nil || failed[0] != nil || failed[1] != nil {
+		t.Fatalf("redaction failed: %v %v", err, failed)
+	}
+	if title != "Pilot closed" || got[0] != "Closed the pilot with [client] today." || got[1] != records[1] {
+		t.Errorf("title %q, records %q", title, got)
+	}
+	if !strings.Contains((*l.prompts)[0], "TITLE: ") {
+		t.Errorf("the redaction isn't asked for a headline:\n%s", (*l.prompts)[0])
+	}
+	_, _, title, err = RedactRecords(newFake("<<record 1>>\nClosed the pilot with [client] today.\n<<record 2>>\nNext step: send the invoice."), records, []string{"client names"}, 0)
+	if err != nil || title != "" {
+		t.Errorf("an answer without a headline: title %q, %v", title, err)
 	}
 }

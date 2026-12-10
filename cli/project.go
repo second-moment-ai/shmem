@@ -218,7 +218,9 @@ the unified-memory model permanently destroys the data.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
-			if name == "default" {
+			// An empty name is the default project too. Passed on as a
+			// filter it would mean every project.
+			if name == "" || name == projects.DefaultProject {
 				return fmt.Errorf("cannot delete the default project")
 			}
 

@@ -272,6 +272,13 @@ func ShareProject(shmemRoot, projectPath, callerUser, projectOwner, groupName, p
 	if callerUser != projectOwner {
 		return fmt.Errorf("%w: only the project owner can share", ErrPermissionDenied)
 	}
+	// The default project holds everything captured outside a project;
+	// one grant would open that whole stream. Only named projects are
+	// shared. (Literal, not projects.DefaultProject: projects imports
+	// this package.)
+	if filepath.Base(projectPath) == "default" {
+		return fmt.Errorf("the default project can't be shared: it holds everything captured outside a project; share a named project instead")
+	}
 
 	// Validate group exists; a bare name is the caller's own group.
 	groupName, err := ownGroupExists(shmemRoot, callerUser, groupName)

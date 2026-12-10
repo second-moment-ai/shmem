@@ -339,8 +339,10 @@ func TestParsePasted(t *testing.T) {
 	for in, want := range map[string]callback{
 		"shm1.st4te.c0de.with.dots": {code: "c0de.with.dots", state: "st4te"},
 		"  'shm1.s.c'  ":            {code: "c", state: "s"},
+
 		"http://127.0.0.1:53412/callback?code=abc&state=xyz":        {code: "abc", state: "xyz"},
 		"https://m.example.com/auth/callback?state=xyz&code=a%2Bb#": {code: "a+b", state: "xyz"},
+
 		"code=abc&state=xyz": {code: "abc", state: "xyz"},
 	} {
 		got, err := ParsePasted(in)

@@ -1,0 +1,275 @@
+package qa
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/second-moment-ai/shmem/internal/rankterms"
+	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/types"
+)
+
+// IdentLinks lets score flow from the top-ranked facts to the facts that
+// share a rare identifier with them (a path, a commit hash, a pull request
+// number, a snake_case or camelCase name) before the budget cut, so facts
+// that answer a question together, such as a change and the review that
+// names the same file, can enter the budget even when each matches the
+// question weakly on its own. The budget does not grow: facts lifted
+// above the cut push the lowest-scored ones out.
+//
+// Scores are rank based: the fact at place r (from 0) scores 1/(60+r),
+// the reciprocal-rank form recall's fusion uses. Each of the top Seeds
+// facts passes Alpha times its score to every fact that shares one of its
+// identifiers (rankterms.Identifiers) found in at least 2 and at most
+// MaxDF facts of the store (the store's fact_idents index; MaxDF is at
+// most store.IdentRowCap), once per
+// seed. A fact's new score is its own plus what it receives, and the list
+// is sorted again. A linked fact may come from outside the ranking; it
+// then has no score of its own and must pass the caller's filter. At most
+// Cap facts from below the cut (or outside the ranking) enter the budget.
+type IdentLinks struct {
+	Seeds int     `json:"seeds"`
+	MaxDF int     `json:"max_df"`
+	Alpha float64 `json:"alpha"`
+	Cap   int     `json:"cap"`
+}
+
+// linkRankK is the reciprocal-rank constant the link scores use.
+const linkRankK = 60.0
+
+// ParseIdentLinks reads "seeds:max_df:alpha:cap", for example
+// "20:20:0.25:20" (the default). "off" turns links off (nil); an empty
+// string is the default.
+func ParseIdentLinks(v string) (*IdentLinks, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		d := defaultIdentLinks
+		return &d, nil
+	}
+	if strings.EqualFold(v, settingOff) {
+		return nil, nil
+	}
+	f, err := parseFields(v, 4)
+	if err != nil {
+		return nil, fmt.Errorf("ident links %q: %v (seeds:max_df:alpha:cap)", v, err)
+	}
+	for _, i := range []int{0, 1, 3} {
+		if f[i] != math.Trunc(f[i]) || f[i] < 1 || f[i] > 10000 {
+			return nil, fmt.Errorf("ident links %q: seeds, max_df and cap must be integers in [1, 10000]", v)
+		}
+	}
+	if f[1] < 2 || f[1] > store.IdentRowCap {
+		return nil, fmt.Errorf("ident links %q: max_df must be in [2, %d]", v, store.IdentRowCap)
+	}
+	if f[2] <= 0 {
+		return nil, fmt.Errorf("ident links %q: alpha must be positive", v)
+	}
+	return &IdentLinks{Seeds: int(f[0]), MaxDF: int(f[1]), Alpha: f[2], Cap: int(f[3])}, nil
+}
+
+// String gives the setting in ParseIdentLinks' syntax, "off" for nil.
+func (l *IdentLinks) String() string {
+	if l == nil {
+		return settingOff
+	}
+	return fmt.Sprintf("%d:%d:%g:%d", l.Seeds, l.MaxDF, l.Alpha, l.Cap)
+}
+
+// linkPoolPct is how far below the budget, in percent of it, the ranking
+// is kept for links to lift facts from. The study's ranking held a third
+// more facts than the budget at this step.
+const linkPoolPct = 133
+
+// pool is the ranking depth the links need for a budget.
+func (l *IdentLinks) pool(budget int) int {
+	if l == nil || budget <= 0 {
+		return budget
+	}
+	return budget * linkPoolPct / 100
+}
+
+// identStore is what links read from the store; *store.FactStore
+// provides it.
+type identStore interface {
+	IdentFacts(ident string, limit int) (ids []types.FactID, common bool, err error)
+	GetMany(ids []types.FactID) ([]types.Fact, error)
+}
+
+// propagate returns ranked re-ordered after the seeds pass score to the
+// facts that share a rare identifier with them, cut to budget, and the
+// facts that entered the budget from below the cut or from outside the
+// ranking. keep is the caller's filter for facts from outside it. A
+// lookup that fails links nothing.
+func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[types.FactID]bool, budget int, keep func(types.Fact) bool) ([]types.Fact, []types.FactID) {
+	if l == nil || s == nil || len(ranked) == 0 || budget <= 0 {
+		return cutTo(ranked, budget), nil
+	}
+	type cand struct {
+		fact types.Fact
+		have bool // fact loaded
+		rank int  // -1 when outside the ranking
+		base float64
+		got  float64
+	}
+	byID := make(map[types.FactID]*cand, len(ranked))
+	order := make([]*cand, 0, len(ranked))
+	for i, f := range ranked {
+		c := &cand{fact: f, have: true, rank: i, base: 1 / (linkRankK + float64(i))}
+		byID[f.ID] = c
+		order = append(order, c)
+	}
+	hitsFor := map[string][]types.FactID{}
+	for i := 0; i < min(l.Seeds, len(ranked)); i++ {
+		seed := ranked[i]
+		if unmatched[seed.ID] {
+			// Full-scan padding matched nothing in the question: its
+			// identifiers say nothing about what the question is after.
+			continue
+		}
+		give := l.Alpha / (linkRankK + float64(i))
+		linked := map[types.FactID]bool{seed.ID: true}
+		for _, ident := range rankterms.Identifiers(seed.Content) {
+			hits, ok := hitsFor[ident]
+			if !ok {
+				// One more than MaxDF tells a rare identifier from a
+				// common one without reading every fact that has it.
+				var common bool
+				if hits, common, _ = s.IdentFacts(ident, l.MaxDF+1); common {
+					hits = nil
+				}
+				hitsFor[ident] = hits
+			}
+			if len(hits) < 2 || len(hits) > l.MaxDF {
+				continue
+			}
+			for _, id := range hits {
+				if linked[id] {
+					continue
+				}
+				linked[id] = true
+				c, ok := byID[id]
+				if !ok {
+					c = &cand{rank: -1}
+					byID[id] = c
+					order = append(order, c)
+				}
+				c.got += give
+			}
+		}
+	}
+
+	// Load the outside facts, then check them.
+	var need []types.FactID
+	for id, c := range byID {
+		if !c.have {
+			need = append(need, id)
+		}
+	}
+	if len(need) > 0 {
+		slices.Sort(need)
+		if loaded, err := s.GetMany(need); err == nil {
+			for _, f := range loaded {
+				byID[f.ID].fact, byID[f.ID].have = f, true
+			}
+		}
+	}
+	scored := order[:0:0]
+	for _, c := range order {
+		if !c.have {
+			continue
+		}
+		if c.rank < 0 && (isBookkeeping(c.fact) || (keep != nil && !keep(c.fact))) {
+			continue
+		}
+		scored = append(scored, c)
+	}
+	score := func(c *cand) float64 { return c.base + c.got }
+	// Ties go to the ranking's order, then (outside facts) to the id, so
+	// the result does not depend on the order links were found in.
+	sort.SliceStable(scored, func(i, j int) bool {
+		a, b := scored[i], scored[j]
+		if sa, sb := score(a), score(b); sa != sb {
+			return sa > sb
+		}
+		if (a.rank < 0) != (b.rank < 0) {
+			return a.rank >= 0
+		}
+		if a.rank != b.rank {
+			return a.rank < b.rank
+		}
+		return a.fact.ID < b.fact.ID
+	})
+
+	// Fill the budget, letting at most Cap facts in from below the cut;
+	// the rest of those keep their own places behind it.
+	var out []types.Fact
+	var entered []types.FactID
+	in := make(map[types.FactID]bool, budget)
+	for _, c := range scored {
+		if len(out) == budget {
+			break
+		}
+		if c.rank < 0 || c.rank >= budget {
+			if len(entered) >= l.Cap {
+				continue
+			}
+			entered = append(entered, c.fact.ID)
+		}
+		in[c.fact.ID] = true
+		out = append(out, c.fact)
+	}
+	for _, f := range ranked {
+		if len(out) == budget {
+			break
+		}
+		if !in[f.ID] {
+			out = append(out, f)
+		}
+	}
+	return out, entered
+}
+
+// isBookkeeping reports whether f records sharing activity rather than a
+// memory (recall never returns those either).
+func isBookkeeping(f types.Fact) bool {
+	return f.Metadata["kind"] == "share-event"
+}
+
+// cutTo returns the first n facts (all of them when n <= 0).
+func cutTo(facts []types.Fact, n int) []types.Fact {
+	if n > 0 && len(facts) > n {
+		return facts[:n]
+	}
+	return facts
+}
+
+// outsideKeep returns the check a linked fact from outside the ranking
+// must pass: the caller's filter, the question's time window (zero when
+// recall used none), and, when fold is set, not repeating a fact already
+// in pool or linked before it, as foldRepeats reads a repeat; folding
+// dropped such repeats from the ranking, and links must not bring them
+// back.
+func outsideKeep(keep func(types.Fact) bool, win store.TimeWindow, pool []types.Fact, fold bool) func(types.Fact) bool {
+	var seen repeatSet
+	if fold {
+		seen = make(repeatSet, len(pool))
+		for _, f := range pool {
+			seen.add(f)
+		}
+	}
+	return func(f types.Fact) bool {
+		if (keep != nil && !keep(f)) || !win.Contains(f.Timestamp) {
+			return false
+		}
+		if seen != nil {
+			if seen.repeats(f) {
+				return false
+			}
+			seen.add(f)
+		}
+		return true
+	}
+}

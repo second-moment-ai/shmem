@@ -19,7 +19,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/warn"
 
-	_ "github.com/second-moment-ai/shmem/internal/sqlitedrv"
+	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
 )
 
 // factColumns is the canonical column list for fact reads/writes. Keep
@@ -63,9 +63,12 @@ const factInsertPlaceholders = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
 
 // FactStore is an append-only fact store backed by SQLite.
 type FactStore struct {
-	mu   sync.RWMutex
+	// mu also records, for the idle ranking backfill, when the store is
+	// in use in this process (see storeMutex).
+	mu   storeMutex
 	db   *sql.DB
 	path string
+	dir  string // the directory Open was given
 
 	// readOnly records that the schema upgrade was skipped because the
 	// database could not be written. Reads work normally; writes will fail
@@ -82,6 +85,19 @@ type FactStore struct {
 	// reason: FactsArrivedAfter then answers ErrNoArrivals and callers
 	// page by timestamp.
 	noArrivals bool
+
+	// noRankIndex records that the ranking index (see ranking.go) is
+	// missing, for the same reason: ranking then reads no stored
+	// identifiers or word statistics.
+	noRankIndex bool
+
+	// identOverlay caches the identifiers of facts whose fact_idents rows
+	// are not written yet (ident_pending; see ranking.go).
+	identOverlay identOverlay
+
+	// noFactSession records that fact_session or its backfill table is
+	// missing, for the same reason. Neighbour lookups then use time across the store.
+	noFactSession bool
 
 	// vecTables caches each model's vec table (see vectors.go); vecMu
 	// guards it. tempVecSeq numbers temp-schema tables on read-only stores.
@@ -252,6 +268,16 @@ func newerSchemaErr(dir string, onDisk int) error {
 // Open opens or creates a FactStore at the given directory.
 // Creates shmem.db inside the directory.
 func Open(dir string) (*FactStore, error) {
+	s, err := openStore(dir)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.act = activityFor(dir)
+	s.dir = dir
+	return s, nil
+}
+
+func openStore(dir string) (*FactStore, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("create store dir: %w", err)
 	}
@@ -326,7 +352,7 @@ func Open(dir string) (*FactStore, error) {
 	// (some network and container mounts) should still work, so this warns
 	// rather than refusing to open.
 	if !readOnly {
-		restrictDBFileModes(dbPath)
+		sqlitedrv.RestrictFileModes(dbPath)
 	}
 
 	// Create tables.
@@ -416,13 +442,18 @@ func Open(dir string) (*FactStore, error) {
 		}
 		warn.Warnf("store",
 			"database is read-only; opened for reads only, schema upgrades skipped (%s)", dir)
-		var hasTimes, hasArrivals int
+		var hasTimes, hasArrivals, hasSession int
 		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_times'`).Scan(&hasTimes)
 		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='fact_arrivals'`).Scan(&hasArrivals)
+		_ = ro.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('fact_session', 'fact_session_backfill')`).Scan(&hasSession)
+		noRank, err := rankIndexMissing(ro)
+		if err != nil {
+			noRank = true
+		}
 		// One connection: a model with no vec table gets one in the temp
 		// schema (see vectors.go), which only its own connection can see.
 		ro.SetMaxOpenConns(1)
-		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0, noArrivals: hasArrivals == 0}, nil
+		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0, noArrivals: hasArrivals == 0, noFactSession: hasSession < 2, noRankIndex: noRank}, nil
 	}
 	return &FactStore{db: db, path: dir, readOnly: false}, nil
 }
@@ -505,6 +536,12 @@ func createTables(db *sql.DB) error {
 		return err
 	}
 	if err := migrateFactArrivals(db); err != nil {
+		return err
+	}
+	if err := migrateFactSession(db); err != nil {
+		return err
+	}
+	if err := migrateRankIndex(db); err != nil {
 		return err
 	}
 	if err := migrateEmbeddings(db); err != nil {
@@ -704,9 +741,12 @@ func (s *FactStore) RecentIDs(w TimeWindow, limit int) ([]types.FactID, error) {
 	return scanIDs(rows)
 }
 
-// Neighbors returns the facts around id in time order: up to window before
-// it, the fact itself, and up to window after, oldest first. Nil when id has
-// no timestamp row.
+// Neighbors returns the facts around id: up to window before it, the fact
+// itself, and up to window after, oldest first. When id belongs to a session
+// (see migrateFactSession) they are its neighbours within that session, in
+// capture order; otherwise they are its neighbours in time across the whole
+// store, which mixes in whatever else was captured at the same moment. Nil
+// when id has no timestamp row.
 func (s *FactStore) Neighbors(id types.FactID, window int) ([]types.FactID, error) {
 	if s.noFactTimes {
 		all, err := s.legacyTimes()
@@ -736,6 +776,9 @@ func (s *FactStore) Neighbors(id types.FactID, window int) ([]types.FactID, erro
 	}
 	if err != nil {
 		return nil, fmt.Errorf("neighbors: %w", err)
+	}
+	if ids, ok, err := s.sessionNeighbors(rid, window); err != nil || ok {
+		return ids, err
 	}
 	rows, err := s.db.Query(`
 		SELECT f.id FROM (
@@ -1400,6 +1443,7 @@ func (s *FactStore) Add(fact types.Fact) error {
 			return fmt.Errorf("insert membership: %w", err)
 		}
 	}
+	s.indexRankingAfterWrite(1)
 	return nil
 }
 
@@ -1445,51 +1489,55 @@ func membershipsFor(fact types.Fact) []string {
 
 // AddBatch inserts multiple facts in a single transaction.
 func (s *FactStore) AddBatch(facts []types.Fact) error {
+	if len(facts) == 0 {
+		return nil // no write lock to wait for
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf("begin transaction: %w", err)
-	}
-	defer tx.Rollback()
-
-	stmt, err := tx.Prepare(`INSERT INTO facts (` + factInsertColumns + `) VALUES (` + factInsertPlaceholders + `)`)
-	if err != nil {
-		return fmt.Errorf("prepare insert: %w", err)
-	}
-	defer stmt.Close()
-
-	mstmt, err := tx.Prepare(`INSERT OR IGNORE INTO memberships (fact_id, project, actor, ts) VALUES (?, ?, ?, ?)`)
-	if err != nil {
-		return fmt.Errorf("prepare membership insert: %w", err)
-	}
-	defer mstmt.Close()
-
+	// BEGIN IMMEDIATE, not a deferred transaction: the first insert on a
+	// new connection reads the schema, which leaves the transaction
+	// holding a read snapshot, and SQLite won't wait out busy_timeout to
+	// turn a reader into a writer. While another process held the write
+	// lock, even for a few milliseconds, the whole batch failed at once
+	// with "database is locked". Taking the write lock first waits for it.
 	// Membership ts is INSERTION time in UTC (see Add); a per-row
 	// nanosecond offset keeps batch order stable under the ts sort.
 	batchNow := time.Now().UTC()
-	for i, fact := range facts {
-		var metaJSON []byte
-		if len(fact.Metadata) > 0 {
-			metaJSON, err = json.Marshal(fact.Metadata)
-			if err != nil {
-				return fmt.Errorf("marshal metadata: %w", err)
+	err := withImmediateTx(s.db, func(c *sql.Conn) error {
+		ctx := context.Background()
+		stmt, err := c.PrepareContext(ctx, `INSERT INTO facts (`+factInsertColumns+`) VALUES (`+factInsertPlaceholders+`)`)
+		if err != nil {
+			return fmt.Errorf("prepare insert: %w", err)
+		}
+		defer stmt.Close()
+		mstmt, err := c.PrepareContext(ctx, `INSERT OR IGNORE INTO memberships (fact_id, project, actor, ts) VALUES (?, ?, ?, ?)`)
+		if err != nil {
+			return fmt.Errorf("prepare membership insert: %w", err)
+		}
+		defer mstmt.Close()
+		for i, fact := range facts {
+			var metaJSON []byte
+			if len(fact.Metadata) > 0 {
+				if metaJSON, err = json.Marshal(fact.Metadata); err != nil {
+					return fmt.Errorf("marshal metadata: %w", err)
+				}
+			}
+			if _, err = stmt.ExecContext(ctx, insertArgs(fact, metaJSON)...); err != nil {
+				return fmt.Errorf("insert fact %s: %w", fact.ID, err)
+			}
+			for _, project := range membershipsFor(fact) {
+				if _, err = mstmt.ExecContext(ctx, string(fact.ID), project, fact.CallerUser, batchNow.Add(time.Duration(i)).Format(time.RFC3339Nano)); err != nil {
+					return fmt.Errorf("insert membership %s: %w", fact.ID, err)
+				}
 			}
 		}
-		if _, err = stmt.Exec(insertArgs(fact, metaJSON)...); err != nil {
-			return fmt.Errorf("insert fact %s: %w", fact.ID, err)
-		}
-		for _, project := range membershipsFor(fact) {
-			if _, err = mstmt.Exec(string(fact.ID), project, fact.CallerUser, batchNow.Add(time.Duration(i)).Format(time.RFC3339Nano)); err != nil {
-				return fmt.Errorf("insert membership %s: %w", fact.ID, err)
-			}
-		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit transaction: %w", err)
-	}
+	s.indexRankingAfterWrite(len(facts))
 	return nil
 }
 
@@ -2734,24 +2782,6 @@ func (s *FactStore) FactsBySourceSince(days int, source types.Source, project st
 	return scanFacts(rows)
 }
 
-// restrictDBFileModes chmods the SQLite database and its WAL/SHM siblings to
-// 0600. Best-effort: a filesystem without chmod support warns and continues.
-func restrictDBFileModes(dbPath string) {
-	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
-		info, err := os.Stat(p)
-		if err != nil {
-			continue // -wal/-shm may not exist yet; nothing to tighten
-		}
-		if info.Mode().Perm() == 0600 {
-			continue
-		}
-		if err := os.Chmod(p, 0600); err != nil {
-			warn.Warnf("store", "could not restrict %s to 0600 (currently %#o): %v",
-				filepath.Base(p), info.Mode().Perm(), err)
-		}
-	}
-}
-
 // Close closes the underlying database.
 func (s *FactStore) Close() error {
 	// Checkpoint WAL to ensure all writes are flushed to the main database
@@ -2981,20 +3011,6 @@ func (s *FactStore) LogRetrievals(eventType string, factIDs []string, queryStrin
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf("begin retrievals tx: %w", err)
-	}
-	defer tx.Rollback()
-
-	stmt, err := tx.Prepare(
-		`INSERT INTO retrievals (fact_id, query_string, event_type, caller_user, caller_agent) VALUES (?, ?, ?, ?, ?)`,
-	)
-	if err != nil {
-		return fmt.Errorf("prepare retrievals insert: %w", err)
-	}
-	defer stmt.Close()
-
 	// queryString is nullable: store SQL NULL when blank so the
 	// "no query passed" case is distinguishable from "user typed an
 	// empty string" at analysis time.
@@ -3003,13 +3019,25 @@ func (s *FactStore) LogRetrievals(eventType string, factIDs []string, queryStrin
 		qArg = queryString
 	}
 
-	for _, factID := range factIDs {
-		if _, err := stmt.Exec(factID, qArg, eventType, callerUser, callerAgent); err != nil {
-			return fmt.Errorf("insert retrieval row: %w", err)
+	// Write lock first, as for every store write (see withImmediateTx).
+	err := withImmediateTx(s.db, func(c *sql.Conn) error {
+		ctx := context.Background()
+		stmt, err := c.PrepareContext(ctx,
+			`INSERT INTO retrievals (fact_id, query_string, event_type, caller_user, caller_agent) VALUES (?, ?, ?, ?, ?)`,
+		)
+		if err != nil {
+			return fmt.Errorf("prepare retrievals insert: %w", err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit retrievals tx: %w", err)
+		defer stmt.Close()
+		for _, factID := range factIDs {
+			if _, err := stmt.ExecContext(ctx, factID, qArg, eventType, callerUser, callerAgent); err != nil {
+				return fmt.Errorf("insert retrieval row: %w", err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("log retrievals: %w", err)
 	}
 	return nil
 }

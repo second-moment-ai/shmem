@@ -1,6 +1,7 @@
 // Package ping implements the collector endpoint that opted-in shmem
 // clients post their daily heartbeat to, and which answers them with
-// the latest released version.
+// the latest released version; and GET /v1/latest, which answers the
+// daily update check every client makes, opted in or not.
 //
 // It exists so that shmem clients talk to shmem's own host and nothing
 // else. Before this, the heartbeat went straight to a third-party
@@ -101,6 +102,39 @@ func Handler(latest Latest, forwardURL, forwardKey string) http.HandlerFunc {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
+	}
+}
+
+// LatestHandler serves GET /v1/latest: {"latest":"vX.Y.Z"}, the newest
+// released version, which the shmem client's daily update check asks
+// for before falling back to GitHub. It answers 503 when it has no
+// version to give — the lookup is off or has never succeeded — so the
+// client falls back rather than caching nothing.
+//
+// It keeps its own cache rather than sharing Handler's; the cost is at
+// most one more upstream lookup per latestTTL.
+//
+// The request carries no identifier, and this handler records nothing.
+// An operator who wants to count update checks does so at the edge, from
+// the access log, as shmem's hosted service does.
+func LatestHandler(latest Latest) http.HandlerFunc {
+	cache := &versionCache{lookup: latest}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "GET only", http.StatusMethodNotAllowed)
+			return
+		}
+		// Every check should reach the origin, and a cached answer
+		// would also delay new releases past latestTTL.
+		w.Header().Set("Cache-Control", "no-store")
+		v, err := cache.get()
+		if err != nil || v == "" {
+			http.Error(w, "latest version unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"latest": v})
 	}
 }
 

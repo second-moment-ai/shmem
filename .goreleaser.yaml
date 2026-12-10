@@ -82,17 +82,30 @@ archives:
 
 checksum:
   name_template: "checksums.txt"
+  # The docs bundle is listed too (see release.extra_files for DOCS_BUNDLE).
+  # It carries install.sh, which the docs site serves, so whoever deploys it
+  # needs a digest to check it against, and the release's attestation covers
+  # every file listed here. Listing a file doesn't upload it.
+  extra_files:
+    - glob: '{{ envOrDefault "DOCS_BUNDLE" "" }}'
 
 release:
   # Artifacts publish to homebrew-tap (public) so install.sh and
-  # shmem upgrade can fetch them without auth. The shmem source repo
-  # is private — only compiled binaries ship here.
+  # shmem upgrade can fetch them without auth.
   github:
     owner: second-moment-ai
     name: homebrew-tap
   skip_upload: false
   make_latest: true
   draft: false
+  # The docs bundle, built by release.yml's publish job just before it runs
+  # GoReleaser and named by DOCS_BUNDLE (a path relative to the checkout;
+  # an absolute one fails to glob). Uploading it here, with the archives,
+  # means the release is complete when it is published. Where DOCS_BUNDLE
+  # is unset (snapshots, dry runs, local builds) the glob is empty and
+  # GoReleaser skips it; a path that doesn't exist is an error.
+  extra_files:
+    - glob: '{{ envOrDefault "DOCS_BUNDLE" "" }}'
   # The release body is a fixed install pointer. It is deliberately NOT a
   # commit log — see the `changelog` block below.
   header: |
@@ -108,8 +121,8 @@ release:
 
 # The generated commit-log changelog is disabled outright.
 #
-# Releases publish to homebrew-tap, which is PUBLIC, while the shmem source
-# repo is private. A generated changelog copies private-repo commit subjects,
+# Releases publish to homebrew-tap, which was public while the shmem source
+# repo was still private. A generated changelog copied commit subjects,
 # SHAs, and PR numbers into a public release body. Filtering individual
 # subjects was tried (merge commits, docs:/test:/ci:) and is the wrong shape:
 # it is an open-ended denylist over free-form text, and ordinary subjects

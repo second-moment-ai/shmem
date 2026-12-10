@@ -93,7 +93,7 @@ Examples:
 	cmd.Flags().BoolVar(&f.draft, "draft", false, "Mint the distilled fact but don't share it")
 	cmd.Flags().StringVar(&f.amend, "amend", "", "Retract-and-replace an already-shared fact (opens $EDITOR)")
 	cmd.AddCommand(newShareProjectCmd(), newShareStatusCmd(), newShareScanCmd(),
-		newShareLogCmd(), newShareRulesCmd(), newShareDiscardCmd(), newShareShowCmd(), newShareLinkCmd(),
+		newShareLogCmd(), newShareRulesCmd(), newShareDiscardCmd(), newShareForgetCmd(), newShareShowCmd(), newShareLinkCmd(),
 		newShareEnableCmd(true), newShareEnableCmd(false), newShareFetchUpdatesCmd())
 	return cmd
 }
@@ -155,9 +155,10 @@ func shareTo(ctx context.Context, ids []string, nomID string, targets []string, 
 		var res shareResult
 		if _, err := shareTool(ctx, "share_facts", args, &res); err != nil {
 			if nomID != "" && target == "" {
-				// The aim was copied from a rule at scan time; fixing the
-				// rule does not retarget a staged nomination.
-				return fmt.Errorf("%w\n  a nomination keeps the target its rule aimed it at — fix the rule (shmem share rules --edit), then re-aim: shmem share %s --to <target>", shareErr(err), nomID)
+				// The aim was copied from a rule at scan time, or chosen
+				// since; fixing the rule does not retarget a staged
+				// nomination.
+				return fmt.Errorf("%w\n  a nomination keeps the target it is aimed at (its rule's, or the one it was moved to) — share it elsewhere: shmem share %s --to <target>, or move it from the dashboard's Sharing tab", shareErr(err), nomID)
 			}
 			return shareErr(err)
 		}
@@ -499,12 +500,11 @@ func narratedKind(sources, ships int) string {
 
 // renderNominationPreview renders a staged nomination: its metadata and
 // next steps in the header, then the exact content sharing it would ship
-// (the distilled fact, or every fact in the verbatim span).
+// (the narrated lines, or every fact of the span as it ships). The
+// header names the form and counts the facts the body lists, so the two
+// agree when a redaction or a drop rule changed how many ship.
 func renderNominationPreview(b *strings.Builder, v showView) {
-	kind := fmt.Sprintf("span of %d fact(s)", v.SourceCount)
-	if v.Distilled {
-		kind = narratedKind(v.SourceCount, len(v.Facts))
-	}
+	kind := staging.KindOf(v.SourceCount, v.Distilled, v.Redacted, len(v.Facts))
 	target := v.Target
 	if target == "" {
 		target = "(default target at share time)"

@@ -213,7 +213,7 @@ func TestStagingShipIDs(t *testing.T) {
 	// The v2 schema: the current one without the v3 columns.
 	var lines []string
 	for _, line := range strings.Split(schema, "\n") {
-		if strings.Contains(line, "ship_ids") || strings.Contains(line, "form ") || strings.Contains(line, "hide ") || strings.Contains(line, "siblings ") || strings.Contains(line, "narrated_why") {
+		if strings.Contains(line, "ship_ids") || strings.Contains(line, "form ") || strings.Contains(line, "hide ") || strings.Contains(line, "siblings ") || strings.Contains(line, "narrated_why") || strings.Contains(line, "target_override") {
 			continue
 		}
 		if strings.Contains(line, "placed_id") {

@@ -22,11 +22,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
+
+	"github.com/second-moment-ai/shmem/internal/login"
 )
 
 const fileVersion = 1
@@ -179,6 +183,26 @@ func (s *Store) List() []Remote {
 	return out
 }
 
+// CheckURL refuses a remote URL a token can't safely be sent to: every
+// remote receives a bearer token, so it must be https, except on a
+// loopback host (localhost, 127.0.0.1, ::1) for local development.
+//
+// A server on a private network without TLS is a choice an operator can
+// make knowingly: SHMEM_ALLOW_HTTP_REMOTE=1 lets a token go to plain http
+// anywhere. It is off by default because the token, and every memory
+// synced with it, crosses that connection in the clear.
+func CheckURL(raw string) error {
+	if _, err := login.Origin(raw); err != nil {
+		if os.Getenv("SHMEM_ALLOW_HTTP_REMOTE") == "1" && strings.HasPrefix(strings.ToLower(raw), "http://") {
+			if u, perr := url.Parse(raw); perr == nil && u.Host != "" {
+				return nil
+			}
+		}
+		return fmt.Errorf("%w: %q: a remote receives your token, so its URL must use https (plain http only for localhost, 127.0.0.1 or ::1, or anywhere with SHMEM_ALLOW_HTTP_REMOTE=1 on a network you trust)", ErrInvalidURL, raw)
+	}
+	return nil
+}
+
 // Add registers a new remote. First remote added becomes the default
 // automatically — most users only ever have one, and forcing a
 // separate set-default step is friction without benefit.
@@ -191,6 +215,9 @@ func Add(name, url, token string) error {
 	}
 	if token == "" {
 		return fmt.Errorf("%w: token is required", ErrInvalidToken)
+	}
+	if err := CheckURL(url); err != nil {
+		return err
 	}
 	return withLock(func() error {
 		s, err := Load()
@@ -234,6 +261,9 @@ func Swap(r Remote) (prev Remote, replaced bool, err error) {
 	if r.Token == "" {
 		return Remote{}, false, fmt.Errorf("%w: token is required", ErrInvalidToken)
 	}
+	if err := CheckURL(r.URL); err != nil {
+		return Remote{}, false, err
+	}
 	err = withLock(func() error {
 		s, err := Load()
 		if err != nil {
@@ -275,6 +305,9 @@ func SetToken(name, token string) (prev Remote, err error) {
 		r, exists := s.Remotes[name]
 		if !exists {
 			return fmt.Errorf("%w: %q", ErrNotFound, name)
+		}
+		if err := CheckURL(r.URL); err != nil {
+			return err
 		}
 		prev = r
 		r.Token = token

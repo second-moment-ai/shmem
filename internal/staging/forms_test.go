@@ -21,12 +21,17 @@ const redactPrompt = "You redact a passage before it is shared"
 // formLLM answers the evaluator with a scripted nomination, each
 // redaction by applying redact to the passage it was given, each
 // narration with narrated, and each share check with the next
-// scripted verdict (clean once they run out). It records the calls.
+// scripted verdict (clean once they run out). It records the calls. A
+// request for a headline of what ships (see shippedTitle) is answered
+// with *title, and its prompt kept in titled, apart from calls; with
+// none set the answer is empty, so the item keeps the title it had.
 type formLLM struct {
 	scriptedLLM
 	nomination string
 	redact     func(string) string
 	narrated   string
+	title      *string
+	titled     *[]string
 	mu         *sync.Mutex
 	checks     *[]string
 	calls      *[]string // "redact", "narrate", "check:<draft>"
@@ -35,7 +40,8 @@ type formLLM struct {
 func newFormLLM(nomination string, redact func(string) string, checks ...string) formLLM {
 	return formLLM{nomination: nomination, redact: redact,
 		narrated: "TITLE: Narrated account\n\nUser asked for a fix.\nAgent made it.",
-		mu:       &sync.Mutex{}, checks: &checks, calls: &[]string{}}
+		title:    new(string), titled: &[]string{},
+		mu: &sync.Mutex{}, checks: &checks, calls: &[]string{}}
 }
 
 func (f formLLM) Generate(prompt string) (string, error) {
@@ -44,6 +50,9 @@ func (f formLLM) Generate(prompt string) (string, error) {
 	switch {
 	case strings.Contains(prompt, "ACTIVITY LOG"):
 		return f.nomination, nil
+	case strings.Contains(prompt, distill.TitlePromptLead):
+		*f.titled = append(*f.titled, prompt)
+		return *f.title, nil
 	case strings.Contains(prompt, checkPrompt):
 		_, draft, ok := strings.Cut(prompt, "\nDRAFT:\n")
 		if !ok { // a span checked as shipped: raw, or redacted fact by fact
@@ -235,6 +244,11 @@ func TestScanRedactionThatRewritesNarratesOnlyThatFact(t *testing.T) {
 		f := getFact(t, dbPath, id)
 		if !types.IsNarrated(*f) || strings.Contains(f.Content, "this morning") || strings.Contains(f.Content, "Acme") {
 			t.Errorf("first fact's stand-in = %q (narrated %v), want a narrated line without the rewrite or the client", f.Content, types.IsNarrated(*f))
+		}
+		// A redacted span is the speakers' own words: a record narrated
+		// inside it carries no headline.
+		if strings.HasPrefix(f.Content, "# ") {
+			t.Errorf("a record narrated inside a redacted span leads with a headline: %q", f.Content)
 		}
 	}
 }
@@ -743,6 +757,17 @@ func TestScanNarrationShipsLinesInPlace(t *testing.T) {
 	if f := getFact(t, dbPath, pending[0].ShipIDs[0]); f.Metadata["narration_title"] != "Importer rows" {
 		t.Errorf("first line's title = %q", f.Metadata["narration_title"])
 	}
+	// The first line leads with the headline, the same one the sharer's
+	// own log records (the item's title), so readers in other accounts
+	// see it too; the other lines carry none.
+	if pending[0].Title != "Importer rows" {
+		t.Errorf("item title = %q, want the narration's", pending[0].Title)
+	}
+	for i, want := range []string{"# Importer rows\nUser asked why the importer drops rows.", "Agent raised the batch size; no change.", "Agent kept looking."} {
+		if f := getFact(t, dbPath, pending[0].ShipIDs[i]); f.Content != want {
+			t.Errorf("line %d = %q, want %q", i, f.Content, want)
+		}
+	}
 }
 
 // A span trimmed to the raw cap with nothing named to hide keeps a tool
@@ -1153,12 +1178,23 @@ func TestScanFlaggedRecordIsLeftOut(t *testing.T) {
 		}
 		return strings.Replace(s, "the invoice", "the [redacted]", 1)
 	}, flagged, pointed, cleanCheck)
+	*l.title = "Pilot closed"
 	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(res.AutoShared) != 1 || res.AutoShared[0].Narrated != "" {
 		t.Fatalf("want the span shared redacted, without the flagged record: %+v", res)
+	}
+	// Its headline is written once for the re-redaction, after the
+	// record is left out and from what is left: not from the record the
+	// check objected to.
+	titled := *l.titled
+	if len(titled) != 2 || strings.Contains(titled[1], "Next step") || !strings.Contains(titled[1], "Closed the pilot") {
+		t.Errorf("title prompts = %q, want one for the scan's redaction and one for the pared span alone", titled)
+	}
+	if res.AutoShared[0].Title != "Pilot closed" {
+		t.Errorf("title = %q", res.AutoShared[0].Title)
 	}
 	calls := l.called()
 	kinds := make([]string, len(calls))

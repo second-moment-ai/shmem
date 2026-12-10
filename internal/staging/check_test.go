@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -43,6 +44,8 @@ func (c checkLLM) Generate(prompt string) (string, error) {
 	switch {
 	case strings.Contains(prompt, "ACTIVITY LOG"):
 		return c.nomination, nil
+	case strings.Contains(prompt, distill.TitlePromptLead):
+		return "", nil // no headline: the item keeps its title
 	case strings.Contains(prompt, checkPrompt):
 		*c.checked = append(*c.checked, prompt)
 		return pop(c.checks), nil
@@ -99,6 +102,31 @@ func TestShareCheckRedraftsThenShares(t *testing.T) {
 	}
 	if res.AutoShared[0].Title != "Fixed it" {
 		t.Errorf("shared the wrong draft: %+v", res.AutoShared[0])
+	}
+	// Your share log titles the share with the nomination's headline,
+	// not the first line of what shipped.
+	log, err := testPub(root, dbPath).ShareLog("", time.Time{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(log) != 1 || log[0].Title != "Fixed it" || log[0].Heading() != "Fixed it" {
+		t.Errorf("share log = %+v; want the share titled %q", log, "Fixed it")
+	}
+	// Deleted, the share keeps no title: it reads as retracted.
+	memDel, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memDel.Store.Delete(types.FactID(log[0].FactID)); err != nil {
+		t.Fatal(err)
+	}
+	memDel.Close()
+	log, err = testPub(root, dbPath).ShareLog("", time.Time{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(log) != 1 || log[0].Title != "" || log[0].Heading() != "(retracted)" {
+		t.Errorf("share log after delete = %+v; want it untitled, retracted", log)
 	}
 	// The redraft was told what the check objected to, and what the
 	// team bucket covers.
@@ -279,6 +307,13 @@ func TestShareCheckDropsTheFlaggedLine(t *testing.T) {
 	if checks := *l.checked; len(checks) != 2 || !strings.Contains(checks[0], "[1] Agent scored 61%") || strings.Contains(checks[1], "61%") {
 		t.Errorf("the second check must read the draft without the flagged line: %q", checks)
 	}
+	// The first line leads with the headline once minted, but each check
+	// reads it once, as the draft's title, never as record 0.
+	for i, c := range *l.checked {
+		if strings.Count(c, "# Fix") != 1 || !strings.Contains(c, "[0] Agent fixed the bug.") {
+			t.Errorf("check %d reads the headline other than once, as the title: %q", i, c)
+		}
+	}
 	ib, _ := Open(root)
 	it, _ := ib.Get(res.AutoShared[0].ID)
 	ib.Close()
@@ -287,10 +322,54 @@ func TestShareCheckDropsTheFlaggedLine(t *testing.T) {
 	}
 	memDB, _ := db.Open(dbPath, llm.NewMockLLM(), nil)
 	defer memDB.Close()
+	if f, _ := memDB.Get(types.FactID(it.ShipIDs[0])); f == nil || f.Content != "# Fix\nAgent fixed the bug." {
+		t.Errorf("shipped line = %+v, want it to lead with the headline", f)
+	}
 	all, _ := memDB.Store.AllByProject("proj")
 	for _, f := range all {
 		if strings.Contains(f.Content, "61%") {
 			t.Errorf("flagged line still stored: %s", f.ID)
+		}
+	}
+}
+
+// A check pointing at the first line, which carries the headline,
+// narrates again, and the redraft's first line leads with the new
+// headline, the one the item (and so the sharer's own log) takes.
+func TestShareCheckOnTheHeadlineRedrafts(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedScanFacts(t, dbPath, "proj", 3)
+	writeRules(t, root, checkRules)
+	flagged := `{"rule": "team", "leaks": ["team-only"], "records": [0], "confidence": 0.3, "reason": "the headline names an unpublished result"}`
+	l := newCheckLLM(publicNom, []string{flagged, cleanCheck}, []string{
+		"TITLE: Fix scored 61%\n\n[0] Agent fixed the bug.\n[1] Agent ran the tests.",
+		"TITLE: Fix\n\n[0] Agent fixed the bug.\n[1] Agent ran the tests.",
+	})
+	res, err := Scan(root, dbPath, l, time.Now().Add(-2*time.Hour), "", "dan", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.AutoShared) != 1 {
+		t.Fatalf("want the redraft shared: %+v", res)
+	}
+	if ps := distillPrompts(l); len(ps) != 2 {
+		t.Errorf("want one redraft, got %d drafts", len(ps))
+	}
+	ib, _ := Open(root)
+	it, _ := ib.Get(res.AutoShared[0].ID)
+	ib.Close()
+	if it.Title != "Fix" || len(it.ShipIDs) == 0 {
+		t.Fatalf("item = %+v, want the redraft's title", it)
+	}
+	memDB, _ := db.Open(dbPath, llm.NewMockLLM(), nil)
+	defer memDB.Close()
+	if f, _ := memDB.Get(types.FactID(it.ShipIDs[0])); f == nil || f.Content != "# Fix\nAgent fixed the bug." {
+		t.Errorf("redraft's first line = %+v, want it led by the new headline", f)
+	}
+	all, _ := memDB.Store.AllByProject("proj")
+	for _, f := range all {
+		if strings.Contains(f.Content, "61%") {
+			t.Errorf("the flagged headline is still stored: %s %q", f.ID, f.Content)
 		}
 	}
 }

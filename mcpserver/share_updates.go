@@ -93,7 +93,7 @@ type shareUpdate struct {
 func shareUpdatesOf(items []staging.Item) []shareUpdate {
 	out := make([]shareUpdate, 0, len(items))
 	for _, it := range items {
-		out = append(out, shareUpdate{ID: it.ID, Title: it.Title, Rule: it.Rule, Target: it.Target,
+		out = append(out, shareUpdate{ID: it.ID, Title: it.Title, Rule: it.Rule, Target: it.Aim(),
 			Facts: len(it.SourceIDs), Distilled: it.Narrated(), Form: it.Form, Ships: len(it.Shipping()), Note: it.Note})
 	}
 	return out
