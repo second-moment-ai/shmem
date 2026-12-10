@@ -13,7 +13,6 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
-	"github.com/second-moment-ai/shmem/internal/remotedb"
 )
 
 // addGroupTools registers group management and project-level sharing: the
@@ -171,34 +170,18 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			Annotations: annAdditive,
 			Description: "Use on multi-user servers to grant a group read or read-write access to one of your named projects. The default project (everything captured outside a project) can't be shared.\n\nArgs:\n    project: Project name (required)\n    group: Group name (owner/name, or the bare name of a group you own)\n    permission: Access level — \"r\" (read) or \"rw\" (read-write)",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			Project    string `json:"project" jsonschema:"Project name"`
 			Group      string `json:"group" jsonschema:"Group name (owner/name, or the bare name of a group you own)"`
 			Permission string `json:"permission" jsonschema:"Access level: r (read) or rw (read-write)"`
 		}) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			if scope.User == "" {
-				return nil, nil, fmt.Errorf("sharing requires authenticated access")
-			}
-			// The default project holds everything captured outside a
-			// project, so a single call would open the whole capture
-			// stream to a group. Only named projects are shared.
-			if input.Project == "" || input.Project == projects.DefaultProject {
-				return nil, nil, fmt.Errorf("the default project can't be shared: it holds everything captured outside a project. Create a project for what you want to share (create_project), then share that")
-			}
-			projectName := input.Project
-			projectPath, err := projectDir(scope.Root, projectName)
+			g, err := opProjectGrantsCreate.Run(ctx, callerOf(request), projectGrantsCreateIn{
+				Project: input.Project, Group: input.Group, Permission: input.Permission})
 			if err != nil {
 				return nil, nil, err
 			}
-			if _, err := os.Stat(projectPath); os.IsNotExist(err) {
-				return nil, nil, fmt.Errorf("project %q not found", projectName)
-			}
-			if err := permissions.ShareProject(serverRoot, projectPath, scope.User, scope.User, input.Group, input.Permission); err != nil {
-				return nil, nil, err
-			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Shared %s with %s (%s).", projectName, permissions.OwnGroup(scope.User, input.Group), input.Permission)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Shared %s with %s (%s).", g.Project, g.Group, g.Permission)}},
 			}, nil, nil
 		},
 	)
@@ -210,27 +193,16 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			Annotations: annDestructive,
 			Description: "Use on multi-user servers to revoke group access from one of your projects.\n\nArgs:\n    project: Project name\n    group: Remove only this group's grant (empty: all grants)",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			Project string `json:"project" jsonschema:"Project name"`
 			Group   string `json:"group,omitempty" jsonschema:"Remove only this group's grant (empty: all grants)"`
 		}) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			if scope.User == "" {
-				return nil, nil, fmt.Errorf("sharing requires authenticated access")
-			}
-			projectName := input.Project
-			if projectName == "" {
-				projectName = projects.DefaultProject
-			}
-			projectPath, err := existingProjectDir(scope.Root, projectName)
+			r, err := opProjectGrantsDelete.Run(ctx, callerOf(request), projectGrantsDeleteIn{Project: input.Project, Group: input.Group})
 			if err != nil {
 				return nil, nil, err
 			}
-			if err := permissions.UnshareProject(projectPath, scope.User, scope.User, input.Group); err != nil {
-				return nil, nil, err
-			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Removed sharing from %s.", projectName)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Removed sharing from %s.", r.Project)}},
 			}, nil, nil
 		},
 	)
@@ -242,43 +214,13 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			Annotations: annReadOnly,
 			Description: "Use on multi-user servers to see projects others have shared with you via your groups.",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			if scope.User == "" {
-				return nil, nil, fmt.Errorf("sharing requires authenticated access")
-			}
-			reg := userRegistry.Load()
-			if reg == nil {
-				return nil, nil, fmt.Errorf("permissions not configured on this server")
-			}
-
-			// Get all groups the user is a member of.
-			_, memberGroups, _, err := permissions.ListGroupsForUser(serverRoot, scope.User)
+		func(ctx context.Context, request *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+			l, err := opSharedProjectsList.Run(ctx, callerOf(request), struct{}{})
 			if err != nil {
 				return nil, nil, err
 			}
-			// Include owned groups too.
-			ownedGroups, _, _, _ := permissions.ListGroupsForUser(serverRoot, scope.User)
-			allGroups := append(ownedGroups, memberGroups...)
-
-			if len(allGroups) == 0 {
-				return &mcp.CallToolResult{
-					Content: []mcp.Content{&mcp.TextContent{Text: "No shared projects (not a member of any groups)."}},
-				}, nil, nil
-			}
-
-			lines, unreadable := sharedProjectLines(reg, scope.User, allGroups)
-			result := "Projects shared with you:\n" + strings.Join(lines, "\n")
-			if len(lines) == 0 {
-				result = "No projects shared with you."
-			}
-			if unreadable > 0 {
-				// Clients drop copies of spaces missing from a complete
-				// listing, so a partial one must say so.
-				result += "\n" + fmt.Sprintf(remotedb.IncompleteListingFormat, unreadable)
-			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: result}},
+				Content: []mcp.Content{&mcp.TextContent{Text: sharedProjectsText(l)}},
 			}, nil, nil
 		},
 	)
