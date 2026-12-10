@@ -450,6 +450,9 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			to := strings.TrimSpace(input.To)
 			if to != "" {
 				to = p.OwnTarget(to)
+				if err := projects.ShareTargetError(to); err != nil {
+					return nil, nil, err
+				}
 				if chk := p.TargetResolver().Check(to); chk.Status == sharing.TargetUnknown {
 					return nil, nil, fmt.Errorf("unknown target %s — %s", to, chk.Hint())
 				}
@@ -1043,6 +1046,9 @@ func targetWarnings(pub sharing.Publisher, pending []staging.Item, cfg staging.R
 			add(fmt.Sprintf("%s aims at %q, which the remote doesn't know (%s) — fix share-rules.yml",
 				rt.Where, rt.Target, chk.Hint()))
 		}
+	}
+	for _, w := range cfg.Warnings() {
+		add(w)
 	}
 	return out
 }

@@ -117,10 +117,11 @@ func (f *shareFlags) resolveTargets(ctx context.Context) ([]string, error) {
 	}
 	for _, t := range f.to {
 		// An empty --to is the configured default target, which the
-		// server resolves; only a target naming the default project is
-		// refused here.
+		// server resolves; only a target naming the default project,
+		// bare or with this account as owner, is refused here, as
+		// share_facts refuses both.
 		if t != "" {
-			if err := projects.ShareTargetError(t); err != nil {
+			if err := projects.ShareTargetError(sharing.Publisher{}.OwnTarget(t)); err != nil {
 				return nil, err
 			}
 		}

@@ -286,6 +286,9 @@ func (s *Server) handleSpaceLog(w http.ResponseWriter, r *http.Request) {
 //     the near-match hint.
 func checkTarget(r *http.Request, to string) error {
 	name := sharing.Publisher{}.OwnTarget(to)
+	if err := projects.ShareTargetError(name); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), shareCallBudget)
 	defer cancel()
 	if _, _, foreign := permissions.ParseProjectRef(name); foreign {
@@ -487,6 +490,18 @@ func (s *Server) handleStagingUnshare(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), shareCallBudget)
 	defer cancel()
+	// The spaces shared with the user are fetched alongside the own
+	// projects' checks, so a long fan-out can't use up the budget
+	// before they are asked for.
+	type spacesResult struct {
+		spaces map[string]string
+		err    error
+	}
+	spacesCh := make(chan spacesResult, 1)
+	go func() {
+		spaces, err := sharedSpaces(ctx)
+		spacesCh <- spacesResult{spaces, err}
+	}()
 	own, ownErr := []string{}, ""
 	if text, err := callShareTool(ctx, "list_projects", nil, nil); err != nil {
 		ownErr = err.Error()
@@ -549,10 +564,10 @@ func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writable, sharedErr := []string{}, ""
-	if spaces, err := sharedSpaces(ctx); err != nil {
-		sharedErr = err.Error()
+	if got := <-spacesCh; got.err != nil {
+		sharedErr = got.err.Error()
 	} else {
-		for ref, perms := range spaces {
+		for ref, perms := range got.spaces {
 			if strings.Contains(perms, "w") {
 				writable = append(writable, ref)
 			}

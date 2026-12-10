@@ -3,6 +3,7 @@ package staging
 import (
 	"github.com/second-moment-ai/shmem/internal/shares"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -269,5 +270,52 @@ func TestSettleSharedSettlesAStagedSpan(t *testing.T) {
 	}
 	if it, _ := ib.Get("n-unaimed"); it.Status != StatusStaged {
 		t.Errorf("n-unaimed = %s; an unaimed nomination stays staged when the share went to another space", it.Status)
+	}
+}
+
+// Nothing can be shared into the default project, so rules aimed there
+// are refused when written, wherever the file names the target.
+func TestParseRulesRefusesDefaultTarget(t *testing.T) {
+	for _, doc := range []string{
+		"settings:\n  default-target: default\n",
+		"rules:\n  - title: g\n    criteria: c\n    target: default\n",
+		"projects:\n  - project: alpha\n    mode: share\n    target: default\n",
+		"projects:\n  - project: alpha\n    rules:\n      - title: g\n        criteria: c\n        target: default\n",
+	} {
+		_, err := ParseRules([]byte(doc))
+		if err == nil || !strings.Contains(err.Error(), `cannot share to "default"`) {
+			t.Errorf("ParseRules(%q) = %v, want the default-target refusal", doc, err)
+		}
+	}
+	if _, err := ParseRules([]byte("projects:\n  - project: default\n    mode: share\n    target: team\n")); err != nil {
+		t.Errorf("a default block aimed at a named project was refused: %v", err)
+	}
+}
+
+// A default block's never list protects shares into the default
+// project, which can't receive any, so it is flagged as inert.
+func TestRulesWarnOnDefaultBlockNever(t *testing.T) {
+	cfg, err := ParseRules([]byte("projects:\n  - project: default\n    never:\n      - title: n\n        criteria: c\n  - project: alpha\n    never:\n      - title: n\n        criteria: c\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := cfg.Warnings()
+	if len(w) != 1 || !strings.Contains(w[0], `project "default": never rules`) {
+		t.Errorf("Warnings = %q, want one for the default block only", w)
+	}
+}
+
+// ModeFor routes a no-project nomination, named "default", by the
+// default block, and leaves a cross-project one ("") to the globals.
+func TestModeForDefaultBlock(t *testing.T) {
+	cfg, err := ParseRules([]byte("rules:\n  - title: g\n    criteria: c\nprojects:\n  - project: default\n    mode: share\n    target: team\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode, target := cfg.ModeFor("g", "default"); mode != ModeShare || target != "team" {
+		t.Errorf("ModeFor(g, default) = %s %q, want share team", mode, target)
+	}
+	if mode, target := cfg.ModeFor("g", ""); mode != ModeDraft || target != "" {
+		t.Errorf("ModeFor(g, \"\") = %s %q, want draft with no target", mode, target)
 	}
 }

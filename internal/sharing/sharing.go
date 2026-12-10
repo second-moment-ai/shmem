@@ -179,6 +179,11 @@ func (p Publisher) Share(factIDs []string, target string) (Result, error) {
 	// OwnTarget): placed, checked for conflicts and recorded under the
 	// bare name, like any share to it.
 	target = p.OwnTarget(target)
+	// Refused before anything is minted or created: a rule, the default
+	// target setting or a retarget can aim here as well as share_facts.
+	if err := projects.ShareTargetError(target); err != nil {
+		return Result{}, err
+	}
 	_, projectName, isForeign := permissions.ParseProjectRef(target)
 
 	srcFacts, err := p.getFacts(factIDs)

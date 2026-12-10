@@ -431,7 +431,16 @@ func TestShareStatusReplayLineForAnOlderServer(t *testing.T) {
 // --to default is refused before any server call: the default project
 // is the absence of a membership, so there is nothing to share into.
 func TestShareRefusesDefaultTarget(t *testing.T) {
-	for _, to := range []string{"default"} {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	if err := os.MkdirAll(filepath.Join(root, ".sync"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	state := `{"remote_url": "https://shmem.example/mcp", "account": "alice@example.com"}`
+	if err := os.WriteFile(filepath.Join(root, ".sync", "state.json"), []byte(state), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, to := range []string{"default", "alice@example.com/default"} {
 		f := &shareFlags{to: []string{to}}
 		_, err := f.resolveTargets(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "no project to share them into") {

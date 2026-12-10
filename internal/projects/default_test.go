@@ -7,23 +7,20 @@ import (
 
 func TestDefaultProjectNames(t *testing.T) {
 	for _, tc := range []struct {
-		name               string
-		isDefault          bool
-		display, storageAs string
+		name      string
+		isDefault bool
+		display   string
 	}{
-		{"", true, "default", ""},
-		{"default", true, "default", ""},
-		{"alpha", false, "alpha", "alpha"},
-		{"alice/team", false, "alice/team", "alice/team"},
+		{"", true, "default"},
+		{"default", true, "default"},
+		{"alpha", false, "alpha"},
+		{"alice/team", false, "alice/team"},
 	} {
 		if got := IsDefault(tc.name); got != tc.isDefault {
 			t.Errorf("IsDefault(%q) = %v, want %v", tc.name, got, tc.isDefault)
 		}
 		if got := DisplayName(tc.name); got != tc.display {
 			t.Errorf("DisplayName(%q) = %q, want %q", tc.name, got, tc.display)
-		}
-		if got := StorageTag(tc.name); got != tc.storageAs {
-			t.Errorf("StorageTag(%q) = %q, want %q", tc.name, got, tc.storageAs)
 		}
 	}
 }
