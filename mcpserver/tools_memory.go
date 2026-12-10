@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -17,6 +16,7 @@ import (
 // carry hosted sync, which is built on the MCP tool surface rather than a
 // separate protocol. They are the strictest compatibility case in the server.
 func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) {
+	memoryLLM.Store(&l)
 	// add_memory's lead sentence is hosted-aware: a local stdio server's
 	// session is captured by hooks, so add_memory is for explicit one-off
 	// "remember this" writes; a hosted server has no hook, so it must not
@@ -36,25 +36,14 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			Annotations: annReadOnly,
 			Description: "Use when you need raw facts from past conversations — e.g., scanning recent entries, finding specific decisions, or building context for a task. Returns timestamped facts ranked by relevance.\n\nArgs:\n    query: Natural language search query\n    max_facts: Maximum facts to return (default: all matching)\n    token_budget: Maximum tokens to return; uses greedy packing to maximize relevance per token (default: 8000)\n    max_fact_tokens: Maximum tokens per individual fact before truncation (default: 500). Increase if you need full content of long entries.\n    caller_user: Filter results to facts stored by this user (e.g. \"alice@macbook\")\n    caller_agent: Filter results to facts stored by this agent (e.g. \"claude-code\")\n    metadata: Only include facts whose metadata matches, e.g. {\"branch\": \"dev\"} or {\"thread\": [\"t1\", \"t2\"]}",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input RecallInput) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			scope.Project = input.Project
-			meta, err := ParseMetaFilter(input.Metadata)
-			if err != nil {
-				return nil, nil, err
-			}
-			scope.Meta = meta
-			scope.Reader = callerFromRequest(request)
-			if err := checkPermission(&scope, permissions.PermRead); err != nil {
-				return nil, nil, err
-			}
-			syncBeforeRead(scope)
-			result, err := RecallMemory(l, scope, input.Query, input.MaxFacts, input.TokenBudget, input.MaxFactTokens, input.Since, input.Before, input.CallerUser, input.CallerAgent)
+		func(ctx context.Context, request *mcp.CallToolRequest, input RecallInput) (*mcp.CallToolResult, any, error) {
+			ctx, call := withMCPCall(ctx, request)
+			res, err := opMemoriesRecall.Run(ctx, callerOf(request), input)
 			if err != nil {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: result + draftNotice(scope, true)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: res.Result + draftNotice(call.scope, true)}},
 			}, nil, nil
 		},
 	)
@@ -66,47 +55,14 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			Annotations: annAdditive,
 			Description: addMemoryDesc,
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input AddInput) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			scope.Project = input.Project
-			if err := checkPermission(&scope, permissions.PermWrite); err != nil {
-				return nil, nil, err
-			}
-			meta := writeStamps(clientOf(request), input.Metadata, input.AppProject, input.Project)
-			source := input.Source
-			if source == "" {
-				source = "user"
-				// A note the agent wrote, not something the person typed
-				// (capture hooks always name their source): marked so a
-				// share scan never takes it for the person's request.
-				if meta == nil {
-					meta = map[string]string{}
-				}
-				if meta["capture"] == "" {
-					meta["capture"] = "add_memory"
-				}
-			}
-			identity := callerFromRequest(request)
-			// Parse optional timestamp; bad format silently falls
-			// back to server-now rather than rejecting the write —
-			// pending-queue replay should never fail on a timestamp
-			// quirk.
-			var ts time.Time
-			if input.Timestamp != "" {
-				if parsed, err := time.Parse(time.RFC3339Nano, input.Timestamp); err == nil {
-					ts = parsed
-				}
-			}
-			result, err := AddMemoryFull(l, scope, input.Content, source, identity, meta, input.ID, input.DedupKey, ts)
+		func(ctx context.Context, request *mcp.CallToolRequest, input AddInput) (*mcp.CallToolResult, any, error) {
+			ctx, call := withMCPCall(ctx, request)
+			res, err := opMemoriesAdd.Run(ctx, callerOf(request), input)
 			if err != nil {
 				return nil, nil, err
 			}
-			// Hookless harnesses get the scan pipeline through the MCP
-			// surface: the server's sweep after writes, and a notice when
-			// it has produced something.
-			noteWrite(scope)
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: result + draftNotice(scope, false)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: res.Result + draftNotice(call.scope, false)}},
 			}, nil, nil
 		},
 	)
@@ -118,26 +74,14 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			Annotations: annDestructive,
 			Description: "Use when the user asks to forget something or correct stored information. Find fact IDs with recall_memory first. A fact in a shared space is retracted from every space the user can write to before it is deleted; one still held by a space the user can only read is kept, and the result says so.\n\nArgs:\n    fact_ids: List of fact IDs to delete",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input DeleteInput) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			scope.Project = input.Project
-			if err := checkPermission(&scope, permissions.PermWrite); err != nil {
-				return nil, nil, err
-			}
-			var result string
-			var err error
-			if scope.User == "" {
-				result, err = deleteLocal(scope, input.FactIDs, callerFromRequest(request).Agent)
-			} else {
-				// Authenticated callers delete server-side; DeleteMemory
-				// retracts from the shared projects the caller can write.
-				result, err = DeleteMemory(l, scope, input.FactIDs)
-			}
+		func(ctx context.Context, request *mcp.CallToolRequest, input DeleteInput) (*mcp.CallToolResult, any, error) {
+			ctx, _ = withMCPCall(ctx, request)
+			res, err := opMemoriesDelete.Run(ctx, callerOf(request), input)
 			if err != nil {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: result}},
+				Content: []mcp.Content{&mcp.TextContent{Text: res.Result}},
 			}, nil, nil
 		},
 	)
@@ -149,26 +93,15 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			Annotations: annReadOnly,
 			Description: "Use when the user asks about past work, decisions, or conversations. Retrieves relevant facts and generates a grounded answer. Preferred over recall_memory for most questions. The answer cites the facts it relies on with [n] markers, listed under Sources with their fact ids; share_show previews one by id.\n\nArgs:\n    question: Natural language question about past conversations or stored information\n    caller_user: Filter context to facts stored by this user (e.g. \"alice@macbook\")\n    caller_agent: Filter context to facts stored by this agent (e.g. \"claude-code\")\n    metadata: Only draw the answer from facts whose metadata matches, e.g. {\"branch\": \"dev\"}",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input AskInput) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			scope.Project = input.Project
-			meta, err := ParseMetaFilter(input.Metadata)
-			if err != nil {
-				return nil, nil, err
-			}
-			scope.Meta = meta
-			scope.Reader = callerFromRequest(request)
-			if err := checkPermission(&scope, permissions.PermRead); err != nil {
-				return nil, nil, err
-			}
-			syncBeforeRead(scope)
-			result, out, err := askMemory(l, scope, input.Question, input.Now, input.CallerUser, input.CallerAgent)
+		func(ctx context.Context, request *mcp.CallToolRequest, input AskInput) (*mcp.CallToolResult, any, error) {
+			ctx, call := withMCPCall(ctx, request)
+			res, err := opMemoriesAsk.Run(ctx, callerOf(request), input)
 			if err != nil {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content:           []mcp.Content{&mcp.TextContent{Text: result + draftNotice(scope, true)}},
-				StructuredContent: out,
+				Content:           []mcp.Content{&mcp.TextContent{Text: res.Text + draftNotice(call.scope, true)}},
+				StructuredContent: res.AskOutput,
 			}, nil, nil
 		},
 	)
@@ -180,21 +113,15 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			Annotations: annReadOnly,
 			Description: "Use to check memory usage — fact count, index sizes, storage details. Helpful for diagnostics or when the user asks about their memory.",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			Project string `json:"project,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			scope.Project = input.Project
-			if err := checkPermission(&scope, permissions.PermRead); err != nil {
-				return nil, nil, err
-			}
-			result, err := GetStats(l, scope)
+			res, err := opMemoriesStats.Run(ctx, callerOf(request), memoryProjectIn{Project: input.Project})
 			if err != nil {
 				return nil, nil, err
 			}
-			result += updateNotice(version)
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: result}},
+				Content: []mcp.Content{&mcp.TextContent{Text: res.Result + updateNotice(version)}},
 			}, nil, nil
 		},
 	)
@@ -276,20 +203,15 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			Annotations: annReadOnly,
 			Description: "Use to see the breakdown of stored memories by origin (user messages, LLM responses, tool outputs).",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			Project string `json:"project,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			scope.Project = input.Project
-			if err := checkPermission(&scope, permissions.PermRead); err != nil {
-				return nil, nil, err
-			}
-			result, err := ListSources(l, scope)
+			res, err := opMemoriesSources.Run(ctx, callerOf(request), memoryProjectIn{Project: input.Project})
 			if err != nil {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: result}},
+				Content: []mcp.Content{&mcp.TextContent{Text: res.Result}},
 			}, nil, nil
 		},
 	)
