@@ -44,7 +44,10 @@ type Provider interface {
 // An error is a refusal, answered 401, unless it wraps
 // serverauth.ErrUnavailable: a check that could not complete (a lookup
 // at the identity provider failed, say) must wrap it, so the request
-// is answered 503 and the client is not told to sign in again.
+// is answered 503 and the client is not told to sign in again. One that
+// is a *serverauth.Refusal is answered as it says: for a caller who is
+// known but not served right now, and whom signing in again would not
+// help.
 type TokenChecker interface {
 	CheckToken(c Claims) error
 }
