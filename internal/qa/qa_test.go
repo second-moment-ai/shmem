@@ -243,69 +243,6 @@ func TestBuildPromptConciseBranching(t *testing.T) {
 	}
 }
 
-// --- Extract tests ---
-
-func TestExtractCoTWithAnswerMarker(t *testing.T) {
-	response := "Step 1: I found the date.\nStep 2: Calculating...\nAnswer: January 15, 2024"
-	got := ExtractAnswer(response, QuestionTemporal)
-	if got != "January 15, 2024" {
-		t.Errorf("got %q, want 'January 15, 2024'", got)
-	}
-}
-
-func TestExtractCoTFallbackLastLine(t *testing.T) {
-	response := "Some reasoning.\nThe result is 42."
-	got := ExtractAnswer(response, QuestionTemporal)
-	if got != "The result is 42." {
-		t.Errorf("got %q, want 'The result is 42.'", got)
-	}
-}
-
-func TestExtractPreference(t *testing.T) {
-	response := "Step 1: Found details.\nThe user would prefer a lightweight framework like Go."
-	got := ExtractAnswer(response, QuestionPreference)
-	if !strings.Contains(got, "lightweight framework") {
-		t.Errorf("got %q, want to contain 'lightweight framework'", got)
-	}
-}
-
-func TestExtractDefault(t *testing.T) {
-	response := "Based on the context, Python is the main language."
-	got := ExtractAnswer(response, QuestionDefault)
-	if got != "Python is the main language." {
-		t.Errorf("got %q, want 'Python is the main language.'", got)
-	}
-}
-
-func TestExtractDefaultNumberedList(t *testing.T) {
-	response := "Here are the items:\n1. Apple\n2. Banana\n3. Cherry"
-	got := ExtractAnswer(response, QuestionDefault)
-	if !strings.Contains(got, "Apple") || !strings.Contains(got, "Cherry") {
-		t.Errorf("got %q, want numbered list items", got)
-	}
-}
-
-func TestExtractEmpty(t *testing.T) {
-	got := ExtractAnswer("", QuestionDefault)
-	if got != "" {
-		t.Errorf("got %q, want empty", got)
-	}
-}
-
-func TestCleanAnswerStripsMarkdown(t *testing.T) {
-	got := cleanAnswer("**bold** and *italic* text")
-	if strings.Contains(got, "*") {
-		t.Errorf("got %q, want no asterisks", got)
-	}
-}
-
-func TestCleanAnswerStripsPrefix(t *testing.T) {
-	got := cleanAnswer("The answer is 42.")
-	if got != "42." {
-		t.Errorf("got %q, want '42.'", got)
-	}
-}
-
 // --- Prompt-in-corpus filter tests ---
 //
 // PR #156's offline-judge experiment showed that when the user's prompt

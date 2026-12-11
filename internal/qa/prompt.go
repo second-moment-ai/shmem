@@ -69,7 +69,8 @@ const attributionClause = `Records may carry an attribution in parentheses — a
 // prompt and saw a ~1-2pp drop on the 2026-05 multi-model study —
 // root-caused in shmem memory `project_perf_slide_root_cause`:
 // median answer length 96→130 chars and 73/500 KU answers gained a
-// "Based on..." preamble that ExtractAnswer can't strip semantically.
+// "Based on..." preamble. The judge grades the whole reply, so a
+// preamble reaches it as written.
 const conciseClause = "Reply with ONLY the answer — no explanation, no preamble."
 
 // BuildPrompt builds a type-specific QA prompt. When concise=true, the
@@ -197,8 +198,8 @@ Step 1 - Items from each conversation:
 		// answers for `shmem ask` / `ask_memory` / dashboard `/api/ask`.
 		// Usability wins for chat (concise=false); benchmark callers pass
 		// concise=true to keep the crisp-answer signal and avoid the
-		// "Based on the most recent discussion..." preambles ExtractAnswer
-		// can't strip.
+		// "Based on the most recent discussion..." preambles, which the
+		// judge would otherwise grade as part of the whole reply.
 		// "the retrieved context", not "ONLY the conversation context":
 		// what comes back may be ingested records rather than dialogue,
 		// and the ONLY framing is what turned an off-topic retrieval into

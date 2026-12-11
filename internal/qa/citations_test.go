@@ -91,17 +91,6 @@ func TestResolveCitationsCollapsesRepeats(t *testing.T) {
 	}
 }
 
-// The extracted answer keeps the rendered markers.
-func TestCitationMarkersSurviveExtractAnswer(t *testing.T) {
-	marked, _ := resolveCitations("Step 1: found it ⟦3⟧.\nAnswer: **42** ⟦3⟧⟦1⟧", recordsN(3))
-	if got := ExtractAnswer(RenderCitations(marked), QuestionTemporal); got != "42 [1][2]" {
-		t.Errorf("extracted = %q, want %q", got, "42 [1][2]")
-	}
-	if d := ExtractAnswer("Paris [2].", QuestionDefault); d != "Paris [2]." {
-		t.Errorf("default extraction = %q", d)
-	}
-}
-
 func TestStripCitations(t *testing.T) {
 	cases := map[string]string{
 		"Paris [1].":                      "Paris.",

@@ -1150,15 +1150,13 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	}
 	t.Logf("  QA batch complete: %d/%d succeeded", len(qaAnswers), len(work))
 
-	// Extract answers
+	// The judge grades each whole reply, citations stripped.
 	qaExtracted := make(map[string]string, len(qaAnswers))
 	for customID, rawResponse := range qaAnswers {
 		qid := strings.TrimPrefix(customID, "qa-")
-		// Find the question type for extraction
 		for _, w := range work {
 			if w.item.QuestionID == qid {
-				questionType := mapQuestionType(w.item.QuestionType)
-				qaExtracted[qid] = qa.StripCitations(qa.ExtractAnswer(rawResponse, questionType))
+				qaExtracted[qid] = qa.StripCitations(rawResponse)
 				break
 			}
 		}
