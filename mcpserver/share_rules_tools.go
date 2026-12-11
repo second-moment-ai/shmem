@@ -26,8 +26,11 @@ import (
 // does exactly that), and one that turned sharing off can still see,
 // retract, discard and forget what sharing already did.
 func ownWorkspaceFor(request *mcp.CallToolRequest) (sharingWorkspace, error) {
-	scope := scopeFromRequest(request)
-	agent := callerFromRequest(request).Agent
+	return ownWorkspace(scopeFromRequest(request), callerFromRequest(request).Agent)
+}
+
+// ownWorkspace is ownWorkspaceFor for a caller's scope and agent label.
+func ownWorkspace(scope RequestScope, agent string) (sharingWorkspace, error) {
 	if scope.User == "" {
 		return sharingWorkspace{}, staging.ErrNoServer
 	}

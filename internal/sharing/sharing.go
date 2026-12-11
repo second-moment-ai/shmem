@@ -44,6 +44,7 @@ package sharing
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1061,6 +1062,11 @@ func (p Publisher) MintNarrated(src types.Fact, speaker types.Source, content st
 	}
 	s.Metadata[types.MetaNarrated] = "true"
 	s.Metadata["distilled_from"] = strings.Join(span, ",")
+	// The one fact this line narrates: a span's lines all name the whole
+	// span above, which can't say whose narration a line is when only
+	// part of a span was narrated (see ShippedAs). Author-side, like
+	// distilled_from: the wire metadata allowlist leaves it out.
+	s.Metadata[MetaNarratedFrom] = string(src.ID)
 	s.OwnerUser = p.Account
 	s.Project = src.Project
 	if err := p.insertLocal(s); err != nil {
@@ -1320,8 +1326,12 @@ func (p Publisher) SpanOf(factID, target string) []string {
 	return ids
 }
 
+// ErrFactNotFound is returned (wrapped) when a fact id names no fact in
+// the Publisher's root, as distinct from a failure to read the store.
+var ErrFactNotFound = errors.New("fact not found")
+
 // getFacts loads facts by id from the local store, erroring on any
-// missing id.
+// missing id (ErrFactNotFound).
 func (p Publisher) getFacts(ids []string) ([]types.Fact, error) {
 	memDB, err := db.Open(p.DBPath, llm.NewMockLLM(), nil)
 	if err != nil {
@@ -1337,7 +1347,7 @@ func (p Publisher) getFacts(ids []string) ([]types.Fact, error) {
 		return nil, err
 	}
 	if len(facts) != len(ids) {
-		return nil, fmt.Errorf("resolved %d of %d facts — check the ids with 'shmem share' (status); for a nomination id (n-…) use 'shmem share show <n-id>'", len(facts), len(ids))
+		return nil, fmt.Errorf("%w: resolved %d of %d facts — check the ids with 'shmem share' (status); for a nomination id (n-…) use 'shmem share show <n-id>'", ErrFactNotFound, len(facts), len(ids))
 	}
 	// GetMany may reorder; restore the caller's order so redaction
 	// notes and ledger snippets line up.

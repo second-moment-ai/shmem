@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/staging"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // newShareCmd implements `shmem share` — the one gate through which
@@ -52,6 +54,7 @@ Examples:
   shmem share <fact-id> --edit               # revise in $EDITOR; the revision ships
   shmem share --amend <fact-id>              # retract-and-replace: unshare, edit, re-share
   shmem share show <fact-id>                 # where is this fact visible right now?
+  shmem share link <fact-id> --to <target>   # the link to paste in Slack, for one target
   shmem share enable                         # turn sharing on for your account`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -90,7 +93,7 @@ Examples:
 	cmd.Flags().BoolVar(&f.draft, "draft", false, "Mint the distilled fact but don't share it")
 	cmd.Flags().StringVar(&f.amend, "amend", "", "Retract-and-replace an already-shared fact (opens $EDITOR)")
 	cmd.AddCommand(newShareProjectCmd(), newShareStatusCmd(), newShareScanCmd(),
-		newShareLogCmd(), newShareRulesCmd(), newShareDiscardCmd(), newShareForgetCmd(), newShareShowCmd(),
+		newShareLogCmd(), newShareRulesCmd(), newShareDiscardCmd(), newShareForgetCmd(), newShareShowCmd(), newShareLinkCmd(),
 		newShareEnableCmd(true), newShareEnableCmd(false), newShareFetchUpdatesCmd())
 	return cmd
 }
@@ -184,6 +187,10 @@ func shareTo(ctx context.Context, ids []string, nomID string, targets []string, 
 // ships as a single new fact carrying the span as provenance. A single
 // n- id names a nomination.
 func runShareSpan(ctx context.Context, ids []string, f *shareFlags) error {
+	ids = slices.Clone(ids)
+	for i, id := range ids {
+		ids[i] = types.FactIDFromRef(id) // a pasted link names its fact
+	}
 	nomID := ""
 	if len(ids) == 1 && strings.HasPrefix(ids[0], "n-") {
 		nomID = ids[0]
@@ -328,6 +335,7 @@ func runShareAmend(ctx context.Context, f *shareFlags) error {
 	if len(f.to) > 0 {
 		return fmt.Errorf("--to cannot be combined with --amend: the revision replaces the fact in every space it's in (unshare and share again to change spaces)")
 	}
+	f.amend = types.FactIDFromRef(f.amend) // a pasted link names its fact
 	v, err := shareShow(ctx, f.amend)
 	if err != nil {
 		return err
@@ -412,9 +420,12 @@ func saveAmendDraft(content string) (string, error) {
 func newShareShowCmd() *cobra.Command {
 	var noPager bool
 	cmd := &cobra.Command{
-		Use:   "show <id>",
+		Use:   "show <id-or-link>",
 		Short: "Inspect a fact or nomination: where it's visible (or staged), plus its full content",
-		Args:  cobra.ExactArgs(1),
+		Long: `Inspects one fact or nomination: where it is visible (or staged), then its
+full content. Pass a fact id, a nomination id (n-…), or a fact link
+someone pasted (https://<server>/f/<id>).`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			v, err := shareShow(cmd.Context(), args[0])
 			if err != nil {
@@ -444,6 +455,7 @@ func renderFactVisibility(b *strings.Builder, v showView) {
 		// A fact shared to the caller from a teammate's root: theirs
 		// to retract, and the space it's in is all the caller sees.
 		fmt.Fprintf(b, "  shared with you by %s in %s\n", v.SharedBy, v.Placements[0].Project)
+		writePermalinks(b, v)
 		b.WriteString("\n" + showRule + "\n")
 		writeBody(b, v.Content)
 		return
@@ -464,8 +476,23 @@ func renderFactVisibility(b *strings.Builder, v showView) {
 		}
 		b.WriteString("  retract: shmem unshare " + v.ID + "\n")
 	}
+	writePermalinks(b, v)
 	b.WriteString("\n" + showRule + "\n")
 	writeBody(b, v.Content)
+}
+
+// writePermalinks lists a fact's links, one per target it reached.
+func writePermalinks(b *strings.Builder, v showView) {
+	for _, l := range v.Permalinks {
+		if l.URL == "" {
+			continue
+		}
+		note := ""
+		if l.FactID != v.ID {
+			note = " (" + l.Form + " copy)"
+		}
+		fmt.Fprintf(b, "  link for %s%s: %s\n", l.Target, note, l.URL)
+	}
 }
 
 // sharedToYou reports whether placements describe a fact read from a
@@ -600,7 +627,7 @@ as share notices give) unshares what sharing it placed.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			factID := args[0]
+			factID := types.FactIDFromRef(args[0]) // a pasted link names its fact
 			v, err := shareShow(ctx, factID)
 			if err != nil {
 				return err
@@ -733,4 +760,89 @@ func unshareProjectEverywhere(cmd *cobra.Command, project, group string) error {
 		projects.RemoveGrantMirror(project, group)
 	}
 	return err
+}
+
+// newShareLinkCmd implements `shmem share link <id>`: the links that open
+// a shared fact for the people it reached, one per target. A share that
+// redacted or narrated the fact placed a new fact, which is the one each
+// link names; a link to the original would open only for its owner.
+func newShareLinkCmd() *cobra.Command {
+	var mrkdwn bool
+	var target string
+	cmd := &cobra.Command{
+		Use:   "link <fact-id>",
+		Short: "Print links to a shared fact, one per target it reached",
+		Long: `Prints the links that open a shared fact for the people it was shared
+with: one per target, each naming the fact that shipped there. When a
+share redacted or narrated the fact, teammates hold a new fact, not your
+original, so each target gets its own link.
+
+Anyone who can see the fact opens the link in a browser on your shmem
+server; an agent passes it to the share_show tool, or runs
+'shmem share show <link>'.
+
+With --to, only that target's link is printed, bare, ready to paste:
+Slack, and most chat apps, turn a pasted URL into a link. --mrkdwn
+prints Slack's <link|title> form instead, which only messages sent
+through Slack's API (a bot, an agent's Slack tool) render; pasted into
+the Slack app it shows as written.
+
+Examples:
+  shmem share link 25c87a9d-…                    # every target, with how it shipped
+  shmem share link 25c87a9d-… --to eng | pbcopy  # eng's link, to paste
+  shmem share link 25c87a9d-… --to eng --mrkdwn  # for a message sent through Slack's API`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			v, err := shareShow(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			if v.Kind == "nomination" {
+				return fmt.Errorf("%s is a nomination; share it first (shmem share %s), then link the fact it placed", v.ID, v.ID)
+			}
+			var links []permalink
+			for _, l := range v.Permalinks {
+				if target == "" || l.Target == target {
+					links = append(links, l)
+				}
+			}
+			switch {
+			case len(links) == 0 && target != "":
+				return fmt.Errorf("%s hasn't reached %s; see where it is with: shmem share show %s", v.ID, target, v.ID)
+			case len(links) == 0:
+				return fmt.Errorf("%s isn't shared anywhere yet, so no one else could open a link to it; share it with: shmem share %s", v.ID, v.ID)
+			case links[0].URL == "":
+				return fmt.Errorf("your shmem server doesn't publish fact links (its operator sets SHMEM_SERVER_DOMAIN)")
+			}
+			out := cmd.OutOrStdout()
+			for _, l := range links {
+				if mrkdwn {
+					// The label is what shipped there: a redacted or
+					// narrated copy's own first line, never the original's.
+					label := l.Snippet
+					if label == "" {
+						label = "shmem fact"
+					}
+					fmt.Fprintf(out, "<%s|%s>\n", l.URL, slackLabel(label))
+					continue
+				}
+				if target != "" {
+					fmt.Fprintln(out, l.URL) // bare, to paste or pipe
+					continue
+				}
+				fmt.Fprintf(out, "%-20s %-10s %s\n", l.Target, l.Form, l.URL)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&mrkdwn, "mrkdwn", false, "Print each link as <link|title>, for messages sent through Slack's API (not for pasting into the Slack app)")
+	cmd.Flags().StringVar(&target, "to", "", "Only the link for this target")
+	return cmd
+}
+
+// slackLabel makes a fact's snippet safe as the label of a Slack mrkdwn
+// link,
+// where <, > and | end the link and & starts an entity.
+func slackLabel(s string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "|", "/", "\n", " ").Replace(s)
 }

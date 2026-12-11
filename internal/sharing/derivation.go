@@ -1,6 +1,8 @@
 package sharing
 
 import (
+	"slices"
+
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/shares"
@@ -76,4 +78,147 @@ func (p Publisher) DerivationOf(f types.Fact) Derivation {
 		}
 	}
 	return d
+}
+
+// Shipped forms: how a fact reached a target.
+const (
+	ShippedUnchanged = "unchanged" // the fact itself, under its own id
+	ShippedRedacted  = "redacted"  // a stand-in with share filters applied
+	ShippedNarrated  = "narrated"  // a narrated record written from it (linked by its first line)
+	ShippedDistilled = "distilled" // a fact distilled from it
+)
+
+// MetaNarratedFrom names the one fact a narration line narrates (see
+// Publisher.MintNarrated).
+const MetaNarratedFrom = "narrated_from"
+
+// shareKey identifies one share act into one target: its ledger entries
+// share the event ref.
+func shareKey(e shares.Entry) string {
+	return e.Target + "\x00" + e.Refs["event"]
+}
+
+// Shipped is one fact that reached a target on behalf of an original:
+// the original itself, its stand-in, or a line written from it.
+type Shipped struct {
+	Target string `json:"target"`
+	FactID string `json:"fact_id"`
+	Form   string `json:"form"`
+}
+
+// ShippedAs lists where factID, one of this root's own facts, reached
+// and under which id, from the active shares in the ledger. A share
+// that rewrote the fact (redaction, a collapsed tool call, scrubbed
+// paths, narration) placed a different fact, so a teammate holds that
+// id, never the original's; this is the only place the two are tied
+// together. Facts no longer placed in their target are left out.
+func (p Publisher) ShippedAs(factID string) []Shipped {
+	ledger, err := shares.Open(p.Root)
+	if err != nil {
+		return nil
+	}
+	active, err := ledger.ActiveShares()
+	ledger.Close()
+	if err != nil {
+		return nil
+	}
+	var out []Shipped
+	var others []shares.Entry
+	own := map[string]bool{} // target+event where the fact shipped as itself or a stand-in
+	for _, e := range active {
+		if e.Unit != shares.UnitFact {
+			continue
+		}
+		switch {
+		case e.Selector == factID:
+			out = append(out, Shipped{Target: e.Target, FactID: e.Selector, Form: ShippedUnchanged})
+			own[shareKey(e)] = true
+		case e.Refs["redacted_source"] == factID:
+			out = append(out, Shipped{Target: e.Target, FactID: e.Selector, Form: ShippedRedacted})
+			own[shareKey(e)] = true
+		default:
+			others = append(others, e)
+		}
+	}
+	// Distilled facts and narration lines name their sources in
+	// distilled_from. A narrated record is linked once per share: by
+	// this fact's own first line (narrated_from), else by the share's
+	// first narrated line that names it in distilled_from (lines from
+	// before narrated_from, or a record that gave this fact no line of
+	// its own). Every line of a span names the whole span, so in a share
+	// that shipped this fact as itself or a stand-in, its narrated
+	// neighbours aren't its narration.
+	if len(others) > 0 {
+		if memDB, err := db.Open(p.DBPath, llm.NewMockLLM(), nil); err == nil {
+			type pick struct {
+				e     shares.Entry
+				index int
+			}
+			named, anyLine := map[string]pick{}, map[string]pick{}
+			var order []string
+			for _, e := range others {
+				f, err := memDB.Store.Get(types.FactID(e.Selector))
+				if err != nil || f == nil {
+					continue
+				}
+				if !slices.Contains(splitFactIDs(f.Metadata["distilled_from"]), factID) {
+					continue
+				}
+				if !types.IsNarrated(*f) {
+					out = append(out, Shipped{Target: e.Target, FactID: e.Selector, Form: ShippedDistilled})
+					continue
+				}
+				key := shareKey(e)
+				if own[key] {
+					continue
+				}
+				candidate := pick{e: e, index: slices.Index(e.SourceIDs, e.Selector)}
+				better := func(m map[string]pick) bool {
+					cur, ok := m[key]
+					return !ok || (candidate.index >= 0 && (cur.index < 0 || candidate.index < cur.index))
+				}
+				if _, seen := anyLine[key]; !seen {
+					order = append(order, key)
+				}
+				if better(anyLine) {
+					anyLine[key] = candidate
+				}
+				if f.Metadata[MetaNarratedFrom] == factID && better(named) {
+					named[key] = candidate
+				}
+			}
+			for _, key := range order {
+				p, ok := named[key]
+				if !ok {
+					p = anyLine[key]
+				}
+				out = append(out, Shipped{Target: p.e.Target, FactID: p.e.Selector, Form: ShippedNarrated})
+			}
+			memDB.Close()
+		}
+	}
+	// The ledger says what was shared; memberships say what is still
+	// placed. A span unshared through another of its members leaves
+	// this fact's entry standing in the ledger.
+	if len(out) == 0 {
+		return nil
+	}
+	ids := make([]string, len(out))
+	for i, s := range out {
+		ids[i] = s.FactID
+	}
+	memberships, err := p.sharesOfAll(ids)
+	if err != nil {
+		return nil
+	}
+	var placed []Shipped
+	for _, s := range out {
+		for _, m := range memberships[s.FactID] {
+			if m.Project == s.Target {
+				placed = append(placed, s)
+				break
+			}
+		}
+	}
+	return placed
 }

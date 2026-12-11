@@ -36,6 +36,7 @@ import (
 // the user's remote (see addSharingTool).
 
 func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
+	factViewLLM.Store(&routingLLM)
 	genLLM := func() llm.LLM {
 		if q, err := llm.NewScanLLMFromEnv(); err == nil {
 			return q
@@ -547,12 +548,13 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 		&mcp.Tool{
 			Name: "share_show",
 			Description: "Inspect ONE fact OR one staged nomination by id, and preview its full content. " +
-				"Pass a fact id to see where it is visible right now (computed live from memberships and each project's grants — per audience-bearing space: the project, who can read it, who placed it, and when; empty = private) plus the fact's body. " +
+				"Pass a fact id, or a fact link (https://<server>/f/<id>, as pasted in chat), to see where it is visible right now (computed live from memberships and each project's grants — per audience-bearing space: the project, who can read it, who placed it, and when; empty = private) plus the fact's body. " +
 				"For your own fact, `derived` says what it was made from (kind distilled or redacted, the source fact ids, which get_facts opens, and any since deleted); for a teammate's, including one shared to you from their space, `shared_by` names them. " +
+				"`permalinks` gives one link per target the fact reached, naming the fact that shipped there (a share that redacted or narrated it placed a new fact, so teammates can open only that one's link); hand these out, never a link to the original. " +
 				"Pass a NOMINATION id (n-…, from share_status or a share-update notice) to preview EXACTLY what sharing it would publish — the narrated lines, or every fact of the span as it ships (redacted or as written) — before you decide; `form` words it (\"redacted span of 3 fact(s), ships as 9 (narrated in part)\") and `ships` counts the facts listed, which can differ from `source_count`. This is how you show the user a nomination's content without touching the database. " +
 				"Read-only and always safe.\n\n" +
 				"Long content is paged by CHARACTER: the response carries a window of the body plus its total character count. To read further, call again with `offset` set to the returned next_offset.\n\n" +
-				"Args:\n    fact_id: the fact or nomination id to inspect\n    to: for a nomination, preview sharing it to this target instead of its own (as share_facts' to would); a target the server doesn't know is refused, with the spelling it most likely meant\n    offset: first body character to return (default 0)\n    limit: max body characters to return (default 8000)",
+				"Args:\n    fact_id: the fact or nomination id, or a fact link, to inspect\n    to: for a nomination, preview sharing it to this target instead of its own (as share_facts' to would); a target the server doesn't know is refused, with the spelling it most likely meant\n    offset: first body character to return (default 0)\n    limit: max body characters to return (default 8000)",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			FactID string `json:"fact_id"`
@@ -564,6 +566,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			if err != nil {
 				return nil, nil, err
 			}
+			input.FactID = types.FactIDFromRef(input.FactID)
 			out := map[string]any{}
 			var body string
 			if input.To != "" && !strings.HasPrefix(input.FactID, "n-") {
@@ -624,49 +627,14 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				if fact, err := sharedFactOf(ws.Root(), input.FactID); err == nil && fact != "" {
 					out["shared_fact"] = fact // what unshare_facts names
 				}
-			} else if v, err := ws.Pub.VisibilityOf(input.FactID); err != nil {
-				// Not in the caller's root: a fact shared to them lives
-				// in its sharer's, read through their grant. Only who
-				// shared it is said; how it was made is the sharer's.
-				f, ref, ok := sharedToCaller(routingLLM, scopeFromRequest(request), input.FactID)
-				if !ok {
+			} else {
+				v, err := viewFact(ws.Scope, ws.Pub.ActorAgent, input.FactID)
+				if err != nil {
 					return nil, nil, err
 				}
-				out["kind"] = "fact"
-				out["id"] = string(f.ID)
-				out["snippet"] = sharing.FactSnippet(f)
-				out["placements"] = []sharing.Placement{{Project: ref}}
-				body = f.Content
-				scope := scopeFromRequest(request)
-				if owner := f.Person(); owner != "" && owner != scope.User {
-					name := owner
-					if names := namesFor(scope); names != nil && names(owner) != "" {
-						name = names(owner)
-					}
-					out["shared_by"] = name
-				}
-			} else {
-				out["kind"] = "fact"
-				out["id"] = v.FactID
-				out["snippet"] = v.Snippet
-				out["placements"] = v.Placements
+				b, _ := json.Marshal(v)
+				_ = json.Unmarshal(b, &out)
 				body = v.Content
-				// What the fact was made from, for its owner only: the
-				// ids name the owner's own facts, which nobody else can
-				// open. Anyone else's fact names who shared it instead.
-				if facts, ferr := ws.Pub.LoadFacts([]string{input.FactID}); ferr == nil && len(facts) == 1 {
-					scope := scopeFromRequest(request)
-					if owner := sharedBy(facts[0], scope.User); owner != "" {
-						name := owner
-						if names := namesFor(scope); names != nil && names(owner) != "" {
-							name = names(owner)
-						}
-						out["shared_by"] = name
-					} else if d := ws.Pub.DerivationOf(facts[0]); d.Kind != "" {
-						d.Deleted = ws.Pub.Absent(d.SourceIDs)
-						out["derived"] = d
-					}
-				}
 			}
 			window, total, hasMore, next := windowContent(body, input.Offset, input.Limit)
 			out["content"] = window
@@ -676,8 +644,11 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				out["has_more"] = true
 				out["next_offset"] = next
 			}
+			// The same fields as structured content, for clients that
+			// decode it: for a fact, GET /v1/facts/{id}'s FactView plus
+			// the content window.
 			b, _ := json.MarshalIndent(out, "", "  ")
-			return text(string(b))
+			return structured(string(b), out)
 		},
 	)
 
