@@ -483,7 +483,7 @@ func parseTimeRef(s string) (time.Time, error) {
 	if s == "" {
 		return time.Time{}, nil
 	}
-	return timearg.Parse(s, time.Now())
+	return timearg.Parse(s, time.Now(), time.UTC)
 }
 
 // timeArgText is the shared wording for a time argument in a tool's
@@ -528,12 +528,12 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	sinceTime, err := parseTimeRef(since)
 	if err != nil {
 		status = "failed"
-		return "", err
+		return "", fmt.Errorf("since: %w", err)
 	}
 	beforeTime, err := parseTimeRef(before)
 	if err != nil {
 		status = "failed"
-		return "", err
+		return "", fmt.Errorf("before: %w", err)
 	}
 	if !sinceTime.IsZero() || !beforeTime.IsZero() || !scope.Meta.IsZero() {
 		recallOpts = append(recallOpts, db.RecallOptions{Since: sinceTime, Before: beforeTime, Meta: scope.Meta})

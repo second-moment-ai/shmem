@@ -90,8 +90,9 @@ func TestAskReadsStructuredCitations(t *testing.T) {
 	}
 }
 
-// A now override reaches the remote as RFC3339 UTC, and none is sent
-// when it is unset (#446).
+// A now override reaches the remote as RFC3339 with its own offset, so
+// the remote's "today" is the caller's date, and none is sent when it
+// is unset (#446).
 func TestAskSendsNow(t *testing.T) {
 	t.Setenv("SHMEM_ROOT", t.TempDir())
 	var got []string
@@ -115,7 +116,7 @@ func TestAskSendsNow(t *testing.T) {
 			t.Fatalf("ok=%v err=%v", ok, err)
 		}
 	}
-	if len(got) != 2 || got[0] != "2026-12-01T17:30:00Z" || got[1] != "" {
-		t.Errorf("now sent = %q, want [2026-12-01T17:30:00Z \"\"]", got)
+	if len(got) != 2 || got[0] != "2026-12-01T09:30:00-08:00" || got[1] != "" {
+		t.Errorf("now sent = %q, want [2026-12-01T09:30:00-08:00 \"\"]", got)
 	}
 }

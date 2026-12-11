@@ -13,20 +13,47 @@ import (
 	"github.com/second-moment-ai/shmem/internal/timearg"
 )
 
-// TestTimeArgUTC: a date without an offset is UTC on every server,
-// local or hosted, so the same value means the same instant everywhere.
+// TestTimeArgUTC: an agent's date without an offset is UTC, whatever
+// the zone of the machine the server runs on.
 func TestTimeArgUTC(t *testing.T) {
-	was := stdioTransport.Load()
-	defer stdioTransport.Store(was)
+	was := time.Local
+	defer func() { time.Local = was }()
+	time.Local = time.FixedZone("UTC-8", -8*3600)
 	want := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	for _, stdio := range []bool{true, false} {
-		stdioTransport.Store(stdio)
-		if got, err := parseTimeRef("2026-12-01"); err != nil || !got.Equal(want) {
-			t.Errorf("stdio=%v: parseTimeRef(2026-12-01) = %v, %v; want %v", stdio, got, err, want)
-		}
+	if got, err := parseTimeRef("2026-12-01"); err != nil || !got.Equal(want) {
+		t.Errorf("parseTimeRef(2026-12-01) = %v, %v; want %v", got, err, want)
 	}
 	if got, err := parseTimeRef(""); err != nil || !got.IsZero() {
 		t.Errorf("parseTimeRef(\"\") = %v, %v; want the zero time", got, err)
+	}
+}
+
+// TestRelaySince: a relayed sharing call's since reaches the remote in
+// a form every server version reads the same way.
+func TestRelaySince(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	cases := []struct{ tool, in, want string }{
+		{"distill_facts", "2026-12-10", "43201s"},
+		{"distill_facts", "2h", "7201s"},
+		{"scan_shares", "30d", "2026-11-10T12:00:00Z"},
+		{"scan_shares", "all", "all"},
+		{"share_log", "2026/12/01", "2026-12-01T00:00:00Z"},
+		{"share_facts", "2026/12/01", "2026/12/01"},
+	}
+	for _, c := range cases {
+		args := map[string]any{"since": c.in}
+		if err := relaySince(c.tool, args, now); err != nil || args["since"] != c.want {
+			t.Errorf("%s since=%q: got %v, %v; want %q", c.tool, c.in, args["since"], err, c.want)
+		}
+	}
+	for _, c := range []struct{ tool, in string }{{"distill_facts", "last tuesday"}, {"distill_facts", "2026-12-11"}, {"scan_shares", "7x"}} {
+		if err := relaySince(c.tool, map[string]any{"since": c.in}, now); err == nil {
+			t.Errorf("%s since=%q: want an error", c.tool, c.in)
+		}
+	}
+	args := map[string]any{}
+	if err := relaySince("distill_facts", args, now); err != nil || len(args) != 0 {
+		t.Errorf("no since: got %v, %v; want it left out", args, err)
 	}
 }
 
@@ -114,7 +141,7 @@ func TestTimeArgSchemas(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"recall_memory", "ask_memory", "distill_facts", "share_log", "scan_shares", "list_facts_since"} {
+	for _, name := range []string{"recall_memory", "ask_memory", "distill_facts", "share_log", "scan_shares", "list_facts_since", "list_memberships_since"} {
 		if !seen[name] {
 			t.Errorf("%s: no time argument found; was it renamed?", name)
 		}

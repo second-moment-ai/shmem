@@ -53,7 +53,10 @@ Scoping flags (compose along orthogonal axes — project, ownership, scope):
   --private         only private facts (default mix is private + shared)
 
 Other filters:
-  --since/--before  time bounds (RFC3339 or relative: 1h, 7d, 2w)
+  --since/--before  time bounds: a date (2026-12-01), a date and time
+                    (2026-12-01 09:30), or a window back from now (1h,
+                    7d, 2w). Local time; add Z for UTC
+                    (2026-12-01T09:00:00Z)
   --source          filter by origin (user, llm, tool)
   --ids             output bare fact IDs for piping to shmem delete (the
                     implicit scope then leaves out shared spaces)`,
@@ -320,12 +323,13 @@ func resolveQueryDBPath() string {
 	return projects.GetActiveDBPath()
 }
 
-// parseTimeArg reads a --since, --before or --now value (see timearg):
-// UTC, like every surface, so the same value means the same instant
-// from the CLI as from an agent.
+// parseTimeArg reads a --since, --before or --now value (see timearg)
+// in the machine's zone: a person in a terminal gives local times, so a
+// date without an offset is local. The MCP tools read agents' times as
+// UTC instead.
 func parseTimeArg(s string) (time.Time, error) {
-	return timearg.Parse(s, time.Now())
+	return timearg.Parse(s, time.Now(), time.Local)
 }
 
 // timeArgHelp is the shared wording for time flags' help text.
-const timeArgHelp = timearg.Formats + "; UTC unless it carries an offset"
+const timeArgHelp = timearg.Formats + ". " + timearg.LocalNote

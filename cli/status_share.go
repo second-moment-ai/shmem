@@ -666,8 +666,8 @@ func renderShareLog(ctx context.Context, project string, since time.Time, all, a
 		args["project"] = project
 	}
 	if !since.IsZero() {
-		// Parsed here, so the server reads the user's time, not its own
-		// zone or its own (narrower) set of forms.
+		// Parsed here, in the user's zone, and sent as an exact UTC
+		// instant, which every server version reads the same way.
 		args["since"] = since.UTC().Format(time.RFC3339)
 	}
 	if all {

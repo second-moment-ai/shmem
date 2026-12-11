@@ -270,6 +270,9 @@ func runShareDistill(ctx context.Context, f *shareFlags) error {
 	if err != nil {
 		return fmt.Errorf("invalid --since: %w", err)
 	}
+	if sinceT.After(time.Now()) {
+		return fmt.Errorf("invalid --since: %q is in the future", since)
+	}
 	targets, err := f.resolveTargets(ctx)
 	if err != nil {
 		return err

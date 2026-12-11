@@ -15,6 +15,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/staging"
 	"github.com/second-moment-ai/shmem/internal/sync"
+	"github.com/second-moment-ai/shmem/internal/timearg"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -104,6 +105,9 @@ func forwardSharing(ctx context.Context, request *mcp.CallToolRequest) (_ *mcp.C
 	if ref, ok := args["fact_id"].(string); ok {
 		args["fact_id"] = types.FactIDFromRef(ref)
 	}
+	if err := relaySince(request.Params.Name, args, time.Now()); err != nil {
+		return nil, true, err
+	}
 	if p := localOnlyTarget(request.Params.Name, args); p != "" {
 		return nil, true, fmt.Errorf("%q is local-only on this machine: its memory stays here, and %s would put it on your account. To sync the project first: shmem admin project sync %s", p, request.Params.Name, p)
 	}
@@ -166,4 +170,38 @@ func mirrorLocally(tool string, args map[string]any) {
 	case "unshare_project":
 		projects.RemoveGrantMirror(project, str("group"))
 	}
+}
+
+// relaySince rewrites a relayed sharing call's since into a form every
+// server version reads the same way, so a remote older than the shared
+// time parser neither drops the value nor reads it in its own zone.
+// distill_facts there reads only a window, so it gets one in seconds;
+// scan_shares and share_log get an RFC3339 time. A bad value fails here,
+// before the call. "all" (scan_shares' full replay) passes through.
+func relaySince(tool string, args map[string]any, now time.Time) error {
+	v, ok := args["since"].(string)
+	if !ok || v == "" || (tool == "scan_shares" && v == "all") {
+		return nil
+	}
+	switch tool {
+	case "distill_facts", "scan_shares", "share_log":
+	default:
+		return nil
+	}
+	t, err := timearg.Parse(v, now, time.UTC)
+	if err != nil {
+		if tool == "scan_shares" {
+			return fmt.Errorf("since: %w, or \"all\"", err)
+		}
+		return fmt.Errorf("since: %w", err)
+	}
+	if tool == "distill_facts" {
+		if t.After(now) {
+			return fmt.Errorf("since: %q is in the future", v)
+		}
+		args["since"] = fmt.Sprintf("%ds", int64(now.Sub(t).Seconds())+1)
+		return nil
+	}
+	args["since"] = t.UTC().Format(time.RFC3339)
+	return nil
 }

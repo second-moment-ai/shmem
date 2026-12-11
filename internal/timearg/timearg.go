@@ -17,11 +17,15 @@ import (
 const Formats = "an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), " +
 	"or a window back from now (30m, 48h, 7d, 2w)"
 
-// ZoneNote says that times are UTC. A server cannot know its caller's
-// zone, and the same value must mean the same instant on every surface,
-// so a time without an offset is UTC everywhere and callers convert.
+// ZoneNote is the wording for agents, on the MCP tools: their times are
+// UTC. A server cannot know its caller's zone, so a time without one is
+// UTC and agents convert.
 const ZoneNote = "Times are UTC: a date or time without an offset is read as UTC, " +
 	"so convert a local time to UTC first (or give an RFC3339 offset)."
+
+// LocalNote is the wording for people, on the CLI: their times are in
+// the machine's zone, so no one converts in a terminal.
+const LocalNote = "Times are in your local time zone. To give a UTC time, add Z at the end: 2026-12-01T09:00:00Z"
 
 // absoluteLayouts are tried in order after RFC3339.
 var absoluteLayouts = []string{
@@ -32,14 +36,15 @@ var absoluteLayouts = []string{
 var windowRe = regexp.MustCompile(`^(\d+)\s*(m|min|mins|minutes?|h|hrs?|hours?|d|days?|w|weeks?)$`)
 
 // Parse reads s as an absolute time or a window back from now. A date
-// or time without an offset is UTC. An empty s is an error: callers
-// treat an absent argument themselves.
-func Parse(s string, now time.Time) (time.Time, error) {
+// or time without an offset is in loc: UTC for agents, the machine's
+// zone for people. An empty s is an error: callers treat an absent
+// argument themselves.
+func Parse(s string, now time.Time, loc *time.Location) (time.Time, error) {
 	v := strings.TrimSpace(s)
 	if v == "" {
 		return time.Time{}, fmt.Errorf("empty time: want %s", Formats)
 	}
-	if t, ok := absolute(v); ok {
+	if t, ok := absolute(v, loc); ok {
 		return t, nil
 	}
 	if d, ok := window(v); ok {
@@ -49,13 +54,13 @@ func Parse(s string, now time.Time) (time.Time, error) {
 }
 
 // absolute reads s as an RFC3339 time or a date, with or without a time
-// of day (UTC without an offset). ok is false for anything else.
-func absolute(v string) (_ time.Time, ok bool) {
+// of day (in loc without an offset). ok is false for anything else.
+func absolute(v string, loc *time.Location) (_ time.Time, ok bool) {
 	if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
 		return t, true
 	}
 	for _, layout := range absoluteLayouts {
-		if t, err := time.Parse(layout, v); err == nil {
+		if t, err := time.ParseInLocation(layout, v, loc); err == nil {
 			return t, true
 		}
 	}

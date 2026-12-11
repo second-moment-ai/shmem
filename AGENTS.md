@@ -284,3 +284,6 @@ magic word." If you can't fully ground the answer from what you can see, ask.
 shmem ask "<the question>"        # synthesized answer (preferred for most reads)
 shmem query "<keywords>"          # raw timestamped facts; useful with --since 1h, --source user
 ```
+
+The CLI reads a date or time without a time zone as local time; give a UTC
+time with a trailing `Z` (`--since 2026-12-01T00:00:00Z`).

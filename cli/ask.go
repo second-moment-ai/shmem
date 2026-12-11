@@ -112,7 +112,7 @@ otherwise fails with setup instructions.`,
 				if clock.IsZero() {
 					clock = time.Now()
 				}
-				if sinceCutoff, err = timearg.Parse(sinceFlag, clock); err != nil {
+				if sinceCutoff, err = timearg.Parse(sinceFlag, clock, time.Local); err != nil {
 					return fmt.Errorf("invalid --since: %w", err)
 				}
 			}
