@@ -45,6 +45,8 @@ Three more were added 2026-11-18, again with the same corpus, settings and judge
 
 Amazon Ergo 1.0 was added 2026-12-01, again with the same corpus, settings and judge. It ran through OpenRouter, synchronously over all 500 questions at concurrency 6, alongside its long-haystack run on the same machine.
 
+From 2026-12-10 the judge grades the model's whole reply, with citation markers stripped. Before then the harness first cut each reply down to a short answer with fixed rules, which could drop part of a correct answer, such as every bullet after the first or a qualifier on a later line. The numbers on this page were scored the old way and will be re-scored with whole replies.
+
 | Model | Accuracy | Avg latency | Input $/Mt | Provider |
 |-------|----------|-------------|------------|----------|
 | Claude Fable 5.2 | **98.4%** | 4.7s\* | $8.00 | Anthropic |
