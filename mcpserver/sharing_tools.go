@@ -95,7 +95,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"Always safe to call: nominations share nothing, never-rules are respected, and auto-shares happen only where the user configured them. " +
 				"Use at natural session ends, after completing meaningful work, or when the user asks what's worth sharing. " +
 				"Relay the result to the user: offer new nominations, announce auto-shares (never ask approval for those — they already happened).\n\n" +
-				"Args:\n    since: replay older memory instead — \"all\" for all of it, or the time to start from: an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). A date or time without an offset is read in the local time zone of the machine running shmem (UTC on the hosted server); give an RFC3339 offset when the zone matters. " +
+				"Args:\n    since: replay older memory instead — \"all\" for all of it, or the time to start from: " + timeArgText + " " +
 				"Use when the user turns sharing on or changes their rules and asks for their history to be shared under them. " +
 				"The replay runs in the background, a window at a time, under the same rules, discards and dedup as new facts; share_status shows its progress. " +
 				"A replay only NOMINATES: what a share-mode rule matches is staged for the user to review, not shared, because a history is read far faster than anyone can check what it places.\n" +
@@ -145,7 +145,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			Description: "Distill the user's recent captured facts into ONE new private fact carrying the window as provenance: a step-by-step record of what happened, one line per step in reported speech labeled User or Agent (what the user asked, what the agent ran and found, what the user decided). " +
 				"Use when this session reached a meaningful outcome the user's team would benefit from. " +
 				"Always safe: nothing is shared — the distilled fact stays private until share_facts. Show it to the user; their refinements arrive via share_facts' edited_content.\n\n" +
-				"Args:\n    about: topic to focus the distillation on (optional)\n    since: only facts after this time (default 4h): an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). A date or time without an offset is read in the local time zone of the machine running shmem (UTC on the hosted server); give an RFC3339 offset when the zone matters.\n    project: only facts from this project (default: the current one for a local agent, else all)\n    to: the target you intend to share to — applies that project's never-rules to the distillation (optional; when omitted, every configured project's never-rules are applied, since the distilled fact could ship anywhere)",
+				"Args:\n    about: topic to focus the distillation on (optional)\n    since: only facts after this time (default 4h): " + timeArgText + "\n    project: only facts from this project (default: the current one for a local agent, else all)\n    to: the target you intend to share to — applies that project's never-rules to the distillation (optional; when omitted, every configured project's never-rules are applied, since the distilled fact could ship anywhere)",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
 			About   string `json:"about,omitempty"`
@@ -508,7 +508,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			Description: "The history of shared facts across every space the user can see (their own and ones swept from teammates): share and unshare events, newest first, each with the FULL fact id (copyable into unshare_facts — any span member retracts the whole span), the span size, the target project, the actor, and a snippet joined from the live fact (a retracted fact shows \"(retracted)\"). " +
 				"Each row also names the person it belongs to (the owning account, so one person's devices read as one). " +
 				"Read-only and always safe. Use when the user asks what has been shared or what changed. Optional: project (filter to one space), since (a window), include_private (add this machine's discard judgments, which never leave it).\n\n" +
-				"Args:\n    project: only events from this shared project (optional)\n    since: only events after this time (optional): an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). A date or time without an offset is read in the local time zone of the machine running shmem (UTC on the hosted server); give an RFC3339 offset when the zone matters.\n    include_private: include local-only discard judgments (optional)",
+				"Args:\n    project: only events from this shared project (optional)\n    since: only events after this time (optional): " + timeArgText + "\n    include_private: include local-only discard judgments (optional)",
 		},
 		func(ctx context.Context, request *mcp.CallToolRequest, input sharesLogIn) (*mcp.CallToolResult, any, error) {
 			l, err := opSharesLog.Run(ctx, callerOf(request), input)

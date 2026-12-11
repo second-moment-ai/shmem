@@ -302,8 +302,7 @@ facts.`,
 				return fmt.Errorf("--auto-share applies to a replay: use it with --since. A scan of new facts already shares what share-mode rules match")
 			}
 			if since != "" {
-				// Parsed here, so a date is the user's midnight, not the
-				// server's.
+				// Parsed here, so a bad value fails before the call.
 				arg := "all"
 				if since != "all" {
 					t, err := parseTimeArg(since)

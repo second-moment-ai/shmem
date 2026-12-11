@@ -478,24 +478,17 @@ func MatchesCaller(fact types.Fact, callerUser, callerAgent string) bool {
 // --- Tool implementations ---
 
 // parseTimeRef reads a since, before or now argument (see timearg); ""
-// is the zero time. A date or time without an offset is read in
-// argZone.
+// is the zero time.
 func parseTimeRef(s string) (time.Time, error) {
 	if s == "" {
 		return time.Time{}, nil
 	}
-	return timearg.Parse(s, time.Now(), argZone())
+	return timearg.Parse(s, time.Now())
 }
 
-// argZone is the zone a time argument without an offset is read in: the
-// machine's own over stdio, where the calling agent runs too, and UTC on
-// the hosted server, which cannot know the caller's.
-func argZone() *time.Location {
-	if stdioTransport.Load() {
-		return time.Local
-	}
-	return time.UTC
-}
+// timeArgText is the shared wording for a time argument in a tool's
+// description; struct-tag schemas spell it out (TestTimeArgSchemas).
+const timeArgText = timearg.Formats + ". " + timearg.ZoneNote
 
 // RecallMemory recalls facts from memory relevant to a query.
 func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tokenBudget int, maxFactTokens int, since, before string, callerUser, callerAgent string) (string, error) {
@@ -2003,8 +1996,8 @@ type RecallInput struct {
 	MaxFacts      int            `json:"max_facts,omitempty" jsonschema:"Maximum facts to return (default: all matching)"`
 	TokenBudget   int            `json:"token_budget,omitempty" jsonschema:"Maximum tokens to return; uses greedy packing to maximize relevance per token (default: 8000)"`
 	MaxFactTokens int            `json:"max_fact_tokens,omitempty" jsonschema:"Maximum tokens per fact before truncation (default: 500). Increase to see full content of long entries."`
-	Since         string         `json:"since,omitempty" jsonschema:"Only include facts after this time: an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). A date or time without an offset is read in the local time zone of the machine running shmem (UTC on the hosted server); give an RFC3339 offset when the zone matters."`
-	Before        string         `json:"before,omitempty" jsonschema:"Only include facts before this time: an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). A date or time without an offset is read in the local time zone of the machine running shmem (UTC on the hosted server); give an RFC3339 offset when the zone matters."`
+	Since         string         `json:"since,omitempty" jsonschema:"Only include facts after this time: an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). Times are UTC: a date or time without an offset is read as UTC, so convert a local time to UTC first (or give an RFC3339 offset)."`
+	Before        string         `json:"before,omitempty" jsonschema:"Only include facts before this time: an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). Times are UTC: a date or time without an offset is read as UTC, so convert a local time to UTC first (or give an RFC3339 offset)."`
 	CallerUser    string         `json:"caller_user,omitempty" jsonschema:"Filter results to facts stored by this user"`
 	CallerAgent   string         `json:"caller_agent,omitempty" jsonschema:"Filter results to facts stored by this agent"`
 	Project       string         `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
@@ -2055,7 +2048,7 @@ type DeleteInput struct {
 // AskInput is the input schema for ask_memory.
 type AskInput struct {
 	Question    string         `json:"question" jsonschema:"Natural language question about past conversations"`
-	Now         string         `json:"now,omitempty" jsonschema:"Override current time for temporal reasoning: an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). A date or time without an offset is read in the local time zone of the machine running shmem (UTC on the hosted server); give an RFC3339 offset when the zone matters. Useful for debugging."`
+	Now         string         `json:"now,omitempty" jsonschema:"Override current time for temporal reasoning: an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). Times are UTC: a date or time without an offset is read as UTC, so convert a local time to UTC first (or give an RFC3339 offset). Useful for debugging."`
 	CallerUser  string         `json:"caller_user,omitempty" jsonschema:"Filter context to facts stored by this user"`
 	CallerAgent string         `json:"caller_agent,omitempty" jsonschema:"Filter context to facts stored by this agent"`
 	Project     string         `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
@@ -2101,11 +2094,15 @@ type ListFactsSinceOutput struct {
 // Hosted: no hook exists, so the agent captures with session_digest (see
 // hostedInstructions).
 const (
-	instructionsRead = "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context)."
+	instructionsRead = "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context). " + instructionsTime
+
+	// instructionsTime tells agents the zone of time arguments up front,
+	// before they reach for one.
+	instructionsTime = "Time arguments (since, before, now) are UTC: convert a local date or time to UTC before passing it."
 
 	instructionsLocal = instructionsRead + " This is shmem on this machine. When the machine is signed in to a shmem account it already syncs with that account, so use these tools rather than any shmem connector that is also connected (such as a claude.ai shmem connector). Conversations are usually saved automatically — only call add_memory for explicit 'remember this' requests."
 
-	instructionsHosted = hostedInstructions + " If a local shmem server is also connected, use that one instead: it reaches the same account, and this connector is for surfaces with no local shmem install."
+	instructionsHosted = hostedInstructions + " " + instructionsTime + " If a local shmem server is also connected, use that one instead: it reaches the same account, and this connector is for surfaces with no local shmem install."
 )
 
 func serverInstructions(hosted bool) string {

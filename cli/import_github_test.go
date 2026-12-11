@@ -160,8 +160,8 @@ func TestParseGithubTimestamp(t *testing.T) {
 }
 
 func TestBuildSearchScopeFlags(t *testing.T) {
-	// Local midnight east of UTC is the previous UTC day: the search
-	// must ask from that instant, not from the local date.
+	// A since with an offset east of UTC falls on the previous UTC
+	// day: the search must ask from that instant, not from its date.
 	since := time.Date(2026, 1, 1, 0, 0, 0, 0, time.FixedZone("UTC+9", 9*3600))
 	flags := buildSearchScopeFlags([]string{"a/b", "c/d"}, "myorg", since)
 	got := strings.Join(flags, " ")

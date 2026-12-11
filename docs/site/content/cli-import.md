@@ -20,7 +20,7 @@ Common flags:
 |------|-------------|---------|------------|
 | `-p, --project` | Target shmem project (creates if missing) | Current project (via `.shmem/project` walk-up), then `default` | all |
 | `--dry-run` | Show what would be imported without writing | — | all |
-| `--since TIME` | Only import items after this time: a date such as `2026-01-01` (your local midnight), an RFC3339 time, or a window such as `30d` (see [Time arguments](../cli/#time-arguments)) | — | `claude-code`, `cursor`, `codex-cli`, `cline`, `opencode`, `chatgpt`, `github`, `agentgateway` |
+| `--since TIME` | Only import items after this time: a date such as `2026-01-01` (midnight UTC), an RFC3339 time, or a window such as `30d` (see [Time arguments](../cli/#time-arguments)) | — | `claude-code`, `cursor`, `codex-cli`, `cline`, `opencode`, `chatgpt`, `github`, `agentgateway` |
 
 ## `--from agentgateway`
 

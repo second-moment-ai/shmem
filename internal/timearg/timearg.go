@@ -17,11 +17,11 @@ import (
 const Formats = "an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), " +
 	"or a window back from now (30m, 48h, 7d, 2w)"
 
-// ZoneNote says how a time without an offset is read: in the zone of the
-// machine running shmem, which for a local install is the caller's own.
-// The hosted server cannot know the caller's zone and reads it as UTC.
-const ZoneNote = "A date or time without an offset is read in the local time zone of the machine running shmem " +
-	"(UTC on the hosted server); give an RFC3339 offset when the zone matters."
+// ZoneNote says that times are UTC. A server cannot know its caller's
+// zone, and the same value must mean the same instant on every surface,
+// so a time without an offset is UTC everywhere and callers convert.
+const ZoneNote = "Times are UTC: a date or time without an offset is read as UTC, " +
+	"so convert a local time to UTC first (or give an RFC3339 offset)."
 
 // absoluteLayouts are tried in order after RFC3339.
 var absoluteLayouts = []string{
@@ -32,14 +32,14 @@ var absoluteLayouts = []string{
 var windowRe = regexp.MustCompile(`^(\d+)\s*(m|min|mins|minutes?|h|hrs?|hours?|d|days?|w|weeks?)$`)
 
 // Parse reads s as an absolute time or a window back from now. A date
-// or time without an offset is read in loc. An empty s is an error:
-// callers treat an absent argument themselves.
-func Parse(s string, now time.Time, loc *time.Location) (time.Time, error) {
+// or time without an offset is UTC. An empty s is an error: callers
+// treat an absent argument themselves.
+func Parse(s string, now time.Time) (time.Time, error) {
 	v := strings.TrimSpace(s)
 	if v == "" {
 		return time.Time{}, fmt.Errorf("empty time: want %s", Formats)
 	}
-	if t, ok := Absolute(v, loc); ok {
+	if t, ok := absolute(v); ok {
 		return t, nil
 	}
 	if d, ok := window(v); ok {
@@ -48,16 +48,14 @@ func Parse(s string, now time.Time, loc *time.Location) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("cannot read time %q: want %s", s, Formats)
 }
 
-// Absolute reads s as an RFC3339 time or a date, with or without a time
-// of day; one without an offset is read in loc. ok is false for anything
-// else, including a window back from now.
-func Absolute(s string, loc *time.Location) (_ time.Time, ok bool) {
-	v := strings.TrimSpace(s)
+// absolute reads s as an RFC3339 time or a date, with or without a time
+// of day (UTC without an offset). ok is false for anything else.
+func absolute(v string) (_ time.Time, ok bool) {
 	if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
 		return t, true
 	}
 	for _, layout := range absoluteLayouts {
-		if t, err := time.ParseInLocation(layout, v, loc); err == nil {
+		if t, err := time.Parse(layout, v); err == nil {
 			return t, true
 		}
 	}

@@ -9,24 +9,20 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/timearg"
 )
 
-// TestTimeArgZone pins how a bare date is read: in the machine's zone
-// over stdio, where the agent runs on the same machine, and as UTC on
-// the hosted server, which cannot know the caller's zone.
-func TestTimeArgZone(t *testing.T) {
+// TestTimeArgUTC: a date without an offset is UTC on every server,
+// local or hosted, so the same value means the same instant everywhere.
+func TestTimeArgUTC(t *testing.T) {
 	was := stdioTransport.Load()
 	defer stdioTransport.Store(was)
-	for _, c := range []struct {
-		stdio bool
-		zone  *time.Location
-	}{{true, time.Local}, {false, time.UTC}} {
-		stdioTransport.Store(c.stdio)
-		got, err := parseTimeRef("2026-12-01")
-		want := time.Date(2026, 12, 1, 0, 0, 0, 0, c.zone)
-		if err != nil || !got.Equal(want) {
-			t.Errorf("stdio=%v: parseTimeRef(2026-12-01) = %v, %v; want %v", c.stdio, got, err, want)
+	want := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, stdio := range []bool{true, false} {
+		stdioTransport.Store(stdio)
+		if got, err := parseTimeRef("2026-12-01"); err != nil || !got.Equal(want) {
+			t.Errorf("stdio=%v: parseTimeRef(2026-12-01) = %v, %v; want %v", stdio, got, err, want)
 		}
 	}
 	if got, err := parseTimeRef(""); err != nil || !got.IsZero() {
@@ -34,19 +30,29 @@ func TestTimeArgZone(t *testing.T) {
 	}
 }
 
-// TestAskMemoryNow: the schema's YYYY/MM/DD is accepted, and a value
-// no format matches is an error, not the real current time (#446).
+// TestAskMemoryNow: the schema's YYYY/MM/DD reaches the answer as the
+// question's date, and a value no format matches is an error, not the
+// real current time (#446).
 func TestAskMemoryNow(t *testing.T) {
-	t.Setenv("SHMEM_TREE_PATH", t.TempDir())
-	t.Setenv("SHMEM_ROOT", t.TempDir())
-	t.Setenv("SHMEM_QA_PROVIDER", "ollama")
-	l := newTestLLM()
-	if _, err := AskMemory(l, RequestScope{}, "what happened?", "2026/12/01", "", ""); err != nil {
-		t.Errorf("now=2026/12/01: %v", err)
+	localInstall(t)
+	isolateProjectEnv(t)
+	var prompt string
+	testQALLMHook = func() llm.LLM { return promptLLM{llm.NewMockLLM(), &prompt} }
+	t.Cleanup(func() { testQALLMHook = nil })
+	cs := localSession(t)
+
+	callText(t, cs, "add_memory", map[string]any{"content": "The burst clamp broke because the limiter reset on deploy.", "source": "user"})
+	callText(t, cs, "ask_memory", map[string]any{"question": "what broke the burst clamp?", "now": "2026/12/01"})
+	if !strings.Contains(prompt, "2026/12/01") {
+		t.Errorf("now=2026/12/01 did not reach the prompt as today's date:\n%s", prompt)
 	}
-	_, err := AskMemory(l, RequestScope{}, "what happened?", "last tuesday", "", "")
-	if err == nil || !strings.Contains(err.Error(), "now") {
-		t.Errorf("now=last tuesday: err = %v, want an error naming now", err)
+
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "ask_memory", Arguments: map[string]any{"question": "what broke?", "now": "last tuesday"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "now") {
+		t.Errorf("now=last tuesday: want a tool error naming now, got %+v", res.Content)
 	}
 }
 
@@ -64,6 +70,11 @@ func TestTimeArgSchemas(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cs.Close()
+	for _, hosted := range []bool{true, false} {
+		if got := serverInstructions(hosted); !strings.Contains(got, instructionsTime) {
+			t.Errorf("hosted=%v: server instructions do not say time arguments are UTC: %q", hosted, got)
+		}
+	}
 	tools, err := cs.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -107,33 +118,5 @@ func TestTimeArgSchemas(t *testing.T) {
 		if !seen[name] {
 			t.Errorf("%s: no time argument found; was it renamed?", name)
 		}
-	}
-}
-
-// TestResolveForwardedSince: a local caller's sharing call is relayed to
-// the remote, which reads a bare date as UTC, so a date or time is pinned
-// to the instant it means here first; windows and "all" pass through.
-func TestResolveForwardedSince(t *testing.T) {
-	was := stdioTransport.Load()
-	defer stdioTransport.Store(was)
-	stdioTransport.Store(true)
-	wantDate := time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local).UTC().Format(time.RFC3339)
-	for in, want := range map[string]any{
-		"2026-12-01":           wantDate,
-		"2026-12-01T08:00:00Z": "2026-12-01T08:00:00Z",
-		"7d":                   "7d",
-		"all":                  "all",
-		"":                     "",
-	} {
-		args := map[string]any{"since": in}
-		resolveForwardedSince(args)
-		if args["since"] != want {
-			t.Errorf("since %q relayed as %v, want %v", in, args["since"], want)
-		}
-	}
-	args := map[string]any{"project": "p"}
-	resolveForwardedSince(args)
-	if _, ok := args["since"]; ok {
-		t.Errorf("a call without since gained one: %v", args)
 	}
 }

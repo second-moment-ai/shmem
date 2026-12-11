@@ -320,12 +320,12 @@ func resolveQueryDBPath() string {
 	return projects.GetActiveDBPath()
 }
 
-// parseTimeArg reads a --since, --before or --now value (see timearg).
-// The CLI runs on the user's machine, so a date or time without an
-// offset is the user's local time.
+// parseTimeArg reads a --since, --before or --now value (see timearg):
+// UTC, like every surface, so the same value means the same instant
+// from the CLI as from an agent.
 func parseTimeArg(s string) (time.Time, error) {
-	return timearg.Parse(s, time.Now(), time.Local)
+	return timearg.Parse(s, time.Now())
 }
 
 // timeArgHelp is the shared wording for time flags' help text.
-const timeArgHelp = timearg.Formats + "; a date or time without an offset is local time"
+const timeArgHelp = timearg.Formats + "; UTC unless it carries an offset"

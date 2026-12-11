@@ -27,7 +27,7 @@ Uses multi-index retrieval: keyword BM25, temporal recency, and a local dense-em
 
 Every time argument (`since`, `before`, `now`) on `recall_memory`, `ask_memory`, `distill_facts`, `share_log`, and `scan_shares` takes the same formats: an RFC3339 time; a date, `YYYY-MM-DD` or `YYYY/MM/DD`, optionally with `HH:MM` or `HH:MM:SS`; or a window back from now (`30m`, `48h`, `7d`, `2w`, or a Go duration such as `1h30m`). A value in none of these forms is an error.
 
-A date or time without an offset is read in the local time zone of the machine running `shmem-mcp`. On a local install that is the agent's own machine, so `2026-12-01` is the user's midnight. The hosted server cannot know the caller's zone and reads it as UTC; give an RFC3339 offset when the zone matters. The sync cursors (`list_facts_since`, `list_memberships_since`) take RFC3339 only.
+Times are UTC on every server, local or hosted: a date or time without an offset is read as UTC, so `2026-12-01` is midnight UTC. An agent should convert a local time to UTC first, or give an RFC3339 offset; the server instructions and every time argument's description say so. The sync cursors (`list_facts_since`, `list_memberships_since`) take RFC3339 only.
 
 ## ask_memory
 
