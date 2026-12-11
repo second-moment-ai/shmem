@@ -774,7 +774,7 @@ func TestLoCoMoBenchmark(t *testing.T) {
 				fmt.Fprintf(os.Stderr, "  [conv %d, q %d] QA error: %v\n", w.convIdx, i, err)
 				generated = "NOT FOUND"
 			} else {
-				generated = qa.StripCitations(qa.ExtractAnswer(rawResponse, questionType))
+				generated = qa.StripCitations(rawResponse)
 			}
 
 			// Judge
