@@ -12,8 +12,8 @@ Use when you need raw facts from past conversations — e.g. scanning recent ent
 | `max_facts` | int | no | Maximum facts to return |
 | `token_budget` | int | no | Maximum tokens to return; uses greedy packing (default: 8000) |
 | `max_fact_tokens` | int | no | Maximum tokens per fact before truncation (default: 500) |
-| `since` | string | no | Only include facts after this time (RFC3339 or relative: `1h`, `30m`, `7d`, `2w`) |
-| `before` | string | no | Only include facts before this time (RFC3339 or relative) |
+| `since` | string | no | Only include facts after this time (see [Time arguments](#time-arguments)) |
+| `before` | string | no | Only include facts before this time |
 | `caller_user` | string | no | Filter by user (e.g. "alice@macbook") |
 | `caller_agent` | string | no | Filter by agent (e.g. "claude-code") |
 | `project` | string | no | Project name or cross-user reference like "alice/my-app". When omitted, uses the effective-project default (see below). |
@@ -23,6 +23,12 @@ Use when you need raw facts from past conversations — e.g. scanning recent ent
 
 Uses multi-index retrieval: keyword BM25, temporal recency, and a local dense-embedding index.
 
+### Time arguments
+
+Every time argument (`since`, `before`, `now`) on `recall_memory`, `ask_memory`, `distill_facts`, `share_log`, and `scan_shares` takes the same formats: an RFC3339 time; a date, `YYYY-MM-DD` or `YYYY/MM/DD`, optionally with `HH:MM` or `HH:MM:SS`; or a window back from now (`30m`, `48h`, `7d`, `2w`, or a Go duration such as `1h30m`). A value in none of these forms is an error.
+
+A date or time without an offset is read in the local time zone of the machine running `shmem-mcp`. On a local install that is the agent's own machine, so `2026-12-01` is the user's midnight. The hosted server cannot know the caller's zone and reads it as UTC; give an RFC3339 offset when the zone matters. The sync cursors (`list_facts_since`, `list_memberships_since`) take RFC3339 only.
+
 ## ask_memory
 
 Use when the user asks about past work, decisions, or conversations. Retrieves relevant facts and generates a grounded answer. Preferred over `recall_memory` for most questions.
@@ -30,7 +36,7 @@ Use when the user asks about past work, decisions, or conversations. Retrieves r
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `question` | string | yes | Natural language question |
-| `now` | string | no | Override current time for temporal reasoning (RFC3339 or `YYYY/MM/DD`) |
+| `now` | string | no | Override current time for temporal reasoning (see [Time arguments](#time-arguments)) |
 | `caller_user` | string | no | Filter context by user |
 | `caller_agent` | string | no | Filter context by agent |
 | `project` | string | no | Project name or cross-user reference. When omitted, uses the effective-project default — same shape as `recall_memory`. |
@@ -70,7 +76,7 @@ Returns the facts written after a timestamp, oldest first, as structured content
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `since` | string | yes | RFC3339 timestamp; returns facts strictly after it |
+| `since` | string | yes | RFC3339 timestamp; returns facts strictly after it. RFC3339 only: a sync cursor must be exact |
 | `limit` | int | no | Maximum facts per page (default 1000, max 5000) |
 | `project` | string | no | Only facts in this project; empty means all of the caller's projects |
 | `metadata` | object | no | Only facts whose metadata matches — same shape as `recall_memory` (see [Metadata filters](#metadata-filters)) |

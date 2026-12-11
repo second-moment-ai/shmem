@@ -88,9 +88,9 @@ func runImportGithub(repoFilters []string, orgFilter, sinceStr string, dryRun bo
 	var since time.Time
 	if sinceStr != "" {
 		var err error
-		since, err = time.Parse("2006-01-02", sinceStr)
+		since, err = parseTimeArg(sinceStr)
 		if err != nil {
-			return fmt.Errorf("invalid --since date %q: expected YYYY-MM-DD", sinceStr)
+			return fmt.Errorf("invalid --since: %w", err)
 		}
 	}
 

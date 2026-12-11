@@ -4,29 +4,9 @@ import (
 	"math"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/second-moment-ai/shmem/internal/types"
 )
-
-func TestParseRelativeDays(t *testing.T) {
-	cases := map[string]time.Duration{
-		"1d": 24 * time.Hour,
-		"3d": 72 * time.Hour,
-		"2w": 14 * 24 * time.Hour,
-	}
-	for in, want := range cases {
-		got, err := parseRelativeDays(in)
-		if err != nil || got != want {
-			t.Errorf("parseRelativeDays(%q) = %v, %v; want %v", in, got, err, want)
-		}
-	}
-	for _, bad := range []string{"", "d", "xd", "5x"} {
-		if _, err := parseRelativeDays(bad); err == nil {
-			t.Errorf("parseRelativeDays(%q) must error", bad)
-		}
-	}
-}
 
 func TestWindowContent(t *testing.T) {
 	s := "abcdefghij" // 10 runes

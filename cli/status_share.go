@@ -363,7 +363,7 @@ facts.`,
 		},
 	}
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "No output")
-	cmd.Flags().StringVar(&since, "since", "", `Replay memory from this time (YYYY-MM-DD, RFC3339, or relative like 30d), or "all"; nominates only`)
+	cmd.Flags().StringVar(&since, "since", "", `Replay memory from this time, or "all"; nominates only. Time: `+timeArgHelp)
 	cmd.Flags().BoolVar(&autoShare, "auto-share", false, `With --since: let "mode: share" rules share what the replay finds without review`)
 	return cmd
 }
@@ -655,7 +655,7 @@ func newShareLogCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&project, "project", "", "Only events from this shared project")
-	cmd.Flags().StringVar(&since, "since", "", "Only events after this time (relative like 7d, 48h, 2w, or a date)")
+	cmd.Flags().StringVar(&since, "since", "", "Only events after this time: "+timeArgHelp)
 	cmd.Flags().BoolVar(&all, "all", false, "Include private judgments (discards and forgets), which no one else sees")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
 	return cmd

@@ -159,9 +159,9 @@ Examples:
 				var since time.Time
 				if sinceStr != "" {
 					var err error
-					since, err = time.Parse("2006-01-02", sinceStr)
+					since, err = parseTimeArg(sinceStr)
 					if err != nil {
-						return fmt.Errorf("invalid --since date %q: expected YYYY-MM-DD", sinceStr)
+						return fmt.Errorf("invalid --since: %w", err)
 					}
 				}
 				return runImportClaude(claudeProject, since, dryRun, targetProject)
@@ -169,9 +169,9 @@ Examples:
 				var since time.Time
 				if sinceStr != "" {
 					var err error
-					since, err = time.Parse("2006-01-02", sinceStr)
+					since, err = parseTimeArg(sinceStr)
 					if err != nil {
-						return fmt.Errorf("invalid --since date %q: expected YYYY-MM-DD", sinceStr)
+						return fmt.Errorf("invalid --since: %w", err)
 					}
 				}
 				return runImportCursor(since, dryRun, targetProject)
@@ -179,9 +179,9 @@ Examples:
 				var since time.Time
 				if sinceStr != "" {
 					var err error
-					since, err = time.Parse("2006-01-02", sinceStr)
+					since, err = parseTimeArg(sinceStr)
 					if err != nil {
-						return fmt.Errorf("invalid --since date %q: expected YYYY-MM-DD", sinceStr)
+						return fmt.Errorf("invalid --since: %w", err)
 					}
 				}
 				return runImportCodex(since, dryRun, targetProject)
@@ -189,9 +189,9 @@ Examples:
 				var since time.Time
 				if sinceStr != "" {
 					var err error
-					since, err = time.Parse("2006-01-02", sinceStr)
+					since, err = parseTimeArg(sinceStr)
 					if err != nil {
-						return fmt.Errorf("invalid --since date %q: expected YYYY-MM-DD", sinceStr)
+						return fmt.Errorf("invalid --since: %w", err)
 					}
 				}
 				return runImportCline(since, dryRun, targetProject)
@@ -199,9 +199,9 @@ Examples:
 				var since time.Time
 				if sinceStr != "" {
 					var err error
-					since, err = time.Parse("2006-01-02", sinceStr)
+					since, err = parseTimeArg(sinceStr)
 					if err != nil {
-						return fmt.Errorf("invalid --since date %q: expected YYYY-MM-DD", sinceStr)
+						return fmt.Errorf("invalid --since: %w", err)
 					}
 				}
 				return runImportOpenCode(since, dryRun, targetProject)
@@ -209,9 +209,9 @@ Examples:
 				var since time.Time
 				if sinceStr != "" {
 					var err error
-					since, err = time.Parse("2006-01-02", sinceStr)
+					since, err = parseTimeArg(sinceStr)
 					if err != nil {
-						return fmt.Errorf("invalid --since date %q: expected YYYY-MM-DD", sinceStr)
+						return fmt.Errorf("invalid --since: %w", err)
 					}
 				}
 				var zipPath string
@@ -226,9 +226,9 @@ Examples:
 				var since time.Time
 				if sinceStr != "" {
 					var err error
-					since, err = time.Parse("2006-01-02", sinceStr)
+					since, err = parseTimeArg(sinceStr)
 					if err != nil {
-						return fmt.Errorf("invalid --since date %q: expected YYYY-MM-DD", sinceStr)
+						return fmt.Errorf("invalid --since: %w", err)
 					}
 				}
 				return runImportAgentgateway(agwDB, since, agwLimit, dryRun, targetProject, agwIncludeSystem)
@@ -253,7 +253,7 @@ Examples:
 
 	// --from claude flags
 	cmd.Flags().StringVar(&claudeProject, "claude-project", "", "Filter to a specific Claude project directory name (--from claude-code)")
-	cmd.Flags().StringVar(&sinceStr, "since", "", "Only import items after this date, YYYY-MM-DD (--from claude-code, cursor, codex-cli, cline, chatgpt, or github)")
+	cmd.Flags().StringVar(&sinceStr, "since", "", "Only import items after this time (--from claude-code, cursor, codex-cli, cline, opencode, chatgpt, agentgateway, or github): "+timeArgHelp)
 
 	// --from files flags
 	cmd.Flags().StringVar(&includeExts, "include", ".md,.txt", "Comma-separated file extensions to include when walking directories (--from files)")

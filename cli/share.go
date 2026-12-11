@@ -87,7 +87,7 @@ Examples:
 	cmd.PersistentPreRunE = requireShareServer
 	cmd.Flags().StringArrayVar(&f.to, "to", nil, "Target project (bare name = yours, owner/name = a co-writable space); repeatable")
 	cmd.Flags().BoolVar(&f.create, "create", false, "Create an explicit --to project that doesn't exist yet")
-	cmd.Flags().StringVar(&f.since, "since", "", "Distill facts after this time (RFC3339 or relative: 2h, 1d) into one fact")
+	cmd.Flags().StringVar(&f.since, "since", "", "Distill facts after this time into one fact (default 4h): "+timeArgHelp)
 	cmd.Flags().StringVar(&f.about, "about", "", "Focus the distillation on a topic")
 	cmd.Flags().BoolVar(&f.edit, "edit", false, "Open in $EDITOR first; the edited revision is what ships")
 	cmd.Flags().BoolVar(&f.draft, "draft", false, "Mint the distilled fact but don't share it")

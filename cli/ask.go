@@ -267,18 +267,9 @@ otherwise fails with setup instructions.`,
 				SkipTrimWarning: true,
 			}}
 			if nowOverride != "" {
-				parsedNow := time.Time{}
-				for _, layout := range []string{
-					time.RFC3339, "2006/01/02 15:04", "2006/01/02",
-					"2006-01-02T15:04:05", "2006-01-02 15:04", "2006-01-02",
-				} {
-					if parsed, err := time.Parse(layout, nowOverride); err == nil {
-						parsedNow = parsed
-						break
-					}
-				}
-				if parsedNow.IsZero() {
-					return fmt.Errorf("cannot parse --now %q (use RFC3339 or YYYY/MM/DD)", nowOverride)
+				parsedNow, err := parseTimeArg(nowOverride)
+				if err != nil {
+					return fmt.Errorf("invalid --now: %w", err)
 				}
 				askOpts[0].Now = parsedNow
 			}
@@ -357,8 +348,8 @@ otherwise fails with setup instructions.`,
 
 	cmd.Flags().StringVarP(&treePath, "tree", "t", "", "Path to MemoryDB directory")
 	cmd.Flags().IntVarP(&maxFacts, "max-facts", "n", 150, "Max facts to retrieve (default raised from 50→150 in v0.2.3 — synthesis-style questions need more headroom; the 150K token budget still caps total prompt size)")
-	cmd.Flags().StringVar(&nowOverride, "now", "", "Override current time for temporal reasoning and time filters (RFC3339 or YYYY/MM/DD)")
-	cmd.Flags().StringVar(&sinceFlag, "since", "", "Only consider facts after this time (RFC3339 or relative: 1h, 7d, 2w). Tightens the QA context when sessions are long.")
+	cmd.Flags().StringVar(&nowOverride, "now", "", "Override current time for temporal reasoning and time filters: "+timeArgHelp)
+	cmd.Flags().StringVar(&sinceFlag, "since", "", "Only consider facts after this time: "+timeArgHelp+". Tightens the QA context when sessions are long.")
 	cmd.Flags().StringVarP(&project, "project", "p", "", "Restrict to this project tag")
 	cmd.Flags().BoolVar(&here, "here", false, "Restrict to the cwd-walked project alone (no shared spaces; disables auto-broaden)")
 	cmd.Flags().BoolVar(&global, "global", false, "Search every project (opt out of the auto-default current-project scope)")

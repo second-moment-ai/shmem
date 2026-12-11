@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +13,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
+	"github.com/second-moment-ai/shmem/internal/timearg"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -305,8 +304,8 @@ Other filters:
 	cmd.Flags().BoolVar(&mine, "mine", false, "Restrict to facts the calling user authored (uses SHMEM_CALLER_USER)")
 	cmd.Flags().BoolVar(&sharedOnly, "shared", false, "Restrict to shared facts only")
 	cmd.Flags().BoolVar(&privateOnly, "private", false, "Restrict to private facts only")
-	cmd.Flags().StringVar(&since, "since", "", "Only include facts after this time (RFC3339 or relative: 1h, 7d, 2w)")
-	cmd.Flags().StringVar(&before, "before", "", "Only include facts before this time (RFC3339 or relative: 1h, 7d, 2w)")
+	cmd.Flags().StringVar(&since, "since", "", "Only include facts after this time: "+timeArgHelp)
+	cmd.Flags().StringVar(&before, "before", "", "Only include facts before this time: "+timeArgHelp)
 	cmd.Flags().StringArrayVar(&metaFlags, "meta", nil, metaFlagHelp)
 
 	return cmd
@@ -321,35 +320,12 @@ func resolveQueryDBPath() string {
 	return projects.GetActiveDBPath()
 }
 
-var relTimeArgRe = regexp.MustCompile(`^(\d+)\s*(m|min|minutes?|h|hours?|d|days?|w|weeks?)$`)
-
+// parseTimeArg reads a --since, --before or --now value (see timearg).
+// The CLI runs on the user's machine, so a date or time without an
+// offset is the user's local time.
 func parseTimeArg(s string) (time.Time, error) {
-	for _, layout := range []string{
-		time.RFC3339,
-		"2006/01/02 15:04", "2006/01/02",
-		"2006-01-02T15:04:05", "2006-01-02 15:04", "2006-01-02",
-	} {
-		if t, err := time.Parse(layout, s); err == nil {
-			return t, nil
-		}
-	}
-
-	m := relTimeArgRe.FindStringSubmatch(strings.TrimSpace(strings.ToLower(s)))
-	if m != nil {
-		n, _ := strconv.Atoi(m[1])
-		var d time.Duration
-		switch m[2][0] {
-		case 'm':
-			d = time.Duration(n) * time.Minute
-		case 'h':
-			d = time.Duration(n) * time.Hour
-		case 'd':
-			d = time.Duration(n) * 24 * time.Hour
-		case 'w':
-			d = time.Duration(n) * 7 * 24 * time.Hour
-		}
-		return time.Now().Add(-d), nil
-	}
-
-	return time.Time{}, fmt.Errorf("cannot parse time %q (use RFC3339 or relative like 1h, 7d, 2w)", s)
+	return timearg.Parse(s, time.Now(), time.Local)
 }
+
+// timeArgHelp is the shared wording for time flags' help text.
+const timeArgHelp = timearg.Formats + "; a date or time without an offset is local time"
