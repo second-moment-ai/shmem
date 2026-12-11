@@ -95,12 +95,33 @@ type StudyModelResult struct {
 	// Corpus is what the accuracy below was measured against. Without it an
 	// accuracy is uninterpretable: the oracle and _s corpora differ by ~75x
 	// in haystack size and tens of points in score.
-	Corpus          corpusInfo                 `json:"corpus"`
+	Corpus corpusInfo `json:"corpus"`
+	// Scoring names how the judge's input was formed from each reply (see
+	// currentScoring). Like the corpus, it must match for a run to resume.
+	Scoring         string                     `json:"scoring,omitempty"`
 	OverallAccuracy float64                    `json:"overall_accuracy"`
 	AvgQALatencyMs  float64                    `json:"avg_qa_latency_ms"`
 	TotalTimeS      float64                    `json:"total_time_s"`
 	ByType          map[string]StudyTypeResult `json:"by_type"`
 	PerQuestion     []StudyQuestionResult      `json:"per_question"`
+}
+
+// currentScoring identifies what the judge grades. Change it whenever that
+// changes, so a resumed run cannot report one accuracy over rows graded two
+// ways. Files with no value predate the stamp; their rows were graded on an
+// answer cut down from the reply, so they never match.
+const currentScoring = "whole-reply-v1"
+
+// checkResumeScoring reports whether rows saved under scoring saved may be
+// kept alongside rows graded now.
+func checkResumeScoring(saved string) error {
+	if saved == currentScoring {
+		return nil
+	}
+	if saved == "" {
+		saved = "unrecorded (written before results carried a scoring)"
+	}
+	return fmt.Errorf("its answers were graded under scoring %s, and this run grades under %s", saved, currentScoring)
 }
 
 type StudyTypeResult struct {
@@ -324,7 +345,8 @@ func buildAllDBs(t *testing.T, items []longMemEvalItem) []prebuiltDB {
 // resuming a run whose first half read a different corpus would silently
 // publish one accuracy over two different haystacks, labelled as one. A
 // pre-corpus-key file (anything written before results recorded a digest) is
-// unknown rather than matching, and is treated the same way.
+// unknown rather than matching, and is treated the same way. It refuses a
+// scoring change for the same reason: see currentScoring.
 func loadExistingResults(t *testing.T, path string) map[string]StudyQuestionResult {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -349,6 +371,11 @@ func loadExistingResults(t *testing.T, path string) map[string]StudyQuestionResu
 			"  now:     %s (%s)\n"+
 			"Delete the file to start this arm over, or point LONGMEMEVAL_PATH at the original corpus.",
 			path, len(existing.PerQuestion), was, loadedCorpus.Digest, loadedCorpus.Name)
+	}
+	if err := checkResumeScoring(existing.Scoring); err != nil {
+		t.Fatalf("refusing to resume %s (%d answers): %v\n"+
+			"Delete the file to start this arm over.",
+			path, len(existing.PerQuestion), err)
 	}
 
 	results := make(map[string]StudyQuestionResult, len(existing.PerQuestion))
@@ -1401,6 +1428,7 @@ func saveStudyResults(t *testing.T, path string, model ModelEntry,
 		Provider:        model.Provider,
 		ModelID:         model.Model,
 		Corpus:          loadedCorpus,
+		Scoring:         currentScoring,
 		OverallAccuracy: float64(qaCorrect) / float64(len(results)),
 		AvgQALatencyMs:  totalQALatency / float64(len(results)),
 		TotalTimeS:      totalTime.Seconds(),
