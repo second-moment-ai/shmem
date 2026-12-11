@@ -86,8 +86,12 @@ func addProjectTools(server *mcp.Server, l llm.LLM) {
 				}
 				return nil, nil, fmt.Errorf("no authenticated identity on this request (unauthenticated server?)")
 			}
+			a, err := opAccountGet.Run(context.Background(), callerOf(request), struct{}{})
+			if err != nil {
+				return nil, nil, err
+			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: scope.User}},
+				Content: []mcp.Content{&mcp.TextContent{Text: a.Account}},
 			}, nil, nil
 		},
 	)

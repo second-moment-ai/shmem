@@ -204,10 +204,12 @@ cmd/
   shmem/main.go          # CLI binary
   shmem-mcp/main.go      # MCP server binary (calls servermain.Main)
 cli/                     # CLI subcommands (init, add, ask, query, delete, hook, docs at top level; status, project, group, build, migrate under admin)
-mcpserver/server.go      # MCP tool functions (41 tools, testable without MCP)
+mcpserver/server.go      # MCP tool functions (testable without MCP)
+mcpserver/operations.go  # Operations (internal/ops) behind the MCP tools and the HTTP API (/v1, httpapi.go)
 servermain/              # The shmem-mcp program as a package, for builds that wrap it
 serverauth/              # HTTP auth: Verifier/Directory interfaces; keysfile/ (keys.json), oidcauth/ (OIDC tokens), accountdb/ (auth.db)
 internal/
+  ops/                   # Operation, Caller, coded errors: one set of operations, every transport an adapter
   types/                 # Fact, Source, CallerIdentity
   store/                 # SQLite-backed FactStore + FTS5 keyword index + embedding vectors (WAL mode, SQLite C library)
   index/                 # TemporalIndex, EmbeddingIndex
@@ -231,6 +233,7 @@ docs/site/content/       # The published docs, also embedded in the binary (`shm
 - **Disk is ground truth**: MCP server reloads from disk on every operation
 - **Full-scan for small datasets**: Below 10K facts, direct scoring achieves optimal accuracy
 - **SHMEM_QA_PROVIDER**: Separate LLM provider for QA synthesis vs routing
+- **Operations first, transports as adapters**: a server capability is an operation (`internal/ops`, registered in `mcpserver/operations.go`) with typed input and output, a kind (read/write), a `/v1` route and coded errors. MCP tools and the HTTP API both call it; business logic never lives in a tool handler or a route. `TestOperationParity` holds every tool to running operations, being MCP-only for a stated reason (sync, this machine), or being on the shrinking `toolsToMigrate` list.
 - **Author stamp ≠ account identity**: `caller_user` (from `SHMEM_CALLER_USER`) is a device-qualified author stamp; `owner_user` and every authorization check use the account identity from the bearer token. Never reconcile the two by parsing (an account id can itself be an email).
 
 ## Where the details live

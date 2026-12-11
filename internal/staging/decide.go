@@ -27,7 +27,7 @@ func Discard(root, id, actorUser, actorAgent string) error {
 		return err
 	}
 	if it.Status != StatusStaged {
-		return fmt.Errorf("%s is already %s", id, it.Status)
+		return fmt.Errorf("%s is already %s: %w", id, it.Status, ErrNotStaged)
 	}
 	if err := ib.SetStatus(id, StatusDiscarded, it.DistilledID); err != nil {
 		return err

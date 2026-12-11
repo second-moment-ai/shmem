@@ -491,7 +491,7 @@ func (d *DB) Get(id string) (Item, error) {
 			return it, nil
 		}
 	}
-	return Item{}, fmt.Errorf("nomination %s not found", id)
+	return Item{}, fmt.Errorf("nomination %s %w", id, ErrNominationNotFound)
 }
 
 // SetNote annotates an item (e.g. "blocked by rule" on a failed

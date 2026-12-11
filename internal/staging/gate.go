@@ -28,6 +28,14 @@ import (
 // share-mode rule the user wrote — the pipeline NOMINATES, it never
 // publishes on its own.
 
+// ErrNominationNotFound is returned (wrapped) for a nomination id that
+// names no nomination.
+var ErrNominationNotFound = errors.New("not found")
+
+// ErrNotStaged is returned (wrapped) when a nomination is acted on that
+// is no longer staged: already shared, discarded, or forgotten.
+var ErrNotStaged = errors.New("no longer staged")
+
 // ErrNoServer is returned by sharing surfaces with no shmem server to
 // share through: sharing is how what you share reaches anyone else, so
 // it needs one.

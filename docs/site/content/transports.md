@@ -91,7 +91,7 @@ shmem-mcp --transport streamable-http --port 8705
 - `/auth/callback` is the page a browser lands on when `shmem login` runs where no browser can reach the machine (over SSH, or with `--no-browser`): it shows a sign-in code to paste back into the terminal. Its address carries a live authorization code, so keep this path's query string out of proxy and load-balancer access logs; `shmem-mcp` keeps no access log of its own. A provider with its own CLI client ID (rather than the metadata document) must list `https://<host>/auth/callback` as a redirect URI and set `SHMEM_AUTH_CALLBACK_REGISTERED=1` before the CLI uses the page.
 - A request whose token the server can't verify, because its account database or the identity provider's userinfo endpoint is unreachable, times out, or answers 5xx or 429, gets a 503 with `Retry-After` and no `WWW-Authenticate` challenge, so clients don't send the user to sign in again. The cause is in the server log (`auth: could not verify a token: ...`), not the response. Signatures are checked against the provider's signing keys, which the server caches; a token signed with a key it can't fetch, or any OIDC token when the provider was unreachable at startup, is still answered 401.
 - Identity providers that depart from these standards are adapted by an `oidcauth.Provider` (accepted tokens, the CLI's client ID, ending sessions, and optionally refusing tokens by their claims, such as the organization signed in to), set by a build of `shmem-mcp` that wraps `servermain.Main`. The standard build follows the standards.
-- A build can also serve its own page for fact links (a `Routes` handler for `GET /f/{id}`, which replaces the server's plain one) and let a browser session it signs in read the HTTP API (`servermain.Options.APIAuth`: reads under `/v1` only, never MCP).
+- A build can also serve its own page for fact links (a `Routes` handler for `GET /f/{id}`, which replaces the server's plain one) and let a browser session it signs in use the HTTP API (`servermain.Options.APIAuth`: `/v1` only, never MCP; see [The HTTP API](#the-http-api)).
 
 Client side (`.mcp.json`):
 
@@ -106,3 +106,38 @@ Client side (`.mcp.json`):
   }
 }
 ```
+
+## The HTTP API
+
+A server with accounts also serves an HTTP API under `/v1`, for programs
+and web pages. It offers the same operations as the MCP tools, run by the
+same code; an MCP tool is a presentation of one or more operations for a
+model, and a `/v1` route is the same operation as JSON. The server's own
+MCP-only tools are plumbing between a machine and its server (sync) or
+settings of the machine itself.
+
+| Route | Operation |
+|---|---|
+| `GET /v1/account` | The account the caller is signed in as |
+| `GET /v1/facts/{id}` | One fact, as the caller may see it (what `share_show` shows for a fact id) |
+| `GET /v1/nominations/{id}?to=<target>` | What sharing a nomination would publish (`share_show` with a nomination id) |
+| `POST /v1/nominations/{id}/discard` | Discard a staged nomination (`discard_nomination`) |
+| `GET /v1/shares/log?project=&since=&include_private=` | Share and unshare history (`share_log`) |
+
+More operations move onto the API release by release, as the MCP tools are
+built on them.
+
+**Credentials.** The account's bearer token, as for MCP
+(`Authorization: Bearer …`), or a browser session a build signs in
+(`servermain.Options.APIAuth`). A session's writes must also send the
+header `X-Shmem-Request` (any value) and, when the browser names an
+origin, come from the server's own (`SHMEM_SERVER_DOMAIN`): a page on
+another site can't set that header without a CORS preflight, which the
+server never grants.
+
+**Errors** are JSON, `{"error": {"code": "…", "message": "…"}}`, with
+the status the code implies: `invalid` 400, `unauthenticated` 401,
+`forbidden` 403, `not_found` 404, `conflict` 409, `unavailable` 503 (with
+`Retry-After`), `internal` 500. `not_found` also answers for what exists
+but isn't shared with the caller, so an id never reveals that something
+exists. Responses are `Cache-Control: private, no-store`.
