@@ -10,6 +10,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -63,7 +64,7 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 	if !types.ValidFactID(factID) {
 		return "", fmt.Errorf("invalid fact id %q", factID)
 	}
-	if project == "" || project == "default" {
+	if projects.IsDefault(project) {
 		return "", fmt.Errorf("memberships name a real project; %q is the default (absence of membership)", project)
 	}
 	if payload != nil {

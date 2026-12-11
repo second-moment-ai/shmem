@@ -624,6 +624,9 @@ func warnUnknownRuleTargets(ctx context.Context, cfg staging.RulesConfig) {
 				rt.Where, rt.Target, chk.Hint())
 		}
 	}
+	for _, w := range cfg.Warnings() {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+	}
 }
 
 // newShareLogCmd implements `shmem share log` — ONE history of shared
