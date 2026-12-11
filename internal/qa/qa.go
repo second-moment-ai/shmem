@@ -122,6 +122,8 @@ func normalizeForPromptMatch(s string) string {
 
 // Result holds the output of a grounded QA query.
 type Result struct {
+	// Answer is the reader's whole reply, the same text as RawResponse.
+	// Both fields are kept for API compatibility.
 	Answer         string
 	RawResponse    string // unprocessed LLM output (preserves formatting)
 	QuestionType   QuestionType
@@ -658,10 +660,10 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	}
 
 	// Renumber the citation markers 1..n by first appearance, dropping
-	// any that name no record, then extract the answer from the result.
+	// any that name no record. The answer is the whole rendered reply.
 	marked, cited := resolveCitations(rawResponse, records)
 	rawResponse = RenderCitations(marked)
-	answer := ExtractAnswer(rawResponse, questionType)
+	answer := rawResponse
 	if note := completion.TruncationNote(); note != "" {
 		answer += note
 		rawResponse += note

@@ -1547,11 +1547,8 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	// not break the user's read.
 	_ = memDB.Store.LogRetrievals("ask", result.FactIDs, question, reader.User, reader.Agent)
 
-	// Format response. Use the raw LLM response, not result.Answer —
-	// Answer goes through ExtractAnswer which is tuned for the
-	// LongMemEval judge (flattens numbered lists, strips markdown).
-	// Chat clients (Claude Desktop, Cursor, etc.) want the model's
-	// natural format.
+	// Format response: the model's whole reply (result.RawResponse,
+	// which result.Answer equals), in its natural format.
 	header := fmt.Sprintf("[%s, %d facts, retrieval=%.0fms, synthesis=%.0fms]",
 		result.QuestionType, result.FactsConsulted, result.RetrievalMs, result.SynthesisMs)
 

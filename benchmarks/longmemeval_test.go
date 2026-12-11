@@ -331,8 +331,8 @@ func answerQuestion(question string, facts []types.Fact, qaLLM llm.LLM,
 		return "", latencyMs, fmt.Errorf("QA call: %w", err)
 	}
 
-	// Extract answer
-	answer := qa.StripCitations(qa.ExtractAnswer(rawResponse, questionType))
+	// The judge grades the whole reply, citations stripped.
+	answer := qa.StripCitations(rawResponse)
 	return answer, latencyMs, nil
 }
 
