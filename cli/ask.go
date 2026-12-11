@@ -374,10 +374,8 @@ otherwise fails with setup instructions.`,
 // printAskAnswer prints an answer and, when it cites facts, the Sources
 // block that resolves its [n] markers.
 //
-// It prints the raw LLM response, not result.Answer — Answer goes
-// through ExtractAnswer, which is tuned for the LongMemEval judge (joins
-// numbered lists with spaces, strips markdown). Chat users want the
-// model's natural format.
+// It prints the model's whole reply (result.RawResponse, which
+// result.Answer equals), in the model's natural format.
 func printAskAnswer(w io.Writer, result qa.Result, now time.Time) {
 	fmt.Fprintln(w, result.RawResponse)
 	if sources := qa.FormatSources(result.Citations, now, false); sources != "" {
