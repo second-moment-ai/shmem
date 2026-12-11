@@ -584,6 +584,9 @@ func targetWarnings(pub sharing.Publisher, pending []staging.Item, cfg staging.R
 				rt.Where, rt.Target, chk.Hint()))
 		}
 	}
+	for _, w := range cfg.Warnings() {
+		add(w)
+	}
 	return out
 }
 

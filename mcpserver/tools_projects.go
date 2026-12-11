@@ -31,12 +31,12 @@ func addProjectTools(server *mcp.Server, l llm.LLM) {
 			// An account's projects are the projects.list operation; a
 			// local server lists this machine's.
 			if scope.User != "" && scope.Root != "" {
-				p, err := opProjectsList.Run(ctx, callerOf(request), struct{}{})
+				p, err := opProjectsList.Run(ctx, callerOf(request), projectsListIn{Current: scope.Project})
 				if err != nil {
 					return nil, nil, err
 				}
 				return &mcp.CallToolResult{
-					Content: []mcp.Content{&mcp.TextContent{Text: renderScopedProjects(p)}},
+					Content: []mcp.Content{&mcp.TextContent{Text: renderProjects(p)}},
 				}, nil, nil
 			}
 			result, err := ListAllProjects(scope)

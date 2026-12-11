@@ -582,6 +582,13 @@ var opSharesCreate = &ops.Op[sharesCreateIn, ShareResult]{
 			return ShareResult{}, err
 		}
 		p := ws.Pub
+		// The default project is the absence of a membership: nothing to
+		// share into. Refused before anything is minted or sent.
+		if in.To != "" {
+			if err := projects.ShareTargetError(p.OwnTarget(in.To)); err != nil {
+				return ShareResult{}, ops.Wrap(ops.Invalid, err)
+			}
+		}
 		ids := in.FactIDs
 		preAimed := ""
 		if in.NominationID != "" {
@@ -641,6 +648,12 @@ var opSharesCreate = &ops.Op[sharesCreateIn, ShareResult]{
 		}
 		// The account's own name as owner is its own project.
 		target = p.OwnTarget(target)
+		if terr := projects.ShareTargetError(target); terr != nil {
+			if minted != "" {
+				_, _ = DeleteMemory(llm.NewMockLLM(), ws.Scope, []string{minted})
+			}
+			return ShareResult{}, ops.Wrap(ops.Invalid, terr)
+		}
 		res, err := p.Share(ids, target)
 		if err != nil {
 			// A failed share must leave no residue: delete the fact
@@ -884,6 +897,9 @@ var opNominationsRetarget = &ops.Op[nominationsRetargetIn, staging.RetargetResul
 		to := strings.TrimSpace(in.To)
 		if to != "" {
 			to = p.OwnTarget(to)
+			if err := projects.ShareTargetError(to); err != nil {
+				return staging.RetargetResult{}, ops.Wrap(ops.Invalid, err)
+			}
 			if chk := p.TargetResolver().Check(to); chk.Status == sharing.TargetUnknown {
 				return staging.RetargetResult{}, ops.Errorf(ops.Invalid, "unknown target %s — %s", to, chk.Hint())
 			}
@@ -973,7 +989,7 @@ var opProjectGrantsCreate = &ops.Op[projectGrantsCreateIn, ProjectGrant]{
 		// The default project holds everything captured outside a
 		// project, so one grant would open the whole capture stream to a
 		// group. Only named projects are shared.
-		if in.Project == "" || in.Project == projects.DefaultProject {
+		if projects.IsDefault(in.Project) {
 			return ProjectGrant{}, ops.Errorf(ops.Invalid, "the default project can't be shared: it holds everything captured outside a project. Create a project for what you want to share (create_project), then share that")
 		}
 		projectPath, err := projectDir(c.Root, in.Project)
@@ -1010,10 +1026,7 @@ var opProjectGrantsDelete = &ops.Op[projectGrantsDeleteIn, ProjectGrantsRemoved]
 		if c.User == "" {
 			return ProjectGrantsRemoved{}, errSharingNeedsAuth
 		}
-		projectName := in.Project
-		if projectName == "" {
-			projectName = projects.DefaultProject
-		}
+		projectName := projects.DisplayName(in.Project)
 		projectPath, err := existingProjectDir(c.Root, projectName)
 		if err != nil {
 			return ProjectGrantsRemoved{}, ops.Wrap(ops.Invalid, err)

@@ -36,12 +36,7 @@ type localOnlyList struct {
 func localOnlyPath() string { return filepath.Join(GetShmemRoot(), localOnlyFile) }
 
 // canonical names a project as the local-only list does.
-func canonical(project string) string {
-	if project == "" {
-		return DefaultProject
-	}
-	return project
-}
+func canonical(project string) string { return DisplayName(project) }
 
 // LocalOnlyProjects returns the local-only projects, sorted. A missing
 // or unreadable list is empty.

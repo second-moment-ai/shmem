@@ -275,8 +275,13 @@ var opPeopleList = &ops.Op[struct{}, People]{
 
 // ProjectEntry is one of the caller's projects.
 type ProjectEntry struct {
-	Name string `json:"name"`
-	// Current marks the project the request runs in.
+	Name        string `json:"name"`
+	Facts       int    `json:"facts"`
+	Description string `json:"description,omitempty"`
+	// LocalOnly marks a project that stays on this machine (a local
+	// server's only).
+	LocalOnly bool `json:"local_only,omitempty"`
+	// Current marks the project named as current.
 	Current bool `json:"current"`
 }
 
@@ -285,34 +290,19 @@ type Projects struct {
 	Projects []ProjectEntry `json:"projects"`
 }
 
-// scopedProjects lists the projects under root, as listProjectsScoped
-// shows them: config dirs whose names are valid project names.
-func scopedProjects(root, current string) (Projects, error) {
-	entries, err := os.ReadDir(filepath.Join(root, "projects"))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return Projects{Projects: []ProjectEntry{}}, nil
-		}
-		return Projects{}, fmt.Errorf("read projects dir: %w", err)
-	}
-	out := Projects{Projects: []ProjectEntry{}}
-	for _, entry := range entries {
-		if !entry.IsDir() || projects.ValidateProjectName(entry.Name()) != nil {
-			continue
-		}
-		out.Projects = append(out.Projects, ProjectEntry{Name: entry.Name(), Current: entry.Name() == current})
-	}
-	return out, nil
+type projectsListIn struct {
+	// Current names the project to mark as current (default: default).
+	Current string `query:"current" json:"current,omitempty"`
 }
 
-var opProjectsList = &ops.Op[struct{}, Projects]{
-	Info: ops.Info{Name: "projects.list", Summary: "The caller's projects.",
+var opProjectsList = &ops.Op[projectsListIn, Projects]{
+	Info: ops.Info{Name: "projects.list", Summary: "The caller's projects, with their fact counts.",
 		Kind: ops.Read, HTTP: ops.Route{Method: "GET", Path: "/v1/projects"}},
-	Run: func(_ context.Context, c ops.Caller, _ struct{}) (Projects, error) {
+	Run: func(_ context.Context, c ops.Caller, in projectsListIn) (Projects, error) {
 		if err := needCaller(c, "requires authenticated access"); err != nil {
 			return Projects{}, err
 		}
-		p, err := scopedProjects(rootOf(scopeOf(c)), projects.DefaultProject)
+		p, err := projectsOf(scopeOf(c), projects.DisplayName(in.Current))
 		return p, classifyGroups(err)
 	},
 }
@@ -396,16 +386,19 @@ var opProjectsGet = &ops.Op[projectIn, ProjectInfo]{
 		if err != nil {
 			return ProjectInfo{}, classifyGroups(fmt.Errorf("count facts: %w", err))
 		}
-		info := ProjectInfo{Name: in.Name, Facts: counts[in.Name], Grants: []ProjectAccess{}}
+		// Facts in no project are the default project's, as every
+		// listing counts them.
+		name := projects.DisplayName(in.Name)
+		info := ProjectInfo{Name: name, Facts: projects.FoldCounts(counts)[name], Grants: []ProjectAccess{}}
 		// A tag that cannot name a config dir has none.
-		projectPath, statErr := existingProjectDir(scope.Root, in.Name)
+		projectPath, statErr := existingProjectDir(scope.Root, name)
 		if statErr == nil {
 			_, statErr = os.Stat(projectPath)
 		} else {
 			statErr = os.ErrNotExist
 		}
 		if info.Facts == 0 && os.IsNotExist(statErr) {
-			return ProjectInfo{}, ops.Errorf(ops.NotFound, "project %q not found", in.Name)
+			return ProjectInfo{}, ops.Errorf(ops.NotFound, "project %q not found", name)
 		}
 		if statErr == nil {
 			info.Config, info.ConfigDir = true, projectPath
@@ -439,7 +432,7 @@ var opProjectsDelete = &ops.Op[projectIn, ProjectDeleted]{
 		if err := needCaller(c, "requires authenticated access"); err != nil {
 			return ProjectDeleted{}, err
 		}
-		if in.Name == "default" {
+		if projects.IsDefault(in.Name) {
 			return ProjectDeleted{}, ops.Errorf(ops.Invalid, "cannot delete the default project")
 		}
 		deleted, retracted, err := deleteProject(scopeOf(c), in.Name)

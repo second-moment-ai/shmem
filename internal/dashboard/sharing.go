@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/sharestatus"
@@ -62,6 +63,10 @@ func CloseSharing() { _ = shareSession.Close() }
 
 // shareCallBudget bounds one server call behind a sharing view.
 const shareCallBudget = 15 * time.Second
+
+// projectInfoFanout caps the project_info calls the share-target picker
+// has in flight at once.
+const projectInfoFanout = 8
 
 // gatedShare refuses a sharing route with no server to share through.
 func (s *Server) gatedShare(h http.HandlerFunc) http.HandlerFunc {
@@ -281,6 +286,9 @@ func (s *Server) handleSpaceLog(w http.ResponseWriter, r *http.Request) {
 //     the near-match hint.
 func checkTarget(r *http.Request, to string) error {
 	name := sharing.Publisher{}.OwnTarget(to)
+	if err := projects.ShareTargetError(name); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), shareCallBudget)
 	defer cancel()
 	if _, _, foreign := permissions.ParseProjectRef(name); foreign {
@@ -476,23 +484,56 @@ func (s *Server) handleStagingUnshare(w http.ResponseWriter, r *http.Request) {
 // group, and the spaces shared with the user that they can write to.
 // Those are the targets checkTarget accepts; a project nobody else can
 // read is left out, since sharing to it would only file the facts there.
-// Only a project with its own config dir can carry grants, so those are
-// the ones asked about.
+// list_projects names every project in the store, and each is asked
+// about with project_info; only one with its own config dir can carry
+// grants, so the rest come back unshared.
 func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), shareCallBudget)
 	defer cancel()
+	// The spaces shared with the user are fetched alongside the own
+	// projects' checks, so a long fan-out can't use up the budget
+	// before they are asked for.
+	type spacesResult struct {
+		spaces map[string]string
+		err    error
+	}
+	spacesCh := make(chan spacesResult, 1)
+	go func() {
+		spaces, err := sharedSpaces(ctx)
+		spacesCh <- spacesResult{spaces, err}
+	}()
 	own, ownErr := []string{}, ""
 	if text, err := callShareTool(ctx, "list_projects", nil, nil); err != nil {
 		ownErr = err.Error()
 	} else {
-		names := parseProjectList(text)
+		// list_projects names every project in the store, so an account
+		// with many tags would otherwise send that many project_info
+		// calls at once, all inside one budget.
+		// The default project is never a share target (it holds the facts
+		// in no project), so it is not asked about.
+		var names []string
+		for _, name := range parseProjectList(text) {
+			if !projects.IsDefault(name) {
+				names = append(names, name)
+			}
+		}
 		shared := make([]bool, len(names))
+		answered := make([]bool, len(names))
+		errs := make([]error, len(names))
+		sem := make(chan struct{}, projectInfoFanout)
 		var wg sync.WaitGroup
 		for i, name := range names {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				shared[i], _ = ownProjectShared(ctx, name)
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+				defer func() { <-sem }()
+				shared[i], errs[i] = ownProjectShared(ctx, name)
+				answered[i] = errs[i] == nil
 			}()
 		}
 		wg.Wait()
@@ -501,12 +542,32 @@ func (s *Server) handleStagingTargets(w http.ResponseWriter, r *http.Request) {
 				own = append(own, name)
 			}
 		}
+		// A project that wasn't answered, because a call failed or the
+		// budget ran out first, is left out of the list; say so rather
+		// than show a short list as whole. A budget that ran out after
+		// the last answer is no loss and goes unreported.
+		missed := 0
+		var cause error
+		for i, ok := range answered {
+			if !ok {
+				missed++
+				if cause == nil {
+					cause = errs[i]
+				}
+			}
+		}
+		if missed > 0 {
+			if err := ctx.Err(); err != nil {
+				cause = err
+			}
+			ownErr = fmt.Sprintf("checked only %d of %d projects: %v", len(names)-missed, len(names), cause)
+		}
 	}
 	writable, sharedErr := []string{}, ""
-	if spaces, err := sharedSpaces(ctx); err != nil {
-		sharedErr = err.Error()
+	if got := <-spacesCh; got.err != nil {
+		sharedErr = got.err.Error()
 	} else {
-		for ref, perms := range spaces {
+		for ref, perms := range got.spaces {
 			if strings.Contains(perms, "w") {
 				writable = append(writable, ref)
 			}
@@ -665,9 +726,11 @@ func (s *Server) handleShares(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"entries": entries})
 }
 
-// projectListLine is one project in list_projects' answer: "  <name>"
-// (a marked current one "  <name> *") from a multi-user server, or
-// "  <name> (<n> facts)…" from a single-user one.
+// projectListLine is one project in list_projects' answer:
+// "  <name> (<n> facts)…", optionally marked current with " *". Older
+// multi-user servers answer with the bare "  <name>" (or "  <name> *").
+// A tag with a space in it is skipped: it cannot name a config dir, so it
+// cannot carry grants and is never a share target.
 var projectListLine = regexp.MustCompile(`^  (\S+)(?: \*| \(\d+ facts\).*)?$`)
 
 // parseProjectList reads the project names out of list_projects' answer.
