@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -28,18 +29,18 @@ type Membership struct {
 // projectCondition renders the WHERE fragment selecting facts that
 // belong to a project. "default" selects membership-less facts.
 func projectCondition(project string) (string, []any) {
-	if project == "default" {
+	if project == projects.DefaultProject {
 		return `facts.id NOT IN (SELECT fact_id FROM memberships)`, nil
 	}
 	return `facts.id IN (SELECT fact_id FROM memberships WHERE project = ?)`, []any{project}
 }
 
 // projectsCondition is projectCondition over a union of projects.
-func projectsCondition(projects []string) (string, []any) {
+func projectsCondition(names []string) (string, []any) {
 	hasDefault := false
 	var named []string
-	for _, p := range projects {
-		if p == "default" {
+	for _, p := range names {
+		if p == projects.DefaultProject {
 			hasDefault = true
 			continue
 		}
@@ -70,7 +71,7 @@ func projectsCondition(projects []string) (string, []any) {
 // AddMembership places a fact in a project. Idempotent: returns false
 // when the membership already existed. A zero ts means now.
 func (s *FactStore) AddMembership(id types.FactID, project, actor string, ts time.Time) (bool, error) {
-	if project == "" || project == "default" {
+	if projects.IsDefault(project) {
 		return false, nil // absence means default; nothing to record
 	}
 	if ts.IsZero() {
@@ -292,8 +293,8 @@ func (s *FactStore) ScopeSpaces(account string, aliases, skip []string) ([]strin
 // holds the facts with no project. Every project-scoped read, the CLI's
 // and the MCP server's, goes through this one rule.
 func InProject(f types.Fact, project string, members map[types.FactID]bool) bool {
-	if project == "default" {
-		return f.Project == "" || f.Project == "default"
+	if project == projects.DefaultProject {
+		return projects.IsDefault(f.Project)
 	}
 	if members != nil {
 		return members[f.ID]
@@ -377,7 +378,7 @@ const ViaKey = "via"
 // a scope this way. Share-event records are a ledger,
 // not memory, and never qualify.
 func AccountWide(f types.Fact, me ...string) bool {
-	if f.Project != "" && f.Project != "default" {
+	if !projects.IsDefault(f.Project) {
 		return false
 	}
 	if f.Metadata["kind"] == "share-event" {

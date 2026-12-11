@@ -49,15 +49,11 @@ func localProjectCounts() (map[string]int, error) {
 	if err != nil {
 		return nil, fmt.Errorf("count facts by project: %w", err)
 	}
-	out := map[string]int{}
-	for p, n := range counts {
-		if strings.Contains(p, "/") || n <= 0 {
-			continue
+	out := projects.FoldCounts(counts)
+	for p := range out {
+		if projects.IsSharedSpace(p) {
+			delete(out, p)
 		}
-		if p == "" {
-			p = projects.DefaultProject
-		}
-		out[p] += n
 	}
 	return out, nil
 }
@@ -170,9 +166,7 @@ var (
 )
 
 func runProjectUnsync(ctx context.Context, name string, yes bool) error {
-	if name == "" {
-		name = projects.DefaultProject
-	}
+	name = projects.DisplayName(name)
 	if err := projects.ValidTag(name); err != nil {
 		return err
 	}
@@ -307,9 +301,7 @@ syncs again.`,
 }
 
 func runProjectSync(ctx context.Context, name string) error {
-	if name == "" {
-		name = projects.DefaultProject
-	}
+	name = projects.DisplayName(name)
 	s, err := remotes.Load()
 	if err != nil {
 		return err

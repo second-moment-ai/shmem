@@ -131,3 +131,73 @@ func scanFactsIn(t *testing.T, project string, n int) []types.Fact {
 }
 
 func evalRules() []Rule { return []Rule{{Title: "gotchas", Criteria: "c"}} }
+
+// A moment made only of facts in no project is from the default
+// project, as every listing names those facts, so a `project: default`
+// block routes it.
+func TestEvaluateNoProjectSpanIsDefault(t *testing.T) {
+	facts := scanFactsIn(t, "", 2)
+	noms, err := Evaluate(scanLLM{nomination: `[{"title":"t","summary":"s","rule":"gotchas","fact_indices":[0,1],"form":"raw"}]`}, facts, evalRules(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(noms) != 1 || noms[0].Project != "default" || noms[0].CrossProject {
+		t.Fatalf("got %+v, want one nomination in project default", noms)
+	}
+}
+
+// A rule in the `project: default` block routes facts in no project:
+// its mode: share and target apply to them.
+func TestScanNoProjectSpanRoutedByDefaultBlockRule(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	ids := seedScanFacts(t, dbPath, "", 2)
+	writeRules(t, root, "projects:\n  - project: default\n    rules:\n      - title: gotchas\n        criteria: c\n        mode: share\n        target: team-notes\n")
+
+	nom := `[{"title":"untagged","summary":"s","rule":"gotchas","fact_indices":[0,1],"form":"raw"}]`
+	res, err := Scan(root, dbPath, scanLLM{nomination: nom}, time.Now().Add(-2*time.Hour), "", "alice", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := autoSharedTargets(res); got["team-notes"] != 1 || len(got) != 1 {
+		t.Fatalf("auto-shared %v (nominations %+v), want one share to team-notes", got, res.Nominations)
+	}
+	if n := spaceMembers(t, dbPath, "team-notes", ids); n != len(ids) {
+		t.Errorf("team-notes holds %d of the %d no-project facts", n, len(ids))
+	}
+}
+
+// The default block's own mode: share and target apply to a global rule
+// with no mode of its own, as any project's settings do for its facts.
+func TestScanNoProjectSpanTakesDefaultBlockMode(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedScanFacts(t, dbPath, "", 2)
+	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: c\nprojects:\n  - project: default\n    mode: share\n    target: team-notes\n")
+
+	nom := `[{"title":"untagged","summary":"s","rule":"gotchas","fact_indices":[0,1],"form":"raw"}]`
+	res, err := Scan(root, dbPath, scanLLM{nomination: nom}, time.Now().Add(-2*time.Hour), "", "alice", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := autoSharedTargets(res); got["team-notes"] != 1 || len(got) != 1 {
+		t.Fatalf("auto-shared %v (nominations %+v), want one share to team-notes", got, res.Nominations)
+	}
+}
+
+// A span mixing facts in no project with another project's is still
+// cross-project: the default block's share rule doesn't carry it out
+// either.
+func TestScanMixedSpanNotRoutedByDefaultBlock(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	seedScanFacts(t, dbPath, "", 1)
+	seedScanFacts(t, dbPath, "loose", 1)
+	writeRules(t, root, "projects:\n  - project: default\n    rules:\n      - title: gotchas\n        criteria: c\n        mode: share\n        target: team-notes\n")
+
+	nom := `[{"title":"mixed","summary":"s","rule":"gotchas","fact_indices":[0,1],"form":"raw"}]`
+	res, err := Scan(root, dbPath, scanLLM{nomination: nom}, time.Now().Add(-2*time.Hour), "", "alice", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.AutoShared) != 0 || len(res.Nominations) != 1 {
+		t.Fatalf("want the mixed span staged as one draft, got nominations=%+v auto=%+v", res.Nominations, res.AutoShared)
+	}
+}
