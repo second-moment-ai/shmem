@@ -168,5 +168,10 @@ func sinceSuffix(since time.Time) string {
 	if since.IsZero() {
 		return ""
 	}
-	return " since " + since.Format("2006-01-02")
+	// A cutoff at midnight UTC came from a date; anything else (a
+	// window, a time of day) needs its time to be read right.
+	if u := since.UTC(); u.Equal(u.Truncate(24 * time.Hour)) {
+		return " since " + u.Format("2006-01-02")
+	}
+	return " since " + since.UTC().Format("2006-01-02 15:04 UTC")
 }

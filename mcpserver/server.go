@@ -1417,7 +1417,7 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	if testQALLMHook == nil && scope.User == "" && !llm.QAProviderAvailable() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		answer, ok, rerr := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.Project, CallerUser: callerUser, Metadata: scope.Meta})
+		answer, ok, rerr := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.Project, CallerUser: callerUser, Metadata: scope.Meta, Now: nowOverride})
 		if !ok {
 			status = "llm_unavailable"
 			return "", AskOutput{}, llm.NoQAProviderError(config.EnvFilePath())

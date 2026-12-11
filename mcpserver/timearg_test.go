@@ -120,3 +120,17 @@ func TestTimeArgSchemas(t *testing.T) {
 		}
 	}
 }
+
+// TestSharingTimeArgErrors: the sharing tools' since is an error when no
+// format matches, not a silent default (#446). distill_facts fell back
+// to 4h before.
+func TestSharingTimeArgErrors(t *testing.T) {
+	alice, _, _ := accountClients(t)
+	call(t, alice, "set_sharing", map[string]any{"enabled": true})
+	for _, tool := range []string{"distill_facts", "share_log", "scan_shares"} {
+		_, err := alice.CallTool(context.Background(), tool, map[string]any{"since": "last tuesday"})
+		if err == nil || !strings.Contains(err.Error(), "last tuesday") {
+			t.Errorf("%s since=last tuesday: err = %v, want an error naming the value", tool, err)
+		}
+	}
+}

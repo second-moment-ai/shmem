@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -13,6 +14,7 @@ import (
 
 type askArgs struct {
 	Question string `json:"question"`
+	Now      string `json:"now,omitempty"`
 }
 
 func TestAskDefaultRemote(t *testing.T) {
@@ -85,5 +87,35 @@ func TestAskReadsStructuredCitations(t *testing.T) {
 	c := got.Citations[0]
 	if c.N != 1 || c.FactID != "f1" || c.From != "priya" || c.Created.IsZero() {
 		t.Errorf("citation = %+v", c)
+	}
+}
+
+// A now override reaches the remote as RFC3339 UTC, and none is sent
+// when it is unset (#446).
+func TestAskSendsNow(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	var got []string
+	srv := mcp.NewServer(&mcp.Implementation{Name: "stub", Version: "test"}, nil)
+	mcp.AddTool(srv, &mcp.Tool{Name: "ask_memory"}, func(_ context.Context, _ *mcp.CallToolRequest, a askArgs) (*mcp.CallToolResult, any, error) {
+		got = append(got, a.Now)
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil, nil
+	})
+	ts := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil))
+	defer ts.Close()
+	if err := remotes.Add("origin", ts.URL, "tok"); err != nil {
+		t.Fatal(err)
+	}
+	if err := remotes.SetDefault("origin"); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 1, 9, 30, 0, 0, time.FixedZone("UTC-8", -8*3600))
+	for _, opts := range []AskOptions{{Now: now}, {}} {
+		if _, ok, err := AskDefaultRemote(context.Background(), "q", opts); !ok || err != nil {
+			t.Fatalf("ok=%v err=%v", ok, err)
+		}
+	}
+	if len(got) != 2 || got[0] != "2026-12-01T17:30:00Z" || got[1] != "" {
+		t.Errorf("now sent = %q, want [2026-12-01T17:30:00Z \"\"]", got)
 	}
 }

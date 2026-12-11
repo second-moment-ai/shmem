@@ -204,7 +204,7 @@ Override the auto-default with the flags below or with `SHMEM_DEFAULT_PROJECT=AL
 | `-t, --tree` | Path to MemoryDB directory | Active project |
 | `-n, --max-facts` | Max facts to retrieve | `50` |
 | `--now` | Override current time for temporal reasoning (see [Time arguments](#time-arguments)) | — |
-| `--since` | Only consider facts after this time (see [Time arguments](#time-arguments)) | — |
+| `--since` | Only consider facts after this time (see [Time arguments](#time-arguments)). A window counts back from `--now` when given. Needs a local LLM: answering through your remote refuses it | — |
 | `-p, --project NAME` | Restrict to a specific project tag (explicit; no auto-broaden) | — |
 | `--here` | Same as the auto-default but explicit; disables auto-broaden when empty | `false` |
 | `--global` | Search every project (opt out of the auto-default current-project scope) | `false` |
