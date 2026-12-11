@@ -54,7 +54,9 @@ func (s *scopingFlags) LoadSets(st *store.FactStore) {
 	if st == nil {
 		return
 	}
-	if p := s.effectiveProject(); p != "" && p != "default" {
+	// Only a named project has a member set: "" (no filter) and the
+	// default project (no membership rows) have none.
+	if p := s.effectiveProject(); !projects.IsDefault(p) {
 		if set, err := st.FactIDsInProjects([]string{p}); err == nil {
 			s.memberSet = set
 		}

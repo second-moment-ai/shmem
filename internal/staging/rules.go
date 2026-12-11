@@ -8,6 +8,7 @@ import (
 
 	yaml "go.yaml.in/yaml/v4"
 
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 )
 
@@ -218,8 +219,11 @@ func (c RulesConfig) RulesFor(project string) []Rule {
 }
 
 // routingRules are the rules that can route a nomination from project:
-// the globals plus that project's own. Unlike RulesFor, "" means facts
-// in no project, which only the globals cover. RulesFor("") is every
+// the globals plus that project's own. A nomination whose facts are all
+// in no project is from "default", so a `project: default` block routes
+// it like any other project's. Unlike RulesFor, "" here is a moment that
+// spans projects (or an item staged before no-project moments were
+// named "default"), which only the globals cover. RulesFor("") is every
 // rule, which an unscoped scan shows the evaluator, but a project's
 // rule must never route facts outside it: its mode: share would carry
 // them to its target.
@@ -374,6 +378,20 @@ func (c RulesConfig) NeverFor(target string) []Rule {
 	for _, p := range c.Projects {
 		if p.Project == target {
 			out = append(out, p.Never...)
+		}
+	}
+	return out
+}
+
+// Warnings are what the rules say that can never take effect, for the
+// tools that save or show them. A `project: default` block's never
+// list protects shares into the default project, which can't receive
+// any.
+func (c RulesConfig) Warnings() []string {
+	var out []string
+	for _, p := range c.Projects {
+		if projects.IsDefault(p.Project) && len(p.Never) > 0 {
+			out = append(out, fmt.Sprintf("project %q: never rules protect what is shared into a project, and nothing can be shared into %q, so they never apply; put them in the top-level never list to cover every share", p.Project, projects.DefaultProject))
 		}
 	}
 	return out

@@ -231,7 +231,7 @@ projects:                        # per-project configuration
 |---|---|
 | `title` | Unique name. Nominations and log entries cite it. |
 | `criteria` | Natural language: what the rule matches. The evaluator reads this verbatim. |
-| `mode` | `draft` (default): nominate for review. `share`: share immediately — loudly, revocably (a history replay stages its matches for review instead, unless started with `--auto-share`). A project's rules route only that project's facts: a moment of facts in no project is routed by global rules alone, and a moment whose facts come from more than one project (counting facts in no project) is always staged as a draft for you to aim. Write `mode: draft` explicitly; an explicit draft *pins* review even when a project-level `mode: share` would otherwise apply. |
+| `mode` | `draft` (default): nominate for review. `share`: share immediately — loudly, revocably (a history replay stages its matches for review instead, unless started with `--auto-share`). A project's rules route only that project's facts: a moment of facts in no project is routed by the global rules and a `project: default` entry's, and a moment whose facts come from more than one project (counting facts in no project) is always staged as a draft for you to aim. Write `mode: draft` explicitly; an explicit draft *pins* review even when a project-level `mode: share` would otherwise apply. |
 | `target` | Where the rule's matches go. On a `share` rule: where it shares. On a `draft` rule: pre-aims the nomination — approving it shares there without `--to`. |
 | `tool-output` | What a nomination keeps of each tool call. `collapse` (default): the call line alone (`[Bash] go test ./...`), with `[output omitted]` where its output was. `keep`: the output too, for a rule whose shares are about what a tool printed, such as bug reports quoting a command's exact output. Facts you share by id always ship as written. |
 
@@ -271,6 +271,13 @@ second-guess it. The `.shmemignore` filters still apply.
 | `target` | Where those auto-shares go (default: `settings.default-target`). |
 | `rules` | Extra rules evaluated only against this project's facts. |
 | `never` | Target-scoped exclusions (see above). |
+
+`project: default` configures the facts in no project, the ones every
+listing shows under `default`: its `mode`, `target` and `rules` apply
+to a moment made only of those facts. Nothing can be shared *into*
+`default`, so no `target:` anywhere in the file may name it (saving
+such a file is refused), and a `never` list on the `default` entry is
+flagged as never applying: put it in the top-level `never` list.
 
 ## Resolution order
 

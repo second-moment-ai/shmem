@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -97,7 +98,7 @@ func startAtAsk(noms []Nomination, facts []types.Fact, claimed map[string]bool, 
 		}
 		id := string(facts[ask].ID)
 		span := spans[i]
-		if claimed[id] || n.CrossProject || facts[ask].Project != n.Project {
+		if claimed[id] || n.CrossProject || projects.DisplayName(facts[ask].Project) != n.Project {
 			continue
 		}
 		if by, ok := takenBy[id]; ok && by != span {

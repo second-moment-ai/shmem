@@ -127,16 +127,7 @@ func projectCountsSrv(scope RequestScope) (ProjectCountsOutput, error) {
 	if err != nil {
 		return ProjectCountsOutput{}, fmt.Errorf("count facts: %w", err)
 	}
-	out := ProjectCountsOutput{Counts: map[string]int{}}
-	for p, n := range counts {
-		if p == "" {
-			p = projects.DefaultProject
-		}
-		if n > 0 {
-			out.Counts[p] += n
-		}
-	}
-	return out, nil
+	return ProjectCountsOutput{Counts: projects.FoldCounts(counts)}, nil
 }
 
 // unsyncProjectSrv is unsync_project: the caller's own memories in the
@@ -155,7 +146,7 @@ func projectCountsSrv(scope RequestScope) (ProjectCountsOutput, error) {
 // delete anyway, so the claim needs no check.
 func unsyncProjectSrv(scope RequestScope, name string, dryRun bool, alsoMine ...string) (UnsyncProjectOutput, error) {
 	out := UnsyncProjectOutput{Project: name, DryRun: dryRun}
-	isDefault := name == "" || name == projects.DefaultProject
+	isDefault := projects.IsDefault(name)
 	if isDefault {
 		out.Project = projects.DefaultProject
 	} else if err := projects.ValidTag(name); err != nil {

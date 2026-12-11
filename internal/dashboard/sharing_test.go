@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -231,8 +232,11 @@ func TestStagingShareUnshareAndTargets(t *testing.T) {
 		return text, nil
 	}
 	calls := map[string]map[string]any{}
+	var callsMu sync.Mutex // the handler asks some tools concurrently
 	callShareTool = func(_ context.Context, tool string, args map[string]any, dst any) (string, error) {
+		callsMu.Lock()
 		calls[tool] = args
+		callsMu.Unlock()
 		switch tool {
 		case "share_facts":
 			return structured(dst, "Shared 2 fact(s) → team.", map[string]any{"fact_ids": []string{"f1", "f2"}, "target": "team"})
@@ -357,8 +361,11 @@ func TestStagingRetarget(t *testing.T) {
 	orig := callShareTool
 	t.Cleanup(func() { callShareTool = orig })
 	calls := map[string]map[string]any{}
+	var callsMu sync.Mutex // the handler asks some tools concurrently
 	callShareTool = func(_ context.Context, tool string, args map[string]any, dst any) (string, error) {
+		callsMu.Lock()
 		calls[tool] = args
+		callsMu.Unlock()
 		var v any
 		switch tool {
 		case "project_info":
@@ -415,5 +422,191 @@ func TestStagingRetarget(t *testing.T) {
 	}
 	if code, _ := post(`{"id":"f1","to":"shmem"}`); code != http.StatusBadRequest {
 		t.Errorf("retarget of a fact id = %d; want refused", code)
+	}
+}
+
+// list_projects names every project in the store, so the target picker
+// caps how many project_info calls it has in flight, and still finds
+// the shared ones among many.
+func TestStagingTargetsBoundsProjectInfoFanout(t *testing.T) {
+	srv, _ := setupDashboardTest(t)
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	data, _ := json.Marshal(map[string]any{
+		"version": 1, "default": "origin",
+		"remotes": map[string]any{"origin": map[string]any{"url": "https://memory.example.com/mcp", "token": "t"}},
+	})
+	if err := os.WriteFile(filepath.Join(root, "remotes.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	const n = 5 * projectInfoFanout
+	var list strings.Builder
+	list.WriteString("Available projects:\n")
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&list, "  p%02d (1 facts)\n", i)
+	}
+	var mu sync.Mutex
+	inFlight, peak := 0, 0
+	orig := callShareTool
+	t.Cleanup(func() { callShareTool = orig })
+	callShareTool = func(_ context.Context, tool string, args map[string]any, _ any) (string, error) {
+		switch tool {
+		case "list_projects":
+			return list.String(), nil
+		case "list_shared_projects":
+			return "No shared projects.", nil
+		case "project_info":
+			mu.Lock()
+			inFlight++
+			peak = max(peak, inFlight)
+			mu.Unlock()
+			time.Sleep(5 * time.Millisecond)
+			mu.Lock()
+			inFlight--
+			mu.Unlock()
+			if args["name"] == "p07" {
+				return "Project: p07\n  shared: group=team perms=rw\n", nil
+			}
+			return "Project: x\n", nil
+		}
+		return "", nil
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/staging/targets", nil)
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"own":["p07"]`) {
+		t.Fatalf("targets: %d %s", rec.Code, rec.Body.String())
+	}
+	if peak > projectInfoFanout {
+		t.Errorf("%d project_info calls in flight, want at most %d", peak, projectInfoFanout)
+	}
+}
+
+// The default project is never a share target, so the picker neither
+// asks about it nor offers it, even where a config dir left from before
+// would make project_info report it shared. A budget that is still
+// running when every project has answered reports nothing missing.
+func TestStagingTargetsSkipDefaultProject(t *testing.T) {
+	srv, _ := setupDashboardTest(t)
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	data, _ := json.Marshal(map[string]any{
+		"version": 1, "default": "origin",
+		"remotes": map[string]any{"origin": map[string]any{"url": "https://memory.example.com/mcp", "token": "t"}},
+	})
+	if err := os.WriteFile(filepath.Join(root, "remotes.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	var mu sync.Mutex
+	orig := callShareTool
+	t.Cleanup(func() { callShareTool = orig })
+	callShareTool = func(_ context.Context, tool string, args map[string]any, _ any) (string, error) {
+		switch tool {
+		case "list_projects":
+			return "Available projects:\n  default (2 facts) *\n  team (1 facts)\n", nil
+		case "list_shared_projects":
+			return "No shared projects.", nil
+		case "project_info":
+			mu.Lock()
+			asked = append(asked, args["name"].(string))
+			mu.Unlock()
+			return fmt.Sprintf("Project: %s\n  shared: group=crew perms=r\n", args["name"]), nil
+		}
+		return "", nil
+	}
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/staging/targets", nil))
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, `"own":["team"]`) || !strings.Contains(body, `"own_error":""`) {
+		t.Fatalf("targets: %d %s", rec.Code, body)
+	}
+	if len(asked) != 1 || asked[0] != "team" {
+		t.Errorf("project_info asked about %v, want only team", asked)
+	}
+}
+
+// A project_info call that fails, not only one that runs out of time,
+// leaves its project out of the picker, so the picker says how many
+// went unanswered rather than show a short list as whole.
+func TestStagingTargetsReportsFailedProjectInfo(t *testing.T) {
+	srv, _ := setupDashboardTest(t)
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	data, _ := json.Marshal(map[string]any{
+		"version": 1, "default": "origin",
+		"remotes": map[string]any{"origin": map[string]any{"url": "https://memory.example.com/mcp", "token": "t"}},
+	})
+	if err := os.WriteFile(filepath.Join(root, "remotes.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	orig := callShareTool
+	t.Cleanup(func() { callShareTool = orig })
+	callShareTool = func(_ context.Context, tool string, args map[string]any, _ any) (string, error) {
+		switch tool {
+		case "list_projects":
+			return "Available projects:\n  alpha (1 facts)\n  team (1 facts)\n", nil
+		case "list_shared_projects":
+			return "No shared projects.", nil
+		case "project_info":
+			if args["name"] == "alpha" {
+				return "", errors.New("server error: database is locked")
+			}
+			return "Project: team\n  shared: group=crew perms=r\n", nil
+		}
+		return "", nil
+	}
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/staging/targets", nil))
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, `"own":["team"]`) {
+		t.Fatalf("targets: %d %s", rec.Code, body)
+	}
+	if !strings.Contains(body, `"own_error":"checked only 1 of 2 projects: server error: database is locked"`) {
+		t.Errorf("failed project_info not reported: %s", body)
+	}
+}
+
+// The spaces shared with the user are asked for alongside the own
+// projects' checks, not after them, so checks that use up the budget
+// can't empty the shared list. Here each project_info answers only once
+// list_shared_projects has been asked.
+func TestStagingTargetsFetchesSharedSpacesAlongsideChecks(t *testing.T) {
+	srv, _ := setupDashboardTest(t)
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	data, _ := json.Marshal(map[string]any{
+		"version": 1, "default": "origin",
+		"remotes": map[string]any{"origin": map[string]any{"url": "https://memory.example.com/mcp", "token": "t"}},
+	})
+	if err := os.WriteFile(filepath.Join(root, "remotes.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	asked := make(chan struct{})
+	var once sync.Once
+	orig := callShareTool
+	t.Cleanup(func() { callShareTool = orig })
+	callShareTool = func(_ context.Context, tool string, args map[string]any, _ any) (string, error) {
+		switch tool {
+		case "list_projects":
+			return "Available projects:\n  team (1 facts)\n", nil
+		case "list_shared_projects":
+			once.Do(func() { close(asked) })
+			return "Projects shared with you:\n  bob@example.com/notes (group=bob/crew, perms=rw)", nil
+		case "project_info":
+			select {
+			case <-asked:
+				return "Project: team\n  shared: group=crew perms=r\n", nil
+			case <-time.After(2 * time.Second):
+				return "", errors.New("shared spaces not asked for while checking projects")
+			}
+		}
+		return "", nil
+	}
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/staging/targets", nil))
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, `"own":["team"]`) || !strings.Contains(body, `"shared":["bob@example.com/notes"]`) {
+		t.Fatalf("targets: %d %s", rec.Code, body)
 	}
 }

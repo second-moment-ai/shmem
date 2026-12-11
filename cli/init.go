@@ -15,6 +15,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/ignore"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qasetup"
 )
 
@@ -442,7 +443,7 @@ func sanitizeProjectName(name string) string {
 	name = nonAlphanumDash.ReplaceAllString(name, "-")
 	name = strings.Trim(name, "-")
 	if name == "" {
-		name = "default"
+		name = projects.DefaultProject
 	}
 	return name
 }
