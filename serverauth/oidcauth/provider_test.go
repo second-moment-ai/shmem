@@ -179,6 +179,13 @@ func TestProvider_CheckToken(t *testing.T) {
 		t.Errorf("Accounts saw %v; refused tokens must not reach it", accts.seen)
 	}
 
+	// A refusal passes through as itself, not as a token to replace.
+	var refusal *serverauth.Refusal
+	rv := newWithProvider(t, idp, refuser{})
+	if _, err := rv.Verify(context.Background(), tok(nil)); !errors.As(err, &refusal) || refusal.Code != "locked" || errors.Is(err, serverauth.ErrInvalidToken) {
+		t.Errorf("refusal from CheckToken: err = %v", err)
+	}
+
 	// An org_id that isn't a string reads as none; it doesn't break the
 	// token for providers that never look at it.
 	if _, err := newWithProvider(t, idp, nil).Verify(context.Background(), tok(map[string]any{"org_id": 42})); err != nil {
@@ -198,6 +205,13 @@ func TestProvider_CheckToken(t *testing.T) {
 	if rec.Code != http.StatusNoContent || len(q.ended) != 1 {
 		t.Errorf("logout with a refused token: %d, ended %v; want 204 and the session ended", rec.Code, q.ended)
 	}
+}
+
+// refuser refuses every token, as known but not served.
+type refuser struct{ Standard }
+
+func (refuser) CheckToken(Claims) error {
+	return &serverauth.Refusal{Status: http.StatusPaymentRequired, Code: "locked", Message: "locked"}
 }
 
 // orgQuirky is quirky, serving one organization.
