@@ -1,6 +1,8 @@
 package mcpserver
 
 import (
+	"fmt"
+	"github.com/second-moment-ai/shmem/internal/ops"
 	"net/http"
 	"testing"
 	"time"
@@ -128,6 +130,12 @@ func TestHTTPSharingOperations(t *testing.T) {
 	want("project_grants.create on the default project", 400, code, out)
 	code, out = apiCall(t, "POST", w.srv+"/v1/projects/nope/grants", alice, `{"group":"crew","permission":"r"}`)
 	want("project_grants.create on no project", 404, code, out)
+	code, out = apiCall(t, "POST", w.srv+"/v1/projects/team/grants", alice, `{"group":"no-such-group","permission":"r"}`)
+	want("project_grants.create for a group that doesn't exist", 404, code, out)
+	code, out = apiCall(t, "POST", w.srv+"/v1/projects/team/grants", alice, `{"group":"crew","permission":"x"}`)
+	want("project_grants.create with a bad permission", 400, code, out)
+	code, out = apiCall(t, "DELETE", w.srv+"/v1/projects/team/grants?group=no-grant-here", alice, "")
+	want("project_grants.delete of a grant that doesn't exist", 404, code, out)
 	code, out = apiCall(t, "DELETE", w.srv+"/v1/projects/nope/grants", alice, "")
 	want("project_grants.delete on a project with no grants (idempotent)", 200, code, out)
 	code, out = apiCall(t, "DELETE", w.srv+"/v1/projects/..%2Fx/grants", alice, "")
@@ -150,5 +158,48 @@ func TestHTTPSharingOperations(t *testing.T) {
 	}
 	if _, out := apiCall(t, "GET", w.srv+"/v1/shared-projects", bob, ""); len(out["projects"].([]any)) != 0 {
 		t.Errorf("shared_projects.list after the grant was removed: %v", out)
+	}
+}
+
+// The scan job table: an account's running scan is returned again, a
+// running job is never evicted, and a table full of running jobs refuses.
+func TestScanJobTable(t *testing.T) {
+	scanJobs.Lock()
+	saved := scanJobs.m
+	scanJobs.m = map[string]*scanJob{}
+	scanJobs.Unlock()
+	t.Cleanup(func() { scanJobs.Lock(); scanJobs.m = saved; scanJobs.Unlock() })
+
+	a, running, err := newScanJob("alice")
+	if err != nil || running {
+		t.Fatalf("first job: %v %v", running, err)
+	}
+	again, running, err := newScanJob("alice")
+	if err != nil || !running || again != a {
+		t.Fatalf("a second scan while one runs: got a new job (%v, %v)", running, err)
+	}
+	a.finish("done", nil, nil)
+	a.finish("again", nil, nil) // a second finish is a no-op, not a panic
+	if a.snapshot().Message != "done" {
+		t.Errorf("a second finish changed the job: %+v", a.snapshot())
+	}
+
+	// Fill the table with other accounts' running scans.
+	for i := len(scanJobs.m); i < maxScanJobs; i++ {
+		j, _, err := newScanJob(fmt.Sprintf("acct-%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = j
+	}
+	// Alice's finished job goes to make room; then nothing more can.
+	if _, _, err := newScanJob("bob"); err != nil {
+		t.Fatalf("with a finished job to evict: %v", err)
+	}
+	if lookupScanJob("alice", a.job.ID) != nil {
+		t.Error("alice's finished job wasn't the one evicted")
+	}
+	if _, _, err := newScanJob("carol"); ops.CodeOf(err) != ops.Unavailable {
+		t.Errorf("a table full of running scans: err = %v, want unavailable", err)
 	}
 }
