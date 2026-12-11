@@ -172,7 +172,7 @@ func addProjectAdminTools(server *mcp.Server, l llm.LLM) {
 			if scope.User == "" {
 				return nil, nil, fmt.Errorf("requires authenticated access")
 			}
-			if input.Name == "default" {
+			if projects.IsDefault(input.Name) {
 				return nil, nil, fmt.Errorf("cannot delete the default project")
 			}
 			result, err := deleteProjectSrv(scope, input.Name)
@@ -271,19 +271,22 @@ func addProjectAdminTools(server *mcp.Server, l llm.LLM) {
 			if err != nil {
 				return nil, nil, fmt.Errorf("count facts: %w", err)
 			}
-			factCount := counts[input.Name]
+			// Facts in no project are the default project's, as every
+			// listing counts them.
+			name := projects.DisplayName(input.Name)
+			factCount := projects.FoldCounts(counts)[name]
 			// A tag that cannot name a config dir has none.
-			projectPath, statErr := existingProjectDir(scope.Root, input.Name)
+			projectPath, statErr := existingProjectDir(scope.Root, name)
 			if statErr == nil {
 				_, statErr = os.Stat(projectPath)
 			} else {
 				statErr = os.ErrNotExist
 			}
 			if factCount == 0 && os.IsNotExist(statErr) {
-				return nil, nil, fmt.Errorf("project %q not found", input.Name)
+				return nil, nil, fmt.Errorf("project %q not found", name)
 			}
 			var b strings.Builder
-			fmt.Fprintf(&b, "Project: %s\n", input.Name)
+			fmt.Fprintf(&b, "Project: %s\n", name)
 			fmt.Fprintf(&b, "  facts: %d\n", factCount)
 			if statErr == nil {
 				fmt.Fprintf(&b, "  config dir: %s\n", projectPath)

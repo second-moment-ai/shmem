@@ -18,6 +18,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
 
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/warn"
 )
@@ -484,8 +485,8 @@ func (q *Queue) RemoveProject(project string) (int, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	names := []any{project}
-	if project == "" || project == "default" {
-		names = []any{"", "default"}
+	if projects.IsDefault(project) {
+		names = []any{"", projects.DefaultProject}
 	}
 	res, err := q.db.Exec(`DELETE FROM queue WHERE project IN (?`+strings.Repeat(", ?", len(names)-1)+`)`, names...)
 	if err != nil {

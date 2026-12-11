@@ -154,3 +154,18 @@ func TestSSEAllowedWithSharedAPIKey(t *testing.T) {
 		t.Fatal("sse refused for a shared API key")
 	}
 }
+
+// Facts in no project are the default project's. project_info finds
+// them under "default", as list_project_counts does, so an account
+// that never ran `project create default` can still look it up.
+func TestProjectInfoCountsUnprojectedFactsAsDefault(t *testing.T) {
+	alice, _, _ := accountClients(t)
+	call(t, alice, "add_memory", map[string]any{"content": "alice note with no project about the otter release"})
+	if out := call(t, alice, "list_project_counts", nil); !strings.Contains(out, "1 project") {
+		t.Fatalf("list_project_counts: %s", out)
+	}
+	out := call(t, alice, "project_info", map[string]any{"name": "default"})
+	if !strings.Contains(out, "facts: 1") {
+		t.Errorf("project_info default: want facts: 1, got %s", out)
+	}
+}

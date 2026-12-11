@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/shares"
 	yaml "go.yaml.in/yaml/v4"
 )
@@ -44,6 +45,14 @@ func ParseRules(content []byte) (RulesConfig, error) {
 	var cfg RulesConfig
 	if err := yaml.Unmarshal(content, &cfg); err != nil {
 		return cfg, err
+	}
+	// Nothing can be shared into the default project (it holds the
+	// facts in no project), so a rule aimed there could never share.
+	// Refused when the rules are written, the earliest it is knowable.
+	for _, rt := range cfg.Targets() {
+		if err := projects.ShareTargetError(rt.Target); err != nil {
+			return cfg, fmt.Errorf("%s: %w", rt.Where, err)
+		}
 	}
 	return cfg, nil
 }

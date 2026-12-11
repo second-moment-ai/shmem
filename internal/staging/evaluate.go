@@ -8,6 +8,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -156,15 +157,16 @@ func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []str
 		// index order, and that tag then drives auto-share routing — a
 		// policy bypass. So set Project only when the span is unambiguous;
 		// a mixed span is flagged CrossProject and never auto-shared.
-		// A fact with no project counts too: only global rules cover it,
-		// so a span mixing it with project X's facts must not take X's
-		// rules (and X's mode: share) along with them.
+		// A fact with no project counts too: only the global rules and
+		// the default project's block cover it, so a span mixing it with
+		// project X's facts must not take X's rules (and X's mode:
+		// share) along with them.
 		projectsSeen := map[string]bool{}
 		noProject := false
 		for _, idx := range n.FactIndices {
 			if idx >= 0 && idx < len(facts) {
 				n.SourceIDs = append(n.SourceIDs, string(facts[idx].ID))
-				if p := facts[idx].Project; p != "" {
+				if p := facts[idx].Project; !projects.IsDefault(p) {
 					projectsSeen[p] = true
 				} else {
 					noProject = true
@@ -176,7 +178,10 @@ func Evaluate(l llm.LLM, facts []types.Fact, rules, never []Rule, coverage []str
 		}
 		switch {
 		case len(projectsSeen) == 0:
-			n.Project = ""
+			// Every fact is in no project: route by the default
+			// project's rules block, as every other reader names them.
+			// "" stays the cross-project mark below.
+			n.Project = projects.DefaultProject
 		case len(projectsSeen) == 1 && !noProject:
 			for p := range projectsSeen {
 				n.Project = p
