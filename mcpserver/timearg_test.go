@@ -109,3 +109,31 @@ func TestTimeArgSchemas(t *testing.T) {
 		}
 	}
 }
+
+// TestResolveForwardedSince: a local caller's sharing call is relayed to
+// the remote, which reads a bare date as UTC, so a date or time is pinned
+// to the instant it means here first; windows and "all" pass through.
+func TestResolveForwardedSince(t *testing.T) {
+	was := stdioTransport.Load()
+	defer stdioTransport.Store(was)
+	stdioTransport.Store(true)
+	wantDate := time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local).UTC().Format(time.RFC3339)
+	for in, want := range map[string]any{
+		"2026-12-01":           wantDate,
+		"2026-12-01T08:00:00Z": "2026-12-01T08:00:00Z",
+		"7d":                   "7d",
+		"all":                  "all",
+		"":                     "",
+	} {
+		args := map[string]any{"since": in}
+		resolveForwardedSince(args)
+		if args["since"] != want {
+			t.Errorf("since %q relayed as %v, want %v", in, args["since"], want)
+		}
+	}
+	args := map[string]any{"project": "p"}
+	resolveForwardedSince(args)
+	if _, ok := args["since"]; ok {
+		t.Errorf("a call without since gained one: %v", args)
+	}
+}

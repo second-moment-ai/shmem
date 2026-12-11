@@ -15,6 +15,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/staging"
 	"github.com/second-moment-ai/shmem/internal/sync"
+	"github.com/second-moment-ai/shmem/internal/timearg"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -71,6 +72,17 @@ func localOnlyTarget(tool string, args map[string]any) string {
 	return p
 }
 
+// resolveForwardedSince pins a relayed since that is a date or time to
+// the instant it means here, where the caller's zone is known: the
+// remote reads one without an offset as UTC. A window ("7d") or "all"
+// means the same on both sides and is relayed as given.
+func resolveForwardedSince(args map[string]any) {
+	s, _ := args["since"].(string)
+	if t, ok := timearg.Absolute(s, argZone()); ok {
+		args["since"] = t.UTC().Format(time.RFC3339)
+	}
+}
+
 // forwardSharing relays a local caller's sharing call to the remote with
 // the caller's arguments, after pushing writes still queued here (a fact
 // to share must reach the server first). forwarded is false for an
@@ -107,6 +119,7 @@ func forwardSharing(ctx context.Context, request *mcp.CallToolRequest) (_ *mcp.C
 	if p := localOnlyTarget(request.Params.Name, args); p != "" {
 		return nil, true, fmt.Errorf("%q is local-only on this machine: its memory stays here, and %s would put it on your account. To sync the project first: shmem admin project sync %s", p, request.Params.Name, p)
 	}
+	resolveForwardedSince(args)
 	if request.Params.Name == "distill_facts" && args["project"] == nil {
 		// The server has no current directory: distill this one's
 		// project, as a local distillation did.

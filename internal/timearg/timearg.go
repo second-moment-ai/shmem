@@ -39,18 +39,29 @@ func Parse(s string, now time.Time, loc *time.Location) (time.Time, error) {
 	if v == "" {
 		return time.Time{}, fmt.Errorf("empty time: want %s", Formats)
 	}
-	if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+	if t, ok := Absolute(v, loc); ok {
 		return t, nil
-	}
-	for _, layout := range absoluteLayouts {
-		if t, err := time.ParseInLocation(layout, v, loc); err == nil {
-			return t, nil
-		}
 	}
 	if d, ok := window(v); ok {
 		return now.Add(-d), nil
 	}
 	return time.Time{}, fmt.Errorf("cannot read time %q: want %s", s, Formats)
+}
+
+// Absolute reads s as an RFC3339 time or a date, with or without a time
+// of day; one without an offset is read in loc. ok is false for anything
+// else, including a window back from now.
+func Absolute(s string, loc *time.Location) (_ time.Time, ok bool) {
+	v := strings.TrimSpace(s)
+	if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+		return t, true
+	}
+	for _, layout := range absoluteLayouts {
+		if t, err := time.ParseInLocation(layout, v, loc); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
 }
 
 // window reads a non-negative Go duration ("90m", "1h30m") or a count of

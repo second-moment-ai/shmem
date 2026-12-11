@@ -51,6 +51,17 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestAbsolute(t *testing.T) {
+	if got, ok := Absolute("2026-12-01", time.UTC); !ok || !got.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("Absolute(2026-12-01) = %v, %v", got, ok)
+	}
+	for _, in := range []string{"7d", "48h", "all", ""} {
+		if _, ok := Absolute(in, time.UTC); ok {
+			t.Errorf("Absolute(%q) is ok; want only absolute times", in)
+		}
+	}
+}
+
 func TestParseRejects(t *testing.T) {
 	now := time.Now()
 	for _, in := range []string{"", "  ", "yesterday", "-1h", "7x", "2026-13-01", "2026/12/01Z", "12/01/2026", "99999999999999999w"} {

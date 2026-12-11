@@ -327,8 +327,9 @@ func buildSearchScopeFlags(repoFilters []string, orgFilter string, since time.Ti
 		flags = append(flags, "--owner", orgFilter)
 	}
 	if !since.IsZero() {
-		// gh search uses qualifier "created:>=YYYY-MM-DD"
-		flags = append(flags, "--created", ">="+since.Format("2006-01-02"))
+		// GitHub reads a bare date in the qualifier as UTC, so send the
+		// exact instant: since may be local midnight.
+		flags = append(flags, "--created", ">="+since.UTC().Format("2006-01-02T15:04:05Z"))
 	}
 	return flags
 }
