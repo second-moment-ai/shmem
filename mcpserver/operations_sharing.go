@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"slices"
 	"strings"
@@ -75,6 +76,10 @@ func classifySharing(err error) error {
 		return ops.Wrap(ops.Conflict, err)
 	case errors.Is(err, permissions.ErrPermissionDenied):
 		return ops.Wrap(ops.Forbidden, err)
+	case errors.Is(err, permissions.ErrGroupNotFound), errors.Is(err, permissions.ErrNoGrant):
+		return ops.Wrap(ops.NotFound, err)
+	case errors.Is(err, permissions.ErrInvalidPermission):
+		return ops.Wrap(ops.Invalid, err)
 	}
 	return classify(err)
 }
@@ -273,11 +278,14 @@ type scansCreateIn struct {
 	Replace bool `json:"replace,omitempty"`
 }
 
-// scanJobTTL is how long a finished recent scan's job is kept, and
-// maxScanJobs how many are kept at most.
+// scanJobTTL is how long a finished recent scan's job is kept;
+// maxScanJobs how many are kept at most, and maxScanJobsPerAccount how
+// many for one account. A running job is never evicted, so one account
+// can't push out another's scan.
 const (
-	scanJobTTL  = time.Hour
-	maxScanJobs = 1000
+	scanJobTTL            = time.Hour
+	maxScanJobs           = 1000
+	maxScanJobsPerAccount = 20
 )
 
 // scanJobs holds recent scans' jobs, by id.
@@ -292,36 +300,65 @@ type scanJob struct {
 	job     ScanJob
 }
 
-// newScanJob records a running recent scan for account.
-func newScanJob(account string) *scanJob {
-	var b [8]byte
-	_, _ = rand.Read(b[:])
-	j := &scanJob{account: account, done: make(chan struct{}),
-		job: ScanJob{ID: "scan-" + hex.EncodeToString(b[:]), Kind: "recent", State: "running", Started: time.Now().UTC()}}
+// newScanJob records a running recent scan for account. An account with
+// a scan still running gets that job back (running is true) rather than a
+// second one. When the table is full of running jobs, it refuses.
+func newScanJob(account string) (j *scanJob, running bool, err error) {
 	scanJobs.Lock()
 	defer scanJobs.Unlock()
 	now := time.Now()
+	mine := 0
 	for id, old := range scanJobs.m {
 		if !old.job.Finished.IsZero() && now.Sub(old.job.Finished) > scanJobTTL {
 			delete(scanJobs.m, id)
+			continue
+		}
+		if old.account == account {
+			if old.job.Finished.IsZero() {
+				return old, true, nil
+			}
+			mine++
 		}
 	}
-	for len(scanJobs.m) >= maxScanJobs {
+	// The oldest finished job, of this account (perAccount) or anyone's.
+	evict := func(perAccount bool) bool {
 		oldest := ""
 		for id, old := range scanJobs.m {
-			if oldest == "" || old.job.Started.Before(scanJobs.m[oldest].job.Started) {
+			if old.job.Finished.IsZero() || (perAccount && old.account != account) {
+				continue
+			}
+			if oldest == "" || old.job.Finished.Before(scanJobs.m[oldest].job.Finished) {
 				oldest = id
 			}
 		}
+		if oldest == "" {
+			return false
+		}
 		delete(scanJobs.m, oldest)
+		return true
 	}
+	for ; mine >= maxScanJobsPerAccount && evict(true); mine-- {
+	}
+	for len(scanJobs.m) >= maxScanJobs {
+		if !evict(false) {
+			return nil, false, ops.Errorf(ops.Unavailable, "too many share scans are running on this server; try again shortly")
+		}
+	}
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	j = &scanJob{account: account, done: make(chan struct{}),
+		job: ScanJob{ID: "scan-" + hex.EncodeToString(b[:]), Kind: "recent", State: "running", Started: now.UTC()}}
 	scanJobs.m[j.job.ID] = j
-	return j
+	return j, false, nil
 }
 
 // finish records a recent scan's outcome.
 func (j *scanJob) finish(message string, res *staging.ScanResult, err error) {
 	scanJobs.Lock()
+	if !j.job.Finished.IsZero() {
+		scanJobs.Unlock() // already finished (a panic after the result)
+		return
+	}
 	j.job.Finished = time.Now().UTC()
 	switch {
 	case err != nil:
@@ -376,13 +413,29 @@ var opScansCreate = &ops.Op[scansCreateIn, ScanJob]{
 		if in.AutoShare {
 			return ScanJob{}, ops.Errorf(ops.Invalid, "auto_share applies to a replay: pass it with since. A scan of new facts already shares what share-mode rules match")
 		}
-		j := newScanJob(c.User)
 		if last := staging.LastEval(ws.Root()); time.Since(last) < manualScanInterval {
-			j.finish(fmt.Sprintf("A share scan ran at %s; scans run at most once a minute. Its results are in share_status.", last.Local().Format("15:04:05")), nil, nil)
+			// Turned away, so nothing is stored: the answer is the job.
+			now := time.Now().UTC()
+			return ScanJob{Kind: "recent", State: "done", Started: now, Finished: now,
+				Message: fmt.Sprintf("A share scan ran at %s; scans run at most once a minute. Its results are in share_status.", last.Local().Format("15:04:05"))}, nil
+		}
+		j, running, err := newScanJob(c.User)
+		if err != nil {
+			return ScanJob{}, err
+		}
+		if running {
 			return j.snapshot(), nil
 		}
 		scope := scopeOf(c)
 		go func() {
+			// A scan's panic must not take the server down, as the
+			// sweeper and the replay runner guard the same work.
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("share scan for %s panicked: %v", c.User, r)
+					j.finish("", nil, ops.Errorf(ops.Internal, "the share scan failed unexpectedly"))
+				}
+			}()
 			res, err := staging.ScanWith(ws.Pub, scanLLM(), time.Time{}, "")
 			if err != nil {
 				j.finish("", nil, classifySharing(err))
