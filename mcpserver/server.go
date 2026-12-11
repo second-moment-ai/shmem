@@ -2048,7 +2048,7 @@ type DeleteInput struct {
 // AskInput is the input schema for ask_memory.
 type AskInput struct {
 	Question    string         `json:"question" jsonschema:"Natural language question about past conversations"`
-	Now         string         `json:"now,omitempty" jsonschema:"Override current time for temporal reasoning: an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). Times are UTC: a date or time without an offset is read as UTC, so convert a local time to UTC first (or give an RFC3339 offset). Useful for debugging."`
+	Now         string         `json:"now,omitempty" jsonschema:"Override current time for temporal reasoning: an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). Give your local time with its offset (2026-12-01T20:00:00-08:00): the answer's \"today\" is the date in that offset, and a time without an offset is read as UTC. Useful for debugging."`
 	CallerUser  string         `json:"caller_user,omitempty" jsonschema:"Filter context to facts stored by this user"`
 	CallerAgent string         `json:"caller_agent,omitempty" jsonschema:"Filter context to facts stored by this agent"`
 	Project     string         `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
@@ -2098,7 +2098,8 @@ const (
 
 	// instructionsTime tells agents the zone of time arguments up front,
 	// before they reach for one.
-	instructionsTime = "Time arguments (since, before, now) are UTC: convert a local date or time to UTC before passing it."
+	instructionsTime = "Time arguments since and before are UTC: convert a local date or time to UTC before passing it. " +
+		"ask_memory's now is the exception: give your local time with its offset (2026-12-01T20:00:00-08:00), so the answer's \"today\" is your date."
 
 	instructionsLocal = instructionsRead + " This is shmem on this machine. When the machine is signed in to a shmem account it already syncs with that account, so use these tools rather than any shmem connector that is also connected (such as a claude.ai shmem connector). Conversations are usually saved automatically — only call add_memory for explicit 'remember this' requests."
 

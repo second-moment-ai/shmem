@@ -136,7 +136,13 @@ func TestTimeArgSchemas(t *testing.T) {
 				}
 				continue
 			}
-			if !strings.Contains(desc, timearg.Formats) || !strings.Contains(desc, timearg.ZoneNote) {
+			// now is the one agent time given in local time with an
+			// offset, so the answer's "today" is the user's date.
+			note := timearg.ZoneNote
+			if arg == "now" {
+				note = timearg.NowNote
+			}
+			if !strings.Contains(desc, timearg.Formats) || !strings.Contains(desc, note) {
 				t.Errorf("%s.%s does not carry the shared time wording: %q", tool.Name, arg, prop.Description)
 			}
 		}

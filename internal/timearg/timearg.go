@@ -23,6 +23,12 @@ const Formats = "an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally w
 const ZoneNote = "Times are UTC: a date or time without an offset is read as UTC, " +
 	"so convert a local time to UTC first (or give an RFC3339 offset)."
 
+// NowNote is the wording for ask_memory's now, the one agent time that
+// is not UTC: the answer's "today" is now's date in now's own offset, and
+// a UTC time would give the date in UTC, not the user's.
+const NowNote = "Give your local time with its offset (2026-12-01T20:00:00-08:00): " +
+	"the answer's \"today\" is the date in that offset, and a time without an offset is read as UTC."
+
 // LocalNote is the wording for people, on the CLI: their times are in
 // the machine's zone, so no one converts in a terminal.
 const LocalNote = "Times are in your local time zone. To give a UTC time, add Z at the end: 2026-12-01T09:00:00Z"
