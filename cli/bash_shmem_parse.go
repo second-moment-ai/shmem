@@ -181,14 +181,17 @@ func bashReadQueries(command string) []string {
 // parseReadArgs parses an ask or query invocation's arguments with the
 // command's own flag set, plus the root's persistent flags. read is
 // false when the invocation cannot have made a read; q is "" when the
-// shell computes its arguments.
+// shell computes any of its arguments. A computed word is parsed as a
+// placeholder, so `shmem ask "$Q" --help` and `shmem ask --project "$P"`
+// (no question) still make no read.
 func parseReadArgs(sub string, words []shellWord) (q string, read bool) {
 	args := make([]string, len(words))
+	computed := false
 	for i, w := range words {
-		if w.expanded {
-			return "", true
-		}
 		args[i] = w.text
+		if w.expanded {
+			args[i], computed = "x", true
+		}
 	}
 	var cmd *cobra.Command
 	if sub == "ask" {
@@ -203,6 +206,9 @@ func parseReadArgs(sub string, words []shellWord) (q string, read bool) {
 	help := fs.BoolP("help", "h", false, "")
 	if err := fs.Parse(args); err != nil || *help || fs.NArg() == 0 {
 		return "", false
+	}
+	if computed {
+		return "", true
 	}
 	return strings.Join(fs.Args(), " "), true
 }

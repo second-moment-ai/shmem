@@ -120,6 +120,22 @@ func TestRecordCLIReadJoin_ParsedFirst(t *testing.T) {
 	}
 }
 
+// Two sessions in one directory ask the same question: each call takes
+// its own session's read, not the older one from the other session.
+func TestJoinCLIRead_OwnSessionBeforeSameDirectory(t *testing.T) {
+	f := newJoinFixture(t)
+	q := "what did we decide?"
+	f.add("r_T", q, -3*time.Minute, Read{SessionID: "T", CwdHash: "c1"})
+	f.add("r_S", q, -time.Minute, Read{SessionID: "S", CwdHash: "c1"})
+	if got := f.join("toolu_S", q); got != "r_S" {
+		t.Errorf("session S joined %q, want r_S", got)
+	}
+	var sid string
+	if err := f.d.db.QueryRow(`SELECT session_id FROM activity_log WHERE read_id = 'r_T'`).Scan(&sid); err != nil || sid != "T" {
+		t.Errorf("r_T session = %q, %v; want T", sid, err)
+	}
+}
+
 // The same question asked by two calls pairs oldest first; reads outside
 // the window, already joined, or not from the CLI are never taken.
 func TestJoinCLIRead_RepeatedQuestion(t *testing.T) {
