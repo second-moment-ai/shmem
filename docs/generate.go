@@ -353,8 +353,8 @@ func main() {
 
 	// NOTE: CHANGELOG.md is deliberately NOT published. It is an internal
 	// engineering document (raw per-PR history) that lives only in the private
-	// repo. The public changelog will be a separate, deliberately-written
-	// artifact gated on public launch — do not render CHANGELOG.md here.
+	// repo. What changed in a release is told in that release's notes on
+	// GitHub, written for users — do not render CHANGELOG.md here.
 
 	// Copy llms.txt to dist
 	llmsTxtSrc := filepath.Join(contentDir, "llms.txt")
