@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -1260,16 +1261,40 @@ func hookFailure(format string, args ...any) error {
 // the corpus to retrieve "the user asked about X on DATE" instead of the actual
 // answer to X (corpus self-pollution).
 //
+// In a Bash capture ("[Bash] " prefix) the read may be any command on
+// the first line (`cd sub && shmem query x`); other content is skipped
+// only when it starts with the read.
+//
 // The program may be named by path (`/usr/local/bin/shmem query …`,
 // `./bin/shmem ask …`, `C:\tools\shmem.exe ask …`), possibly quoted: its
 // basename must be shmem (or shmem.exe), so another program whose path
 // merely contains "shmem" (shmem-mcp, ~/shmem/bin/tool) does not match.
 func isShmemQueryInvocation(content string) bool {
 	s := strings.TrimSpace(content)
-	// "[Bash] shmem ask ..." form (from PostToolUse hooks on Bash calls),
-	// or the bare form (user typed it directly, or hook captures the
-	// command string).
-	s = strings.TrimPrefix(s, "[Bash] ")
+	cmd, ok := strings.CutPrefix(s, "[Bash] ")
+	if !ok {
+		// Prose (a prompt, a reply) or a bare command: only one that
+		// starts with the read, so a turn that merely mentions
+		// `shmem ask` after a ( or | is still captured.
+		return startsWithShmemRead(s)
+	}
+	// A Bash capture: the command is the first line (the tool's output
+	// follows), and the read may be any command on it.
+	if i := strings.IndexByte(cmd, '\n'); i >= 0 {
+		cmd = cmd[:i]
+	}
+	for _, c := range shellCommands(cmd) {
+		if startsWithShmemRead(c) {
+			return true
+		}
+	}
+	return false
+}
+
+// startsWithShmemRead reports whether s starts with a shmem program word
+// (see isShmemProgram) followed by the ask or query subcommand and an
+// argument.
+func startsWithShmemRead(s string) bool {
 	prog, rest, ok := cutShellWord(s)
 	if !ok || !isShmemProgram(prog) {
 		return false
@@ -1283,6 +1308,48 @@ func isShmemQueryInvocation(content string) bool {
 	}
 	return false
 }
+
+// shellCommands splits a command line into its commands at &&, ||, ;, |
+// and (, outside quotes, and drops each command's leading spaces and
+// variable assignments (`SHMEM_ROOT=/tmp/x shmem query q`).
+func shellCommands(line string) []string {
+	var cmds []string
+	var quote byte
+	start := 0
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == ';' || c == '(' || c == '|' || c == '&':
+			cmds = append(cmds, line[start:i])
+			if (c == '|' || c == '&') && i+1 < len(line) && line[i+1] == c {
+				i++
+			}
+			start = i + 1
+		}
+	}
+	cmds = append(cmds, line[start:])
+	for i, c := range cmds {
+		c = strings.TrimLeft(c, " \t")
+		for {
+			word, rest, ok := cutShellWord(c)
+			if !ok || !shellAssignment.MatchString(word) {
+				break
+			}
+			c = strings.TrimLeft(rest, " \t")
+		}
+		cmds[i] = c
+	}
+	return cmds
+}
+
+// shellAssignment matches a variable assignment word (NAME=value).
+var shellAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
 // cutShellWord splits the first word off s: up to the first space or tab,
 // or, when s starts with a quote, up to the matching quote (without the
