@@ -517,7 +517,7 @@ func TestLogReadRetrievals_ConcurrentKeepsReadID(t *testing.T) {
 // only after both waits.
 func TestLogRead_BusyWaitsOnce(t *testing.T) {
 	if testing.Short() {
-		t.Skip("waits out busy_timeout twice")
+		t.Skip("waits out busy_timeout three times")
 	}
 	t.Setenv("SHMEM_USAGE", "on")
 	s := newTestStore(t)
@@ -537,8 +537,18 @@ func TestLogRead_BusyWaitsOnce(t *testing.T) {
 	}
 	defer conn.ExecContext(ctx, "ROLLBACK")
 
+	// One busy wait on this machine, timed: a plain write, which has no
+	// fallback. busy_timeout is 5 s, but SQLite's busy handler can sleep
+	// past it on a loaded runner, so a fixed bound is flaky. A write that
+	// waits once takes about this long; one that waits twice, about double.
+	start := time.Now()
+	if err := s.LogActivityWithStatus("recall", "succeeded", "u", "agent"); !sqlitedrv.IsBusy(err) {
+		t.Fatalf("plain write under a held lock = %v, want a busy error", err)
+	}
+	once := time.Since(start)
+	limit := once * 3 / 2
+
 	r := &usage.Read{ID: "r_busy", Surface: usage.SurfaceCLI}
-	limit := 8 * time.Second // one busy_timeout (5 s) and slack, under two
 	for name, write := range map[string]func() error{
 		"LogReadRetrievals": func() error { return s.LogReadRetrievals("recall", []string{"a"}, "q", "u", "agent", r) },
 		"LogRead":           func() error { return s.LogRead("recall", "succeeded", "u", "agent", r) },
@@ -546,7 +556,8 @@ func TestLogRead_BusyWaitsOnce(t *testing.T) {
 		start := time.Now()
 		err := write()
 		if took := time.Since(start); took > limit {
-			t.Errorf("%s took %v under a held lock, want under %v", name, took.Round(time.Millisecond), limit)
+			t.Errorf("%s took %v under a held lock, want under %v (1.5 × one busy wait, %v)",
+				name, took.Round(time.Millisecond), limit.Round(time.Millisecond), once.Round(time.Millisecond))
 		}
 		if !sqlitedrv.IsBusy(err) {
 			t.Errorf("%s = %v, want a busy error", name, err)
