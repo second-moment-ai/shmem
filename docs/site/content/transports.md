@@ -151,14 +151,19 @@ settings of the machine itself.
 | `GET /v1/projects/{name}` | A project's fact count and grants (`project_info`) |
 | `PATCH /v1/projects/{name}` | Rename a project: `{"to"}` (`rename_project`) |
 | `DELETE /v1/projects/{name}` | Delete a project and every fact in it, irreversibly (`delete_project`) |
+| `POST /v1/memories` | Store one fact (`add_memory`); body as its arguments |
+| `POST /v1/recall` | Raw facts ranked by relevance (`recall_memory`); body as its arguments |
+| `POST /v1/ask` | A grounded answer with citations (`ask_memory`); body as its arguments. Both make LLM calls and can take tens of seconds |
+| `POST /v1/memories/delete` | Delete facts, `{"fact_ids": [...]}` (`delete_memory`) |
+| `GET /v1/stats?project=` | Fact count, index sizes, storage (`get_stats`) |
+| `GET /v1/sources?project=` | Facts counted by origin (`list_sources`) |
 
-More operations move onto the API release by release, as the MCP tools are
-built on them.
 
 **Credentials.** The account's bearer token, as for MCP
 (`Authorization: Bearer …`), or a browser session a build signs in
-(`servermain.Options.APIAuth`). A session's writes must also send the
-header `X-Shmem-Request` (any value) and, when the browser names an
+(`servermain.Options.APIAuth`). A session's requests other than `GET` and
+`HEAD`, reads served on `POST` included (`/v1/ask`, `/v1/recall`), must
+also send the header `X-Shmem-Request` (any value) and, when the browser names an
 origin, come from the server's own (`SHMEM_SERVER_DOMAIN`): a page on
 another site can't set that header without a CORS preflight, which the
 server never grants.

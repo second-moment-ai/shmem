@@ -12,12 +12,14 @@ import (
 	"strings"
 
 	"github.com/second-moment-ai/shmem/internal/ops"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // The HTTP API: every operation in the registry, served the same way. An
 // operation declares its route, kind and types; this file does the rest,
 // for all of them: authentication (withAPIAuth), the cross-site check on
-// a browser session's writes, input decoding, the status for each error
+// a browser session's requests other than GET and HEAD, input decoding,
+// the status for each error
 // code, and the JSON response.
 
 // RequestHeader is the header a browser page sends with every write it
@@ -26,8 +28,11 @@ import (
 // cross-site requests riding a signed-in browser's cookie.
 const RequestHeader = "X-Shmem-Request"
 
-// maxBodyBytes bounds a request body.
-const maxBodyBytes = 1 << 20
+// maxBodyBytes bounds a request body: room for the largest fact
+// (types.MaxFactSize) even if JSON escapes every byte (\uXXXX, six
+// bytes each), plus the envelope. An operation's own checks, such as the
+// fact size, then decide, as they do over MCP.
+const maxBodyBytes = 6*types.MaxFactSize + 64<<10
 
 // apiRoutes is the HTTP API: one route per operation, each behind
 // withAPIAuth (bearer, the server's own check), and a JSON 404 for any
@@ -45,10 +50,12 @@ func apiRoutes(bearer func(http.Handler) http.Handler) map[string]http.Handler {
 
 // serveOp serves one operation over HTTP.
 func serveOp(op ops.Handler) http.Handler {
-	info := op.Describe()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c := requestCaller(r)
-		if info.Kind == ops.Write && c.Session {
+		// Any session request that isn't GET or HEAD gets the cross-site
+		// check, read or write: a read served on POST (ask, recall)
+		// still runs, and spends, under the victim's session.
+		if c.Session && r.Method != http.MethodGet && r.Method != http.MethodHead {
 			if err := checkSameSite(r); err != nil {
 				writeOpError(w, err)
 				return
@@ -67,16 +74,16 @@ func serveOp(op ops.Handler) http.Handler {
 	})
 }
 
-// checkSameSite refuses a browser session's write unless it carries
+// checkSameSite refuses a browser session's request unless it carries
 // RequestHeader and, where the browser names one, comes from this
 // server's own origin.
 func checkSameSite(r *http.Request) error {
 	if r.Header.Get(RequestHeader) == "" {
-		return ops.Errorf(ops.Forbidden, "a browser session's changes must come from this server's own pages (missing %s)", RequestHeader)
+		return ops.Errorf(ops.Forbidden, "a browser session's requests other than GET must come from this server's own pages (missing %s)", RequestHeader)
 	}
 	if origin := r.Header.Get("Origin"); origin != "" {
 		if base := publicBaseURL(); base != "" && !strings.EqualFold(strings.TrimSuffix(origin, "/"), base) {
-			return ops.Errorf(ops.Forbidden, "a browser session's changes must come from this server's own pages (origin %s)", origin)
+			return ops.Errorf(ops.Forbidden, "a browser session's requests other than GET must come from this server's own pages (origin %s)", origin)
 		}
 	}
 	return nil

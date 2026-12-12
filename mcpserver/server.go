@@ -510,8 +510,18 @@ func parseTimeRef(s string) (time.Time, error) {
 		return time.Now().Add(-d), nil
 	}
 
-	return time.Time{}, fmt.Errorf("cannot parse time %q (use RFC3339 or relative like 1h, 7d, 2w)", s)
+	return time.Time{}, fmt.Errorf("%w %q (use RFC3339 or relative like 1h, 7d, 2w)", errBadTimeRef, s)
 }
+
+// Input errors the memory operations report as invalid (see
+// classifyMemory). Each is wrapped where it's returned, so the message
+// reads as before.
+var (
+	errBadTimeRef    = errors.New("cannot parse time")
+	errEmptyFact     = errors.New("fact content is empty")
+	errInvalidFactID = errors.New("invalid fact id")
+	errNoFactIDs     = errors.New("no fact IDs provided")
+)
 
 func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tokenBudget int, maxFactTokens int, since, before string, callerUser, callerAgent string) (string, error) {
 	// Apply defaults
@@ -740,13 +750,13 @@ func writerDedupKey(scope RequestScope, key string) string {
 // When a fact with that id already exists, the write is a no-op success.
 func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string, identity types.CallerIdentity, clientMeta map[string]string, factID, dedupKey string, ts time.Time) (string, error) {
 	if strings.TrimSpace(content) == "" {
-		return "", fmt.Errorf("fact content is empty")
+		return "", errEmptyFact
 	}
 	if err := types.CheckFactSize(content); err != nil {
 		return "", err
 	}
 	if factID != "" && !types.ValidFactID(factID) {
-		return "", fmt.Errorf("invalid fact id %q", factID)
+		return "", fmt.Errorf("%w %q", errInvalidFactID, factID)
 	}
 
 	src := types.ParseSource(source)
@@ -1171,7 +1181,7 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 // machines drop their copies on their next pull (publishOwnDeletes).
 func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, error) {
 	if len(factIDs) == 0 {
-		return "", fmt.Errorf("no fact IDs provided")
+		return "", errNoFactIDs
 	}
 
 	var result string
@@ -1290,7 +1300,7 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 // their copies — and in hosted mode the delete reaches the server root.
 func deleteLocal(scope RequestScope, factIDs []string, agent string) (string, error) {
 	if len(factIDs) == 0 {
-		return "", fmt.Errorf("no fact IDs provided")
+		return "", errNoFactIDs
 	}
 	path, err := GetDBPathScoped(scope)
 	if err != nil {

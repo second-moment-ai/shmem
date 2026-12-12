@@ -67,8 +67,10 @@ func TestOperationParity(t *testing.T) {
 		if !strings.HasPrefix(info.HTTP.Path, "/v1/") || info.HTTP.Method == "" {
 			t.Errorf("operation %s has no /v1 route: %+v", info.Name, info.HTTP)
 		}
-		if info.Kind == ops.Read && info.HTTP.Method != http.MethodGet {
-			t.Errorf("read operation %s is served on %s, want GET", info.Name, info.HTTP.Method)
+		// A read is a GET, or a POST when its query is a structured body
+		// a URL can't carry (ask, recall); never another method.
+		if info.Kind == ops.Read && info.HTTP.Method != http.MethodGet && info.HTTP.Method != http.MethodPost {
+			t.Errorf("read operation %s is served on %s, want GET or POST", info.Name, info.HTTP.Method)
 		}
 		if info.Kind == ops.Write && info.HTTP.Method == http.MethodGet {
 			t.Errorf("write operation %s is served on GET", info.Name)

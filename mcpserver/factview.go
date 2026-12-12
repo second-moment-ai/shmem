@@ -190,7 +190,7 @@ const PermalinkPattern = "GET /f/{id}"
 var apiAuth serverauth.RequestAuthenticator
 
 // SetAPIAuth has the /v1 API also accept requests a authenticates, such
-// as a browser session. Such a request's writes must also pass the
+// as a browser session. Such a request, other than GET or HEAD, must also pass the
 // cross-site check (RequestHeader). Bearer tokens are always accepted,
 // and MCP never consults a. Call before NewHTTPHandler.
 func SetAPIAuth(a serverauth.RequestAuthenticator) { apiAuth = a }
