@@ -40,6 +40,8 @@ import (
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/update"
+	"github.com/second-moment-ai/shmem/internal/usage"
+	"github.com/second-moment-ai/shmem/internal/usagerec"
 	"github.com/second-moment-ai/shmem/serverauth"
 	"github.com/second-moment-ai/shmem/serverauth/accountdb"
 	"github.com/second-moment-ai/shmem/serverauth/bearerauth"
@@ -524,6 +526,16 @@ var (
 )
 
 func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tokenBudget int, maxFactTokens int, since, before string, callerUser, callerAgent string) (string, error) {
+	return recallMemory(nil, l, scope, query, maxFacts, tokenBudget, maxFactTokens, since, before, callerUser, callerAgent)
+}
+
+// recallMemory is RecallMemory filling rec, when non-nil, with what the
+// read's activity_log row records (project, counts, timing, abstain
+// reason) and logging it with its retrievals rows.
+func recallMemory(rec *usage.Read, l llm.LLM, scope RequestScope, query string, maxFacts int, tokenBudget int, maxFactTokens int, since, before string, callerUser, callerAgent string) (string, error) {
+	if rec == nil {
+		rec = &usage.Read{}
+	}
 	// Apply defaults
 	if tokenBudget <= 0 {
 		tokenBudget = DefaultMaxResultTokens
@@ -549,7 +561,7 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 	reader := readerIdentity(scope)
 	status := "attempted"
 	defer func() {
-		_ = memDB.Store.LogActivityWithStatus("recall", status, reader.User, reader.Agent)
+		logRead(memDB.Store, scope, "recall", status, reader, rec)
 		if status == "succeeded" {
 			telemetry.Activation(telemetry.MilestoneFirstRead)
 		}
@@ -571,7 +583,9 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 		recallOpts = append(recallOpts, db.RecallOptions{Since: sinceTime, Before: beforeTime, Meta: scope.Meta})
 	}
 
+	retrievalStart := time.Now()
 	result, err := memDB.Recall(query, maxFacts, tokenBudget, recallOpts...)
+	rec.RetrievalMs = usage.Ms(time.Since(retrievalStart).Milliseconds())
 	if err != nil {
 		status = "failed"
 		return "", fmt.Errorf("recall failed: %w", err)
@@ -611,6 +625,11 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 		filtered = applyFilters(result.Facts, "")
 	}
 	result.Facts = filtered
+	rec.Project = wantProject
+	if broadenedFrom != "" {
+		rec.Project = ""
+	}
+	usagerec.Recall(rec, result.Facts)
 
 	if len(result.Facts) == 0 {
 		status = "no_facts"
@@ -639,7 +658,7 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 		for _, f := range result.Facts {
 			ids = append(ids, string(f.ID))
 		}
-		_ = memDB.Store.LogRetrievals("recall", ids, query, reader.User, reader.Agent)
+		logReadRetrievals(memDB.Store, scope, "recall", ids, query, reader, rec)
 	}
 
 	// Build header
@@ -1394,7 +1413,7 @@ func GetQALLM() llm.LLM {
 
 // AskMemory answers a question using the grounded QA pipeline.
 func AskMemory(l llm.LLM, scope RequestScope, question string, nowStr string, callerUser, callerAgent string) (string, error) {
-	text, _, err := askMemory(l, scope, question, nowStr, callerUser, callerAgent)
+	text, _, err := askMemory(nil, l, scope, question, nowStr, callerUser, callerAgent)
 	return text, err
 }
 
@@ -1412,7 +1431,13 @@ type AskOutput struct {
 // askMemory is AskMemory with the structured result. Text answers from a
 // remote server carry their own Sources list and no structured
 // citations.
-func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, callerUser, callerAgent string) (string, AskOutput, error) {
+//
+// rec, when non-nil, is filled with what the read's activity_log row
+// records, and logged with it.
+func askMemory(rec *usage.Read, l llm.LLM, scope RequestScope, question string, nowStr string, callerUser, callerAgent string) (string, AskOutput, error) {
+	if rec == nil {
+		rec = &usage.Read{}
+	}
 	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return "", AskOutput{}, err
@@ -1425,7 +1450,7 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	reader := readerIdentity(scope)
 	status := "attempted"
 	defer func() {
-		_ = memDB.Store.LogActivityWithStatus("ask", status, reader.User, reader.Agent)
+		logRead(memDB.Store, scope, "ask", status, reader, rec)
 		if status == "succeeded" {
 			telemetry.Activation(telemetry.MilestoneFirstRead)
 		}
@@ -1455,6 +1480,23 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 			return "", AskOutput{}, rerr
 		}
 		status = "succeeded"
+		// Answered by the default remote: record the surface as remote
+		// and what the remote reported, which is no timing split.
+		rec.Surface = usage.SurfaceRemote
+		rec.NCited = len(answer.Citations)
+		if answer.FactsConsulted != nil {
+			rec.NRetrieved = *answer.FactsConsulted
+		}
+		rec.Cites = usagerec.Cites(nil, answer.Citations, rec.Agent)
+		// The remote's cited facts, as this read's retrievals rows; none
+		// when the read is not recorded (as before the usage log).
+		logReadRetrievals(memDB.Store, scope, "ask", nil, question, reader, rec)
+		switch {
+		case answer.FactsConsulted != nil && *answer.FactsConsulted == 0:
+			rec.AbstainReason = usage.AbstainNoFacts
+		case answer.Structured && len(answer.Citations) == 0:
+			rec.AbstainReason = usage.AbstainUncited
+		}
 		if !answer.Structured {
 			return answer.Text, AskOutput{Answer: answer.Text, Citations: []qa.Citation{}}, nil
 		}
@@ -1467,11 +1509,13 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 
 	if accountIsEmpty(scope, memDB) {
 		status = "no_facts"
+		rec.AbstainReason = usage.AbstainNoFacts
 		msg := emptyAccountAnswer()
 		return msg, AskOutput{Answer: msg, Citations: []qa.Citation{}}, nil
 	}
 
 	qaLLM := GetQALLM()
+	rec.Model = usage.ModelOf(qaLLM)
 	pipeline, err := qa.NewPipeline(memDB, qaLLM)
 	if err != nil {
 		status = "llm_unavailable"
@@ -1541,11 +1585,16 @@ func askMemory(l llm.LLM, scope RequestScope, question string, nowStr string, ca
 	} else {
 		status = "succeeded"
 	}
+	rec.Project = wantProject
+	if broadenedFrom != "" {
+		rec.Project = ""
+	}
+	usagerec.Ask(rec, memDB.Store, result)
 
 	// Per-fact retrieval telemetry. One row per fact the pipeline
 	// actually fed to the LLM. Best-effort — telemetry failure must
 	// not break the user's read.
-	_ = memDB.Store.LogRetrievals("ask", result.FactIDs, question, reader.User, reader.Agent)
+	logReadRetrievals(memDB.Store, scope, "ask", result.FactIDs, question, reader, rec)
 
 	// Format response: the model's whole reply (result.RawResponse,
 	// which result.Answer equals), in its natural format.

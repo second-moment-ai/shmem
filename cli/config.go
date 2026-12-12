@@ -20,6 +20,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/sync"
+	"github.com/second-moment-ai/shmem/internal/usage"
 )
 
 // `shmem config show` — one-shot diagnostic for effective shmem
@@ -97,6 +98,7 @@ type configSnapshot struct {
 	Caller      []configValue `json:"caller"`
 	Project     []configValue `json:"project"`
 	Remote      []configValue `json:"remote"`
+	Logs        []configValue `json:"logs"`
 	GeneratedAt time.Time     `json:"generated_at"`
 }
 
@@ -284,6 +286,8 @@ func captureConfig() configSnapshot {
 		{Key: "newest_fact", Value: newest, Source: "store.Stats"},
 	}
 
+	snap.Logs = logsConfig()
+
 	// --- Remote sync — best-effort, doesn't fail the command if unreachable.
 	rs, _ := remotes.Load()
 	if rs == nil {
@@ -359,7 +363,30 @@ func (s configSnapshot) PrintHuman(w *os.File) {
 	render("API keys (presence only — values redacted)", s.APIKeys)
 	render("Caller identity", s.Caller)
 	render("Project + storage", s.Project)
+	render("Logs", s.Logs)
 	render("Remote sync", s.Remote)
+}
+
+// logsConfig is the log settings: how long the store keeps its log rows
+// (SHMEM_LOG_RETENTION), and whether usage recording is on.
+func logsConfig() []configValue {
+	keep, forever, err := usage.LogRetention()
+	v, src := resolveEnv(usage.RetentionEnv)
+	ret := configValue{Key: "retention", Value: usage.DescribeRetention(keep, forever), Source: src}
+	switch {
+	case v == "":
+		ret.Source = "default"
+	case err != nil:
+		ret.Source = src + "; " + usage.RetentionEnv + "=" + v + " is invalid, so the default applies"
+	}
+	rec := configValue{Key: "usage_recording", Value: "on", Source: "default"}
+	if uv, usrc := resolveEnv("SHMEM_USAGE"); uv != "" {
+		rec.Source = usrc
+		if uv == "off" {
+			rec.Value = "off"
+		}
+	}
+	return []configValue{ret, rec}
 }
 
 // --- helpers ---

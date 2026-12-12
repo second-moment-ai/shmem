@@ -21,6 +21,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -103,4 +104,12 @@ func splitPragmas(dsn string) (string, []string, error) {
 		base += "?" + strings.Join(keep, "&")
 	}
 	return base, pragmas, nil
+}
+
+// IsBusy reports whether err is SQLite's SQLITE_BUSY ("database is
+// locked"), in any of its extended forms, from a statement or from opening
+// a connection.
+func IsBusy(err error) bool {
+	var se sqlite3.Error
+	return errors.As(err, &se) && se.Code == sqlite3.ErrBusy
 }

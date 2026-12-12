@@ -1,0 +1,127 @@
+package usage
+
+import (
+	"testing"
+	"time"
+)
+
+func readByID(t *testing.T, d *DB, id string) (toolUse, session, source string) {
+	t.Helper()
+	if err := d.db.QueryRow(`SELECT tool_use_id, session_id, session_source FROM activity_log WHERE read_id = ?`, id).
+		Scan(&toolUse, &session, &source); err != nil {
+		t.Fatal(err)
+	}
+	return
+}
+
+type joinFixture struct {
+	t    *testing.T
+	d    *DB
+	base time.Time
+}
+
+func newJoinFixture(t *testing.T) *joinFixture {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	setClock(t, base)
+	d, _ := openTest(t)
+	return &joinFixture{t: t, d: d, base: base}
+}
+
+// add records a CLI read of question q (unless surface says otherwise)
+// at offset from the hook time.
+func (f *joinFixture) add(id, q string, offset time.Duration, r Read) {
+	f.t.Helper()
+	r.ID, r.Kind = id, KindAsk
+	if r.Surface == "" {
+		r.Surface = SurfaceCLI
+	}
+	r.QueryHash = HashQuery(q)
+	r.Time = f.base.Add(offset)
+	if err := insertRead(f.d, &r, "succeeded"); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *joinFixture) join(toolUse, q string) string {
+	f.t.Helper()
+	id, err := JoinCLIRead(f.d.db, toolUse, "S", "c1", HashQuery(q), f.base)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return id
+}
+
+func (f *joinFixture) joinedTo(id string) string {
+	f.t.Helper()
+	tu, _, _ := readByID(f.t, f.d, id)
+	return tu
+}
+
+// Two Bash calls overlap: B's read starts after A's, but A's hook fires
+// last. Each call takes the read of its own question, whatever the order.
+func TestJoinCLIRead_OverlappingCalls(t *testing.T) {
+	f := newJoinFixture(t)
+	f.add("r_a", "why does the clamp fail?", -3*time.Minute, Read{SessionID: "S"})
+	f.add("r_b", "where is the limiter reset?", -2*time.Minute, Read{SessionID: "S"})
+	if got := f.join("toolu_B", "where is the limiter reset?"); got != "r_b" {
+		t.Errorf("call B joined %q, want r_b", got)
+	}
+	if got := f.join("toolu_A", "Why does the  clamp fail?"); got != "r_a" {
+		t.Errorf("call A joined %q, want r_a (hash ignores case and spacing)", got)
+	}
+	if tu, s, src := readByID(t, f.d, "r_a"); tu != "toolu_A" || s != "S" || src != SessionToolUseJoin {
+		t.Errorf("r_a = %q %q %q", tu, s, src)
+	}
+}
+
+// A command that names a shmem read but made none (it failed before
+// recording, or was echoed) takes no other call's read.
+func TestJoinCLIRead_NoReadOfItsOwn(t *testing.T) {
+	f := newJoinFixture(t)
+	f.add("r_other", "what did we decide about pagination?", -time.Minute, Read{SessionID: "S"})
+	if got := f.join("toolu_X", "a question nobody recorded"); got != "" {
+		t.Errorf("joined %q, want none", got)
+	}
+	if tu := f.joinedTo("r_other"); tu != "" {
+		t.Errorf("r_other taken by %q", tu)
+	}
+}
+
+// The same question asked by two calls pairs oldest first; reads outside
+// the window, already joined, or not from the CLI are never taken.
+func TestJoinCLIRead_RepeatedQuestion(t *testing.T) {
+	f := newJoinFixture(t)
+	q := "what did we decide about pagination?"
+	f.add("r_old", q, -20*time.Minute, Read{SessionID: "S"})
+	f.add("r_1", q, -3*time.Minute, Read{SessionID: "S"})
+	f.add("r_2", q, -1*time.Minute, Read{SessionID: "S"})
+	f.add("r_mcp", q, -2*time.Minute, Read{SessionID: "S", Surface: SurfaceMCP})
+	f.add("r_future", q, time.Minute, Read{SessionID: "S"})
+	for i, want := range []string{"r_1", "r_2", ""} {
+		if got := f.join("toolu_"+string(rune('a'+i)), q); got != want {
+			t.Errorf("join %d = %q, want %q", i, got, want)
+		}
+	}
+	if tu := f.joinedTo("r_old"); tu != "" {
+		t.Errorf("read outside the window joined to %q", tu)
+	}
+}
+
+// An unparseable command ("" hash) joins only when exactly one CLI read
+// is waiting in its session or directory.
+func TestJoinCLIRead_Unparseable(t *testing.T) {
+	f := newJoinFixture(t)
+	f.add("r_elsewhere", "q0", -time.Minute, Read{SessionID: "T"})
+	f.add("r_1", "q1", -3*time.Minute, Read{SessionID: "S"})
+	if got, _ := JoinCLIRead(f.d.db, "toolu_1", "S", "c1", "", f.base); got != "r_1" {
+		t.Errorf("single candidate: joined %q, want r_1", got)
+	}
+	f.add("r_2", "q2", -2*time.Minute, Read{CwdHash: "c1"})
+	f.add("r_3", "q3", -1*time.Minute, Read{SessionID: "S"})
+	if got, _ := JoinCLIRead(f.d.db, "toolu_2", "S", "c1", "", f.base); got != "" {
+		t.Errorf("two candidates: joined %q, want none", got)
+	}
+	if f.joinedTo("r_2") != "" || f.joinedTo("r_3") != "" {
+		t.Error("an ambiguous unparseable call took a read")
+	}
+}

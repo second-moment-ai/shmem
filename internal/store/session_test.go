@@ -306,11 +306,11 @@ func TestFactSession_BackfillResumes(t *testing.T) {
 // pace sets the backfill's pacing for one test.
 func pace(t *testing.T, batch int64, yield, budget time.Duration) {
 	t.Helper()
-	b, y, g, f, m := factSessionBatch, factSessionYield, factSessionBudget, factSessionFirst, factSessionMaxBatch
+	b, y, g, f, m := factSessionBatch, factSessionYield, openBudget, factSessionFirst, factSessionMaxBatch
 	t.Cleanup(func() {
-		factSessionBatch, factSessionYield, factSessionBudget, factSessionFirst, factSessionMaxBatch = b, y, g, f, m
+		factSessionBatch, factSessionYield, openBudget, factSessionFirst, factSessionMaxBatch = b, y, g, f, m
 	})
-	factSessionBatch, factSessionYield, factSessionBudget = batch, yield, budget
+	factSessionBatch, factSessionYield, openBudget = batch, yield, budget
 }
 
 // storeWithPendingBackfill returns the directory of a closed store holding
@@ -577,9 +577,9 @@ func TestFactSession_BatchesKeepToTimeCap(t *testing.T) {
 	// An open with a 150 ms budget spends about that, in batches cut to
 	// what is left of it.
 	sizes, took = nil, nil
-	factSessionBudget = 150 * time.Millisecond
+	openBudget = 150 * time.Millisecond
 	start := time.Now()
-	if err := backfillFactSession(s.db); err != nil {
+	if err := backfillFactSession(s.db, newOpenPace()); err != nil {
 		t.Fatal(err)
 	}
 	if d := time.Since(start); d > 300*time.Millisecond || len(sizes) < 2 {
