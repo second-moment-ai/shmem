@@ -87,7 +87,8 @@ var rateSampleMin = 1000
 // should take.
 type UpgradeEstimate struct {
 	// RankFacts is the facts the ranking index lacks (RankBacklog), and
-	// SessionFacts about how many the session backfill has left to read.
+	// SessionFacts about how many the session-tracking backfills have
+	// left to read (SessionBackfillLeft).
 	RankFacts, SessionFacts int
 	// RankPerFact and SessionPerFact are the rates the estimate uses.
 	RankPerFact, SessionPerFact time.Duration
@@ -163,7 +164,7 @@ func (s *FactStore) calibrate() (buildRates, bool, error) {
 		n := min(left, RankCalibrateBatch, int(factSessionBatch))
 		start := time.Now()
 		s.mu.Lock()
-		_, err := factSessionBatchStep(s.db, int64(n))
+		_, err := metaBackfillStep(s.db, int64(n))
 		s.mu.Unlock()
 		if err != nil {
 			return r, false, err

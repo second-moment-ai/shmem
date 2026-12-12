@@ -15,6 +15,8 @@ import (
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/timearg"
 	"github.com/second-moment-ai/shmem/internal/types"
+	"github.com/second-moment-ai/shmem/internal/usage"
+	"github.com/second-moment-ai/shmem/internal/usagerec"
 )
 
 func newQueryCmd() *cobra.Command {
@@ -110,8 +112,9 @@ Other filters:
 			status := "attempted"
 			callerUser := os.Getenv("SHMEM_CALLER_USER")
 			callerAgent := caller.Agent()
+			rec := newCLIRead(usage.KindRecall, strings.Join(args, " "), callerUser, callerAgent)
 			defer func() {
-				_ = memDB.Store.LogActivityWithStatus("recall", status, callerUser, callerAgent)
+				_ = memDB.Store.LogRead("recall", status, callerUser, callerAgent, finishCLIRead(rec))
 				if status == "succeeded" {
 					telemetry.Activation(telemetry.MilestoneFirstRead)
 				}
@@ -149,7 +152,11 @@ Other filters:
 				recallLimit = limit * 10
 			}
 
+			retrievalStart := time.Now()
 			result, err := memDB.Recall(query, recallLimit, 0, recallOpts...)
+			if rec != nil {
+				rec.RetrievalMs = usage.Ms(time.Since(retrievalStart).Milliseconds())
+			}
 			if err != nil {
 				status = "failed"
 				return fmt.Errorf("query: %w", err)
@@ -220,6 +227,10 @@ Other filters:
 			if len(facts) > limit {
 				facts = facts[:limit]
 			}
+			if rec != nil {
+				rec.Project = scope.effectiveProject()
+				usagerec.Recall(rec, facts)
+			}
 
 			if broadenedFrom != "" && !ids {
 				fmt.Fprintf(os.Stderr, "(no facts in project=%s — broadened to all projects)\n\n", broadenedFrom)
@@ -249,7 +260,7 @@ Other filters:
 				for _, f := range facts {
 					retIDs = append(retIDs, string(f.ID))
 				}
-				_ = memDB.Store.LogRetrievals("recall", retIDs, query, callerUser, callerAgent)
+				_ = memDB.Store.LogReadRetrievals("recall", retIDs, query, callerUser, callerAgent, rec)
 			}
 
 			// --ids mode: output bare fact IDs for piping

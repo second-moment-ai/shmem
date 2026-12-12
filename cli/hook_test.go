@@ -423,3 +423,35 @@ func count(s, substr string) int {
 	}
 	return n
 }
+
+// A shmem read run by Bash is never captured, whether the binary is named
+// bare or by path; other programs, including ones whose path contains
+// "shmem", are.
+func TestIsShmemQueryInvocation(t *testing.T) {
+	for in, want := range map[string]bool{
+		`[Bash] shmem ask "what did we decide?"`:          true,
+		`shmem query pagination`:                          true,
+		`[Bash] /usr/local/bin/shmem query "burst clamp"`: true,
+		`[Bash] ./bin/shmem ask why`:                      true,
+		`[Bash] ~/go/bin/shmem   ask why`:                 true,
+		`[Bash] "/Applications/My Tools/shmem" query x`:   true,
+		`[Bash] C:\tools\shmem.exe ask why`:               true,
+		`[Bash] C:\tools\SHMEM.EXE query why`:             true,
+		`[Bash] shmem add "remember this"`:                false,
+		`[Bash] shmem ask`:                                false,
+		`[Bash] /usr/local/bin/shmem-mcp query x`:         false,
+		`[Bash] /home/user/shmem/bin/grep ask x`:          false,
+		`[Bash] ~/shmem/run query x`:                      false,
+		`[Bash] myshmem ask x`:                            false,
+		`[Bash] grep -rn "shmem ask" docs/`:               false,
+		`[Bash] echo /usr/bin/shmem query x`:              false,
+		`I ran shmem ask and it answered`:                 false,
+		`[Bash] /usr/local/bin/shmem queryable x`:         false,
+		`[Bash] "/opt/shmem query x`:                      false,
+		`[Bash] /opt/shmem/shmem.d ask x`:                 false,
+	} {
+		if got := isShmemQueryInvocation(in); got != want {
+			t.Errorf("isShmemQueryInvocation(%q) = %v, want %v", in, got, want)
+		}
+	}
+}

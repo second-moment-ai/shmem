@@ -309,11 +309,20 @@ func (db *MemoryDB) Insert(content string, source types.Source, ts time.Time, me
 // If Fact.ID is empty it's generated; if Timestamp is zero it's set to now.
 // Insert is preserved as a thin wrapper for backward compatibility.
 func (db *MemoryDB) InsertFact(fact types.Fact) (types.FactID, error) {
+	id, _, err := db.InsertFactWithLog(fact, nil)
+	return id, err
+}
+
+// InsertFactWithLog is InsertFact with a usage row written in the fact's
+// own transaction (see store.FactStore.AddWithLog): logFn's writes commit
+// with the fact or not at all, and its failure never fails the insert.
+// logged reports whether they committed.
+func (db *MemoryDB) InsertFactWithLog(fact types.Fact, logFn store.LogFn) (types.FactID, bool, error) {
 	// Enforce the server's fact-size cap at the local write too. Accepting
 	// an oversized fact here would enqueue it for remote push in hosted
 	// mode, where the server rejects it on every retry, forever.
 	if err := types.CheckFactSize(fact.Content); err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	db.mu.Lock()
@@ -329,8 +338,9 @@ func (db *MemoryDB) InsertFact(fact types.Fact) (types.FactID, error) {
 		fact.Metadata = make(map[string]string)
 	}
 
-	if err := db.Store.Add(fact); err != nil {
-		return "", fmt.Errorf("store add: %w", err)
+	logged, err := db.Store.AddWithLog(fact, logFn)
+	if err != nil {
+		return "", false, fmt.Errorf("store add: %w", err)
 	}
 
 	// Lazy indexes: only forward to the in-process indexes if they've
@@ -347,7 +357,7 @@ func (db *MemoryDB) InsertFact(fact types.Fact) (types.FactID, error) {
 
 	db.stats.Inserts++
 	_ = db.Store.LogActivity("insert", fact.CallerUser, fact.CallerAgent)
-	return fact.ID, nil
+	return fact.ID, logged, nil
 }
 
 // InsertBatch adds multiple memories in a single SQLite transaction, then updates indexes.

@@ -51,19 +51,22 @@ func newHookAntigravityStopCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "antigravity-stop",
 		Short: "Save the turns of an Antigravity conversation (reads Stop JSON from stdin)",
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (retErr error) {
+			run := startHookRun(cmd, "Stop")
+			defer func() { run.finish(retErr) }()
 			input, err := io.ReadAll(os.Stdin)
 			if err != nil {
-				return nil
+				return run.skip(skipBadInput)
 			}
 			var payload hookAntigravityStopInput
 			if err := json.Unmarshal(input, &payload); err != nil {
-				return nil
+				return run.skip(skipBadInput)
 			}
 			cwd := payload.Cwd
 			if cwd == "" && len(payload.WorkspacePaths) > 0 {
 				cwd = payload.WorkspacePaths[0]
 			}
+			run.payload(payload.ConversationID, "", cwd)
 			agent := resolveCallerAgent(cmd)
 
 			// Each conversation's progress lives in one state file: Stop
@@ -74,11 +77,11 @@ func newHookAntigravityStopCmd() *cobra.Command {
 				key = payload.TranscriptPath
 			}
 			if key == "" {
-				return nil
+				return run.skip(skipNoKey)
 			}
 			unlock := lockAntigravityState(key)
 			if unlock == nil {
-				return nil // another Stop for this conversation is saving; it or the next one catches up
+				return run.skip(skipLocked) // another Stop for this conversation is saving; it or the next one catches up
 			}
 			defer unlock()
 			st := loadAntigravityState(key)
@@ -94,7 +97,7 @@ func newHookAntigravityStopCmd() *cobra.Command {
 				// prompt, so keep that much, once.
 				prompt := cleanAntigravityPrompt(payload.LastUserInput)
 				if prompt == "" || strings.HasPrefix(prompt, "/") || st.Fallback == hashPrompt(prompt) {
-					return nil
+					return run.skip(skipNothingNew)
 				}
 				if err := save(prompt, types.SourceUser); err != nil {
 					return err
@@ -133,6 +136,8 @@ func newHookAntigravityStopCmd() *cobra.Command {
 			if saved {
 				maybeSpawnSweep()
 				maybeSpawnScan(cwd)
+			} else {
+				run.skip(skipNothingNew)
 			}
 			return nil
 		},

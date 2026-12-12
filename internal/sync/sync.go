@@ -220,14 +220,22 @@ func (s *SyncedMemoryDB) Local() *db.MemoryDB { return s.local }
 // queued copy carries those same fields through to the remote via
 // metadata. An empty fact.DedupKey is computed (see prepare).
 func (s *SyncedMemoryDB) InsertFact(fact types.Fact) (types.FactID, error) {
+	id, _, err := s.InsertFactWithLog(fact, nil)
+	return id, err
+}
+
+// InsertFactWithLog is InsertFact with a local usage row written in the
+// fact's local transaction (see db.MemoryDB.InsertFactWithLog). The usage
+// row stays local: only the fact is queued.
+func (s *SyncedMemoryDB) InsertFactWithLog(fact types.Fact, logFn store.LogFn) (types.FactID, bool, error) {
 	s.prepare(&fact)
-	factID, err := s.local.InsertFact(fact)
+	factID, logged, err := s.local.InsertFactWithLog(fact, logFn)
 	if err != nil {
-		return "", fmt.Errorf("sync: local insert: %w", err)
+		return "", false, fmt.Errorf("sync: local insert: %w", err)
 	}
 	s.enqueue(fact)
 	s.pushAfterWrite()
-	return factID, nil
+	return factID, logged, nil
 }
 
 // InsertBatch is InsertFact for many facts: one local transaction

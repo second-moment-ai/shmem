@@ -73,9 +73,14 @@ func shouldSkipHookEvent(event, cwd, dedupSeed string) bool {
 		return false
 	}
 	if deferToMoreSpecificHook(event, cwd) {
+		hookSkip(skipDeferred)
 		return true
 	}
-	return !claimHookEvent(event, dedupSeed)
+	if !claimHookEvent(event, dedupSeed) {
+		hookSkip(skipDedup)
+		return true
+	}
+	return false
 }
 
 // deferToMoreSpecificHook reports whether a settings level more specific

@@ -24,6 +24,8 @@ import (
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/timearg"
 	"github.com/second-moment-ai/shmem/internal/types"
+	"github.com/second-moment-ai/shmem/internal/usage"
+	"github.com/second-moment-ai/shmem/internal/usagerec"
 )
 
 func newAskCmd() *cobra.Command {
@@ -155,8 +157,9 @@ otherwise fails with setup instructions.`,
 			status := "attempted"
 			callerUser := os.Getenv("SHMEM_CALLER_USER")
 			callerAgent := caller.Agent()
+			rec := newCLIRead(usage.KindAsk, strings.Join(args, " "), callerUser, callerAgent)
 			defer func() {
-				_ = memDB.Store.LogActivityWithStatus("ask", status, callerUser, callerAgent)
+				_ = memDB.Store.LogRead("ask", status, callerUser, callerAgent, finishCLIRead(rec))
 				if status == "succeeded" {
 					// Asked before the milestone, so an opt-in here
 					// counts this first read.
@@ -173,11 +176,14 @@ otherwise fails with setup instructions.`,
 			// the first ask, and it should say how to make answers work.
 			if stats, statsErr := memDB.Stats(); statsErr == nil && stats.FactCount == 0 {
 				status = "no_facts"
+				if rec != nil {
+					rec.AbstainReason = usage.AbstainNoFacts
+				}
 				if jsonOut {
 					// --json always prints a document; the hints below
 					// stay on stderr.
 					zero := 0
-					if err := writeAskJSON(os.Stdout, askJSON{Answer: "No memories found.", FactsConsulted: &zero}); err != nil {
+					if err := writeAskJSON(os.Stdout, askJSON{Answer: "No memories found.", FactsConsulted: &zero, ReadID: readIDOf(rec)}); err != nil {
 						return err
 					}
 				}
@@ -200,12 +206,32 @@ otherwise fails with setup instructions.`,
 					return err
 				}
 				status = "succeeded"
+				if rec != nil {
+					rec.Model = usage.ModelRemote
+					rec.NCited = len(answer.Citations)
+					rec.Cites = usagerec.Cites(nil, answer.Citations, callerAgent)
+					if answer.FactsConsulted != nil {
+						rec.NRetrieved = *answer.FactsConsulted
+					}
+					switch {
+					case answer.FactsConsulted != nil && *answer.FactsConsulted == 0:
+						rec.AbstainReason = usage.AbstainNoFacts
+					case answer.Structured && len(answer.Citations) == 0:
+						rec.AbstainReason = usage.AbstainUncited
+					}
+					// The remote's cited facts, as this read's
+					// retrievals rows.
+					_ = memDB.Store.LogReadRetrievals("ask", nil, question, callerUser, callerAgent, rec)
+				}
 				return printRemoteAnswer(os.Stdout, answer, jsonOut, time.Now())
 			}
 
 			// Get QA LLM (may be different from routing LLM)
 			qaLLM := getQALLM(routingLLM)
 
+			if rec != nil {
+				rec.Model = usage.ModelOf(qaLLM)
+			}
 			pipeline, err := buildAskPipeline(memDB, qaLLM)
 			if err != nil {
 				status = "llm_unavailable"
@@ -305,11 +331,15 @@ otherwise fails with setup instructions.`,
 			}
 
 			status = "succeeded"
+			if rec != nil {
+				rec.Project = scope.effectiveProject()
+				usagerec.Ask(rec, memDB.Store, result)
+			}
 
 			// Per-fact retrieval telemetry. One row per fact the
 			// pipeline fed to the LLM. Best-effort — must not break
 			// the user's read on failure.
-			_ = memDB.Store.LogRetrievals("ask", result.FactIDs, question, callerUser, callerAgent)
+			_ = memDB.Store.LogReadRetrievals("ask", result.FactIDs, question, callerUser, callerAgent, rec)
 
 			if broadenedFrom != "" && !jsonOut {
 				fmt.Fprintf(os.Stderr, "(no facts in project=%s — broadened to all projects)\n\n", broadenedFrom)
@@ -346,6 +376,7 @@ otherwise fails with setup instructions.`,
 					FactsConsulted: &result.FactsConsulted,
 					Citations:      result.Citations,
 					BroadenedFrom:  broadenedFrom,
+					ReadID:         readIDOf(rec),
 				})
 			}
 			printAskAnswer(os.Stdout, result, time.Now())
@@ -418,6 +449,9 @@ type askJSON struct {
 	FactsConsulted *int          `json:"facts_consulted,omitempty"` // nil when a remote didn't report it
 	Citations      []qa.Citation `json:"citations"`
 	BroadenedFrom  string        `json:"broadened_from,omitempty"`
+	// ReadID is the id of the activity_log row this ask was recorded
+	// under; absent when usage recording is off.
+	ReadID string `json:"read_id,omitempty"`
 }
 
 func writeAskJSON(w io.Writer, out askJSON) error {

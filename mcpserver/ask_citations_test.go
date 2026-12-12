@@ -92,7 +92,7 @@ func TestAskMemoryCitesTeammateOnServer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, out, err := askMemory(l, owner, "what is the billing retry cap and backoff?", "", "", "")
+	_, out, err := askMemory(nil, l, owner, "what is the billing retry cap and backoff?", "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

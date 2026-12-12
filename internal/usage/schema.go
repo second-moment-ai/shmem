@@ -1,0 +1,197 @@
+package usage
+
+import (
+	"database/sql"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// The usage log lives in shmem.db, beside the facts, as an extension of
+// the two log tables the store has always kept:
+//
+//   - activity_log, one row per ask, recall or insert, gains the read
+//     columns below. A read's row carries them; an insert's row, and any
+//     row an older binary or SHMEM_USAGE=off writes, leaves them empty
+//     (NULL, or '' for the text columns). The read's kind is event_type,
+//     its requester caller_user and caller_agent, and its time ts_ms.
+//     Its outcome is status; see Outcome for how C2's ok / abstain /
+//     error map onto it.
+//   - retrievals, one row per fact a read returned, gains read_id (the
+//     activity_log row it belongs to), rank (1-based place in what the
+//     read returned; NULL for a cited fact the read did not itself
+//     return, such as a remote answer's), cited (1 when the answer cited
+//     the fact, 0 when it was only returned) and origin (whose the cited
+//     fact is: self, other_agent, other_host or other_person).
+//   - hook_runs (one row per capture hook invocation) and sessions (the
+//     agent sessions seen) are new tables.
+//   - log_meta holds the schema version (usage_schema) and the last
+//     retention prune (last_prune_ms).
+//
+// The schema is added beside the store's own, never in its CREATE
+// statements, and without a store schema-version bump: older binaries
+// ignore the new columns and tables and keep inserting rows their way.
+// The store runs Migrate best-effort (see internal/store); readers and
+// direct writers check SchemaReady and treat a store without it as having
+// no usage yet.
+
+// LogSchemaVersion is the usage log schema this package writes, kept in
+// log_meta under usageSchemaKey.
+const LogSchemaVersion = 1
+
+const (
+	usageSchemaKey = "usage_schema"
+	lastPruneKey   = "last_prune_ms"
+)
+
+// DBTX is what the writers and readers here need: a *sql.DB, a *sql.Tx,
+// or the store's adapter over a *sql.Conn.
+type DBTX interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+type column struct{ name, decl string }
+
+// activityColumns are the read columns added to activity_log, with C2's
+// names and types. Counts and timings are NULL on rows that are not
+// reads, so an insert's row holds nothing it did not measure.
+var activityColumns = []column{
+	{"read_id", "TEXT"},
+	{"surface", "TEXT NOT NULL DEFAULT ''"},
+	{"session_id", "TEXT NOT NULL DEFAULT ''"},
+	{"session_source", "TEXT NOT NULL DEFAULT ''"},
+	{"tool_use_id", "TEXT NOT NULL DEFAULT ''"},
+	{"cwd_hash", "TEXT NOT NULL DEFAULT ''"},
+	{"branch", "TEXT NOT NULL DEFAULT ''"},
+	{"project", "TEXT NOT NULL DEFAULT ''"},
+	{"cross_user", "INTEGER NOT NULL DEFAULT 0"},
+	{"abstain_reason", "TEXT NOT NULL DEFAULT ''"},
+	{"model", "TEXT NOT NULL DEFAULT ''"},
+	{"retrieval_ms", "INTEGER"},
+	{"synthesis_ms", "INTEGER"},
+	{"total_ms", "INTEGER"},
+	{"n_retrieved", "INTEGER"},
+	{"n_cited", "INTEGER"},
+	{"query_hash", "TEXT"},
+}
+
+// retrievalColumns are the columns added to retrievals.
+var retrievalColumns = []column{
+	{"read_id", "TEXT"},
+	{"rank", "INTEGER"},
+	{"cited", "INTEGER"},
+	{"origin", "TEXT"},
+}
+
+// schemaStatements run after the columns are in place. The activity_log
+// indexes are partial on read rows, so the store's many insert rows cost
+// them nothing; queries name the same condition to use them.
+var schemaStatements = []string{
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_activity_read_id ON activity_log(read_id) WHERE read_id IS NOT NULL`,
+	`CREATE INDEX IF NOT EXISTS idx_activity_read_ts ON activity_log(ts_ms) WHERE read_id IS NOT NULL`,
+	`CREATE INDEX IF NOT EXISTS idx_activity_session ON activity_log(session_id, ts_ms) WHERE read_id IS NOT NULL`,
+	`CREATE INDEX IF NOT EXISTS idx_activity_tool_use ON activity_log(tool_use_id) WHERE tool_use_id <> ''`,
+	`CREATE INDEX IF NOT EXISTS idx_activity_query_hash ON activity_log(query_hash, ts_ms) WHERE query_hash IS NOT NULL`,
+	`CREATE INDEX IF NOT EXISTS idx_retrievals_read_id ON retrievals(read_id) WHERE read_id IS NOT NULL`,
+	`CREATE TABLE IF NOT EXISTS hook_runs (
+		id          INTEGER PRIMARY KEY AUTOINCREMENT,
+		ts_ms       INTEGER NOT NULL,
+		agent       TEXT NOT NULL DEFAULT '',
+		event       TEXT NOT NULL DEFAULT '',
+		session_id  TEXT NOT NULL DEFAULT '',
+		tool_use_id TEXT NOT NULL DEFAULT '',
+		outcome     TEXT NOT NULL,
+		skip_reason TEXT NOT NULL DEFAULT '',
+		duration_ms INTEGER NOT NULL DEFAULT 0,
+		fact_id     TEXT NOT NULL DEFAULT ''
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_hook_runs_ts ON hook_runs(ts_ms)`,
+	`CREATE INDEX IF NOT EXISTS idx_hook_runs_session ON hook_runs(session_id, ts_ms)`,
+	`CREATE TABLE IF NOT EXISTS sessions (
+		session_id TEXT PRIMARY KEY,
+		agent      TEXT NOT NULL DEFAULT '',
+		cwd_hash   TEXT NOT NULL DEFAULT '',
+		first_seen INTEGER NOT NULL,
+		last_seen  INTEGER NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_sessions_cwd ON sessions(cwd_hash, last_seen)`,
+	`CREATE INDEX IF NOT EXISTS idx_sessions_last_seen ON sessions(last_seen)`,
+	`CREATE TABLE IF NOT EXISTS log_meta (
+		key   TEXT PRIMARY KEY,
+		value TEXT NOT NULL
+	)`,
+}
+
+// Migrate adds the usage log schema to a store's shmem.db. It runs inside
+// the caller's transaction, which should hold the write lock, so the
+// schema and its version mark commit together or not at all. It needs
+// activity_log and retrievals with their ts_ms columns. Idempotent: a
+// column already there is skipped (and a duplicate-column error, from a
+// race the caller's lock should rule out, tolerated).
+func Migrate(x DBTX) error {
+	for _, t := range []struct {
+		table string
+		cols  []column
+	}{{"activity_log", activityColumns}, {"retrievals", retrievalColumns}} {
+		have, err := columnNames(x, t.table)
+		if err != nil {
+			return err
+		}
+		for _, c := range t.cols {
+			if have[c.name] {
+				continue
+			}
+			if _, err := x.Exec(`ALTER TABLE ` + t.table + ` ADD COLUMN ` + c.name + ` ` + c.decl); err != nil &&
+				!strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+				return fmt.Errorf("usage log schema: %s.%s: %w", t.table, c.name, err)
+			}
+		}
+	}
+	for _, stmt := range schemaStatements {
+		if _, err := x.Exec(stmt); err != nil {
+			return fmt.Errorf("usage log schema: %w", err)
+		}
+	}
+	// The version only rises: a newer binary's mark is kept.
+	if _, err := x.Exec(`INSERT INTO log_meta(key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value
+		WHERE CAST(value AS INTEGER) < CAST(excluded.value AS INTEGER)`,
+		usageSchemaKey, strconv.Itoa(LogSchemaVersion)); err != nil {
+		return fmt.Errorf("usage log schema: %w", err)
+	}
+	return nil
+}
+
+func columnNames(x DBTX, table string) (map[string]bool, error) {
+	rows, err := x.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return nil, fmt.Errorf("usage log schema: %s: %w", table, err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out[n] = true
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("usage log schema: no table %s", table)
+	}
+	return out, rows.Err()
+}
+
+// SchemaReady reports whether x's store has the usage log schema, by its
+// version mark (one indexed read). False on any error, a missing log_meta
+// included: callers then skip the write or report no usage.
+func SchemaReady(x DBTX) bool {
+	var v string
+	if err := x.QueryRow(`SELECT value FROM log_meta WHERE key = ?`, usageSchemaKey).Scan(&v); err != nil {
+		return false
+	}
+	n, err := strconv.Atoi(v)
+	return err == nil && n >= LogSchemaVersion
+}
