@@ -149,9 +149,11 @@ func isDigits(s string) bool {
 // command and returns, per invocation, the query its read recorded as
 // the CLI saw it: the positional arguments after flag parsing, joined by
 // spaces (what newCLIRead hashes). An invocation whose arguments the
-// shell computes ($(...), $VAR), or that does not parse, yields "", as
-// does a command the tokenizer cannot follow. A command with no
-// invocation (the words only quoted, say) yields none.
+// shell computes ($(...), $VAR) yields "", as does a command the
+// tokenizer cannot follow. One that makes no read yields nothing: its
+// flags do not parse, it asks for help, or it has no question (both
+// commands need one). A command with no invocation (the words only
+// quoted, say) yields none.
 func bashReadQueries(command string) []string {
 	segs, ok := shellSegments(command)
 	if !ok {
@@ -167,7 +169,9 @@ func bashReadQueries(command string) []string {
 			if sub != "ask" && sub != "query" {
 				continue
 			}
-			out = append(out, parseReadArgs(sub, seg[i+2:]))
+			if q, read := parseReadArgs(sub, seg[i+2:]); read {
+				out = append(out, q)
+			}
 			break
 		}
 	}
@@ -175,12 +179,14 @@ func bashReadQueries(command string) []string {
 }
 
 // parseReadArgs parses an ask or query invocation's arguments with the
-// command's own flag set, plus the root's persistent flags.
-func parseReadArgs(sub string, words []shellWord) string {
+// command's own flag set, plus the root's persistent flags. read is
+// false when the invocation cannot have made a read; q is "" when the
+// shell computes its arguments.
+func parseReadArgs(sub string, words []shellWord) (q string, read bool) {
 	args := make([]string, len(words))
 	for i, w := range words {
 		if w.expanded {
-			return ""
+			return "", true
 		}
 		args[i] = w.text
 	}
@@ -194,9 +200,9 @@ func parseReadArgs(sub string, words []shellWord) string {
 	fs.String("model", "", "")
 	fs.String("ollama-url", "", "")
 	fs.BoolP("verbose", "v", false, "")
-	fs.BoolP("help", "h", false, "")
-	if err := fs.Parse(args); err != nil {
-		return ""
+	help := fs.BoolP("help", "h", false, "")
+	if err := fs.Parse(args); err != nil || *help || fs.NArg() == 0 {
+		return "", false
 	}
-	return strings.Join(fs.Args(), " ")
+	return strings.Join(fs.Args(), " "), true
 }

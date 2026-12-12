@@ -17,7 +17,9 @@ import (
 // The migration is best effort. Nothing a read or write of facts needs
 // depends on it, so no failure here other than a read-only database stops
 // the store from opening: the store opens, its usage writes are skipped
-// (FactStore.usageLog stays false), and every later open retries.
+// (FactStore.usageLog stays false), and the next open retries. A
+// long-lived process (the MCP server) keeps its store open, so it logs
+// no usage columns until it restarts.
 
 // usageLogSchemaHook, when set, runs inside the migration's transaction,
 // and an error from it fails the migration. Tests use it.

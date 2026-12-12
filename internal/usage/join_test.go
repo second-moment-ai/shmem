@@ -17,14 +17,15 @@ func readByID(t *testing.T, d *DB, id string) (toolUse, session, source string) 
 type joinFixture struct {
 	t    *testing.T
 	d    *DB
+	dir  string
 	base time.Time
 }
 
 func newJoinFixture(t *testing.T) *joinFixture {
 	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	setClock(t, base)
-	d, _ := openTest(t)
-	return &joinFixture{t: t, d: d, base: base}
+	d, dir := openTest(t)
+	return &joinFixture{t: t, d: d, dir: dir, base: base}
 }
 
 // add records a CLI read of question q (unless surface says otherwise)
@@ -84,6 +85,38 @@ func TestJoinCLIRead_NoReadOfItsOwn(t *testing.T) {
 	}
 	if tu := f.joinedTo("r_other"); tu != "" {
 		t.Errorf("r_other taken by %q", tu)
+	}
+}
+
+// A read elsewhere (another session, another directory) is never taken
+// when it names its session; one that names none may be.
+func TestJoinCLIRead_ElsewhereOnlyWithoutSession(t *testing.T) {
+	f := newJoinFixture(t)
+	q := "what did we decide about pagination?"
+	f.add("r_T", q, -2*time.Minute, Read{SessionID: "T", CwdHash: "other"})
+	if got := f.join("toolu_X", q); got != "" {
+		t.Fatalf("joined %q from session T, want none", got)
+	}
+	f.add("r_anon", q, -time.Minute, Read{CwdHash: "third"})
+	if got := f.join("toolu_X", q); got != "r_anon" {
+		t.Errorf("joined %q, want r_anon", got)
+	}
+	if tu := f.joinedTo("r_T"); tu != "" {
+		t.Errorf("r_T taken by %q", tu)
+	}
+}
+
+// In `shmem ask "$Q"; shmem ask "a"`, the parsed question joins first,
+// so the unparsed one's fallback finds its own read alone.
+func TestRecordCLIReadJoin_ParsedFirst(t *testing.T) {
+	f := newJoinFixture(t)
+	f.add("r_Q", "computed", -2*time.Minute, Read{SessionID: "S"})
+	f.add("r_a", "a", -time.Minute, Read{SessionID: "S"})
+	RecordCLIReadJoin(f.dir, "toolu_X", "S", "c1", []string{"", HashQuery("a")})
+	for _, id := range []string{"r_Q", "r_a"} {
+		if tu := f.joinedTo(id); tu != "toolu_X" {
+			t.Errorf("%s joined to %q, want toolu_X", id, tu)
+		}
 	}
 }
 

@@ -192,6 +192,12 @@ otherwise fails with setup instructions.`,
 					if answer.FactsConsulted != nil {
 						rec.NRetrieved = *answer.FactsConsulted
 					}
+					switch {
+					case answer.FactsConsulted != nil && *answer.FactsConsulted == 0:
+						rec.AbstainReason = usage.AbstainNoFacts
+					case answer.Structured && len(answer.Citations) == 0:
+						rec.AbstainReason = usage.AbstainUncited
+					}
 					// The remote's cited facts, as this read's
 					// retrievals rows.
 					_ = memDB.Store.LogReadRetrievals("ask", nil, question, callerUser, callerAgent, rec)

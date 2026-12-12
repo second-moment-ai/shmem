@@ -1019,8 +1019,6 @@ func retractedSpaces(res sharing.DeleteResult) []string {
 	return out
 }
 
-// dashboardAsker lists the identities that mean "the person asking" for the
-// dashboard's syntheses: the local author stamp, then the cached account.
 // newDashboardRead starts the usage columns of a dashboard search's or
 // ask's activity_log row; nil when usage recording is off. The dashboard
 // is a person at a browser: no agent session to name.
@@ -1059,6 +1057,8 @@ func readID(rec *usage.Read) string {
 	return rec.ID
 }
 
+// dashboardAsker lists the identities that mean "the person asking" for the
+// dashboard's syntheses: the local author stamp, then the cached account.
 func dashboardAsker() []string {
 	return []string{os.Getenv("SHMEM_CALLER_USER"), sync.CachedAccount("")}
 }

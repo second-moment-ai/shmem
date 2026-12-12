@@ -18,9 +18,10 @@ var CLIJoinWindow = 10 * time.Minute
 //
 // queryHash is HashQuery of the question parsed from the call's command.
 // When set, only a read with that hash is joined: the oldest candidate,
-// so a question asked twice by overlapping calls pairs in order, and a
-// call that made no read of its own takes none. A candidate in sessionID
-// or under cwdHash is preferred over one elsewhere.
+// so a question asked twice by overlapping calls pairs in order. A
+// candidate in sessionID or under cwdHash is preferred; one elsewhere is
+// taken only when it names no session, so a call that made no read of
+// its own never takes another session's.
 //
 // queryHash is "" when the command could not be parsed (a question built
 // by $(...), say). The call's read is then joined only when exactly one
@@ -41,8 +42,9 @@ func JoinCLIRead(x DBTX, toolUseID, sessionID, cwdHash, queryHash string, at tim
 	if queryHash != "" {
 		err := x.QueryRow(`SELECT read_id FROM activity_log
 			WHERE query_hash = ? AND read_id IS NOT NULL AND surface = ? AND tool_use_id = '' AND ts_ms BETWEEN ? AND ?
+			AND (`+local+` OR session_id = '')
 			ORDER BY `+local+` DESC, ts_ms, read_id LIMIT 1`,
-			queryHash, SurfaceCLI, from, to, sessionID, sessionID, cwdHash, cwdHash).Scan(&id)
+			queryHash, SurfaceCLI, from, to, sessionID, sessionID, cwdHash, cwdHash, sessionID, sessionID, cwdHash, cwdHash).Scan(&id)
 		if err == sql.ErrNoRows {
 			return "", nil
 		}
@@ -96,8 +98,9 @@ func JoinCLIRead(x DBTX, toolUseID, sessionID, cwdHash, queryHash string, at tim
 // RecordCLIReadJoin opens dir's shmem.db directly (see OpenWriter) and
 // applies JoinCLIRead at the
 // current time, once per query hash (one per `shmem ask` / `shmem query`
-// in the call's command; "" for one that could not be parsed). Errors
-// are swallowed.
+// in the call's command; "" for one that could not be parsed). Parsed
+// questions join first, so an unparsed one's fallback sees only what is
+// left. Errors are swallowed.
 func RecordCLIReadJoin(dir, toolUseID, sessionID, cwdHash string, queryHashes []string) {
 	if !Enabled() || dir == "" || toolUseID == "" || len(queryHashes) == 0 {
 		return
@@ -107,7 +110,11 @@ func RecordCLIReadJoin(dir, toolUseID, sessionID, cwdHash string, queryHashes []
 		return
 	}
 	defer d.Close()
-	for _, h := range queryHashes {
-		_, _ = JoinCLIRead(d.db, toolUseID, sessionID, cwdHash, h, time.Time{})
+	for _, unparsed := range []bool{false, true} {
+		for _, h := range queryHashes {
+			if (h == "") == unparsed {
+				_, _ = JoinCLIRead(d.db, toolUseID, sessionID, cwdHash, h, time.Time{})
+			}
+		}
 	}
 }
