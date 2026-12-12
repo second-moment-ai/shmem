@@ -12,7 +12,6 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/llm"
-	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -27,8 +26,19 @@ func addProjectTools(server *mcp.Server, l llm.LLM) {
 			Annotations: annReadOnly,
 			Description: "Use when the user wants to see available memory projects or switch between them.",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		func(ctx context.Context, request *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 			scope := scopeFromRequest(request)
+			// An account's projects are the projects.list operation; a
+			// local server lists this machine's.
+			if scope.User != "" && scope.Root != "" {
+				p, err := opProjectsList.Run(ctx, callerOf(request), projectsListIn{Current: scope.Project})
+				if err != nil {
+					return nil, nil, err
+				}
+				return &mcp.CallToolResult{
+					Content: []mcp.Content{&mcp.TextContent{Text: renderProjects(p)}},
+				}, nil, nil
+			}
 			result, err := ListAllProjects(scope)
 			if err != nil {
 				return nil, nil, err
@@ -133,22 +143,13 @@ func addProjectAdminTools(server *mcp.Server, l llm.LLM) {
 			if res, forwarded, err := forwardSharing(ctx, request); forwarded {
 				return res, nil, err
 			}
-			if err := projects.ValidateProjectName(input.Name); err != nil {
+			p, err := opProjectsCreate.Run(ctx, callerOf(request), projectsCreateIn{Name: input.Name, Description: input.Description})
+			if err != nil {
 				return nil, nil, err
 			}
-			projectPath := filepath.Join(scope.Root, "projects", input.Name)
-			if err := os.MkdirAll(filepath.Dir(projectPath), 0700); err != nil {
-				return nil, nil, fmt.Errorf("create projects dir: %w", err)
-			}
-			if err := os.Mkdir(projectPath, 0700); err != nil {
-				if os.IsExist(err) {
-					return nil, nil, fmt.Errorf("project %q already exists", input.Name)
-				}
-				return nil, nil, err
-			}
-			msg := fmt.Sprintf("Created project %q.", input.Name)
-			if input.Description != "" {
-				msg += " (" + input.Description + ")"
+			msg := fmt.Sprintf("Created project %q.", p.Name)
+			if p.Description != "" {
+				msg += " (" + p.Description + ")"
 			}
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{&mcp.TextContent{Text: msg}},
@@ -169,22 +170,15 @@ func addProjectAdminTools(server *mcp.Server, l llm.LLM) {
 			Annotations: annDestructive,
 			Description: "Use on multi-user servers to permanently delete every fact tagged with a project from your data. Irreversible.\n\nArgs:\n    name: Project name",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			Name string `json:"name" jsonschema:"Project name"`
 		}) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			if scope.User == "" {
-				return nil, nil, fmt.Errorf("requires authenticated access")
-			}
-			if projects.IsDefault(input.Name) {
-				return nil, nil, fmt.Errorf("cannot delete the default project")
-			}
-			result, err := deleteProjectSrv(scope, input.Name)
+			d, err := opProjectsDelete.Run(ctx, callerOf(request), projectIn{Name: input.Name})
 			if err != nil {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: result}},
+				Content: []mcp.Content{&mcp.TextContent{Text: d.Message}},
 			}, nil, nil
 		},
 	)
@@ -200,49 +194,16 @@ func addProjectAdminTools(server *mcp.Server, l llm.LLM) {
 			Annotations: annAdditive,
 			Description: "Use on multi-user servers to rename a project tag — UPDATEs every matching fact in your data.\n\nArgs:\n    from: Existing project name\n    to: New project name",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			From string `json:"from" jsonschema:"Existing project name"`
 			To   string `json:"to" jsonschema:"New project name"`
 		}) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			if scope.User == "" {
-				return nil, nil, fmt.Errorf("requires authenticated access")
-			}
-			if input.From == input.To {
-				return nil, nil, fmt.Errorf("from and to must differ")
-			}
-			if err := projects.ValidateProjectName(input.To); err != nil {
-				return nil, nil, err
-			}
-			memDB, path, release, err := cachedDB(llm.NewMockLLM(), scope)
-			if err != nil {
-				return nil, nil, fmt.Errorf("open db: %w", err)
-			}
-			defer release()
-			defer markCacheDirty(path)
-			rows, err := memDB.RenameProject(input.From, input.To)
+			r, err := opProjectsRename.Run(ctx, callerOf(request), projectsRenameIn{From: input.From, To: input.To})
 			if err != nil {
 				return nil, nil, err
-			}
-			if rows > 0 {
-				if err := memDB.Save(); err != nil {
-					return nil, nil, fmt.Errorf("save db: %w", err)
-				}
-			}
-			// The tag rewrite above takes any from, so a stray tag can be
-			// renamed away; the config dir moves only for a tag that can
-			// name one, which keeps both ends inside the caller's projects
-			// dir.
-			if oldPath, err := existingProjectDir(scope.Root, input.From); err == nil {
-				if _, err := os.Stat(oldPath); err == nil {
-					newPath := filepath.Join(scope.Root, "projects", input.To)
-					if _, err := os.Stat(newPath); os.IsNotExist(err) {
-						_ = os.Rename(oldPath, newPath)
-					}
-				}
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Renamed %d fact(s): %q → %q.", rows, input.From, input.To)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Renamed %d fact(s): %q → %q.", r.Renamed, r.From, r.To)}},
 			}, nil, nil
 		},
 	)
@@ -259,45 +220,20 @@ func addProjectAdminTools(server *mcp.Server, l llm.LLM) {
 			Annotations: annReadOnly,
 			Description: "Use on multi-user servers to see fact count and sharing info for one of your projects.\n\nArgs:\n    name: Project name",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			Name string `json:"name" jsonschema:"Project name"`
 		}) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			if scope.User == "" {
-				return nil, nil, fmt.Errorf("requires authenticated access")
-			}
-			memDB, _, release, err := cachedDB(llm.NewMockLLM(), scope)
+			info, err := opProjectsGet.Run(ctx, callerOf(request), projectIn{Name: input.Name})
 			if err != nil {
-				return nil, nil, fmt.Errorf("open db: %w", err)
-			}
-			defer release()
-			counts, err := memDB.Store.FactCountsByProject()
-			if err != nil {
-				return nil, nil, fmt.Errorf("count facts: %w", err)
-			}
-			// Facts in no project are the default project's, as every
-			// listing counts them.
-			name := projects.DisplayName(input.Name)
-			factCount := projects.FoldCounts(counts)[name]
-			// A tag that cannot name a config dir has none.
-			projectPath, statErr := existingProjectDir(scope.Root, name)
-			if statErr == nil {
-				_, statErr = os.Stat(projectPath)
-			} else {
-				statErr = os.ErrNotExist
-			}
-			if factCount == 0 && os.IsNotExist(statErr) {
-				return nil, nil, fmt.Errorf("project %q not found", name)
+				return nil, nil, err
 			}
 			var b strings.Builder
-			fmt.Fprintf(&b, "Project: %s\n", name)
-			fmt.Fprintf(&b, "  facts: %d\n", factCount)
-			if statErr == nil {
-				fmt.Fprintf(&b, "  config dir: %s\n", projectPath)
-				if pp, err := permissions.LoadProjectPermissions(projectPath); err == nil && pp != nil {
-					for _, g := range pp.Grants {
-						fmt.Fprintf(&b, "  shared: group=%s perms=%s\n", g.Group, g.Perms)
-					}
+			fmt.Fprintf(&b, "Project: %s\n", info.Name)
+			fmt.Fprintf(&b, "  facts: %d\n", info.Facts)
+			if info.Config {
+				fmt.Fprintf(&b, "  config dir: %s\n", info.ConfigDir)
+				for _, g := range info.Grants {
+					fmt.Fprintf(&b, "  shared: group=%s perms=%s\n", g.Group, g.Permission)
 				}
 			}
 			return &mcp.CallToolResult{
@@ -331,11 +267,20 @@ func createLocalProject(name, description string) (*mcp.CallToolResult, any, err
 // The project itself gets no event: removing its config dir removes
 // its grants, and subscribers drop a space they can no longer list.
 func deleteProjectSrv(scope RequestScope, name string) (string, error) {
-	if name == "" || name == "." || strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
-		return "", fmt.Errorf("invalid project name %q", name)
+	deleted, retracted, err := deleteProject(scope, name)
+	if err != nil {
+		return "", err
 	}
-	var result string
-	err := withWriteLockScoped(scope, func() error {
+	return fmt.Sprintf("Deleted project %q (%d facts removed).", name, deleted) + retractionNotes(retracted), nil
+}
+
+// deleteProject is deleteProjectSrv's work: how many facts it deleted,
+// and the shared projects it retracted them from.
+func deleteProject(scope RequestScope, name string) (deleted int, retracted map[string][]string, err error) {
+	if name == "" || name == "." || strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
+		return 0, nil, fmt.Errorf("invalid project name %q", name)
+	}
+	err = withWriteLockScoped(scope, func() error {
 		memDB, path, release, err := cachedDB(llm.NewMockLLM(), scope)
 		if err != nil {
 			return fmt.Errorf("open db: %w", err)
@@ -356,7 +301,6 @@ func deleteProjectSrv(scope RequestScope, name string) (string, error) {
 		}
 		// Deleted one by one (as DeleteByProject does) so a failure
 		// part-way still knows which ids went: only those are retracted.
-		deleted := 0
 		done := map[types.FactID]bool{}
 		var delErr error
 		for _, id := range ids {
@@ -370,7 +314,8 @@ func deleteProjectSrv(scope RequestScope, name string) (string, error) {
 				deleted++
 			}
 		}
-		retracted, _, perr := publishRetractions(memDB, scope, plan, done)
+		var perr error
+		retracted, _, perr = publishRetractions(memDB, scope, plan, done)
 		if delErr == nil && perr != nil {
 			delErr = fmt.Errorf("facts deleted, but %w — readers drop them on their next full sync", perr)
 		}
@@ -387,10 +332,9 @@ func deleteProjectSrv(scope RequestScope, name string) (string, error) {
 		}
 		projectPath := filepath.Join(scope.Root, "projects", name)
 		_ = os.RemoveAll(projectPath) // best-effort; main signal is the fact-delete count
-		result = fmt.Sprintf("Deleted project %q (%d facts removed).", name, deleted) + retractionNotes(retracted)
 		return nil
 	})
-	return result, err
+	return deleted, retracted, err
 }
 
 // localWhoami answers whoami for a local server's own request, which

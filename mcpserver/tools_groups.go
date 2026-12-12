@@ -28,21 +28,15 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			Annotations: annAdditive,
 			Description: "Use on multi-user servers to create a new group for sharing projects. You become the owner and first member.\n\nArgs:\n    name: Group name (lowercase alphanumeric with hyphens). Created as <your-user>/name.",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			Name string `json:"name" jsonschema:"Group name (e.g. team-a)"`
 		}) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			if scope.User == "" {
-				return nil, nil, fmt.Errorf("groups require authenticated access")
-			}
-			if serverRoot == "" {
-				return nil, nil, fmt.Errorf("permissions not configured on this server")
-			}
-			if err := permissions.CreateGroup(serverRoot, scope.User, input.Name); err != nil {
+			g, err := opGroupsCreate.Run(ctx, callerOf(request), groupsCreateIn{Name: input.Name})
+			if err != nil {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Group %s/%s created.", scope.User, input.Name)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Group %s created.", g.Group)}},
 			}, nil, nil
 		},
 	)
@@ -54,18 +48,15 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			Annotations: annDestructive,
 			Description: "Use on multi-user servers to delete a group you own.\n\nArgs:\n    group: Group name (owner/name, or just name for your own group)",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			Group string `json:"group" jsonschema:"Group name (owner/name, or just name for your own group)"`
 		}) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			if scope.User == "" {
-				return nil, nil, fmt.Errorf("groups require authenticated access")
-			}
-			if err := permissions.DeleteGroup(serverRoot, scope.User, input.Group); err != nil {
+			g, err := opGroupsDelete.Run(ctx, callerOf(request), groupIn{Group: input.Group})
+			if err != nil {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Group %s deleted.", permissions.OwnGroup(scope.User, input.Group))}},
+				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Group %s deleted.", g.Group)}},
 			}, nil, nil
 		},
 	)
@@ -77,19 +68,16 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			Annotations: annAdditive,
 			Description: "Use on multi-user servers to invite a collaborator to your group. They must accept before gaining access.\n\nArgs:\n    group: Group name (owner/name, or just name for your own group)\n    user: Username to invite",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			Group string `json:"group" jsonschema:"Group name (owner/name, or just name for your own group)"`
 			User  string `json:"user" jsonschema:"Username to invite"`
 		}) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			if scope.User == "" {
-				return nil, nil, fmt.Errorf("groups require authenticated access")
-			}
-			if err := permissions.InviteToGroup(serverRoot, scope.User, input.Group, input.User); err != nil {
+			inv, err := opGroupsInvite.Run(ctx, callerOf(request), groupsInviteIn{Group: input.Group, User: input.User})
+			if err != nil {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Invited %s to %s. They must accept the invitation.", input.User, permissions.OwnGroup(scope.User, input.Group))}},
+				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Invited %s to %s. They must accept the invitation.", inv.User, inv.Group)}},
 			}, nil, nil
 		},
 	)
@@ -101,18 +89,15 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			Annotations: annAdditive,
 			Description: "Use on multi-user servers to accept a pending group invitation and gain access to shared projects.\n\nArgs:\n    group: Full group name (owner/name)",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			Group string `json:"group" jsonschema:"Full group name (owner/name)"`
 		}) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			if scope.User == "" {
-				return nil, nil, fmt.Errorf("groups require authenticated access")
-			}
-			if err := permissions.AcceptInvitation(serverRoot, scope.User, input.Group); err != nil {
+			g, err := opGroupsAccept.Run(ctx, callerOf(request), groupIn{Group: input.Group})
+			if err != nil {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Accepted invitation to %s.", input.Group)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("Accepted invitation to %s.", g.Group)}},
 			}, nil, nil
 		},
 	)
@@ -124,15 +109,12 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			Annotations: annReadOnly,
 			Description: "Use on multi-user servers to see groups you own, belong to, and pending invitations.",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			if scope.User == "" {
-				return nil, nil, fmt.Errorf("groups require authenticated access")
-			}
-			owned, member, pending, err := permissions.ListGroupsForUser(serverRoot, scope.User)
+		func(ctx context.Context, request *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+			gs, err := opGroupsList.Run(ctx, callerOf(request), struct{}{})
 			if err != nil {
 				return nil, nil, err
 			}
+			owned, member, pending := gs.Owned, gs.Member, gs.Pending
 			var lines []string
 			if len(owned) > 0 {
 				lines = append(lines, "Groups you own:")
@@ -237,33 +219,28 @@ func addGroupTools(server *mcp.Server, l llm.LLM) {
 			Annotations: annReadOnly,
 			Description: "Use on multi-user servers to see who else is in a group you own or belong to.\n\nArgs:\n    group: Group name (owner/name, or just name for your own group)\n    names: Return JSON with each person's display name: {\"group\", \"members\": [{\"account\", \"name\"}], \"pending\": [{\"account\"}]}; name is omitted when unknown, and invitees who have not joined are never named",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			Group string `json:"group" jsonschema:"Group name (owner/name, or just name for your own group)"`
 			Names bool   `json:"names,omitempty" jsonschema:"Return JSON with display names instead of the text listing"`
 		}) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			if scope.User == "" {
-				return nil, nil, fmt.Errorf("requires authenticated access")
-			}
-			input.Group = permissions.OwnGroup(scope.User, input.Group)
-			members, pending, err := permissions.GetGroupMembers(serverRoot, scope.User, input.Group)
+			roster, err := opGroupsMembers.Run(ctx, callerOf(request), groupIn{Group: input.Group})
 			if err != nil {
 				return nil, nil, err
 			}
 			if input.Names {
 				// The default text listing stays as it is: clients parse
 				// each of its lines as a bare account.
-				return namedRoster(scope, input.Group, members, pending)
+				return jsonResult(roster)
 			}
 			var b strings.Builder
-			fmt.Fprintf(&b, "Group: %s\nMembers:\n", input.Group)
-			for _, m := range members {
-				fmt.Fprintf(&b, "  %s\n", m)
+			fmt.Fprintf(&b, "Group: %s\nMembers:\n", roster.Group)
+			for _, m := range roster.Members {
+				fmt.Fprintf(&b, "  %s\n", m.Account)
 			}
-			if len(pending) > 0 {
+			if len(roster.Pending) > 0 {
 				b.WriteString("Pending:\n")
-				for _, p := range pending {
-					fmt.Fprintf(&b, "  %s\n", p)
+				for _, p := range roster.Pending {
+					fmt.Fprintf(&b, "  %s\n", p.Account)
 				}
 			}
 			return &mcp.CallToolResult{

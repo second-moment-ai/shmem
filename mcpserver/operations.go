@@ -296,9 +296,5 @@ var mcpOnlyTools = map[string]string{
 // handler. Each moves onto operations, then out of this list; the list
 // only shrinks.
 var toolsToMigrate = []string{
-	"accept_invitation", "add_memory", "ask_memory", "create_group", "create_project",
-	"delete_group", "delete_memory", "delete_project",
-	"get_stats", "invite_to_group", "list_groups",
-	"list_projects", "list_sources", "members_of_group", "people",
-	"project_info", "recall_memory", "rename_project",
+	"add_memory", "ask_memory", "delete_memory", "get_stats", "list_sources", "recall_memory",
 }
