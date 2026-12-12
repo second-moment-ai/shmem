@@ -1,0 +1,175 @@
+package usage
+
+import (
+	"testing"
+	"time"
+)
+
+func readByID(t *testing.T, d *DB, id string) (toolUse, session, source string) {
+	t.Helper()
+	if err := d.db.QueryRow(`SELECT tool_use_id, session_id, session_source FROM activity_log WHERE read_id = ?`, id).
+		Scan(&toolUse, &session, &source); err != nil {
+		t.Fatal(err)
+	}
+	return
+}
+
+type joinFixture struct {
+	t    *testing.T
+	d    *DB
+	dir  string
+	base time.Time
+}
+
+func newJoinFixture(t *testing.T) *joinFixture {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	setClock(t, base)
+	d, dir := openTest(t)
+	return &joinFixture{t: t, d: d, dir: dir, base: base}
+}
+
+// add records a CLI read of question q (unless surface says otherwise)
+// at offset from the hook time.
+func (f *joinFixture) add(id, q string, offset time.Duration, r Read) {
+	f.t.Helper()
+	r.ID, r.Kind = id, KindAsk
+	if r.Surface == "" {
+		r.Surface = SurfaceCLI
+	}
+	r.QueryHash = HashQuery(q)
+	r.Time = f.base.Add(offset)
+	if err := insertRead(f.d, &r, "succeeded"); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *joinFixture) join(toolUse, q string) string {
+	f.t.Helper()
+	id, err := JoinCLIRead(f.d.db, toolUse, "S", "c1", HashQuery(q), f.base)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return id
+}
+
+func (f *joinFixture) joinedTo(id string) string {
+	f.t.Helper()
+	tu, _, _ := readByID(f.t, f.d, id)
+	return tu
+}
+
+// Two Bash calls overlap: B's read starts after A's, but A's hook fires
+// last. Each call takes the read of its own question, whatever the order.
+func TestJoinCLIRead_OverlappingCalls(t *testing.T) {
+	f := newJoinFixture(t)
+	f.add("r_a", "why does the clamp fail?", -3*time.Minute, Read{SessionID: "S"})
+	f.add("r_b", "where is the limiter reset?", -2*time.Minute, Read{SessionID: "S"})
+	if got := f.join("toolu_B", "where is the limiter reset?"); got != "r_b" {
+		t.Errorf("call B joined %q, want r_b", got)
+	}
+	if got := f.join("toolu_A", "Why does the  clamp fail?"); got != "r_a" {
+		t.Errorf("call A joined %q, want r_a (hash ignores case and spacing)", got)
+	}
+	if tu, s, src := readByID(t, f.d, "r_a"); tu != "toolu_A" || s != "S" || src != SessionToolUseJoin {
+		t.Errorf("r_a = %q %q %q", tu, s, src)
+	}
+}
+
+// A command that names a shmem read but made none (it failed before
+// recording, or was echoed) takes no other call's read.
+func TestJoinCLIRead_NoReadOfItsOwn(t *testing.T) {
+	f := newJoinFixture(t)
+	f.add("r_other", "what did we decide about pagination?", -time.Minute, Read{SessionID: "S"})
+	if got := f.join("toolu_X", "a question nobody recorded"); got != "" {
+		t.Errorf("joined %q, want none", got)
+	}
+	if tu := f.joinedTo("r_other"); tu != "" {
+		t.Errorf("r_other taken by %q", tu)
+	}
+}
+
+// A read elsewhere (another session, another directory) is never taken
+// when it names its session; one that names none may be.
+func TestJoinCLIRead_ElsewhereOnlyWithoutSession(t *testing.T) {
+	f := newJoinFixture(t)
+	q := "what did we decide about pagination?"
+	f.add("r_T", q, -2*time.Minute, Read{SessionID: "T", CwdHash: "other"})
+	if got := f.join("toolu_X", q); got != "" {
+		t.Fatalf("joined %q from session T, want none", got)
+	}
+	f.add("r_anon", q, -time.Minute, Read{CwdHash: "third"})
+	if got := f.join("toolu_X", q); got != "r_anon" {
+		t.Errorf("joined %q, want r_anon", got)
+	}
+	if tu := f.joinedTo("r_T"); tu != "" {
+		t.Errorf("r_T taken by %q", tu)
+	}
+}
+
+// In `shmem ask "$Q"; shmem ask "a"`, the parsed question joins first,
+// so the unparsed one's fallback finds its own read alone.
+func TestRecordCLIReadJoin_ParsedFirst(t *testing.T) {
+	f := newJoinFixture(t)
+	f.add("r_Q", "computed", -2*time.Minute, Read{SessionID: "S"})
+	f.add("r_a", "a", -time.Minute, Read{SessionID: "S"})
+	RecordCLIReadJoin(f.dir, "toolu_X", "S", "c1", []string{"", HashQuery("a")})
+	for _, id := range []string{"r_Q", "r_a"} {
+		if tu := f.joinedTo(id); tu != "toolu_X" {
+			t.Errorf("%s joined to %q, want toolu_X", id, tu)
+		}
+	}
+}
+
+// The same question asked by two calls pairs oldest first; reads outside
+// the window, already joined, or not from the CLI are never taken.
+func TestJoinCLIRead_RepeatedQuestion(t *testing.T) {
+	f := newJoinFixture(t)
+	q := "what did we decide about pagination?"
+	f.add("r_old", q, -20*time.Minute, Read{SessionID: "S"})
+	f.add("r_1", q, -3*time.Minute, Read{SessionID: "S"})
+	f.add("r_2", q, -1*time.Minute, Read{SessionID: "S"})
+	f.add("r_mcp", q, -2*time.Minute, Read{SessionID: "S", Surface: SurfaceMCP})
+	f.add("r_future", q, time.Minute, Read{SessionID: "S"})
+	for i, want := range []string{"r_1", "r_2", ""} {
+		if got := f.join("toolu_"+string(rune('a'+i)), q); got != want {
+			t.Errorf("join %d = %q, want %q", i, got, want)
+		}
+	}
+	if tu := f.joinedTo("r_old"); tu != "" {
+		t.Errorf("read outside the window joined to %q", tu)
+	}
+}
+
+// An unparseable command ("" hash) joins only when exactly one CLI read
+// is waiting in its session or directory.
+func TestJoinCLIRead_Unparseable(t *testing.T) {
+	f := newJoinFixture(t)
+	f.add("r_elsewhere", "q0", -time.Minute, Read{SessionID: "T"})
+	f.add("r_1", "q1", -3*time.Minute, Read{SessionID: "S"})
+	if got, _ := JoinCLIRead(f.d.db, "toolu_1", "S", "c1", "", f.base); got != "r_1" {
+		t.Errorf("single candidate: joined %q, want r_1", got)
+	}
+	f.add("r_2", "q2", -2*time.Minute, Read{CwdHash: "c1"})
+	f.add("r_3", "q3", -1*time.Minute, Read{SessionID: "S"})
+	if got, _ := JoinCLIRead(f.d.db, "toolu_2", "S", "c1", "", f.base); got != "" {
+		t.Errorf("two candidates: joined %q, want none", got)
+	}
+	if f.joinedTo("r_2") != "" || f.joinedTo("r_3") != "" {
+		t.Error("an ambiguous unparseable call took a read")
+	}
+}
+
+// A CLI ask the default remote answered keeps the cli surface (its model
+// is remote), so it joins to its Bash call like any other CLI read; an
+// MCP read never does.
+func TestJoinCLIRead_RemoteAnswered(t *testing.T) {
+	f := newJoinFixture(t)
+	f.add("r_remote", "what blocks the rollout?", -2*time.Second, Read{Model: ModelRemote})
+	f.add("r_mcp", "what blocks the rollout?", -time.Second, Read{Surface: SurfaceMCP, Model: ModelRemote})
+	if got := f.join("toolu_1", "what blocks the rollout?"); got != "r_remote" {
+		t.Fatalf("joined %q, want r_remote", got)
+	}
+	if tu := f.joinedTo("r_mcp"); tu != "" {
+		t.Errorf("the MCP read was joined to %q", tu)
+	}
+}

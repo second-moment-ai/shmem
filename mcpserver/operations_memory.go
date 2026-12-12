@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"errors"
+	"github.com/second-moment-ai/shmem/internal/usage"
 	"sync/atomic"
 	"time"
 
@@ -56,6 +57,10 @@ type mcpCall struct {
 	client     mcpClient
 	beforeRead func(RequestScope)
 	scope      RequestScope
+	// mcp marks a call that came over MCP; read is the usage row an
+	// ask or recall it made records (nil when the usage log is off).
+	mcp  bool
+	read *usage.Read
 }
 
 type mcpCallKey struct{}
@@ -63,7 +68,7 @@ type mcpCallKey struct{}
 // withMCPCall is ctx carrying request's mcpCall, which the tool reads
 // back after the operation ran.
 func withMCPCall(ctx context.Context, request *mcp.CallToolRequest) (context.Context, *mcpCall) {
-	call := &mcpCall{client: clientOf(request), beforeRead: syncBeforeRead}
+	call := &mcpCall{client: clientOf(request), beforeRead: syncBeforeRead, mcp: true}
 	return context.WithValue(ctx, mcpCallKey{}, call), call
 }
 
@@ -74,6 +79,18 @@ func mcpCallOf(ctx context.Context) *mcpCall {
 		return call
 	}
 	return &mcpCall{}
+}
+
+// startRead is the usage row for an ask or recall this call makes in
+// scope, kept on the call so the tool can return its read id; nil for a
+// call from another transport, whose read is logged without the MCP
+// client's session and tool-use id.
+func (call *mcpCall) startRead(scope RequestScope, kind, tool string) *usage.Read {
+	if !call.mcp {
+		return nil
+	}
+	call.read = newMCPRead(call.client, scope, kind, tool)
+	return call.read
 }
 
 // identityOf is the author identity a caller writes and reads as: the
@@ -196,7 +213,7 @@ var opMemoriesAsk = &ops.Op[AskInput, AskResult]{
 		if err != nil {
 			return AskResult{}, err
 		}
-		text, out, err := askMemory(memLLM(), scope, in.Question, in.Now, in.CallerUser, in.CallerAgent)
+		text, out, err := askMemory(mcpCallOf(ctx).startRead(scope, usage.KindAsk, "ask_memory"), memLLM(), scope, in.Question, in.Now, in.CallerUser, in.CallerAgent)
 		if err != nil {
 			return AskResult{}, classifyMemory(err)
 		}
@@ -218,7 +235,7 @@ var opMemoriesRecall = &ops.Op[RecallInput, MemoryResult]{
 		if err != nil {
 			return MemoryResult{}, err
 		}
-		result, err := RecallMemory(memLLM(), scope, in.Query, in.MaxFacts, in.TokenBudget, in.MaxFactTokens, in.Since, in.Before, in.CallerUser, in.CallerAgent)
+		result, err := recallMemory(mcpCallOf(ctx).startRead(scope, usage.KindRecall, "recall_memory"), memLLM(), scope, in.Query, in.MaxFacts, in.TokenBudget, in.MaxFactTokens, in.Since, in.Before, in.CallerUser, in.CallerAgent)
 		if err != nil {
 			return MemoryResult{}, classifyMemory(err)
 		}

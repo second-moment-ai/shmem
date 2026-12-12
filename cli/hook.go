@@ -76,22 +76,28 @@ func newHookUserMessageCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "user-message",
 		Short: "Save a user message from Claude Code (reads hook JSON from stdin)",
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (retErr error) {
+			run := startHookRun(cmd, "UserPromptSubmit")
+			defer func() { run.finish(retErr) }()
 			input, err := io.ReadAll(os.Stdin)
 			if err != nil {
-				return nil // swallow read errors silently in hooks
+				return run.skip(skipBadInput) // swallow read errors silently in hooks
 			}
 
 			var payload hookUserMessageInput
 			if err := json.Unmarshal(input, &payload); err != nil {
-				return nil
+				return run.skip(skipBadInput)
 			}
+			run.payload(payload.SessionID, "", payload.Cwd)
 
 			raw := strings.TrimSpace(payload.Prompt)
 
 			// Skip empty prompts and slash commands
-			if raw == "" || strings.HasPrefix(raw, "/") {
-				return nil
+			if raw == "" {
+				return run.skip(skipEmpty)
+			}
+			if strings.HasPrefix(raw, "/") {
+				return run.skip(skipSlashCommand)
 			}
 			// A turn the harness injected (another agent's message, a
 			// notification, a scheduled run) is not the user's words. Agent
@@ -106,7 +112,7 @@ func newHookUserMessageCmd() *cobra.Command {
 			}
 
 			if shouldSkipHookEvent("UserPromptSubmit", payload.Cwd, payload.SessionID+"\x00"+prompt) {
-				return nil
+				return nil // reason set by shouldSkipHookEvent
 			}
 
 			// A nudge to sign in and the scan delta (new nominations,
@@ -125,14 +131,16 @@ func newHookUserMessageCmd() *cobra.Command {
 			// that was nothing but injected blocks, or a notification, has
 			// nothing to save.
 			if origin == injected.Harness || strings.TrimSpace(prompt) == "" {
-				return nil
+				return run.skip(skipInjected)
 			}
 
 			// Keep the local copy of shared projects current between
 			// explicit reads, without blocking the prompt.
 			maybeSpawnSweep()
 
-			return saveToMemoryMeta(prompt, source, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID, sessionFields(input, extra))
+			agent := resolveCallerAgent(cmd)
+			return saveToMemoryMeta(prompt, source, payload.Cwd, agent, payload.SessionID,
+				sessionFields(input, extra))
 		},
 	}
 }
@@ -165,16 +173,19 @@ func newHookResponseCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "response",
 		Short: "Save an agent response from Claude Code (reads hook JSON from stdin)",
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (retErr error) {
+			run := startHookRun(cmd, "Stop")
+			defer func() { run.finish(retErr) }()
 			input, err := io.ReadAll(os.Stdin)
 			if err != nil {
-				return nil
+				return run.skip(skipBadInput)
 			}
 
 			var payload hookResponseInput
 			if err := json.Unmarshal(input, &payload); err != nil {
-				return nil
+				return run.skip(skipBadInput)
 			}
+			run.payload(payload.SessionID, "", payload.Cwd)
 
 			// Prefer last_assistant_message (direct from Claude Code, no parsing needed).
 			// Fall back to transcript parsing for older Claude Code versions.
@@ -183,19 +194,24 @@ func newHookResponseCmd() *cobra.Command {
 				var extractErr error
 				content, extractErr = extractResponseContent(payload.TranscriptPath)
 				if extractErr != nil {
-					return nil
+					return run.skip(skipTranscript)
 				}
 			}
 
+			if content == "" {
+				return run.skip(skipEmpty)
+			}
 			if len(content) < 20 {
-				return nil
+				return run.skip(skipShort)
 			}
 
 			if shouldSkipHookEvent("Stop", payload.Cwd, payload.SessionID+"\x00"+content) {
 				return nil
 			}
 
-			err = saveToMemoryMeta(content, types.SourceLLM, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID, sessionFields(input, nil))
+			agent := resolveCallerAgent(cmd)
+			err = saveToMemoryMeta(content, types.SourceLLM, payload.Cwd, agent, payload.SessionID,
+				sessionFields(input, nil))
 
 			// A completed turn is the natural moment to check whether
 			// this session has accumulated a share-worthy outcome. The
@@ -221,20 +237,34 @@ func newHookToolUseCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "tool-use",
 		Short: "Save a tool use from Claude Code (reads PostToolUse JSON from stdin)",
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (retErr error) {
+			run := startHookRun(cmd, "PostToolUse")
+			defer func() { run.finish(retErr) }()
 			input, err := io.ReadAll(os.Stdin)
 			if err != nil {
-				return nil
+				return run.skip(skipBadInput)
 			}
 
 			var payload hookToolUseInput
 			if err := json.Unmarshal(input, &payload); err != nil {
-				return nil
+				return run.skip(skipBadInput)
 			}
+			run.payload(payload.SessionID, payload.ToolUseID, payload.Cwd)
+
+			// A shmem ask/recall made over MCP recorded this tool-use id;
+			// the hook knows the agent's current session, so attribute
+			// the read to it (it wins over a stale client id, e.g. after
+			// /clear). A direct update of the read's row; the store is
+			// not opened for this.
+			joinReadToolUse(payload.ToolName, payload.ToolUseID, payload.SessionID)
+			joinBashRead(payload.ToolName, payload.ToolInput, payload.ToolUseID, payload.SessionID, payload.Cwd)
 
 			content := formatToolUseFact(payload)
+			if content == "" {
+				return run.skip(skipEmpty)
+			}
 			if len(content) < 20 {
-				return nil
+				return run.skip(skipShort)
 			}
 
 			seed := payload.SessionID + "\x00" + payload.ToolUseID
@@ -245,7 +275,9 @@ func newHookToolUseCmd() *cobra.Command {
 				return nil
 			}
 
-			return saveToMemoryMeta(content, types.SourceTool, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID, sessionFields(input, nil))
+			agent := resolveCallerAgent(cmd)
+			return saveToMemoryMeta(content, types.SourceTool, payload.Cwd, agent, payload.SessionID,
+				sessionFields(input, nil))
 		},
 	}
 }
@@ -779,20 +811,26 @@ func newHookGeminiResponseCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "gemini-response",
 		Short: "Save an agent response from Gemini CLI (reads AfterAgent JSON from stdin)",
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (retErr error) {
+			run := startHookRun(cmd, "AfterAgent")
+			defer func() { run.finish(retErr) }()
 			input, err := io.ReadAll(os.Stdin)
 			if err != nil {
-				return nil
+				return run.skip(skipBadInput)
 			}
 
 			var payload hookGeminiResponseInput
 			if err := json.Unmarshal(input, &payload); err != nil {
-				return nil
+				return run.skip(skipBadInput)
 			}
+			run.payload(payload.SessionID, "", payload.Cwd)
 
 			content := strings.TrimSpace(payload.PromptResponse)
+			if content == "" {
+				return run.skip(skipEmpty)
+			}
 			if len(content) < 20 {
-				return nil
+				return run.skip(skipShort)
 			}
 
 			return saveToMemoryMeta(content, types.SourceLLM, payload.Cwd, resolveCallerAgent(cmd), payload.SessionID, sessionFields(input, nil))
@@ -1076,6 +1114,7 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 	// Useful when the user wants to run shmem commands without capturing
 	// the session into the corpus (e.g. during benchmark runs, demos).
 	if os.Getenv("SHMEM_INCOGNITO") != "" {
+		hookSkip(skipIncognito)
 		return nil
 	}
 
@@ -1085,6 +1124,7 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 	// future asks retrieve the query itself as top context and synthesize
 	// "the user asked about X on DATE" instead of answering X.
 	if isShmemQueryInvocation(content) {
+		hookSkip(skipShmemQuery)
 		return nil
 	}
 
@@ -1120,11 +1160,13 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 	if err != nil {
 		// A drop rule matching is a deliberate decision, not a failure.
 		if errors.Is(err, ignore.ErrFactDropped) {
+			hookSkip(skipShmemignore)
 			return nil
 		}
 		return hookFailure("apply .shmemignore rules: %v", err)
 	}
 	if strings.TrimSpace(content) == "" {
+		hookSkip(skipEmptyAfterFilter)
 		return nil // nothing left after filtering — intended
 	}
 
@@ -1135,6 +1177,7 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 	// pipeline, so warn on stderr but exit zero.
 	if err := types.CheckFactSize(content); err != nil {
 		fmt.Fprintf(os.Stderr, "shmem: warning [hook]: skipped capture: %v\n", err)
+		hookSkip(skipOversize)
 		return nil
 	}
 
@@ -1163,20 +1206,33 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 	// hosted isn't configured, openHostedSync returns nil and we
 	// fall through to the plain local InsertFact. Either path saves
 	// the resulting MemoryDB state to disk.
+	//
+	// The hook's own hook_runs row is written in the fact's transaction
+	// (savedLog), so the two commit together.
+	logFn := savedLog(string(fact.ID))
 	if synced, closer := openHostedSync(memDB); synced != nil {
 		defer closer()
-		if _, err := synced.InsertFact(fact); err != nil {
+		_, logged, err := synced.InsertFactWithLog(fact, logFn)
+		if err != nil {
 			return hookFailure("write fact to memory (hosted sync): %v", err)
 		}
+		if logged {
+			hookLogged()
+		}
 	} else {
-		if _, err := memDB.InsertFact(fact); err != nil {
+		_, logged, err := memDB.InsertFactWithLog(fact, logFn)
+		if err != nil {
 			return hookFailure("write fact to memory: %v", err)
+		}
+		if logged {
+			hookLogged()
 		}
 	}
 
 	if err := memDB.Save(); err != nil {
 		return hookFailure("save memory store at %s: %v", dbPath, err)
 	}
+	hookSaved(string(fact.ID))
 	return nil
 }
 
@@ -1203,18 +1259,65 @@ func hookFailure(format string, args ...any) error {
 // generated by the agent reading its own memory — storing them as facts causes
 // the corpus to retrieve "the user asked about X on DATE" instead of the actual
 // answer to X (corpus self-pollution).
+//
+// The program may be named by path (`/usr/local/bin/shmem query …`,
+// `./bin/shmem ask …`, `C:\tools\shmem.exe ask …`), possibly quoted: its
+// basename must be shmem (or shmem.exe), so another program whose path
+// merely contains "shmem" (shmem-mcp, ~/shmem/bin/tool) does not match.
 func isShmemQueryInvocation(content string) bool {
 	s := strings.TrimSpace(content)
-	// "[Bash] shmem ask ..." form (from PostToolUse hooks on Bash calls)
-	if strings.HasPrefix(s, "[Bash] shmem ask ") ||
-		strings.HasPrefix(s, "[Bash] shmem query ") {
-		return true
+	// "[Bash] shmem ask ..." form (from PostToolUse hooks on Bash calls),
+	// or the bare form (user typed it directly, or hook captures the
+	// command string).
+	s = strings.TrimPrefix(s, "[Bash] ")
+	prog, rest, ok := cutShellWord(s)
+	if !ok || !isShmemProgram(prog) {
+		return false
 	}
-	// Bare form (user typed it directly, or hook captures the command string)
-	if strings.HasPrefix(s, "shmem ask ") || strings.HasPrefix(s, "shmem query ") {
-		return true
+	rest = strings.TrimLeft(rest, " \t")
+	for _, sub := range []string{"ask", "query"} {
+		if after, found := strings.CutPrefix(rest, sub); found && after != "" &&
+			(after[0] == ' ' || after[0] == '\t' || after[0] == '\n') {
+			return true
+		}
 	}
 	return false
+}
+
+// cutShellWord splits the first word off s: up to the first space or tab,
+// or, when s starts with a quote, up to the matching quote (without the
+// quotes). rest must begin with a space or tab; ok is false otherwise.
+func cutShellWord(s string) (word, rest string, ok bool) {
+	if s == "" {
+		return "", "", false
+	}
+	if q := s[0]; q == '"' || q == '\'' {
+		end := strings.IndexByte(s[1:], q)
+		if end < 0 {
+			return "", "", false
+		}
+		word, rest = s[1:1+end], s[2+end:]
+	} else {
+		end := strings.IndexAny(s, " \t")
+		if end < 0 {
+			return "", "", false
+		}
+		word, rest = s[:end], s[end:]
+	}
+	if rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
+		return "", "", false
+	}
+	return word, rest, true
+}
+
+// isShmemProgram reports whether prog, a command's program word, names
+// the shmem binary: its basename, after either path separator, is shmem
+// or shmem.exe.
+func isShmemProgram(prog string) bool {
+	if i := strings.LastIndexAny(prog, "/\\"); i >= 0 {
+		prog = prog[i+1:]
+	}
+	return prog == "shmem" || strings.EqualFold(prog, "shmem.exe")
 }
 
 // classifyUserTurn strips the harness blocks from a user-role turn and

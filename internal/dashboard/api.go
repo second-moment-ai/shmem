@@ -23,6 +23,8 @@ import (
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
+	"github.com/second-moment-ai/shmem/internal/usage"
+	"github.com/second-moment-ai/shmem/internal/usagerec"
 )
 
 // Server holds the dashboard HTTP server state.
@@ -335,8 +337,9 @@ func (s *Server) handleFacts(w http.ResponseWriter, r *http.Request) {
 	// "dashboard" so downstream analysis can distinguish dashboard
 	// reaches from CLI / MCP / agent-issued ones.
 	status := "attempted"
+	rec := newDashboardRead(usage.KindRecall)
 	defer func() {
-		_ = memDB.Store.LogActivityWithStatus("recall", status, "", "dashboard")
+		_ = memDB.Store.LogRead("recall", status, "", "dashboard", finishDashboardRead(rec))
 	}()
 
 	// Keyword search via Recall, then project-tag post-filter.
@@ -347,6 +350,9 @@ func (s *Server) handleFacts(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	result, err := memDB.Recall(query, recallLimit, 0)
 	elapsed := time.Since(start)
+	if rec != nil {
+		rec.RetrievalMs = usage.Ms(elapsed.Milliseconds())
+	}
 	if err != nil {
 		status = "failed"
 		writeError(w, 500, err.Error())
@@ -370,8 +376,18 @@ func (s *Server) handleFacts(w http.ResponseWriter, r *http.Request) {
 	} else {
 		status = "succeeded"
 	}
+	if rec != nil {
+		rec.Project = project
+		usagerec.Recall(rec, facts)
+		ids := make([]string, 0, len(facts))
+		for _, f := range facts {
+			ids = append(ids, string(f.ID))
+		}
+		logDashboardRetrievals(memDB.Store, "recall", ids, query, rec)
+	}
 
 	writeJSON(w, map[string]any{
+		"read_id":    readID(rec),
 		"facts":      factsToJSON(facts),
 		"total":      len(facts),
 		"query":      query,
@@ -412,8 +428,9 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 	// is "dashboard" so this traffic is distinguishable from CLI / MCP
 	// reaches.
 	status := "attempted"
+	rec := newDashboardRead(usage.KindAsk)
 	defer func() {
-		_ = memDB.Store.LogActivityWithStatus("ask", status, "", "dashboard")
+		_ = memDB.Store.LogRead("ask", status, "", "dashboard", finishDashboardRead(rec))
 	}()
 
 	pipeline, err := qa.NewPipeline(memDB, s.qaLLM)
@@ -447,6 +464,12 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 	} else {
 		status = "succeeded"
 	}
+	if rec != nil {
+		rec.Project = project
+		rec.Model = usage.ModelOf(s.qaLLM)
+		usagerec.Ask(rec, memDB.Store, result)
+		logDashboardRetrievals(memDB.Store, "ask", result.FactIDs, req.Question, rec)
+	}
 	citations := result.Citations
 	if citations == nil {
 		citations = []qa.Citation{}
@@ -469,6 +492,7 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 		"total_ms":         elapsed.Milliseconds(),
 		"project_scope":    project,
 		"citations":        citations,
+		"read_id":          readID(rec),
 	})
 }
 
@@ -993,6 +1017,44 @@ func retractedSpaces(res sharing.DeleteResult) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// newDashboardRead starts the usage columns of a dashboard search's or
+// ask's activity_log row; nil when usage recording is off. The dashboard
+// is a person at a browser: no agent session to name.
+func newDashboardRead(kind string) *usage.Read {
+	if !usage.Enabled() {
+		return nil
+	}
+	return &usage.Read{ID: usage.NewReadID(), Time: time.Now(), Kind: kind, Surface: usage.SurfaceDashboard,
+		Agent: "dashboard", RequesterAgent: "dashboard"}
+}
+
+// finishDashboardRead stamps rec's total time and returns it, for
+// FactStore.LogRead (nil stays nil: the plain row).
+func finishDashboardRead(rec *usage.Read) *usage.Read {
+	if rec != nil {
+		rec.TotalMs = time.Since(rec.Time).Milliseconds()
+	}
+	return rec
+}
+
+// logDashboardRetrievals writes a recorded dashboard read's retrievals
+// rows: what it returned, ranked, with the cited facts marked. The
+// dashboard wrote no retrievals rows before the usage log, and writes
+// none when usage recording is off or the store has no usage log.
+func logDashboardRetrievals(st *store.FactStore, kind string, ids []string, query string, rec *usage.Read) {
+	if rec == nil || !st.UsageLogReady() {
+		return
+	}
+	_ = st.LogReadRetrievals(kind, ids, query, "", "dashboard", rec)
+}
+
+func readID(rec *usage.Read) string {
+	if rec == nil {
+		return ""
+	}
+	return rec.ID
 }
 
 // dashboardAsker lists the identities that mean "the person asking" for the

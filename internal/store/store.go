@@ -18,6 +18,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/projectname"
 	"github.com/second-moment-ai/shmem/internal/types"
+	"github.com/second-moment-ai/shmem/internal/usage"
 	"github.com/second-moment-ai/shmem/internal/warn"
 
 	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
@@ -99,6 +100,19 @@ type FactStore struct {
 	// noFactSession records that fact_session or its backfill table is
 	// missing, for the same reason. Neighbour lookups then use time across the store.
 	noFactSession bool
+
+	// activityTsMs and retrievalsTsMs record that activity_log and
+	// retrievals have their ts_ms column (see log_ts.go), so their writers
+	// set it. False when its migration has not run yet; inserts then leave
+	// it to the trigger, if another process has added one.
+	activityTsMs   bool
+	retrievalsTsMs bool
+
+	// usageLog records that the usage log schema (log_usage.go) is in
+	// place, so reads log their usage columns and hook runs can be
+	// written in a fact's transaction. False when its migration failed or
+	// has not run (a read-only store); those writes are then skipped.
+	usageLog bool
 
 	// vecTables caches each model's vec table (see vectors.go); vecMu
 	// guards it. tempVecSeq numbers temp-schema tables on read-only stores.
@@ -266,6 +280,33 @@ func newerSchemaErr(dir string, onDisk int) error {
 		dir, onDisk, CurrentSchemaVersion)
 }
 
+// openBusyWait bounds how long Open retries a step that fails with
+// SQLITE_BUSY (see retryOpenBusy): busy_timeout's length. Variable so
+// tests can change it.
+var openBusyWait = 5 * time.Second
+
+// retryOpenBusy runs fn until it succeeds, fails with anything other than
+// SQLITE_BUSY, or openBusyWait has passed. SQLite skips the busy handler
+// in a few cases, returning SQLITE_BUSY at once: on a store still in
+// rollback-journal mode, a connection's first read while another process
+// changes the journal mode to WAL is one, which parallel capture hooks on
+// a fresh install hit. Without this the open failed with "database is
+// locked" and the capture was lost.
+func retryOpenBusy(fn func() error) error {
+	deadline := time.Now().Add(openBusyWait)
+	delay := 2 * time.Millisecond
+	for {
+		err := fn()
+		if err == nil || !sqlitedrv.IsBusy(err) || !time.Now().Add(delay).Before(deadline) {
+			return err
+		}
+		time.Sleep(delay)
+		if delay < 50*time.Millisecond {
+			delay *= 2
+		}
+	}
+}
+
 // Open opens or creates a FactStore at the given directory.
 // Creates shmem.db inside the directory.
 func Open(dir string) (*FactStore, error) {
@@ -301,8 +342,15 @@ func openStore(dir string) (*FactStore, error) {
 	// than us, so they upgrade normally. The read works on read-only
 	// media too, so a frozen too-new corpus is refused rather than served
 	// with wrong results.
+	//
+	// The read is retried while it fails with SQLITE_BUSY (see
+	// retryOpenBusy): on a store still in rollback-journal mode, the
+	// first statement can fail that way at once, without waiting out
+	// busy_timeout, while another process opening it switches it to WAL.
 	var onDiskVersion int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&onDiskVersion); err != nil {
+	if err := retryOpenBusy(func() error {
+		return db.QueryRow("PRAGMA user_version").Scan(&onDiskVersion)
+	}); err != nil {
 		// Reading user_version on a WAL database writes the -shm file, so
 		// on genuinely read-only media this fails. That is not fatal: a
 		// read-only open runs no migrations and writes no stamp, so it
@@ -333,7 +381,10 @@ func openStore(dir string) (*FactStore, error) {
 	// settings and open for reads. Any other failure is still fatal — that
 	// means a broken database, where continuing produces worse errors later.
 	readOnly := false
-	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
+	if err := retryOpenBusy(func() error {
+		_, err := db.Exec("PRAGMA journal_mode=WAL")
+		return err
+	}); err != nil {
 		if !isReadOnlyErr(err) {
 			db.Close()
 			return nil, fmt.Errorf("set WAL mode: %w", err)
@@ -456,7 +507,12 @@ func openStore(dir string) (*FactStore, error) {
 		ro.SetMaxOpenConns(1)
 		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0, noArrivals: hasArrivals == 0, noFactSession: hasSession < 2, noRankIndex: noRank}, nil
 	}
-	return &FactStore{db: db, path: dir, readOnly: false}, nil
+	return &FactStore{
+		db: db, path: dir, readOnly: false,
+		activityTsMs:   hasLogTsColumn(db, "activity_log"),
+		retrievalsTsMs: hasLogTsColumn(db, "retrievals"),
+		usageLog:       usage.SchemaReady(db),
+	}, nil
 }
 
 func createTables(db *sql.DB) error {
@@ -539,7 +595,18 @@ func createTables(db *sql.DB) error {
 	if err := migrateFactArrivals(db); err != nil {
 		return err
 	}
-	if err := migrateFactSession(db); err != nil {
+	// One budget for every paced step below (see openBudget).
+	p := newOpenPace()
+	if err := migrateFactSession(db, p); err != nil {
+		return err
+	}
+	if err := migrateLogTsMs(db, p); err != nil {
+		return err
+	}
+	if err := migrateUsageLog(db); err != nil {
+		return err
+	}
+	if err := pruneLogs(db, p); err != nil {
 		return err
 	}
 	if err := migrateRankIndex(db); err != nil {
@@ -1220,20 +1287,55 @@ func migrateRetrievals(db *sql.DB) error {
 //
 // Idempotent; safe to re-run.
 func migrateDedupKey(db *sql.DB) error {
-	var dummy sql.NullString
-	err := db.QueryRow(`SELECT dedup_key FROM facts LIMIT 1`).Scan(&dummy)
-	if err == nil || err == sql.ErrNoRows {
-		return nil
-	}
-	for _, stmt := range []string{
+	return addColumnOnce(db, "facts", "dedup_key", "migrate dedup_key", []string{
 		`ALTER TABLE facts ADD COLUMN dedup_key TEXT`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_facts_dedup_key ON facts(dedup_key) WHERE dedup_key IS NOT NULL`,
-	} {
-		if _, err := db.Exec(stmt); err != nil {
-			return fmt.Errorf("migrate dedup_key: %w", err)
-		}
+	})
+}
+
+// addColumnOnce runs stmts, which add column col to table and whatever
+// goes with it, unless col is already there. The check is repeated under
+// BEGIN IMMEDIATE, and stmts run in that transaction: two processes
+// opening a store at once (parallel capture hooks on a fresh install)
+// both see the column missing, and without the second check the later
+// one's ALTER failed with "duplicate column" and so did its open. The
+// first check reads only, so an open of an up-to-date store takes no
+// lock here. what prefixes errors.
+func addColumnOnce(db *sql.DB, table, col, what string, stmts []string) error {
+	has, err := columnExists(db, table, col)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
 	}
-	return nil
+	if has {
+		return nil
+	}
+	return withImmediateTx(db, func(c *sql.Conn) error {
+		ctx := context.Background()
+		var n int
+		if err := c.QueryRowContext(ctx,
+			`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, table, col,
+		).Scan(&n); err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		if n > 0 {
+			return nil
+		}
+		for _, stmt := range stmts {
+			if _, err := c.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("%s: %w", what, err)
+			}
+		}
+		return nil
+	})
+}
+
+// columnExists reports, reading only, whether table has column col.
+func columnExists(db *sql.DB, table, col string) (bool, error) {
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, table, col).Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // migrateActivityStatus adds the `status` column to activity_log so
@@ -1243,15 +1345,9 @@ func migrateDedupKey(db *sql.DB) error {
 // ever written on the success path, so ” effectively means
 // "succeeded" historically. Idempotent; safe to re-run.
 func migrateActivityStatus(db *sql.DB) error {
-	var dummy string
-	err := db.QueryRow(`SELECT status FROM activity_log LIMIT 1`).Scan(&dummy)
-	if err == nil || err == sql.ErrNoRows {
-		return nil
-	}
-	if _, err := db.Exec(`ALTER TABLE activity_log ADD COLUMN status TEXT NOT NULL DEFAULT ''`); err != nil {
-		return fmt.Errorf("migrate activity_log status: %w", err)
-	}
-	return nil
+	return addColumnOnce(db, "activity_log", "status", "migrate activity_log status", []string{
+		`ALTER TABLE activity_log ADD COLUMN status TEXT NOT NULL DEFAULT ''`,
+	})
 }
 
 // migrateUnifiedColumns adds owner_user / remote_id columns to the facts
@@ -1261,25 +1357,15 @@ func migrateActivityStatus(db *sql.DB) error {
 // migrateMemberships), and scope/shared_with were write-time stamps the
 // sharing model replaced with derived state (grants + the ledger).
 func migrateUnifiedColumns(db *sql.DB) error {
-	// Probe by selecting the new column. If it exists, we're done.
-	var dummy string
-	err := db.QueryRow(`SELECT owner_user FROM facts LIMIT 1`).Scan(&dummy)
-	if err == nil || err == sql.ErrNoRows {
-		return nil
-	}
-
-	for _, stmt := range []string{
+	// Keyed on owner_user, the first column added: the two columns are
+	// added in one transaction, so either both are there or neither is.
+	return addColumnOnce(db, "facts", "owner_user", "migrate unified columns", []string{
 		`ALTER TABLE facts ADD COLUMN owner_user TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE facts ADD COLUMN remote_id TEXT NOT NULL DEFAULT ''`,
 		// Backfill for stores created before the covering index existed.
 		`CREATE INDEX IF NOT EXISTS idx_facts_created_ts ON facts(created_at, timestamp, id)`,
 		`UPDATE facts SET owner_user = caller_user WHERE owner_user = '' AND caller_user != ''`,
-	} {
-		if _, err := db.Exec(stmt); err != nil {
-			return fmt.Errorf("migrate unified columns: %w", err)
-		}
-	}
-	return nil
+	})
 }
 
 // migrateMemberships converts a legacy tagged store to the memberships
@@ -1379,43 +1465,129 @@ func migrateRedundantBareMemberships(db *sql.DB) error {
 // migrateCallerColumns adds caller_user and caller_agent columns if they don't exist,
 // and backfills from JSON metadata.
 func migrateCallerColumns(db *sql.DB) error {
-	// Check if columns exist by trying to query them
-	var dummy string
-	err := db.QueryRow(`SELECT caller_user FROM facts LIMIT 1`).Scan(&dummy)
-	if err == nil || err == sql.ErrNoRows {
-		return nil // columns already exist
-	}
-
-	// Add columns
-	for _, stmt := range []string{
+	// Keyed on caller_user, the first column added; everything below
+	// commits together.
+	return addColumnOnce(db, "facts", "caller_user", "migrate caller columns", []string{
 		`ALTER TABLE facts ADD COLUMN caller_user TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE facts ADD COLUMN caller_agent TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_facts_caller_user ON facts(caller_user)`,
 		`CREATE INDEX IF NOT EXISTS idx_facts_caller_agent ON facts(caller_agent)`,
-	} {
-		if _, err := db.Exec(stmt); err != nil {
-			return fmt.Errorf("migrate caller columns: %w", err)
-		}
-	}
-
-	// Backfill from metadata JSON
-	_, err = db.Exec(`
-		UPDATE facts SET
+		// Backfill from metadata JSON.
+		`UPDATE facts SET
 			caller_user = COALESCE(json_extract(metadata, '$.caller_user'), ''),
 			caller_agent = COALESCE(json_extract(metadata, '$.caller_agent'), '')
-		WHERE metadata IS NOT NULL AND metadata != ''
-	`)
-	if err != nil {
-		return fmt.Errorf("backfill caller columns: %w", err)
-	}
-	return nil
+		WHERE metadata IS NOT NULL AND metadata != ''`,
+	})
 }
 
 // Add inserts a fact into the store.
 func (s *FactStore) Add(fact types.Fact) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := insertFactRow(s.db, fact); err != nil {
+		return err
+	}
+	s.indexRankingAfterWrite(1)
+	return nil
+}
 
+// LogFn writes usage rows inside a fact's transaction (see AddWithLog).
+type LogFn = func(usage.DBTX) error
+
+// addWithLogBeforeCommit, when set, runs just before AddWithLog commits,
+// and an error from it fails the transaction. Tests use it.
+var addWithLogBeforeCommit func() error
+
+// AddWithLog is Add with a usage row written in the fact's own
+// transaction: logFn runs after the fact and its memberships are
+// inserted, and they commit together, or none of them does when the
+// transaction fails. logFn's own failure is best-effort: its writes are
+// rolled back to a savepoint and the fact still commits. logFn is skipped
+// (and Add used) when the store does not write usage. logged reports
+// whether logFn's writes committed with the fact.
+//
+// The transaction is BEGIN IMMEDIATE (withImmediateTx), not db.Begin's
+// deferred BEGIN. In a deferred transaction the fact's INSERT, on a
+// connection's first use of facts_fts (every capture hook's, as each is
+// a fresh process), reads the database before it writes, and that read
+// stays open because the transaction is explicit; the INSERT's upgrade
+// to the write lock then fails at once with SQLITE_BUSY when another
+// process holds it, as SQLite does not run the busy handler for a
+// read-to-write upgrade. Add's autocommit INSERT never had that read
+// open, so it waited out busy_timeout. IMMEDIATE takes the write lock
+// before any statement, waiting out busy_timeout as Add does.
+func (s *FactStore) AddWithLog(fact types.Fact, logFn LogFn) (logged bool, err error) {
+	if logFn == nil || !s.usageWrites() {
+		return false, s.Add(fact)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var rowErr error
+	err = withImmediateTx(s.db, func(c *sql.Conn) error {
+		x := connTX{c}
+		if rowErr = insertFactRow(x, fact); rowErr != nil {
+			return rowErr
+		}
+		if _, err := x.Exec(`SAVEPOINT usage_log`); err == nil {
+			if lerr := logFn(x); lerr != nil {
+				if _, rerr := x.Exec(`ROLLBACK TO usage_log`); rerr != nil {
+					// The savepoint is gone: logFn's error rolled back
+					// the whole transaction, fact and all, as SQLite
+					// does on SQLITE_FULL, IOERR or NOMEM.
+					return errTxGone
+				}
+			} else {
+				logged = true
+			}
+			_, _ = x.Exec(`RELEASE usage_log`)
+		}
+		if addWithLogBeforeCommit != nil {
+			return addWithLogBeforeCommit()
+		}
+		return nil
+	})
+	if errors.Is(err, errTxGone) {
+		// Insert the fact alone, in a fresh transaction, so a log
+		// failure never loses a fact.
+		if err := insertFactTx(s.db, fact); err != nil {
+			return false, err
+		}
+		s.indexRankingAfterWrite(1)
+		return false, nil
+	}
+	if err != nil {
+		if rowErr != nil {
+			return false, rowErr // already "insert fact: ..."
+		}
+		return false, fmt.Errorf("insert fact: %w", err)
+	}
+	s.indexRankingAfterWrite(1)
+	return logged, nil
+}
+
+// errTxGone is AddWithLog's signal that SQLite rolled back its whole
+// transaction under logFn.
+var errTxGone = errors.New("usage log rolled back the transaction")
+
+// insertFactTx inserts fact and its initial membership in a BEGIN
+// IMMEDIATE transaction of their own (see AddWithLog for why not
+// deferred).
+func insertFactTx(db *sql.DB, fact types.Fact) error {
+	var rowErr error
+	err := withImmediateTx(db, func(c *sql.Conn) error {
+		rowErr = insertFactRow(connTX{c}, fact)
+		return rowErr
+	})
+	if err != nil && rowErr == nil {
+		return fmt.Errorf("insert fact: %w", err)
+	}
+	return err
+}
+
+// insertFactRow inserts fact and its initial membership through x.
+func insertFactRow(x interface {
+	Exec(string, ...any) (sql.Result, error)
+}, fact types.Fact) error {
 	var metaJSON []byte
 	if len(fact.Metadata) > 0 {
 		var err error
@@ -1425,7 +1597,7 @@ func (s *FactStore) Add(fact types.Fact) error {
 		}
 	}
 
-	_, err := s.db.Exec(
+	_, err := x.Exec(
 		`INSERT INTO facts (`+factInsertColumns+`) VALUES (`+factInsertPlaceholders+`)`,
 		insertArgs(fact, metaJSON)...,
 	)
@@ -1437,14 +1609,13 @@ func (s *FactStore) Add(fact types.Fact) error {
 		// timestamp: sync cursors page on membership time (an imported
 		// old fact must still replicate), and mixed-offset RFC3339
 		// strings don't sort chronologically.
-		if _, err := s.db.Exec(
+		if _, err := x.Exec(
 			`INSERT OR IGNORE INTO memberships (fact_id, project, actor, ts) VALUES (?, ?, ?, ?)`,
 			string(fact.ID), project, fact.CallerUser, time.Now().UTC().Format(time.RFC3339Nano),
 		); err != nil {
 			return fmt.Errorf("insert membership: %w", err)
 		}
 	}
-	s.indexRankingAfterWrite(1)
 	return nil
 }
 
@@ -2978,9 +3149,17 @@ func (s *FactStore) LogActivityWithStatus(eventType, status, callerUser, callerA
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if !s.activityTsMs {
+		_, err := s.db.Exec(
+			`INSERT INTO activity_log (event_type, status, caller_user, caller_agent) VALUES (?, ?, ?, ?)`,
+			eventType, status, callerUser, callerAgent,
+		)
+		return err
+	}
+	ts, tsMs := logNow()
 	_, err := s.db.Exec(
-		`INSERT INTO activity_log (event_type, status, caller_user, caller_agent) VALUES (?, ?, ?, ?)`,
-		eventType, status, callerUser, callerAgent,
+		`INSERT INTO activity_log (timestamp, ts_ms, event_type, status, caller_user, caller_agent) VALUES (?, ?, ?, ?, ?, ?)`,
+		ts, tsMs, eventType, status, callerUser, callerAgent,
 	)
 	return err
 }
@@ -3013,6 +3192,16 @@ func (s *FactStore) LogRetrievals(eventType string, factIDs []string, queryStrin
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// With ts_ms, every row of the batch carries the same clock reading,
+	// which is when the read happened.
+	query := `INSERT INTO retrievals (fact_id, query_string, event_type, caller_user, caller_agent) VALUES (?, ?, ?, ?, ?)`
+	var extra []any
+	if s.retrievalsTsMs {
+		query = `INSERT INTO retrievals (fact_id, query_string, event_type, caller_user, caller_agent, timestamp, ts_ms) VALUES (?, ?, ?, ?, ?, ?, ?)`
+		ts, tsMs := logNow()
+		extra = []any{ts, tsMs}
+	}
+
 	// queryString is nullable: store SQL NULL when blank so the
 	// "no query passed" case is distinguishable from "user typed an
 	// empty string" at analysis time.
@@ -3024,15 +3213,13 @@ func (s *FactStore) LogRetrievals(eventType string, factIDs []string, queryStrin
 	// Write lock first, as for every store write (see withImmediateTx).
 	err := withImmediateTx(s.db, func(c *sql.Conn) error {
 		ctx := context.Background()
-		stmt, err := c.PrepareContext(ctx,
-			`INSERT INTO retrievals (fact_id, query_string, event_type, caller_user, caller_agent) VALUES (?, ?, ?, ?, ?)`,
-		)
+		stmt, err := c.PrepareContext(ctx, query)
 		if err != nil {
 			return fmt.Errorf("prepare retrievals insert: %w", err)
 		}
 		defer stmt.Close()
 		for _, factID := range factIDs {
-			if _, err := stmt.ExecContext(ctx, factID, qArg, eventType, callerUser, callerAgent); err != nil {
+			if _, err := stmt.ExecContext(ctx, append([]any{factID, qArg, eventType, callerUser, callerAgent}, extra...)...); err != nil {
 				return fmt.Errorf("insert retrieval row: %w", err)
 			}
 		}
