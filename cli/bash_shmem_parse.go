@@ -178,19 +178,34 @@ func bashReadQueries(command string) []string {
 	return out
 }
 
+// placeholderWord stands in for a word the shell computes. "0" parses as
+// a question and as the value of any value-taking flag (string, int or
+// duration). A flag word whose value alone is computed (`--project=$P`,
+// `-p$P`) keeps its flag, with "0" as the value, so it still parses as
+// that flag rather than as a question.
+func placeholderWord(text string) string {
+	if strings.HasPrefix(text, "-") {
+		if i := strings.IndexAny(text, "$`"); i >= 2 && text[:i] != "--" {
+			return text[:i] + "0"
+		}
+	}
+	return "0"
+}
+
 // parseReadArgs parses an ask or query invocation's arguments with the
 // command's own flag set, plus the root's persistent flags. read is
 // false when the invocation cannot have made a read; q is "" when the
 // shell computes any of its arguments. A computed word is parsed as a
-// placeholder, so `shmem ask "$Q" --help` and `shmem ask --project "$P"`
-// (no question) still make no read.
+// placeholder (see placeholderWord), so `shmem ask "$Q" --help` and
+// `shmem ask --project "$P"` (no question) still make no read, and
+// `shmem ask -n "$N" q` still makes one.
 func parseReadArgs(sub string, words []shellWord) (q string, read bool) {
 	args := make([]string, len(words))
 	computed := false
 	for i, w := range words {
 		args[i] = w.text
 		if w.expanded {
-			args[i], computed = "x", true
+			args[i], computed = placeholderWord(w.text), true
 		}
 	}
 	var cmd *cobra.Command

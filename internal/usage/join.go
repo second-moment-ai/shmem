@@ -23,9 +23,11 @@ var CLIJoinWindow = 10 * time.Minute
 // twice by overlapping calls pairs in order. A read in another session
 // and another directory is never taken. One under cwdHash is, even when
 // it names another session, since that session may be stale (an agent's
-// environment can keep the id from before a /clear); so a call that made
-// no read of its own can take a same-directory read of another session's
-// when its own is missing.
+// environment can keep the id from before a /clear). So a call can take
+// a same-directory read of another session's: when its own read is
+// missing, or when its own read carries a stale id after a /clear and so
+// ranks no higher than another session's read under the same directory,
+// in which case the older of the two is taken.
 //
 // queryHash is "" when the command could not be parsed (a question built
 // by $(...), say). The call's read is then joined only when exactly one
