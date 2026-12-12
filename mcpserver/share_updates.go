@@ -106,16 +106,12 @@ func registerShareUpdatesTool(server *mcp.Server) {
 			Description: "What the user's share scans produced since the last check: auto_shared (already published by the user's share-mode rules — announce them, never ask approval) and nominations (offer them at a natural pause). " +
 				"Each update is returned once; after this call they are no longer new. Safe to call any time. share_status lists every pending nomination, new or not.",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-			ws, err := sharingWorkspaceFor(request)
+		func(ctx context.Context, request *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+			u, err := opShareUpdatesTake.Run(ctx, callerOf(request), struct{}{})
 			if err != nil {
 				return nil, nil, err
 			}
-			d := takeShareUpdates(ws.Root())
-			out, _ := json.MarshalIndent(map[string]any{
-				"auto_shared": shareUpdatesOf(d.AutoShared),
-				"nominations": shareUpdatesOf(d.Drafts),
-			}, "", "  ")
+			out, _ := json.MarshalIndent(u, "", "  ")
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(out)}}}, nil, nil
 		},
 	)

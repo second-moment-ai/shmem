@@ -123,6 +123,22 @@ settings of the machine itself.
 | `GET /v1/nominations/{id}?to=<target>` | What sharing a nomination would publish (`share_show` with a nomination id) |
 | `POST /v1/nominations/{id}/discard` | Discard a staged nomination (`discard_nomination`) |
 | `GET /v1/shares/log?project=&since=&include_private=` | Share and unshare history (`share_log`) |
+| `GET /v1/sharing` | The sharing setup: spaces, nominations awaiting review, recent auto-shares, share rules (`share_status`) |
+| `PUT /v1/sharing` | Turn sharing on or off for the account: `{"enabled", "if_unset"}` (`set_sharing`) |
+| `GET /v1/share-rules` | The share rules as text, with their version (`get_share_rules`) |
+| `PUT /v1/share-rules` | Replace the share rules: `{"content", "version", "if_default"}`; a stale version is a 409 (`set_share_rules`) |
+| `POST /v1/scans` | Start a share scan of new facts, or a replay of older memory with `since`; returns the job. A second replay while one runs is a 409 unless `replace` (`scan_shares`) |
+| `GET /v1/scans/{id}` | A scan's job: `state` (`running`, `done`, `failed`, or `superseded` for a replaced replay), progress, result. A scan of new facts is kept for an hour, in the server's memory, so a restart loses it (its nominations stay) |
+| `POST /v1/distillations` | Distill recent facts into one private fact: `{"about", "since", "project", "to"}` (`distill_facts`) |
+| `POST /v1/shares` | Share facts or a nomination: `{"nomination_id" or "fact_ids", "to", "edited_content"}` (`share_facts`) |
+| `DELETE /v1/shares/{id}?from=&only_this=&restage=` | Retract a shared fact, or a nomination's share (`unshare_facts`) |
+| `POST /v1/share-updates` | What scans produced since the last call, each update once (`share_updates`) |
+| `POST /v1/nominations/forget` | Forget nominations without a decision: `{"nomination_ids" or "all", "include_discarded", "dry_run"}` (`forget_nomination`) |
+| `POST /v1/nominations/{id}/retarget` | Aim a nomination at another target: `{"to"}` (`retarget_nomination`) |
+| `POST /v1/share-history/import` | Record sharing history from another workspace (`import_share_history`) |
+| `POST /v1/projects/{project}/grants` | Grant a group access to a project: `{"group", "permission"}` (`share_project`) |
+| `DELETE /v1/projects/{project}/grants?group=` | Revoke a group's access, or every group's (`unshare_project`) |
+| `GET /v1/shared-projects` | Projects shared with the caller through their groups (`list_shared_projects`) |
 
 More operations move onto the API release by release, as the MCP tools are
 built on them.

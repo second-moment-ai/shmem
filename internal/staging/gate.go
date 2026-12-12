@@ -3,6 +3,7 @@ package staging
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"os"
@@ -35,6 +36,30 @@ var ErrNominationNotFound = errors.New("not found")
 // ErrNotStaged is returned (wrapped) when a nomination is acted on that
 // is no longer staged: already shared, discarded, or forgotten.
 var ErrNotStaged = errors.New("no longer staged")
+
+// ErrInvalidRequest is matched (errors.Is) by a request staging refuses
+// as malformed or contradictory.
+var ErrInvalidRequest = errors.New("invalid request")
+
+// ErrAlreadyNominated is matched when the same facts are already
+// nominated for a target.
+var ErrAlreadyNominated = errors.New("already nominated")
+
+// marked is an error whose message stands as written and which
+// errors.Is matches to a sentinel, so a caller can classify it without
+// the message changing.
+type marked struct {
+	msg string
+	is  error
+}
+
+func (e marked) Error() string        { return e.msg }
+func (e marked) Is(target error) bool { return target == e.is }
+
+// mark returns a marked error: format's message, matching is.
+func mark(is error, format string, args ...any) error {
+	return marked{msg: fmt.Sprintf(format, args...), is: is}
+}
 
 // ErrNoServer is returned by sharing surfaces with no shmem server to
 // share through: sharing is how what you share reaches anyone else, so

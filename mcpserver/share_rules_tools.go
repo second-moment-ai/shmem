@@ -55,12 +55,8 @@ func registerShareRulesTools(server *mcp.Server) {
 				"To change the rules, edit the text and pass it to set_share_rules with this version. share_status shows the same rules parsed. " +
 				"customized is false while the rules are shmem's starter rules (or there is no file yet).",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-			ws, err := ownWorkspaceFor(request)
-			if err != nil {
-				return nil, nil, err
-			}
-			doc, err := staging.ReadRules(ws.Root())
+		func(ctx context.Context, request *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+			doc, err := opShareRulesGet.Run(ctx, callerOf(request), struct{}{})
 			if err != nil {
 				return nil, nil, err
 			}
@@ -78,35 +74,14 @@ func registerShareRulesTools(server *mcp.Server) {
 				"warnings lists rule targets the server doesn't know.\n\n" +
 				"Args:\n    content: the whole new rules file\n    version: the version get_share_rules returned (empty when there was no file)\n    if_default: write only if the current rules are still shmem's starter rules, ignoring version (for moving rules from another machine; applied reports whether it wrote)",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			Content   string `json:"content"`
 			Version   string `json:"version,omitempty"`
 			IfDefault bool   `json:"if_default,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			ws, err := ownWorkspaceFor(request)
+			out, err := opShareRulesSet.Run(ctx, callerOf(request), shareRulesSetIn{Content: input.Content, Version: input.Version, IfDefault: input.IfDefault})
 			if err != nil {
 				return nil, nil, err
-			}
-			version := input.Version
-			if input.IfDefault {
-				cur, err := staging.ReadRules(ws.Root())
-				if err != nil {
-					return nil, nil, err
-				}
-				if cur.Customized {
-					return jsonResult(map[string]any{"applied": false, "version": cur.Version})
-				}
-				version = cur.Version
-			}
-			newVersion, err := staging.WriteRules(ws.Root(), input.Content, version)
-			if err != nil {
-				return nil, nil, err
-			}
-			out := map[string]any{"applied": true, "version": newVersion}
-			if cfg, err := staging.ParseRules([]byte(input.Content)); err == nil {
-				if w := targetWarnings(ws.Pub, nil, cfg); len(w) > 0 {
-					out["warnings"] = w
-				}
 			}
 			return jsonResult(out)
 		},
@@ -119,37 +94,19 @@ func registerShareRulesTools(server *mcp.Server) {
 			Annotations: annAdditive,
 			Description: "Internal sharing endpoint: records sharing history from another workspace of the user's — nominations they discarded (never nominated again), nominations still awaiting their review, and their standing shares (so spans still retract whole). Used by shmem clients moving their sharing workspace to the server; agents should use discard_nomination instead.",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			Discards []staging.Item `json:"discards,omitempty" jsonschema:"Discarded nominations: title, rule, project, target, source_ids"`
 			Pending  []staging.Item `json:"pending,omitempty" jsonschema:"Nominations awaiting review: id, created, title, summary, rule, project, target, source_ids, distilled_id"`
 			Shares   []shares.Entry `json:"shares,omitempty" jsonschema:"Standing share (publish) entries from the user's ledger"`
 		}) (*mcp.CallToolResult, any, error) {
-			ws, err := ownWorkspaceFor(request)
+			n, err := opShareHistoryImport.Run(ctx, callerOf(request), shareHistoryImportIn{
+				Discards: input.Discards, Pending: input.Pending, Shares: input.Shares})
 			if err != nil {
-				return nil, nil, err
-			}
-			nd, err := staging.ImportDiscards(ws.Root(), input.Discards)
-			if err != nil {
-				return nil, nil, err
-			}
-			pending, err := heldHere(ws, input.Pending)
-			if err != nil {
-				return nil, nil, err
-			}
-			np, err := staging.ImportPending(ws.Root(), pending)
-			if err != nil {
-				return nil, nil, err
-			}
-			ns, err := importShares(ws.Root(), input.Shares)
-			if err != nil {
-				return nil, nil, err
-			}
-			if _, err := staging.SettleShared(ws.Root(), input.Shares); err != nil {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{
 				Text: fmt.Sprintf("Imported %d of %d discarded nominations, %d of %d pending nominations and %d of %d standing shares.",
-					nd, len(input.Discards), np, len(input.Pending), ns, len(input.Shares)),
+					n.Discards, n.DiscardsGiven, n.Pending, n.PendingGiven, n.Shares, n.SharesGiven),
 			}}}, nil, nil
 		},
 	)

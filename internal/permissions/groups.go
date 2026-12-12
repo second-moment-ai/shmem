@@ -13,7 +13,11 @@ import (
 
 // Sentinel errors for group operations.
 var (
-	ErrGroupNotFound    = errors.New("group not found")
+	ErrGroupNotFound = errors.New("group not found")
+	// ErrInvalidPermission marks a permission that isn't r or rw.
+	ErrInvalidPermission = errors.New("invalid permission")
+	// ErrNoGrant marks revoking a group's grant that doesn't exist.
+	ErrNoGrant          = errors.New("no such grant")
 	ErrGroupExists      = errors.New("group already exists")
 	ErrNotGroupOwner    = errors.New("only the group owner can perform this action")
 	ErrUserNotInGroup   = errors.New("user is not a member of this group")
@@ -288,3 +292,12 @@ func sliceRemove(s []string, v string) []string {
 	}
 	return out
 }
+
+// marked is an error that also matches mark (errors.Is) without changing
+// its message.
+type marked struct {
+	error
+	mark error
+}
+
+func (m marked) Unwrap() []error { return []error{m.error, m.mark} }

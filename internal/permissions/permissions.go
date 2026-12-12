@@ -78,7 +78,7 @@ type ProjectPermissions struct {
 // grant implies read).
 func NormalizePerms(perm string) (string, error) {
 	if perm == "" {
-		return "", fmt.Errorf("empty permission (use r or rw)")
+		return "", marked{fmt.Errorf("empty permission (use r or rw)"), ErrInvalidPermission}
 	}
 	var hasW bool
 	for _, c := range perm {
@@ -87,7 +87,7 @@ func NormalizePerms(perm string) (string, error) {
 		case 'w':
 			hasW = true
 		default:
-			return "", fmt.Errorf("invalid permission %q: only r (read) and w (write) allowed", perm)
+			return "", marked{fmt.Errorf("invalid permission %q: only r (read) and w (write) allowed", perm), ErrInvalidPermission}
 		}
 	}
 	if hasW {
@@ -362,7 +362,7 @@ func unshareLocked(projectPath, groupName, full string) error {
 			kept = append(kept, g)
 		}
 		if !found {
-			return fmt.Errorf("group %q has no grant on this project", full)
+			return marked{fmt.Errorf("group %q has no grant on this project", full), ErrNoGrant}
 		}
 		pp.Grants = kept
 	}
