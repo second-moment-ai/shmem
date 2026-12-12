@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/second-moment-ai/shmem/internal/ops"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // The HTTP API: every operation in the registry, served the same way. An
@@ -27,8 +28,11 @@ import (
 // cross-site requests riding a signed-in browser's cookie.
 const RequestHeader = "X-Shmem-Request"
 
-// maxBodyBytes bounds a request body.
-const maxBodyBytes = 1 << 20
+// maxBodyBytes bounds a request body: room for the largest fact
+// (types.MaxFactSize) even if JSON escapes every byte (\uXXXX, six
+// bytes each), plus the envelope. An operation's own checks, such as the
+// fact size, then decide, as they do over MCP.
+const maxBodyBytes = 6*types.MaxFactSize + 64<<10
 
 // apiRoutes is the HTTP API: one route per operation, each behind
 // withAPIAuth (bearer, the server's own check), and a JSON 404 for any

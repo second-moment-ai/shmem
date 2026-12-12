@@ -1,6 +1,8 @@
 package mcpserver
 
 import (
+	"encoding/json"
+	"github.com/second-moment-ai/shmem/internal/types"
 	"strings"
 	"testing"
 
@@ -116,5 +118,24 @@ func TestHTTPSessionPostReadsNeedTheCheck(t *testing.T) {
 	}
 	if code, out := apiCall(t, "GET", w.srv+"/v1/stats", map[string]string{"Cookie": "session=alice"}, ""); code != 200 {
 		t.Errorf("session GET /v1/stats: %d %v, want no check on a GET", code, out)
+	}
+}
+
+// A fact at the size limit is stored over HTTP as over MCP, however much
+// JSON escaping grows its body; one byte over is refused by the fact
+// size check, not the body cap.
+func TestHTTPMemoryAtTheSizeLimit(t *testing.T) {
+	w := newFactAPIWorld(t)
+	alice := map[string]string{"Authorization": "Bearer alice-token"}
+	body := func(n int) string {
+		b, _ := json.Marshal(map[string]string{"content": strings.Repeat("\"\n", n/2)})
+		return string(b)
+	}
+	if code, out := apiCall(t, "POST", w.srv+"/v1/memories", alice, body(types.MaxFactSize)); code != 200 {
+		t.Errorf("a fact at the limit, escaped to %d body bytes: %d %v", len(body(types.MaxFactSize)), code, out)
+	}
+	code, out := apiCall(t, "POST", w.srv+"/v1/memories", alice, body(types.MaxFactSize+2))
+	if msg, _ := out["error"].(map[string]any)["message"].(string); code != 400 || !strings.Contains(msg, "too large") || strings.Contains(msg, "request body") {
+		t.Errorf("a fact over the limit: %d %v, want the fact size refusal", code, out)
 	}
 }
