@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/usage"
 )
@@ -506,5 +508,48 @@ func TestLogReadRetrievals_ConcurrentKeepsReadID(t *testing.T) {
 	wg.Wait()
 	if n := storeCount(t, stores[0], `SELECT count(*) FROM retrievals WHERE read_id IS NOT NULL`); n != procs*reads*2 {
 		t.Errorf("retrievals with a read id = %d, want %d", n, procs*reads*2)
+	}
+}
+
+// A read's usage write that finds the lock held past busy_timeout returns
+// the busy error without retrying as a plain row, so the caller waits for
+// the lock once, not twice. Before, `shmem query` printed its results
+// only after both waits.
+func TestLogRead_BusyWaitsOnce(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits out busy_timeout twice")
+	}
+	t.Setenv("SHMEM_USAGE", "on")
+	s := newTestStore(t)
+	other, err := sql.Open("sqlite", filepath.Join(s.dir, "shmem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	ctx := context.Background()
+	conn, err := other.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(ctx, "ROLLBACK")
+
+	r := &usage.Read{ID: "r_busy", Surface: usage.SurfaceCLI}
+	limit := 8 * time.Second // one busy_timeout (5 s) and slack, under two
+	for name, write := range map[string]func() error{
+		"LogReadRetrievals": func() error { return s.LogReadRetrievals("recall", []string{"a"}, "q", "u", "agent", r) },
+		"LogRead":           func() error { return s.LogRead("recall", "succeeded", "u", "agent", r) },
+	} {
+		start := time.Now()
+		err := write()
+		if took := time.Since(start); took > limit {
+			t.Errorf("%s took %v under a held lock, want under %v", name, took.Round(time.Millisecond), limit)
+		}
+		if !sqlitedrv.IsBusy(err) {
+			t.Errorf("%s = %v, want a busy error", name, err)
+		}
 	}
 }

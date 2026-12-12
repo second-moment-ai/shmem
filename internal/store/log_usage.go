@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 
+	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
 	"github.com/second-moment-ai/shmem/internal/usage"
 	"github.com/second-moment-ai/shmem/internal/warn"
 )
@@ -80,7 +81,10 @@ func (s *FactStore) usageWrites() bool {
 // a recorded read (non-nil, with an id) and the store writes usage. The
 // row and its session upsert are one transaction. If that write fails,
 // the plain row is written instead, so the read is still counted; an
-// error is returned only when that fails too.
+// error is returned only when that fails too. A write that failed because
+// another process held the lock past busy_timeout is not retried: the
+// plain row would wait as long again for the same lock, and a read's
+// caller (`shmem query`, before it prints) would wait twice.
 //
 // One read is one row: the read paths call this in place of
 // LogActivityWithStatus, never both.
@@ -105,6 +109,11 @@ func (s *FactStore) LogRead(eventType, status, callerUser, callerAgent string, r
 		})
 	}()
 	if err != nil {
+		if sqlitedrv.IsBusy(err) {
+			// The lock is still held: the plain row would wait out
+			// busy_timeout a second time and fail the same way.
+			return err
+		}
 		return s.LogActivityWithStatus(eventType, status, callerUser, callerAgent)
 	}
 	return nil
@@ -115,7 +124,8 @@ func (s *FactStore) LogRead(eventType, status, callerUser, callerAgent string, r
 // the store writes usage, with the read's id, each fact's rank, whether
 // the answer cited it, and a cited fact's origin (see usage.RetrievalRows,
 // which also adds a row for each cited fact the read did not return). A
-// failed write falls back to LogRetrievals' plain rows.
+// failed write falls back to LogRetrievals' plain rows, except one that
+// failed on a busy lock (see LogRead).
 func (s *FactStore) LogReadRetrievals(eventType string, factIDs []string, queryString, callerUser, callerAgent string, r *usage.Read) error {
 	if r == nil || r.ID == "" || !s.usageWrites() {
 		return s.LogRetrievals(eventType, factIDs, queryString, callerUser, callerAgent)
@@ -164,6 +174,9 @@ func (s *FactStore) LogReadRetrievals(eventType string, factIDs []string, queryS
 		})
 	}()
 	if err != nil {
+		if sqlitedrv.IsBusy(err) {
+			return err // as in LogRead: no second wait for the same lock
+		}
 		return s.LogRetrievals(eventType, factIDs, queryString, callerUser, callerAgent)
 	}
 	return nil
