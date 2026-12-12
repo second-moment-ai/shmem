@@ -488,6 +488,8 @@ retrieval rather than ` + "`" + `shmem ask` + "`" + ` via Bash: the CLI binary i
 sandboxed environments (Cowork, containers, hosted deployments). Only if the
 shmem MCP tools aren't loaded in this session, fall back to the shell:
 ` + "`" + `shmem ask "<the question>"` + "`" + ` for an answer, ` + "`" + `shmem query "<keywords>"` + "`" + ` for raw facts.
+The CLI reads a date or time without a time zone as the machine's local time:
+give UTC times with a trailing ` + "`" + `Z` + "`" + ` (` + "`" + `--since 2026-12-01T00:00:00Z` + "`" + `).
 
 ### Usage reporting
 

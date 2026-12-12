@@ -160,10 +160,12 @@ func TestParseGithubTimestamp(t *testing.T) {
 }
 
 func TestBuildSearchScopeFlags(t *testing.T) {
-	since := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	// A since with an offset east of UTC falls on the previous UTC
+	// day: the search must ask from that instant, not from its date.
+	since := time.Date(2026, 1, 1, 0, 0, 0, 0, time.FixedZone("UTC+9", 9*3600))
 	flags := buildSearchScopeFlags([]string{"a/b", "c/d"}, "myorg", since)
 	got := strings.Join(flags, " ")
-	wantSubstrs := []string{"--repo a/b", "--repo c/d", "--owner myorg", "--created >=2026-01-01"}
+	wantSubstrs := []string{"--repo a/b", "--repo c/d", "--owner myorg", "--created >=2025-12-31T15:00:00Z"}
 	for _, s := range wantSubstrs {
 		if !strings.Contains(got, s) {
 			t.Errorf("missing %q in %q", s, got)

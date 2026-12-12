@@ -225,7 +225,7 @@ var opNominationsDiscard = &ops.Op[factsGetIn, NominationStatus]{
 type sharesLogIn struct {
 	// Project limits the log to one shared project.
 	Project string `query:"project" json:"project,omitempty"`
-	// Since limits it to events after a relative time (7d, 48h) or a date.
+	// Since limits it to events after a time (see timearg), UTC without an offset.
 	Since string `query:"since" json:"since,omitempty"`
 	// IncludePrivate adds the account's discard judgments.
 	IncludePrivate bool `query:"include_private" json:"include_private,omitempty"`
@@ -246,9 +246,9 @@ var opSharesLog = &ops.Op[sharesLogIn, ShareLog]{
 		}
 		var since time.Time
 		if in.Since != "" {
-			t, err := parseSince(in.Since, time.Now())
+			t, err := parseTimeRef(in.Since)
 			if err != nil {
-				return ShareLog{}, ops.Wrap(ops.Invalid, err)
+				return ShareLog{}, ops.Wrap(ops.Invalid, fmt.Errorf("since: %w", err))
 			}
 			since = t
 		}

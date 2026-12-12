@@ -493,7 +493,7 @@ func addMembershipTools(server *mcp.Server, l llm.LLM) {
 			Description: "Internal sync endpoint: returns membership rows created after a timestamp, oldest first. Space sweeps cursor on membership time (sharing an old fact creates a new membership). Agents should not call this directly.",
 		},
 		func(_ context.Context, request *mcp.CallToolRequest, input struct {
-			Since   string `json:"since" jsonschema:"RFC3339 timestamp; return memberships strictly after this"`
+			Since   string `json:"since" jsonschema:"RFC3339 timestamp; return memberships strictly after this. RFC3339 only, unlike other time arguments: a sync cursor must be exact"`
 			Limit   int    `json:"limit,omitempty" jsonschema:"Max rows to return (default 1000, max 5000)"`
 			Project string `json:"project,omitempty" jsonschema:"Project fence (owner/name for another user's space); empty = all own projects"`
 		}) (*mcp.CallToolResult, any, error) {

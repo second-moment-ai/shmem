@@ -86,7 +86,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"Always safe to call: nominations share nothing, never-rules are respected, and auto-shares happen only where the user configured them. " +
 				"Use at natural session ends, after completing meaningful work, or when the user asks what's worth sharing. " +
 				"Relay the result to the user: offer new nominations, announce auto-shares (never ask approval for those — they already happened).\n\n" +
-				"Args:\n    since: replay older memory instead — an RFC3339 time (or a YYYY-MM-DD date, read as UTC) to start from, or \"all\" for all of it. " +
+				"Args:\n    since: replay older memory instead — \"all\" for all of it, or the time to start from: " + timeArgText + " " +
 				"Use when the user turns sharing on or changes their rules and asks for their history to be shared under them. " +
 				"The replay runs in the background, a window at a time, under the same rules, discards and dedup as new facts; share_status shows its progress. " +
 				"A replay only NOMINATES: what a share-mode rule matches is staged for the user to review, not shared, because a history is read far faster than anyone can check what it places.\n" +
@@ -128,7 +128,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			Description: "Distill the user's recent captured facts into ONE new private fact carrying the window as provenance: a step-by-step record of what happened, one line per step in reported speech labeled User or Agent (what the user asked, what the agent ran and found, what the user decided). " +
 				"Use when this session reached a meaningful outcome the user's team would benefit from. " +
 				"Always safe: nothing is shared — the distilled fact stays private until share_facts. Show it to the user; their refinements arrive via share_facts' edited_content.\n\n" +
-				"Args:\n    about: topic to focus the distillation on (optional)\n    since: time window, relative like '2h' or '1d' (default 4h)\n    project: only facts from this project (default: the current one for a local agent, else all)\n    to: the target you intend to share to — applies that project's never-rules to the distillation (optional; when omitted, every configured project's never-rules are applied, since the distilled fact could ship anywhere)",
+				"Args:\n    about: topic to focus the distillation on (optional)\n    since: only facts after this time (default 4h): " + timeArgText + "\n    project: only facts from this project (default: the current one for a local agent, else all)\n    to: the target you intend to share to — applies that project's never-rules to the distillation (optional; when omitted, every configured project's never-rules are applied, since the distilled fact could ship anywhere)",
 		},
 		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			About   string `json:"about,omitempty"`
@@ -273,7 +273,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			Description: "The history of shared facts across every space the user can see (their own and ones swept from teammates): share and unshare events, newest first, each with the FULL fact id (copyable into unshare_facts — any span member retracts the whole span), the span size, the target project, the actor, and a snippet joined from the live fact (a retracted fact shows \"(retracted)\"). " +
 				"Each row also names the person it belongs to (the owning account, so one person's devices read as one). " +
 				"Read-only and always safe. Use when the user asks what has been shared or what changed. Optional: project (filter to one space), since (a window), include_private (add this machine's discard judgments, which never leave it).\n\n" +
-				"Args:\n    project: only events from this shared project (optional)\n    since: only events after this — relative like '7d', '48h', '2w', or a date (optional)\n    include_private: include local-only discard judgments (optional)",
+				"Args:\n    project: only events from this shared project (optional)\n    since: only events after this time (optional): " + timeArgText + "\n    include_private: include local-only discard judgments (optional)",
 		},
 		func(ctx context.Context, request *mcp.CallToolRequest, input sharesLogIn) (*mcp.CallToolResult, any, error) {
 			l, err := opSharesLog.Run(ctx, callerOf(request), input)
@@ -590,19 +590,6 @@ func targetWarnings(pub sharing.Publisher, pending []staging.Item, cfg staging.R
 	return out
 }
 
-// parseReplaySince reads scan_shares' since: an RFC3339 time, or a bare
-// date, read as midnight UTC. The CLI sends the user's own midnight as
-// RFC3339; the server's zone is no guide to the caller's.
-func parseReplaySince(s string) (time.Time, error) {
-	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return t, nil
-	}
-	if t, err := time.Parse("2006-01-02", s); err == nil {
-		return t, nil
-	}
-	return time.Time{}, fmt.Errorf("since %q: want a date (YYYY-MM-DD), an RFC3339 time, or \"all\"", s)
-}
-
 // noteWrite tells the server's sweeper that an account wrote to its
 // root (see sweeper). A local write needs nothing: in hosted mode it
 // reaches the remote, which scans it there.
@@ -658,42 +645,6 @@ func windowContent(s string, offset, limit int) (window string, total int, hasMo
 	}
 	end := offset + limit
 	return string(runes[offset:end]), total, end < total, end
-}
-
-// parseRelativeDays handles '1d'/'2w' style windows time.ParseDuration
-// rejects.
-// parseSince resolves a since argument: a relative window ("48h", "7d",
-// "2w") back from now, or an absolute date/time.
-func parseSince(s string, now time.Time) (time.Time, error) {
-	if d, err := time.ParseDuration(s); err == nil {
-		return now.Add(-d), nil
-	}
-	if d, err := parseRelativeDays(s); err == nil {
-		return now.Add(-d), nil
-	}
-	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04", "2006-01-02"} {
-		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
-			return t, nil
-		}
-	}
-	return time.Time{}, fmt.Errorf("invalid since %q (use a window like 7d, 48h, 2w, or a date)", s)
-}
-
-func parseRelativeDays(s string) (time.Duration, error) {
-	if len(s) < 2 {
-		return 0, fmt.Errorf("bad duration %q", s)
-	}
-	var n int
-	if _, err := fmt.Sscanf(s[:len(s)-1], "%d", &n); err != nil || n <= 0 {
-		return 0, fmt.Errorf("bad duration %q", s)
-	}
-	switch s[len(s)-1] {
-	case 'd':
-		return time.Duration(n) * 24 * time.Hour, nil
-	case 'w':
-		return time.Duration(n) * 7 * 24 * time.Hour, nil
-	}
-	return 0, fmt.Errorf("bad duration %q", s)
 }
 
 // sharedFactOf names the fact a shared nomination placed, the one

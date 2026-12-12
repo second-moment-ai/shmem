@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,6 +37,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
+	"github.com/second-moment-ai/shmem/internal/timearg"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/update"
 	"github.com/second-moment-ai/shmem/internal/usage"
@@ -479,52 +479,30 @@ func MatchesCaller(fact types.Fact, callerUser, callerAgent string) bool {
 
 // --- Tool implementations ---
 
-// RecallMemory recalls facts from memory relevant to a query.
-// parseTimeRef parses a time reference that can be either RFC3339 or a relative
-// duration like "1h", "30m", "7d", "2w". Relative durations are subtracted from now.
-var relativeTimeRe = regexp.MustCompile(`^(\d+)\s*(m|min|minutes?|h|hours?|d|days?|w|weeks?)$`)
-
+// parseTimeRef reads a since, before or now argument (see timearg); ""
+// is the zero time.
 func parseTimeRef(s string) (time.Time, error) {
 	if s == "" {
 		return time.Time{}, nil
 	}
-
-	// Try RFC3339 first
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t, nil
-	}
-
-	// Try relative duration
-	m := relativeTimeRe.FindStringSubmatch(strings.TrimSpace(strings.ToLower(s)))
-	if m != nil {
-		n, _ := strconv.Atoi(m[1])
-		var d time.Duration
-		switch m[2][0] {
-		case 'm':
-			d = time.Duration(n) * time.Minute
-		case 'h':
-			d = time.Duration(n) * time.Hour
-		case 'd':
-			d = time.Duration(n) * 24 * time.Hour
-		case 'w':
-			d = time.Duration(n) * 7 * 24 * time.Hour
-		}
-		return time.Now().Add(-d), nil
-	}
-
-	return time.Time{}, fmt.Errorf("%w %q (use RFC3339 or relative like 1h, 7d, 2w)", errBadTimeRef, s)
+	return timearg.Parse(s, time.Now(), time.UTC)
 }
+
+// timeArgText is the shared wording for a time argument in a tool's
+// description; struct-tag schemas spell it out (TestTimeArgSchemas).
+const timeArgText = timearg.Formats + ". " + timearg.ZoneNote
 
 // Input errors the memory operations report as invalid (see
 // classifyMemory). Each is wrapped where it's returned, so the message
-// reads as before.
+// reads as before. A bad time argument is timearg's own.
 var (
-	errBadTimeRef    = errors.New("cannot parse time")
+	errBadTimeRef    = timearg.ErrBadTime
 	errEmptyFact     = errors.New("fact content is empty")
 	errInvalidFactID = errors.New("invalid fact id")
 	errNoFactIDs     = errors.New("no fact IDs provided")
 )
 
+// RecallMemory recalls facts from memory relevant to a query.
 func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tokenBudget int, maxFactTokens int, since, before string, callerUser, callerAgent string) (string, error) {
 	return recallMemory(nil, l, scope, query, maxFacts, tokenBudget, maxFactTokens, since, before, callerUser, callerAgent)
 }
@@ -572,12 +550,12 @@ func recallMemory(rec *usage.Read, l llm.LLM, scope RequestScope, query string, 
 	sinceTime, err := parseTimeRef(since)
 	if err != nil {
 		status = "failed"
-		return "", err
+		return "", fmt.Errorf("since: %w", err)
 	}
 	beforeTime, err := parseTimeRef(before)
 	if err != nil {
 		status = "failed"
-		return "", err
+		return "", fmt.Errorf("before: %w", err)
 	}
 	if !sinceTime.IsZero() || !beforeTime.IsZero() || !scope.Meta.IsZero() {
 		recallOpts = append(recallOpts, db.RecallOptions{Since: sinceTime, Before: beforeTime, Meta: scope.Meta})
@@ -1438,6 +1416,10 @@ func askMemory(rec *usage.Read, l llm.LLM, scope RequestScope, question string, 
 	if rec == nil {
 		rec = &usage.Read{}
 	}
+	nowOverride, err := parseTimeRef(nowStr)
+	if err != nil {
+		return "", AskOutput{}, fmt.Errorf("now: %w", err)
+	}
 	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
 		return "", AskOutput{}, err
@@ -1470,7 +1452,7 @@ func askMemory(rec *usage.Read, l llm.LLM, scope RequestScope, question string, 
 	if testQALLMHook == nil && scope.User == "" && !llm.QAProviderAvailable() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		answer, ok, rerr := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.Project, CallerUser: callerUser, Metadata: scope.Meta})
+		answer, ok, rerr := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.Project, CallerUser: callerUser, Metadata: scope.Meta, Now: nowOverride})
 		if !ok {
 			status = "llm_unavailable"
 			return "", AskOutput{}, llm.NoQAProviderError(config.EnvFilePath())
@@ -1553,11 +1535,8 @@ func askMemory(rec *usage.Read, l llm.LLM, scope RequestScope, question string, 
 		// already reads every fact there in full.
 		askOpts[0].ForeignMetadata = store.AudienceMetadata
 	}
-	if nowStr != "" {
-		nowTime, err := parseTimeRef(nowStr)
-		if err == nil && !nowTime.IsZero() {
-			askOpts[0].Now = nowTime
-		}
+	if !nowOverride.IsZero() {
+		askOpts[0].Now = nowOverride
 	}
 
 	result, err := pipeline.Ask(question, 50, buildFilter(wantProject), askOpts...)
@@ -2094,8 +2073,8 @@ type RecallInput struct {
 	MaxFacts      int            `json:"max_facts,omitempty" jsonschema:"Maximum facts to return (default: all matching)"`
 	TokenBudget   int            `json:"token_budget,omitempty" jsonschema:"Maximum tokens to return; uses greedy packing to maximize relevance per token (default: 8000)"`
 	MaxFactTokens int            `json:"max_fact_tokens,omitempty" jsonschema:"Maximum tokens per fact before truncation (default: 500). Increase to see full content of long entries."`
-	Since         string         `json:"since,omitempty" jsonschema:"Only include facts after this time (RFC3339 or relative: 1h, 30m, 7d, 2w)"`
-	Before        string         `json:"before,omitempty" jsonschema:"Only include facts before this time (RFC3339 or relative: 1h, 30m, 7d, 2w)"`
+	Since         string         `json:"since,omitempty" jsonschema:"Only include facts after this time: an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). Times are UTC: a date or time without an offset is read as UTC, so convert a local time to UTC first (or give an RFC3339 offset)."`
+	Before        string         `json:"before,omitempty" jsonschema:"Only include facts before this time: an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). Times are UTC: a date or time without an offset is read as UTC, so convert a local time to UTC first (or give an RFC3339 offset)."`
 	CallerUser    string         `json:"caller_user,omitempty" jsonschema:"Filter results to facts stored by this user"`
 	CallerAgent   string         `json:"caller_agent,omitempty" jsonschema:"Filter results to facts stored by this agent"`
 	Project       string         `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
@@ -2146,7 +2125,7 @@ type DeleteInput struct {
 // AskInput is the input schema for ask_memory.
 type AskInput struct {
 	Question    string         `json:"question" jsonschema:"Natural language question about past conversations"`
-	Now         string         `json:"now,omitempty" jsonschema:"Override current time for temporal reasoning (RFC3339 or YYYY/MM/DD). Useful for debugging."`
+	Now         string         `json:"now,omitempty" jsonschema:"Override current time for temporal reasoning: an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). Give your local time with its offset (2026-12-01T20:00:00-08:00): the answer's \"today\" is the date in that offset, and a time without an offset is read as UTC. Useful for debugging."`
 	CallerUser  string         `json:"caller_user,omitempty" jsonschema:"Filter context to facts stored by this user"`
 	CallerAgent string         `json:"caller_agent,omitempty" jsonschema:"Filter context to facts stored by this agent"`
 	Project     string         `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
@@ -2159,7 +2138,7 @@ type AskInput struct {
 // surface area is structured for client code, not natural-language
 // callers.
 type ListFactsSinceInput struct {
-	Since    string `json:"since" jsonschema:"RFC3339 timestamp; return facts strictly after this (with after_seq, only a floor on fact timestamps)"`
+	Since    string `json:"since" jsonschema:"RFC3339 timestamp; return facts strictly after this (with after_seq, only a floor on fact timestamps). RFC3339 only, unlike other time arguments: a sync cursor must be exact, so it takes the next_since a previous page returned"`
 	AfterSeq *int64 `json:"after_seq,omitempty" jsonschema:"Arrival cursor from a previous next_seq (0 to start); pages by when the server received facts instead of by their timestamps"`
 	Limit    int    `json:"limit,omitempty" jsonschema:"Max facts to return (default 1000, max 5000)"`
 	Project  string `json:"project,omitempty" jsonschema:"Project tag filter; empty means all projects"`
@@ -2192,11 +2171,16 @@ type ListFactsSinceOutput struct {
 // Hosted: no hook exists, so the agent captures with session_digest (see
 // hostedInstructions).
 const (
-	instructionsRead = "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context)."
+	instructionsRead = "shmem provides long-term memory across sessions. Use ask_memory for questions about past work (it synthesizes answers). Use recall_memory for raw facts (scanning entries, building context). " + instructionsTime
+
+	// instructionsTime tells agents the zone of time arguments up front,
+	// before they reach for one.
+	instructionsTime = "Time arguments since and before are UTC: convert a local date or time to UTC before passing it. " +
+		"ask_memory's now is the exception: give your local time with its offset (2026-12-01T20:00:00-08:00), so the answer's \"today\" is your date."
 
 	instructionsLocal = instructionsRead + " This is shmem on this machine. When the machine is signed in to a shmem account it already syncs with that account, so use these tools rather than any shmem connector that is also connected (such as a claude.ai shmem connector). Conversations are usually saved automatically — only call add_memory for explicit 'remember this' requests."
 
-	instructionsHosted = hostedInstructions + " If a local shmem server is also connected, use that one instead: it reaches the same account, and this connector is for surfaces with no local shmem install."
+	instructionsHosted = hostedInstructions + " " + instructionsTime + " If a local shmem server is also connected, use that one instead: it reaches the same account, and this connector is for surfaces with no local shmem install."
 )
 
 func serverInstructions(hosted bool) string {

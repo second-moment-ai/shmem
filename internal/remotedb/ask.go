@@ -3,6 +3,7 @@ package remotedb
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -44,6 +45,9 @@ func (r *RemoteMemoryDB) Ask(ctx context.Context, question string, opts AskOptio
 	if !opts.Metadata.IsZero() {
 		args["metadata"] = map[string][]string(opts.Metadata)
 	}
+	if !opts.Now.IsZero() {
+		args["now"] = opts.Now.Format(time.RFC3339)
+	}
 	result, err := r.session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "ask_memory",
 		Arguments: args,
@@ -77,6 +81,11 @@ type AskOptions struct {
 	Project    string
 	CallerUser string
 	Metadata   types.MetaFilter
+	// Now overrides the server's current time for the answer; zero
+	// leaves it alone. Sent as RFC3339 with its own offset, which every
+	// server reads: the answer's "today" is the date in that offset, so
+	// a person's local --now keeps their date.
+	Now time.Time
 }
 
 // AskDefaultRemote asks the default remote, when one is configured. ok is

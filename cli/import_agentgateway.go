@@ -168,5 +168,12 @@ func sinceSuffix(since time.Time) string {
 	if since.IsZero() {
 		return ""
 	}
-	return " since " + since.Format("2006-01-02")
+	// Shown in local time, as the user gave it. A cutoff at local
+	// midnight came from a date; anything else (a window, a time of
+	// day) needs its time to be read right.
+	l := since.In(time.Local)
+	if l.Hour() == 0 && l.Minute() == 0 && l.Second() == 0 && l.Nanosecond() == 0 {
+		return " since " + l.Format("2006-01-02")
+	}
+	return " since " + l.Format("2006-01-02 15:04")
 }

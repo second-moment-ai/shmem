@@ -88,9 +88,9 @@ func runImportGithub(repoFilters []string, orgFilter, sinceStr string, dryRun bo
 	var since time.Time
 	if sinceStr != "" {
 		var err error
-		since, err = time.Parse("2006-01-02", sinceStr)
+		since, err = parseTimeArg(sinceStr)
 		if err != nil {
-			return fmt.Errorf("invalid --since date %q: expected YYYY-MM-DD", sinceStr)
+			return fmt.Errorf("invalid --since: %w", err)
 		}
 	}
 
@@ -327,8 +327,9 @@ func buildSearchScopeFlags(repoFilters []string, orgFilter string, since time.Ti
 		flags = append(flags, "--owner", orgFilter)
 	}
 	if !since.IsZero() {
-		// gh search uses qualifier "created:>=YYYY-MM-DD"
-		flags = append(flags, "--created", ">="+since.Format("2006-01-02"))
+		// The exact instant, so a since with a time of day or an
+		// offset is not rounded to its date.
+		flags = append(flags, "--created", ">="+since.UTC().Format("2006-01-02T15:04:05Z"))
 	}
 	return flags
 }

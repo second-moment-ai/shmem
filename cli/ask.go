@@ -22,6 +22,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/qasetup"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
+	"github.com/second-moment-ai/shmem/internal/timearg"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/usage"
 	"github.com/second-moment-ai/shmem/internal/usagerec"
@@ -96,6 +97,26 @@ otherwise fails with setup instructions.`,
 			dbPath := treePath
 			if dbPath == "" {
 				dbPath = projects.GetActiveDBPath()
+			}
+
+			// Parse --now and --since up front, so a bad value fails
+			// before any DB work on every path. A --since window counts
+			// back from --now when one is given.
+			var askNow time.Time
+			if nowOverride != "" {
+				if askNow, err = parseTimeArg(nowOverride); err != nil {
+					return fmt.Errorf("invalid --now: %w", err)
+				}
+			}
+			var sinceCutoff time.Time
+			if sinceFlag != "" {
+				clock := askNow
+				if clock.IsZero() {
+					clock = time.Now()
+				}
+				if sinceCutoff, err = timearg.Parse(sinceFlag, clock, time.Local); err != nil {
+					return fmt.Errorf("invalid --since: %w", err)
+				}
 			}
 
 			// Open DB with routing LLM. Without any local LLM there is
@@ -179,7 +200,7 @@ otherwise fails with setup instructions.`,
 			// `shmem install` shows, rather than guessing at an Ollama
 			// that isn't running.
 			if !qaAvailable {
-				answer, err := askWithoutLocalLLM(cmd.Context(), question, &scope)
+				answer, err := askWithoutLocalLLM(cmd.Context(), question, &scope, askNow, !sinceCutoff.IsZero())
 				if err != nil {
 					status = "llm_unavailable"
 					return err
@@ -215,16 +236,6 @@ otherwise fails with setup instructions.`,
 			if err != nil {
 				status = "llm_unavailable"
 				return err
-			}
-
-			// Parse --since once up front. Errors fail fast before any DB work.
-			var sinceCutoff time.Time
-			if sinceFlag != "" {
-				parsed, err := parseTimeArg(sinceFlag)
-				if err != nil {
-					return fmt.Errorf("invalid --since: %w", err)
-				}
-				sinceCutoff = parsed
 			}
 
 			// Build a FactFilter combining the scoping flags and the
@@ -292,21 +303,8 @@ otherwise fails with setup instructions.`,
 				// the same news on stderr would say it twice.
 				SkipTrimWarning: true,
 			}}
-			if nowOverride != "" {
-				parsedNow := time.Time{}
-				for _, layout := range []string{
-					time.RFC3339, "2006/01/02 15:04", "2006/01/02",
-					"2006-01-02T15:04:05", "2006-01-02 15:04", "2006-01-02",
-				} {
-					if parsed, err := time.Parse(layout, nowOverride); err == nil {
-						parsedNow = parsed
-						break
-					}
-				}
-				if parsedNow.IsZero() {
-					return fmt.Errorf("cannot parse --now %q (use RFC3339 or YYYY/MM/DD)", nowOverride)
-				}
-				askOpts[0].Now = parsedNow
+			if !askNow.IsZero() {
+				askOpts[0].Now = askNow
 			}
 			result, err := pipeline.Ask(question, maxFacts, buildFilter(), askOpts...)
 			if err != nil {
@@ -388,8 +386,8 @@ otherwise fails with setup instructions.`,
 
 	cmd.Flags().StringVarP(&treePath, "tree", "t", "", "Path to MemoryDB directory")
 	cmd.Flags().IntVarP(&maxFacts, "max-facts", "n", 150, "Max facts to retrieve (default raised from 50→150 in v0.2.3 — synthesis-style questions need more headroom; the 150K token budget still caps total prompt size)")
-	cmd.Flags().StringVar(&nowOverride, "now", "", "Override current time for temporal reasoning and time filters (RFC3339 or YYYY/MM/DD)")
-	cmd.Flags().StringVar(&sinceFlag, "since", "", "Only consider facts after this time (RFC3339 or relative: 1h, 7d, 2w). Tightens the QA context when sessions are long.")
+	cmd.Flags().StringVar(&nowOverride, "now", "", "Override current time for temporal reasoning and time filters: "+timeArgHelp)
+	cmd.Flags().StringVar(&sinceFlag, "since", "", "Only consider facts after this time: "+timeArgHelp+". Tightens the QA context when sessions are long.")
 	cmd.Flags().StringVarP(&project, "project", "p", "", "Restrict to this project tag")
 	cmd.Flags().BoolVar(&here, "here", false, "Restrict to the cwd-walked project alone (no shared spaces; disables auto-broaden)")
 	cmd.Flags().BoolVar(&global, "global", false, "Search every project (opt out of the auto-default current-project scope)")
@@ -508,21 +506,22 @@ func buildAskPipeline(memDB *db.MemoryDB, qaLLM llm.LLM) (*qa.Pipeline, error) {
 
 // askWithoutLocalLLM answers through the default remote's QA when one is
 // configured, and otherwise returns the no-LLM setup note. The remote's
-// ask_memory can narrow by project but not by ownership or sharing, so
-// --mine/--shared/--private are refused here rather than silently dropped.
-func askWithoutLocalLLM(ctx context.Context, question string, scope *scopingFlags) (remotedb.AskResult, error) {
+// ask_memory can narrow by project but not by ownership, sharing or
+// time, so --mine/--shared/--private and --since are refused here rather
+// than silently dropped. now, when set, is sent as the remote's now.
+func askWithoutLocalLLM(ctx context.Context, question string, scope *scopingFlags, now time.Time, hasSince bool) (remotedb.AskResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	if scope.Mine || scope.Shared || scope.Private {
+	if scope.Mine || scope.Shared || scope.Private || hasSince {
 		if remotedb.HasDefaultRemote() {
-			return remotedb.AskResult{}, fmt.Errorf("--mine, --shared and --private need a local LLM; answering through your remote supports --project only")
+			return remotedb.AskResult{}, fmt.Errorf("--mine, --shared, --private and --since need a local LLM; answering through your remote supports --project and --now only")
 		}
 		return remotedb.AskResult{}, llm.NoQAProviderError(config.EnvFilePath())
 	}
-	answer, ok, err := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.resolvedProject(), Metadata: scope.Meta})
+	answer, ok, err := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.resolvedProject(), Metadata: scope.Meta, Now: now})
 	if !ok {
 		return remotedb.AskResult{}, llm.NoQAProviderError(config.EnvFilePath())
 	}

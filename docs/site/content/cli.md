@@ -203,7 +203,8 @@ Override the auto-default with the flags below or with `SHMEM_DEFAULT_PROJECT=AL
 |------|-------------|---------|
 | `-t, --tree` | Path to MemoryDB directory | Active project |
 | `-n, --max-facts` | Max facts to retrieve | `50` |
-| `--now` | Override current time for temporal reasoning (RFC3339 or `YYYY/MM/DD`) | — |
+| `--now` | Override current time for temporal reasoning (see [Time arguments](#time-arguments)) | — |
+| `--since` | Only consider facts after this time (see [Time arguments](#time-arguments)). A window counts back from `--now` when given. Needs a local LLM: answering through your remote refuses it | — |
 | `-p, --project NAME` | Restrict to a specific project tag (explicit; no auto-broaden) | — |
 | `--here` | Same as the auto-default but explicit; disables auto-broaden when empty | `false` |
 | `--global` | Search every project (opt out of the auto-default current-project scope) | `false` |
@@ -236,11 +237,23 @@ shmem query --ids secret | shmem delete --stdin
 | `--global` | Search every project (opt out of the auto-default current-project scope) | `false` |
 | `--mine` | Restrict to facts the calling user authored | `false` |
 | `--shared` / `--private` | Restrict to shared-only or private-only facts | mixed |
-| `--since` | Only include facts after this time (RFC3339 or relative: `1h`, `30m`, `7d`, `2w`) | — |
+| `--since` | Only include facts after this time (see [Time arguments](#time-arguments)) | — |
 | `--before` | Only include facts before this time | — |
 | `--meta KEY=VALUE` | Only include facts whose metadata matches, e.g. `stamp_branch=main` (see [Metadata filters](../mcp-server/#metadata-filters)) | — |
 | `--full` | Show full fact content | Truncated |
 | `--ids` | Output only fact IDs, one per line | `false` |
+
+### Time arguments
+
+Every `--since`, `--before`, and `--now` flag takes the same formats:
+
+- a full time with a time zone, such as `2026-12-01T09:00:00Z` (UTC) or `2026-12-01T09:00:00-08:00`;
+- a date, `YYYY-MM-DD` or `YYYY/MM/DD`, optionally with `HH:MM` or `HH:MM:SS`;
+- a window back from now: a count of minutes, hours, days, or weeks (`30m`, `48h`, `7d`, `2w`), or a Go duration such as `1h30m`.
+
+Times are in your local time zone, so `2026-12-01` is midnight where you are. To give a UTC time, add `Z` at the end: `2026-12-01T09:00:00Z`. A value in none of these forms is an error.
+
+The [MCP tools](../mcp-server/#time-arguments) read the same forms as UTC instead, since a server cannot know an agent's time zone.
 
 ## shmem add
 

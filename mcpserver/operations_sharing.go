@@ -474,9 +474,9 @@ func startReplayJob(c ops.Caller, ws sharingWorkspace, in scansCreateIn) (ScanJo
 	}
 	var from time.Time
 	if in.Since != "all" {
-		t, err := parseReplaySince(in.Since)
+		t, err := parseTimeRef(in.Since)
 		if err != nil {
-			return ScanJob{}, ops.Wrap(ops.Invalid, err)
+			return ScanJob{}, ops.Wrap(ops.Invalid, fmt.Errorf("since: %w, or \"all\"", err))
 		}
 		from = t
 	}
@@ -555,16 +555,14 @@ var opDistillationsCreate = &ops.Op[distillationsCreateIn, DistillResult]{
 		if err != nil {
 			return DistillResult{}, err
 		}
-		sinceDur := 4 * time.Hour
+		since := time.Now().Add(-4 * time.Hour)
 		if in.Since != "" {
-			if d, err := time.ParseDuration(in.Since); err == nil {
-				sinceDur = d
-			} else if d, err := parseRelativeDays(in.Since); err == nil {
-				sinceDur = d
+			if since, err = parseTimeRef(in.Since); err != nil {
+				return DistillResult{}, ops.Wrap(ops.Invalid, fmt.Errorf("since: %w", err))
 			}
 		}
 		project := in.Project
-		facts, err := staging.GatherFacts(ws.DBPath(), time.Now().Add(-sinceDur), 400, project, ws.Pub.ActorUser)
+		facts, err := staging.GatherFacts(ws.DBPath(), since, 400, project, ws.Pub.ActorUser)
 		if err != nil {
 			return DistillResult{}, classifySharing(err)
 		}
