@@ -17,11 +17,19 @@ var CLIJoinWindow = 10 * time.Minute
 // time in the CLIJoinWindow before at are candidates.
 //
 // queryHash is HashQuery of the question parsed from the call's command.
-// When set, only a read with that hash is joined: the oldest candidate,
-// so a question asked twice by overlapping calls pairs in order. A
-// candidate in sessionID or under cwdHash is preferred; one elsewhere is
-// taken only when it names no session, so a call that made no read of
-// its own never takes another session's.
+// When set, only a read with that hash is joined. Candidates are those in
+// sessionID, under cwdHash, or naming no session; one in sessionID is
+// preferred, then one under cwdHash, then the oldest, so a question asked
+// twice by overlapping calls pairs in order. A read in another session
+// and another directory is never taken. One under cwdHash is, even when
+// it names another session, since that session may be stale (an agent's
+// environment can keep the id from before a /clear). So a call can take
+// a same-directory read of another session's: when its own read is
+// missing, or when its own read carries a stale id after a /clear and so
+// ranks no higher than another session's read under the same directory,
+// in which case the older of the two is taken. The same holds when
+// neither read's process knew its session and both were guessed from the
+// directory (see ResolveSession).
 //
 // queryHash is "" when the command could not be parsed (a question built
 // by $(...), say). The call's read is then joined only when exactly one
@@ -43,7 +51,7 @@ func JoinCLIRead(x DBTX, toolUseID, sessionID, cwdHash, queryHash string, at tim
 		err := x.QueryRow(`SELECT read_id FROM activity_log
 			WHERE query_hash = ? AND read_id IS NOT NULL AND surface = ? AND tool_use_id = '' AND ts_ms BETWEEN ? AND ?
 			AND (`+local+` OR session_id = '')
-			ORDER BY `+local+` DESC, ts_ms, read_id LIMIT 1`,
+			ORDER BY (? <> '' AND session_id = ?) DESC, (? <> '' AND cwd_hash = ?) DESC, ts_ms, read_id LIMIT 1`,
 			queryHash, SurfaceCLI, from, to, sessionID, sessionID, cwdHash, cwdHash, sessionID, sessionID, cwdHash, cwdHash).Scan(&id)
 		if err == sql.ErrNoRows {
 			return "", nil

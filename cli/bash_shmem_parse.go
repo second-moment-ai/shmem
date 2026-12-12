@@ -178,17 +178,36 @@ func bashReadQueries(command string) []string {
 	return out
 }
 
+// placeholderWord stands in for a word the shell computes. "0" parses as
+// a question and as the value of any value-taking flag (string, int or
+// duration). A flag word whose value alone is computed (`--project=$P`,
+// `-p$P`) keeps its flag, with "0" as the value, so it still parses as
+// that flag rather than as a question.
+func placeholderWord(text string) string {
+	if strings.HasPrefix(text, "-") {
+		if i := strings.IndexAny(text, "$`"); i >= 2 && text[:i] != "--" {
+			return text[:i] + "0"
+		}
+	}
+	return "0"
+}
+
 // parseReadArgs parses an ask or query invocation's arguments with the
 // command's own flag set, plus the root's persistent flags. read is
 // false when the invocation cannot have made a read; q is "" when the
-// shell computes its arguments.
+// shell computes any of its arguments. A computed word is parsed as a
+// placeholder (see placeholderWord), so `shmem ask "$Q" --help` and
+// `shmem ask --project "$P"` (no question) still make no read, and
+// `shmem ask -n "$N" q` still makes one. A call with a computed word
+// whose arguments then fail to parse counts as a read of unknown question.
 func parseReadArgs(sub string, words []shellWord) (q string, read bool) {
 	args := make([]string, len(words))
+	computed := false
 	for i, w := range words {
-		if w.expanded {
-			return "", true
-		}
 		args[i] = w.text
+		if w.expanded {
+			args[i], computed = placeholderWord(w.text), true
+		}
 	}
 	var cmd *cobra.Command
 	if sub == "ask" {
@@ -201,8 +220,17 @@ func parseReadArgs(sub string, words []shellWord) (q string, read bool) {
 	fs.String("ollama-url", "", "")
 	fs.BoolP("verbose", "v", false, "")
 	help := fs.BoolP("help", "h", false, "")
-	if err := fs.Parse(args); err != nil || *help || fs.NArg() == 0 {
+	if err := fs.Parse(args); err != nil {
+		// A placeholder can itself fail to parse (`-v"$X"` becomes
+		// `-v0`), so with a computed word a parse error says nothing:
+		// the call may have made a read.
+		return "", computed
+	}
+	if *help || fs.NArg() == 0 {
 		return "", false
+	}
+	if computed {
+		return "", true
 	}
 	return strings.Join(fs.Args(), " "), true
 }
