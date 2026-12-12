@@ -125,3 +125,18 @@ func TestJoinCLIRead_Unparseable(t *testing.T) {
 		t.Error("an ambiguous unparseable call took a read")
 	}
 }
+
+// A CLI ask the default remote answered keeps the cli surface (its model
+// is remote), so it joins to its Bash call like any other CLI read; an
+// MCP read never does.
+func TestJoinCLIRead_RemoteAnswered(t *testing.T) {
+	f := newJoinFixture(t)
+	f.add("r_remote", "what blocks the rollout?", -2*time.Second, Read{Model: ModelRemote})
+	f.add("r_mcp", "what blocks the rollout?", -time.Second, Read{Surface: SurfaceMCP, Model: ModelRemote})
+	if got := f.join("toolu_1", "what blocks the rollout?"); got != "r_remote" {
+		t.Fatalf("joined %q, want r_remote", got)
+	}
+	if tu := f.joinedTo("r_mcp"); tu != "" {
+		t.Errorf("the MCP read was joined to %q", tu)
+	}
+}

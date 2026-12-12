@@ -197,6 +197,8 @@ func TestCrossUserReadLogsUsageInRequesterStore(t *testing.T) {
 	// No account registry: the requester's root is the server's.
 	userRegistry.Store(nil)
 	t.Cleanup(func() { userRegistry.Store(nil) })
+	testQALLMHook = func() llm.LLM { return citingLLM{llm.NewMockLLM()} }
+	t.Cleanup(func() { testQALLMHook = nil })
 	l := newTestLLM()
 
 	ownerDir := projects.GetActiveDBPath()

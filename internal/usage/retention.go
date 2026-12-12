@@ -2,6 +2,7 @@ package usage
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -33,6 +34,12 @@ func ParseRetention(s string) (keep time.Duration, forever bool, err error) {
 	n, perr := strconv.Atoi(s[:len(s)-1])
 	if unit == 0 || perr != nil || n <= 0 {
 		return DefaultLogRetention, false, fmt.Errorf("%s=%q: want a number of days, weeks or hours (365d, 12w, 48h) or forever", RetentionEnv, s)
+	}
+	if int64(n) > math.MaxInt64/int64(unit) {
+		// Longer than a time.Duration holds (about 292 years): keeping
+		// that long is keeping forever, and the product would wrap
+		// negative and prune everything.
+		return 0, true, nil
 	}
 	return time.Duration(n) * unit, false, nil
 }

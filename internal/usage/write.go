@@ -23,7 +23,11 @@ const (
 	SurfaceMCP       = "mcp"
 	SurfaceCLI       = "cli"
 	SurfaceDashboard = "dashboard"
-	SurfaceRemote    = "remote"
+
+	// ModelRemote is the model of a read the default remote answered
+	// (no local QA model). The surface stays where the read came from,
+	// so a CLI read the remote answers still joins to its Bash call.
+	ModelRemote = "remote"
 
 	SessionClient      = "client"
 	SessionToolUseJoin = "tool_use_join"
@@ -352,7 +356,7 @@ func RetrievalRows(factIDs []string, cites []Cite) []RetrievalRow {
 			origin[c.FactID] = o
 		}
 	}
-	out := make([]RetrievalRow, 0, len(factIDs)+len(citedOrder))
+	out := make([]RetrievalRow, 0, len(factIDs))
 	returned := make(map[string]bool, len(factIDs))
 	for i, id := range factIDs {
 		row := RetrievalRow{FactID: id, Rank: i + 1}

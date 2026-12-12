@@ -1480,9 +1480,9 @@ func askMemory(rec *usage.Read, l llm.LLM, scope RequestScope, question string, 
 			return "", AskOutput{}, rerr
 		}
 		status = "succeeded"
-		// Answered by the default remote: record the surface as remote
+		// Answered by the default remote: record the model as remote
 		// and what the remote reported, which is no timing split.
-		rec.Surface = usage.SurfaceRemote
+		rec.Model = usage.ModelRemote
 		rec.NCited = len(answer.Citations)
 		if answer.FactsConsulted != nil {
 			rec.NRetrieved = *answer.FactsConsulted

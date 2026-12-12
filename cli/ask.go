@@ -186,7 +186,7 @@ otherwise fails with setup instructions.`,
 				}
 				status = "succeeded"
 				if rec != nil {
-					rec.Surface = usage.SurfaceRemote
+					rec.Model = usage.ModelRemote
 					rec.NCited = len(answer.Citations)
 					rec.Cites = usagerec.Cites(nil, answer.Citations, callerAgent)
 					if answer.FactsConsulted != nil {

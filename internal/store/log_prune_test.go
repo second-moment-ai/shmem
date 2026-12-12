@@ -168,6 +168,13 @@ func TestParseRetention(t *testing.T) {
 	if _, forever, err := usage.ParseRetention("forever"); !forever || err != nil {
 		t.Error("forever")
 	}
+	// Spans past what a time.Duration holds would wrap negative and put
+	// the prune's cutoff in the future; they keep forever instead.
+	for _, huge := range []string{"999999d", "99999w", "9999999h"} {
+		if got, forever, err := usage.ParseRetention(huge); !forever || err != nil || got != 0 {
+			t.Errorf("ParseRetention(%q) = %v, %v, %v; want forever", huge, got, forever, err)
+		}
+	}
 	for _, bad := range []string{"0d", "-3d", "d", "10", "1y", "ten days"} {
 		if got, forever, err := usage.ParseRetention(bad); err == nil || forever || got != usage.DefaultLogRetention {
 			t.Errorf("ParseRetention(%q) = %v, %v, %v; want the default and an error", bad, got, forever, err)
