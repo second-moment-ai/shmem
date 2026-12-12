@@ -490,6 +490,16 @@ func parseTimeRef(s string) (time.Time, error) {
 // description; struct-tag schemas spell it out (TestTimeArgSchemas).
 const timeArgText = timearg.Formats + ". " + timearg.ZoneNote
 
+// Input errors the memory operations report as invalid (see
+// classifyMemory). Each is wrapped where it's returned, so the message
+// reads as before. A bad time argument is timearg's own.
+var (
+	errBadTimeRef    = timearg.ErrBadTime
+	errEmptyFact     = errors.New("fact content is empty")
+	errInvalidFactID = errors.New("invalid fact id")
+	errNoFactIDs     = errors.New("no fact IDs provided")
+)
+
 // RecallMemory recalls facts from memory relevant to a query.
 func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tokenBudget int, maxFactTokens int, since, before string, callerUser, callerAgent string) (string, error) {
 	// Apply defaults
@@ -718,13 +728,13 @@ func writerDedupKey(scope RequestScope, key string) string {
 // When a fact with that id already exists, the write is a no-op success.
 func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string, identity types.CallerIdentity, clientMeta map[string]string, factID, dedupKey string, ts time.Time) (string, error) {
 	if strings.TrimSpace(content) == "" {
-		return "", fmt.Errorf("fact content is empty")
+		return "", errEmptyFact
 	}
 	if err := types.CheckFactSize(content); err != nil {
 		return "", err
 	}
 	if factID != "" && !types.ValidFactID(factID) {
-		return "", fmt.Errorf("invalid fact id %q", factID)
+		return "", fmt.Errorf("%w %q", errInvalidFactID, factID)
 	}
 
 	src := types.ParseSource(source)
@@ -1149,7 +1159,7 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 // machines drop their copies on their next pull (publishOwnDeletes).
 func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, error) {
 	if len(factIDs) == 0 {
-		return "", fmt.Errorf("no fact IDs provided")
+		return "", errNoFactIDs
 	}
 
 	var result string
@@ -1268,7 +1278,7 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 // their copies — and in hosted mode the delete reaches the server root.
 func deleteLocal(scope RequestScope, factIDs []string, agent string) (string, error) {
 	if len(factIDs) == 0 {
-		return "", fmt.Errorf("no fact IDs provided")
+		return "", errNoFactIDs
 	}
 	path, err := GetDBPathScoped(scope)
 	if err != nil {
@@ -1838,33 +1848,46 @@ func ListSources(l llm.LLM, scope RequestScope) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
-// ListAllProjects lists the projects in scope's store: the tags on its
-// facts, counted as every listing counts them (projects.FoldCounts, so
-// facts in no project are "default"), plus the projects that exist only
-// in the registry or as a config dir, at 0, so a project created but
-// still empty appears too.
+// ListAllProjects is list_projects' text for scope: projectsOf, one line
+// each, the current project marked.
 func ListAllProjects(scope RequestScope) (string, error) {
+	p, err := projectsOf(scope, currentProject(scope))
+	if err != nil {
+		return "", err
+	}
+	return renderProjects(p), nil
+}
+
+// currentProject is the project scope's requests run in.
+func currentProject(scope RequestScope) string {
+	if scope.Root == "" {
+		return projects.GetCurrentProject()
+	}
+	return projects.DisplayName(scope.Project)
+}
+
+// projectsOf lists the projects in scope's store: the tags on its facts,
+// counted as every listing counts them (projects.FoldCounts, so facts in
+// no project are "default"), plus the projects that exist only in the
+// registry or as a config dir, at 0, so a project created but still
+// empty appears too. current is marked.
+func projectsOf(scope RequestScope, current string) (Projects, error) {
 	counts, err := scopedFactCounts(scope)
 	if err != nil {
-		return "", fmt.Errorf("failed to list projects: %w", err)
+		return Projects{}, fmt.Errorf("failed to list projects: %w", err)
 	}
-
-	type entry struct {
-		count       int
-		description string
-	}
-	entries := map[string]*entry{}
+	entries := map[string]*ProjectEntry{}
 	for name, n := range projects.FoldCounts(counts) {
 		// owner/name is another account's shared space, readable
 		// here but not a project this caller can switch to.
 		if projects.IsSharedSpace(name) {
 			continue
 		}
-		entries[name] = &entry{count: n}
+		entries[name] = &ProjectEntry{Name: name, Facts: n}
 	}
 	registered, err := registeredProjects(scope)
 	if err != nil {
-		return "", err
+		return Projects{}, err
 	}
 	for _, p := range registered {
 		e, ok := entries[p.Name]
@@ -1874,45 +1897,50 @@ func ListAllProjects(scope RequestScope) (string, error) {
 			if projects.IsDefault(p.Name) {
 				continue
 			}
-			e = &entry{}
+			e = &ProjectEntry{Name: p.Name}
 			entries[p.Name] = e
 		}
-		e.description = p.Description
-	}
-	if len(entries) == 0 {
-		return "No projects found.", nil
-	}
-
-	current := projects.DisplayName(scope.Project)
-	if scope.Root == "" {
-		current = projects.GetCurrentProject()
+		e.Description = p.Description
 	}
 	names := make([]string, 0, len(entries))
 	for name := range entries {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-
-	lines := []string{"Available projects:"}
+	out := Projects{Projects: []ProjectEntry{}}
 	for _, name := range names {
 		e := entries[name]
+		e.Current = name == current
+		// The local-only list is this machine's; a scoped root has none.
+		e.LocalOnly = scope.Root == "" && projects.IsLocalOnly(name)
+		out.Projects = append(out.Projects, *e)
+	}
+	return out, nil
+}
+
+// renderProjects is list_projects' text for p.
+func renderProjects(p Projects) string {
+	if len(p.Projects) == 0 {
+		return "No projects found."
+	}
+	lines := []string{"Available projects:"}
+	for _, e := range p.Projects {
 		marker := ""
-		if name == current {
+		if e.Current {
 			marker = " *"
 		}
 		desc := ""
-		if e.description != "" {
-			desc = " - " + e.description
+		if e.Description != "" {
+			desc = " - " + e.Description
 		}
-		// The local-only list is this machine's; a scoped root has none.
 		localOnly := ""
-		if scope.Root == "" && projects.IsLocalOnly(name) {
+		if e.LocalOnly {
 			localOnly = " (local-only: stays on this machine, doesn't sync)"
 		}
-		lines = append(lines, fmt.Sprintf("  %s (%d facts)%s%s%s", name, e.count, desc, localOnly, marker))
+		lines = append(lines, fmt.Sprintf("  %s (%d facts)%s%s%s", e.Name, e.Facts, desc, localOnly, marker))
 	}
 	lines = append(lines, "\n* = current project")
-	return strings.Join(lines, "\n"), nil
+	return strings.Join(lines, "\n")
 }
 
 // scopedFactCounts is FactCountsByProject for scope's store. A scoped

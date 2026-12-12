@@ -3,9 +3,9 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,10 +13,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/second-moment-ai/shmem/internal/distill"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/permissions"
-	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/staging"
@@ -37,12 +35,6 @@ import (
 
 func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 	factViewLLM.Store(&routingLLM)
-	genLLM := func() llm.LLM {
-		if q, err := llm.NewScanLLMFromEnv(); err == nil {
-			return q
-		}
-		return routingLLM
-	}
 
 	text := func(s string) (*mcp.CallToolResult, any, error) {
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: s}}}, nil, nil
@@ -63,12 +55,11 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"Args:\n    enabled: true to turn sharing on, false to turn it off\n" +
 				"    if_unset: only if the account has never set it; a setting the user already chose stands (for a client carrying over the user's setting from a machine)",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			Enabled bool `json:"enabled"`
 			IfUnset bool `json:"if_unset,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			res, err := setSharing(scope, callerFromRequest(request).Agent, input.Enabled, input.IfUnset)
+			res, err := opSharingSet.Run(ctx, callerOf(request), sharingSetIn{Enabled: input.Enabled, IfUnset: input.IfUnset})
 			if err != nil {
 				return nil, nil, err
 			}
@@ -101,39 +92,31 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"A replay only NOMINATES: what a share-mode rule matches is staged for the user to review, not shared, because a history is read far faster than anyone can check what it places.\n" +
 				"    auto_share: with since, let share-mode rules share what the replay finds without review, as they do for new facts. Set it ONLY when the user asks for exactly that; say first that it can place many shares in minutes.",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			Since     string `json:"since,omitempty"`
 			AutoShare bool   `json:"auto_share,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			ws, err := sharingWorkspaceFor(request)
+			// scans.create, which the HTTP API serves too. A replay is
+			// started and answered at once; a scan of new facts is
+			// waited on, up to scanToolWait.
+			c := callerOf(request)
+			job, err := opScansCreate.Run(ctx, c, scansCreateIn{Since: input.Since, AutoShare: input.AutoShare, Replace: true})
 			if err != nil {
 				return nil, nil, err
 			}
-			if input.Since != "" {
-				return startReplay(request, ws, input.Since, input.AutoShare)
+			if job.Kind == "replay" {
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: job.Message}}, StructuredContent: *job.Replay}, nil, nil
 			}
-			if input.AutoShare {
-				return nil, nil, fmt.Errorf("auto_share applies to a replay: pass it with since. A scan of new facts already shares what share-mode rules match")
+			job, finished := waitScanJob(ctx, c.User, job, scanToolWait)
+			switch {
+			case !finished:
+				return text(fmt.Sprintf("The share scan is still running (job %s). Its nominations will land shortly — call share_status in a moment to see them.", job.ID))
+			case job.State == "failed":
+				return nil, nil, errors.New(job.Error)
+			case job.Result == nil:
+				return text(job.Message)
 			}
-			if last := staging.LastEval(ws.Root()); time.Since(last) < manualScanInterval {
-				return text(fmt.Sprintf("A share scan ran at %s; scans run at most once a minute. Its results are in share_status.", last.Local().Format("15:04:05")))
-			}
-			res, err := staging.ScanWith(ws.Pub, genLLM(), time.Time{}, "")
-			if err != nil {
-				return nil, nil, err
-			}
-			// staging.Scan takes the scan lock non-blocking and returns an
-			// empty result if it loses it, which happens when the server's
-			// sweep of this account is running. Don't report a false
-			// "nothing to share": point the agent at share_status.
-			if staging.Backlog(ws.Root()) {
-				// More is waiting: the server's sweeps take it up.
-				noteWrite(scopeFromRequest(request))
-			}
-			if res.Empty() && sweeps.busy(ws.Root()) {
-				return text("A share scan is already running (it started automatically after recent writes). Its nominations will land shortly — call share_status in a moment to see them.")
-			}
-			out, _ := json.MarshalIndent(res, "", "  ")
+			out, _ := json.MarshalIndent(job.Result, "", "  ")
 			return text(string(out))
 		},
 	)
@@ -147,76 +130,21 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"Always safe: nothing is shared — the distilled fact stays private until share_facts. Show it to the user; their refinements arrive via share_facts' edited_content.\n\n" +
 				"Args:\n    about: topic to focus the distillation on (optional)\n    since: only facts after this time (default 4h): " + timeArgText + "\n    project: only facts from this project (default: the current one for a local agent, else all)\n    to: the target you intend to share to — applies that project's never-rules to the distillation (optional; when omitted, every configured project's never-rules are applied, since the distilled fact could ship anywhere)",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			About   string `json:"about,omitempty"`
 			Since   string `json:"since,omitempty"`
 			Project string `json:"project,omitempty"`
 			To      string `json:"to,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			ws, err := sharingWorkspaceFor(request)
+			res, err := opDistillationsCreate.Run(ctx, callerOf(request), distillationsCreateIn{
+				About: input.About, Since: input.Since, Project: input.Project, To: input.To})
+			if errors.Is(err, errNothingToDistill) {
+				return text(errNothingToDistill.Error())
+			}
 			if err != nil {
 				return nil, nil, err
 			}
-			since := time.Now().Add(-4 * time.Hour)
-			if input.Since != "" {
-				if since, err = parseTimeRef(input.Since); err != nil {
-					return nil, nil, fmt.Errorf("since: %w", err)
-				}
-			}
-			project := input.Project
-			facts, err := staging.GatherFacts(ws.DBPath(), since, 400, project, ws.Pub.ActorUser)
-			if err != nil {
-				return nil, nil, err
-			}
-			if len(facts) == 0 {
-				return text("No facts in the window — widen 'since'.")
-			}
-			// Never-criteria ride into the distillation as strict
-			// omissions. distill_facts has no target of its own —
-			// share_facts picks it afterward — so unless the caller names
-			// `to`, omit anything ANY configured project forbids: the
-			// distilled fact could ship to any of them, and a
-			// target-scoped never-rule must not be bypassed just because
-			// the target wasn't known at distill time.
-			var omissions []string
-			if cfg, cerr := staging.LoadRulesConfigFor(ws.Pub); cerr == nil {
-				var targets []string
-				if input.To != "" {
-					targets = []string{input.To}
-				} else {
-					targets = append(targets, cfg.DefaultTarget())
-					for _, p := range cfg.Projects {
-						targets = append(targets, p.Project)
-					}
-				}
-				seen := map[string]bool{}
-				for _, t := range targets {
-					for _, r := range cfg.NeverFor(t) {
-						if !seen[r.Criteria] {
-							omissions = append(omissions, r.Criteria)
-							seen[r.Criteria] = true
-						}
-					}
-				}
-			}
-			title, body, err := distill.Distill(genLLM(), facts, input.About, omissions)
-			if err != nil {
-				return nil, nil, err
-			}
-			content := "# " + title + "\n\n" + body
-			if len(content) > MaxFactSize {
-				return nil, nil, fmt.Errorf("distilled fact too large: %d bytes (max %d)", len(content), MaxFactSize)
-			}
-			var srcIDs []string
-			for _, f := range facts {
-				srcIDs = append(srcIDs, string(f.ID))
-			}
-			id, err := ws.Pub.MintFact(content, project, map[string]string{"distilled_from": strings.Join(srcIDs, ",")})
-			if err != nil {
-				return nil, nil, err
-			}
-			return structured(fmt.Sprintf("Distilled %d facts into %s (private to you — nothing shared).\n\n%s", len(srcIDs), id, content),
-				DistillResult{FactID: string(id), Sources: len(srcIDs), Content: content})
+			return structured(fmt.Sprintf("Distilled %d facts into %s (private to you — nothing shared).\n\n%s", res.Sources, res.FactID, res.Content), res)
 		},
 	)
 
@@ -229,125 +157,23 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"The conversation is the editor: pass the user's refined text as edited_content — a new fact is minted from it and that is what ships.\n\n" +
 				"Args:\n    nomination_id: a nomination from scan_shares/share_status (n-…); OR\n    fact_ids: explicit fact ids to share as a span\n    to: target project — bare name = the user's own project (default: the nomination's pre-aimed target, else their default-target setting), owner/name = a co-writable space they hold a write grant on\n    edited_content: replacement content reflecting the user's edits (an edited span ships as one new fact)",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			NominationID  string   `json:"nomination_id,omitempty"`
 			FactIDs       []string `json:"fact_ids,omitempty"`
 			To            string   `json:"to,omitempty"`
 			EditedContent string   `json:"edited_content,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			ws, err := sharingWorkspaceFor(request)
+			res, err := opSharesCreate.Run(ctx, callerOf(request), sharesCreateIn{
+				NominationID: input.NominationID, FactIDs: input.FactIDs, To: input.To, EditedContent: input.EditedContent})
 			if err != nil {
 				return nil, nil, err
-			}
-			p := ws.Pub
-			if input.To != "" {
-				if err := projects.ShareTargetError(p.OwnTarget(input.To)); err != nil {
-					return nil, nil, err
-				}
-			}
-
-			ids := input.FactIDs
-			preAimed := ""
-			if input.NominationID != "" {
-				resolved, target, err := staging.ResolveNominationID(p.Root, input.NominationID)
-				if err != nil {
-					return nil, nil, err
-				}
-				ids, preAimed = resolved, target
-				// A nominated span ships its tool calls as its rule
-				// says; fact ids shared directly ship as written.
-				p.CollapseTools = staging.NominationCollapsesTools(p.Root, input.NominationID)
-				p.ScrubPaths = true
-			}
-			if len(ids) == 0 {
-				return nil, nil, fmt.Errorf("nothing to share: pass nomination_id or fact_ids")
-			}
-			// The originally-nominated ids, kept for nomination resolution:
-			// an edit below replaces `ids` with a freshly minted id that no
-			// pending nomination references.
-			sourceIDs := append([]string(nil), ids...)
-
-			// The conversation is the editor: edited content mints a new
-			// fact and that is what ships. The original stays private.
-			minted := ""
-			if input.EditedContent != "" {
-				if len(input.EditedContent) > MaxFactSize {
-					return nil, nil, fmt.Errorf("edited_content too large: %d bytes (max %d)", len(input.EditedContent), MaxFactSize)
-				}
-				facts, err := p.LoadFacts(ids)
-				if err != nil {
-					return nil, nil, err
-				}
-				// An edited span ships as one new fact, the facts it was
-				// written from its provenance: a minted fact (a
-				// distillation, a redacted stand-in, a narrated line)
-				// stands for the facts it names, which outlive it.
-				var meta map[string]string
-				if from := editProvenance(facts); len(ids) > 1 || facts[0].Metadata["distilled_from"] != "" {
-					meta = map[string]string{"distilled_from": strings.Join(from, ",")}
-				}
-				newID, err := p.MintFact(input.EditedContent, facts[0].Project, meta)
-				if err != nil {
-					return nil, nil, err
-				}
-				minted = string(newID)
-				ids = []string{minted}
-			}
-
-			target := input.To
-			if target == "" {
-				target = preAimed
-			}
-			if target == "" {
-				if cfg, cerr := staging.LoadRulesConfigFor(p); cerr == nil {
-					target = cfg.DefaultTarget()
-				} else {
-					target = sharing.DefaultSpace
-				}
-			}
-			// The account's own name as owner is its own project.
-			target = p.OwnTarget(target)
-			if terr := projects.ShareTargetError(target); terr != nil {
-				if minted != "" {
-					_, _ = DeleteMemory(llm.NewMockLLM(), ws.Scope, []string{minted})
-				}
-				return nil, nil, terr
-			}
-			res, err := p.Share(ids, target)
-			if err != nil {
-				// A failed share must leave no residue: delete the fact we
-				// minted from edited_content so an aborted share doesn't
-				// orphan an unfiled fact the user never chose to keep.
-				// The mint went through the sync layer, so the delete does
-				// too: in hosted mode it reaches the server copy.
-				if minted != "" {
-					_, _ = DeleteMemory(llm.NewMockLLM(), ws.Scope, []string{minted})
-				}
-				return nil, nil, err
-			}
-			// Resolve nominations covering what was shared. The nomination
-			// path resolves by its id; the explicit fact_ids path resolves
-			// by the ORIGINAL source ids — not the minted id, which no
-			// nomination references — mirroring the CLI.
-			placed := staging.Placement{
-				FactIDs: res.FactIDs, Target: res.Target,
-				ActorUser: p.ActorUser, ActorAgent: p.ActorAgent,
-			}
-			if input.NominationID != "" {
-				staging.ResolveNomination(p.Root, input.NominationID, placed)
-			} else {
-				for _, id := range sourceIDs {
-					staging.ResolveNomination(p.Root, id, placed, target)
-				}
 			}
 			note := ""
 			if res.GrantWarning != "" {
 				note = " NOTE: " + res.GrantWarning + "."
 			}
 			return structured(fmt.Sprintf("Shared %d fact(s) %q → %s. Retract anytime with unshare_facts.%s",
-				len(res.FactIDs), res.Snippet, res.Target, note),
-				ShareResult{FactIDs: res.FactIDs, Snippet: res.Snippet, Target: res.Target,
-					RedactionNotes: res.RedactionNotes, GrantWarning: res.GrantWarning})
+				len(res.FactIDs), res.Snippet, res.Target, note), res)
 		},
 	)
 
@@ -360,47 +186,10 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"This tool returns the current parsed configuration (rules, never, projects, default_target). Schema for editing share-rules.yml: each rule has a title and criteria, plus an optional mode (share|draft — default draft) and optional target project; never-rules (global or under a project) are omission criteria; projects may set their own mode/target/never. Always preserve existing never-rules when editing. " +
 				"target_warnings lists share targets the remote doesn't know (a staged nomination's aim, or a configured rule target) — sharing at those will fail; surface them to the user with the suggested spelling.",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct{}) (*mcp.CallToolResult, any, error) {
-			ws, err := ownWorkspaceFor(request)
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct{}) (*mcp.CallToolResult, any, error) {
+			status, err := opSharingGet.Run(ctx, callerOf(request), struct{}{})
 			if err != nil {
 				return nil, nil, err
-			}
-			sum, err := shareStatusFor(ws)
-			if err != nil {
-				return nil, nil, err
-			}
-			cfg, _ := staging.LoadRulesConfigFor(ws.Pub)
-			status := map[string]any{
-				"spaces":         sum.Spaces,
-				"nominations":    sum.Nominations,
-				"window":         sum.Window,
-				"rules":          cfg.Rules,
-				"never":          cfg.Never,
-				"projects":       cfg.Projects,
-				"default_target": cfg.DefaultTarget(),
-				"auto_projects":  sum.AutoProjects,
-			}
-			if len(sum.AutoShared) > 0 {
-				status["auto_shared"] = sum.AutoShared
-			}
-			if !sum.LastScan.IsZero() {
-				status["last_scan"] = sum.LastScan
-			}
-			if sum.Replay != nil {
-				status["replay"] = sum.Replay
-			}
-			if sum.Unreadable > 0 {
-				status["unreadable"] = sum.Unreadable
-				status["unreadable_at"] = sum.UnreadableAt
-			}
-			if sum.ScansStopped {
-				status["scans_stopped"] = true
-			}
-			if w := targetWarnings(ws.Pub, sum.Nominations, cfg); len(w) > 0 {
-				status["target_warnings"] = w
-			}
-			if !staging.AccountSharingEnabled(ws.Root()) {
-				status["sharing_off"] = true
 			}
 			out, _ := json.MarshalIndent(status, "", "  ")
 			return text(string(out))
@@ -433,30 +222,11 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"Refused when the same facts are already nominated for that target (the error names that nomination). Recorded privately.\n\n" +
 				"Args:\n    nomination_id: the nomination (n-…)\n    to: the target — bare name = the user's own project, owner/name = a space shared with them; empty = back to its own target",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			NominationID string `json:"nomination_id"`
 			To           string `json:"to"`
 		}) (*mcp.CallToolResult, any, error) {
-			ws, err := sharingWorkspaceFor(request)
-			if err != nil {
-				return nil, nil, err
-			}
-			p := ws.Pub
-			to := strings.TrimSpace(input.To)
-			if to != "" {
-				to = p.OwnTarget(to)
-				if err := projects.ShareTargetError(to); err != nil {
-					return nil, nil, err
-				}
-				if chk := p.TargetResolver().Check(to); chk.Status == sharing.TargetUnknown {
-					return nil, nil, fmt.Errorf("unknown target %s — %s", to, chk.Hint())
-				}
-			}
-			def := ""
-			if cfg, cerr := staging.LoadRulesConfigFor(p); cerr == nil {
-				def = cfg.DefaultTarget()
-			}
-			res, err := staging.Retarget(p.Root, input.NominationID, to, def, p.OwnTarget, p.ActorUser, p.ActorAgent)
+			res, err := opNominationsRetarget.Run(ctx, callerOf(request), nominationsRetargetIn{ID: input.NominationID, To: input.To})
 			if err != nil {
 				return nil, nil, err
 			}
@@ -481,19 +251,14 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"Before all, tell the user how many would go (dry_run) and get their yes.\n\n" +
 				"Args:\n    nomination_ids: the nominations to forget (n-…), awaiting review or discarded\n    all: forget every nomination awaiting review, instead of naming them\n    include_discarded: with all, also forget discarded nominations, so those facts can be nominated again\n    dry_run: report what would be forgotten and change nothing",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			NominationIDs    []string `json:"nomination_ids,omitempty"`
 			All              bool     `json:"all,omitempty"`
 			IncludeDiscarded bool     `json:"include_discarded,omitempty"`
 			DryRun           bool     `json:"dry_run,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			ws, err := ownWorkspaceFor(request)
-			if err != nil {
-				return nil, nil, err
-			}
-			res, err := staging.Forget(ws.Pub, staging.ForgetRequest{
-				IDs: input.NominationIDs, All: input.All, Discarded: input.IncludeDiscarded, DryRun: input.DryRun,
-			})
+			res, err := opNominationsForget.Run(ctx, callerOf(request), nominationsForgetIn{
+				NominationIDs: input.NominationIDs, All: input.All, IncludeDiscarded: input.IncludeDiscarded, DryRun: input.DryRun})
 			if err != nil {
 				return nil, nil, err
 			}
@@ -590,145 +355,18 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"Re-sharing with changes is unshare_facts followed by share_facts with edited_content.\n\n" +
 				"Args:\n    fact_id: the fact to unshare, or the id (n-…) of a nomination that was shared\n    from: target project, or 'all' for every space it's in (default all)\n    only_this: retract only this fact, not the span it was shared with\n    restage: with a nomination id, return the nomination to review once the spaces unshared from no longer hold what it placed, undoing the share decision so it can be shared again or discarded",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input struct {
+		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			FactID   string `json:"fact_id"`
 			From     string `json:"from,omitempty"`
 			OnlyThis bool   `json:"only_this,omitempty"`
 			Restage  bool   `json:"restage,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			ws, err := ownWorkspaceFor(request)
+			u, err := opSharesDelete.Run(ctx, callerOf(request), sharesDeleteIn{
+				ID: input.FactID, From: input.From, OnlyThis: input.OnlyThis, Restage: input.Restage})
 			if err != nil {
 				return nil, nil, err
 			}
-			nomID := ""
-			if input.Restage && !strings.HasPrefix(input.FactID, "n-") {
-				return nil, nil, fmt.Errorf("restage applies only to a nomination id (n-…)")
-			}
-			if strings.HasPrefix(input.FactID, "n-") {
-				nomID = input.FactID
-				fact, err := sharedFactOf(ws.Root(), input.FactID)
-				if err != nil {
-					return nil, nil, err
-				}
-				if fact == "" {
-					return nil, nil, fmt.Errorf("%s hasn't been shared; nothing to unshare", input.FactID)
-				}
-				input.FactID = fact
-			}
-			p := ws.Pub
-			memberships, err := p.SharesOf(input.FactID)
-			if err != nil {
-				return nil, nil, err
-			}
-			// Undoing a nomination's share from one named space: the
-			// share filed its facts there even when that project is
-			// shared with no one (SharesOf leaves such projects out), and
-			// the undo takes them out again, so the store is as it was.
-			filed := false
-			if input.Restage && nomID != "" && input.From != "" && input.From != "all" {
-				from := p.OwnTarget(input.From)
-				if _, _, foreign := permissions.ParseProjectRef(from); !foreign && !slices.ContainsFunc(memberships, func(m store.Membership) bool { return m.Project == from }) {
-					if in, err := p.PlacedIn(input.FactID, from); err != nil {
-						return nil, nil, err
-					} else if in {
-						filed = true
-						memberships = append(memberships, store.Membership{FactID: types.FactID(input.FactID), Project: from})
-					}
-				}
-			}
-			if len(memberships) == 0 {
-				if input.Restage && nomID != "" {
-					// Already retracted (a plain unshare, or a restage
-					// that failed after its retraction): only the return
-					// to review is left to do.
-					if err := staging.Restage(p.Root, nomID); err != nil {
-						return nil, nil, err
-					}
-					return structured(fmt.Sprintf("Nothing of %s is shared anywhere; it is back in review.", nomID),
-						UnshareResult{Restaged: true})
-				}
-				return nil, nil, fmt.Errorf("%s is not currently shared anywhere", input.FactID)
-			}
-			input.From = p.OwnTarget(input.From)
-			var targets []string
-			for _, m := range memberships {
-				if input.From == "" || input.From == "all" || input.From == m.Project {
-					targets = append(targets, m.Project)
-				}
-			}
-			if len(targets) == 0 {
-				return nil, nil, fmt.Errorf("%s is not in %s", input.FactID, input.From)
-			}
-			total := 0
-			var done, failed, remains []string
-			var firstErr error
-			for _, target := range targets {
-				ids := []string{input.FactID}
-				if !input.OnlyThis {
-					if filed && target == p.OwnTarget(input.From) {
-						ids = p.PlacedSpan(input.FactID, target)
-					} else {
-						ids = p.SpanOf(input.FactID, target)
-					}
-				}
-				res, err := p.Unshare(ids, target)
-				if err != nil {
-					// Don't abandon the whole retraction on one target's
-					// failure (e.g. an unreachable remote for a co-writable
-					// space): record it, keep going, and report what
-					// actually succeeded so the caller isn't told nothing
-					// happened when earlier targets already did.
-					failed = append(failed, fmt.Sprintf("%s (%v)", target, err))
-					if firstErr == nil {
-						firstErr = err
-					}
-					continue
-				}
-				total += len(res.FactIDs)
-				done = append(done, target)
-				remains = res.RemainsIn
-			}
-			if len(done) == 0 {
-				return nil, nil, firstErr
-			}
-			note := ""
-			if len(remains) > 0 && (input.From != "" && input.From != "all") {
-				note = fmt.Sprintf(" NOTE: still visible in %s.", strings.Join(remains, ", "))
-			}
-			if len(failed) > 0 {
-				note += " FAILED to unshare from: " + strings.Join(failed, "; ") + "."
-			}
-			restaged := false
-			if input.Restage && nomID != "" {
-				// Back to review only when the spaces asked for no longer
-				// hold what it placed. A space the caller left alone may
-				// hold the same fact through another share; that doesn't
-				// keep this nomination decided.
-				stillIn := len(failed) > 0
-				if left, err := p.SharesOf(input.FactID); err != nil {
-					stillIn = true
-				} else {
-					for _, m := range left {
-						stillIn = stillIn || slices.Contains(targets, m.Project)
-					}
-				}
-				if filed {
-					if in, err := p.PlacedIn(input.FactID, input.From); err != nil || in {
-						stillIn = true
-					}
-				}
-				if stillIn {
-					note += " The nomination stays shared: what it placed is still in a space it was unshared from."
-				} else if err := staging.Restage(p.Root, nomID); err != nil {
-					note += " Could not return the nomination to review: " + err.Error() + "."
-				} else {
-					restaged = true
-					note += " " + nomID + " is back in review."
-				}
-			}
-			return structured(fmt.Sprintf("Unshared %d fact(s) from %s. Replicas drop them on next sync; the retraction is on the record.%s",
-				total, strings.Join(done, ", "), note),
-				UnshareResult{Unshared: total, From: done, Failed: failed, RemainsIn: remains, Restaged: restaged})
+			return structured(u.Message, u.UnshareResult)
 		},
 	)
 }
@@ -955,47 +593,6 @@ func targetWarnings(pub sharing.Publisher, pending []staging.Item, cfg staging.R
 // noteWrite tells the server's sweeper that an account wrote to its
 // root (see sweeper). A local write needs nothing: in hosted mode it
 // reaches the remote, which scans it there.
-// startReplay is scan_shares with since: it records the replay and
-// starts its workers (see replayRunner), since a history takes far
-// longer than one tool call. The replay only nominates unless autoShare
-// is set (see staging.ReplayState).
-func startReplay(request *mcp.CallToolRequest, ws sharingWorkspace, since string, autoShare bool) (*mcp.CallToolResult, any, error) {
-	if sweepsOff() {
-		return nil, nil, fmt.Errorf("this server runs no background share scans (SHMEM_SCAN=off), so it can't replay history")
-	}
-	if scopeFromRequest(request).Root == "" {
-		// Replays run only for accounts with a root of their own (see
-		// replayRunner.ensure), like the sweeps.
-		return nil, nil, fmt.Errorf("this account has no sharing workspace of its own on the server, so its history can't be replayed in the background")
-	}
-	var from time.Time
-	if since != "all" {
-		t, err := parseTimeRef(since)
-		if err != nil {
-			return nil, nil, fmt.Errorf("since: %w, or \"all\"", err)
-		}
-		from = t
-	}
-	r, err := staging.StartReplay(ws.Root(), ws.DBPath(), from, replayWorkers()*replaySegmentsPerWorker, autoShare)
-	if err != nil {
-		return nil, nil, err
-	}
-	replays.ensure(scopeFromRequest(request))
-	start := "the earliest memory"
-	if !from.IsZero() {
-		start = from.UTC().Format(time.RFC3339)
-	}
-	mode := "It only nominates: what a share-mode rule matches is staged for review, not shared (pass auto_share to share it without review). " +
-		"Nominations land as each window finishes"
-	if r.AutoShare {
-		mode = "It auto-shares: what a share-mode rule matches is shared without review. Nominations and auto-shares land as each window finishes"
-	}
-	msg := fmt.Sprintf("Replaying memory from %s up to %s under the current share rules, in the background, a window at a time. "+
-		"%s; share_status shows how far it has got.",
-		start, r.Until.UTC().Format(time.RFC3339), mode)
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: msg}}, StructuredContent: r}, nil, nil
-}
-
 func noteWrite(scope RequestScope) {
 	sweeps.markDirty(scope)
 }

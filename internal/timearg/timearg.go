@@ -5,6 +5,7 @@
 package timearg
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -33,6 +34,10 @@ const NowNote = "Give your local time with its offset (2026-12-01T20:00:00-08:00
 // the machine's zone, so no one converts in a terminal.
 const LocalNote = "Times are in your local time zone. To give a UTC time, add Z at the end: 2026-12-01T09:00:00Z"
 
+// ErrBadTime is wrapped by every error Parse returns, so a caller can
+// tell a bad time argument from other failures.
+var ErrBadTime = errors.New("cannot read time")
+
 // absoluteLayouts are tried in order after RFC3339.
 var absoluteLayouts = []string{
 	"2006-01-02T15:04:05", "2006-01-02T15:04", "2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02",
@@ -48,7 +53,7 @@ var windowRe = regexp.MustCompile(`^(\d+)\s*(m|min|mins|minutes?|h|hrs?|hours?|d
 func Parse(s string, now time.Time, loc *time.Location) (time.Time, error) {
 	v := strings.TrimSpace(s)
 	if v == "" {
-		return time.Time{}, fmt.Errorf("empty time: want %s", Formats)
+		return time.Time{}, fmt.Errorf("%w: it is empty; want %s", ErrBadTime, Formats)
 	}
 	if t, ok := absolute(v, loc); ok {
 		return t, nil
@@ -56,7 +61,7 @@ func Parse(s string, now time.Time, loc *time.Location) (time.Time, error) {
 	if d, ok := window(v); ok {
 		return now.Add(-d), nil
 	}
-	return time.Time{}, fmt.Errorf("cannot read time %q: want %s", s, Formats)
+	return time.Time{}, fmt.Errorf("%w %q: want %s", ErrBadTime, s, Formats)
 }
 
 // absolute reads s as an RFC3339 time or a date, with or without a time

@@ -2,7 +2,6 @@ package staging
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/second-moment-ai/shmem/internal/shares"
@@ -77,10 +76,10 @@ func Retarget(root, id, to, defaultTarget string, norm func(string) string, acto
 		}
 	}
 	if !found {
-		return res, fmt.Errorf("nomination %s not found", id)
+		return res, mark(ErrNominationNotFound, "nomination %s not found", id)
 	}
 	if it.Status != StatusStaged {
-		return res, fmt.Errorf("%s is %s, not awaiting review", id, it.Status)
+		return res, mark(ErrNotStaged, "%s is %s, not awaiting review", id, it.Status)
 	}
 	resolve := func(t string) string {
 		if t == "" {
@@ -114,7 +113,7 @@ func Retarget(root, id, to, defaultTarget string, norm func(string) string, acto
 	span := spanHash(it.SourceIDs)
 	for _, o := range all {
 		if o.ID != it.ID && o.Status == StatusStaged && spanHash(o.SourceIDs) == span && resolve(o.Aim()) == res.To {
-			return res, fmt.Errorf("these facts are already nominated for %s as %s", res.To, o.ID)
+			return res, mark(ErrAlreadyNominated, "these facts are already nominated for %s as %s", res.To, o.ID)
 		}
 	}
 
@@ -123,7 +122,7 @@ func Retarget(root, id, to, defaultTarget string, norm func(string) string, acto
 		return res, err
 	}
 	if n, _ := r.RowsAffected(); n == 0 {
-		return res, fmt.Errorf("%s is no longer awaiting review", id)
+		return res, mark(ErrNotStaged, "%s is no longer awaiting review", id)
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return res, err

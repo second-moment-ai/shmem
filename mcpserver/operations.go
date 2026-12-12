@@ -293,14 +293,7 @@ var mcpOnlyTools = map[string]string{
 }
 
 // toolsToMigrate are product tools whose logic still lives in the tool
-// handler. Each moves onto operations, then out of this list; the list
-// only shrinks.
-var toolsToMigrate = []string{
-	"accept_invitation", "add_memory", "ask_memory", "create_group", "create_project",
-	"delete_group", "delete_memory", "delete_project", "distill_facts", "forget_nomination",
-	"get_share_rules", "get_stats", "import_share_history", "invite_to_group", "list_groups",
-	"list_projects", "list_shared_projects", "list_sources", "members_of_group", "people",
-	"project_info", "recall_memory", "rename_project", "retarget_nomination", "scan_shares",
-	"set_share_rules", "set_sharing", "share_facts", "share_project", "share_status",
-	"share_updates", "unshare_facts", "unshare_project",
-}
+// handler. It is empty: every product tool runs on operations. A new tool
+// is built on an operation, or is MCP-only for a stated reason; it isn't
+// added here.
+var toolsToMigrate = []string{}

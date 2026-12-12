@@ -58,7 +58,7 @@ type Options struct {
 	Routes func(accounts *accountdb.DB) map[string]http.Handler
 	// APIAuth has the HTTP API (/v1) also accept requests it
 	// authenticates, such as a browser session a build's own sign-in
-	// set. Such a request's writes must also carry
+	// set. Such a request, other than GET or HEAD, must also carry
 	// mcpserver.RequestHeader (a cross-site check). Bearer tokens are
 	// accepted either way, and MCP never consults it. A Routes handler for the permalink
 	// route (mcpserver.PermalinkPattern) replaces the server's plain

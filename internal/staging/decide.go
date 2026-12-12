@@ -1,7 +1,6 @@
 package staging
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -107,11 +106,11 @@ func Forget(pub sharing.Publisher, req ForgetRequest) (ForgetResult, error) {
 	res := ForgetResult{DryRun: req.DryRun}
 	switch {
 	case req.All && len(req.IDs) > 0:
-		return res, errors.New("name nominations to forget, or all of them, not both")
+		return res, mark(ErrInvalidRequest, "name nominations to forget, or all of them, not both")
 	case !req.All && req.Discarded:
-		return res, errors.New("forgetting discarded nominations in bulk goes with all; to forget one, name it")
+		return res, mark(ErrInvalidRequest, "forgetting discarded nominations in bulk goes with all; to forget one, name it")
 	case !req.All && len(req.IDs) == 0:
-		return res, errors.New("name the nominations to forget, or ask for all of them")
+		return res, mark(ErrInvalidRequest, "name the nominations to forget, or ask for all of them")
 	}
 	ib, err := Open(pub.Root)
 	if err != nil {
@@ -143,10 +142,10 @@ func Forget(pub sharing.Publisher, req ForgetRequest) (ForgetResult, error) {
 			seen[id] = true
 			it, ok := byID[id]
 			if !ok {
-				return res, fmt.Errorf("nomination %s not found", id)
+				return res, mark(ErrNominationNotFound, "nomination %s not found", id)
 			}
 			if it.Status != StatusStaged && it.Status != StatusDiscarded {
-				return res, fmt.Errorf("%s is already shared, so it can't be forgotten; unshare_facts (shmem unshare) pulls a share back", id)
+				return res, mark(ErrNotStaged, "%s is already shared, so it can't be forgotten; unshare_facts (shmem unshare) pulls a share back", id)
 			}
 			going = append(going, it)
 		}
@@ -246,7 +245,7 @@ func Restage(root, id string) error {
 		return err
 	}
 	if it.Status != StatusShared && it.Status != StatusAutoShared {
-		return fmt.Errorf("%s is %s, not shared", id, it.Status)
+		return mark(ErrNotStaged, "%s is %s, not shared", id, it.Status)
 	}
 	if err := ib.SetStatus(id, StatusStaged, it.DistilledID); err != nil {
 		return err
@@ -340,7 +339,7 @@ func ResolveNominationID(root, id string) (factIDs []string, target string, err 
 		return nil, "", err
 	}
 	if it.Status != StatusStaged {
-		return nil, "", fmt.Errorf("%s is already %s", id, it.Status)
+		return nil, "", mark(ErrNotStaged, "%s is already %s", id, it.Status)
 	}
 	return it.Shipping(), it.Aim(), nil
 }

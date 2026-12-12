@@ -233,7 +233,7 @@ docs/site/content/       # The published docs, also embedded in the binary (`shm
 - **Disk is ground truth**: MCP server reloads from disk on every operation
 - **Full-scan for small datasets**: Below 10K facts, direct scoring achieves optimal accuracy
 - **SHMEM_QA_PROVIDER**: Separate LLM provider for QA synthesis vs routing
-- **Operations first, transports as adapters**: a server capability is an operation (`internal/ops`, registered in `mcpserver/operations.go`) with typed input and output, a kind (read/write), a `/v1` route and coded errors. MCP tools and the HTTP API both call it; business logic never lives in a tool handler or a route. `TestOperationParity` holds every tool to running operations, being MCP-only for a stated reason (sync, this machine), or being on the shrinking `toolsToMigrate` list.
+- **Operations first, transports as adapters**: a server capability is an operation (`internal/ops`, registered in `mcpserver/operations.go`) with typed input and output, a kind (read/write), a `/v1` route and coded errors. MCP tools and the HTTP API both call it; business logic never lives in a tool handler or a route. `TestOperationParity` holds every tool to running operations or being MCP-only for a stated reason (sync, this machine), and every operation to being run by a tool, so MCP and `/v1` offer the same set.
 - **Author stamp ≠ account identity**: `caller_user` (from `SHMEM_CALLER_USER`) is a device-qualified author stamp; `owner_user` and every authorization check use the account identity from the bearer token. Never reconcile the two by parsing (an account id can itself be an email).
 
 ## Where the details live
