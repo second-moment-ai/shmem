@@ -97,3 +97,24 @@ func TestHTTPMemoryWriteBySession(t *testing.T) {
 		t.Errorf("session add with %s: %d %v", RequestHeader, code, out)
 	}
 }
+
+// A read served on POST (ask, recall) still runs, and spends, under the
+// session that sent it, so a session's POST gets the cross-site check
+// whatever the operation's kind; a GET read doesn't.
+func TestHTTPSessionPostReadsNeedTheCheck(t *testing.T) {
+	w := newFactAPIWorld(t)
+	SetAPIAuth(fakeSession{users: w.users})
+	t.Cleanup(func() { SetAPIAuth(nil) })
+	session := map[string]string{"Cookie": "session=alice", "Content-Type": "text/plain"}
+	for _, path := range []string{"/v1/ask", "/v1/recall"} {
+		if code, out := apiCall(t, "POST", w.srv+path, session, `{"question":"x","query":"x"}`); code != 403 || errCode(out) != "forbidden" {
+			t.Errorf("session POST %s without %s: %d %v, want 403", path, RequestHeader, code, out)
+		}
+	}
+	if code, out := apiCall(t, "POST", w.srv+"/v1/recall", map[string]string{"Cookie": "session=alice", RequestHeader: "1"}, `{"query":"deploy"}`); code != 200 {
+		t.Errorf("session POST /v1/recall with %s: %d %v", RequestHeader, code, out)
+	}
+	if code, out := apiCall(t, "GET", w.srv+"/v1/stats", map[string]string{"Cookie": "session=alice"}, ""); code != 200 {
+		t.Errorf("session GET /v1/stats: %d %v, want no check on a GET", code, out)
+	}
+}

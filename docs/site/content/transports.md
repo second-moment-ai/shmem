@@ -161,8 +161,9 @@ settings of the machine itself.
 
 **Credentials.** The account's bearer token, as for MCP
 (`Authorization: Bearer …`), or a browser session a build signs in
-(`servermain.Options.APIAuth`). A session's writes must also send the
-header `X-Shmem-Request` (any value) and, when the browser names an
+(`servermain.Options.APIAuth`). A session's requests other than `GET` and
+`HEAD`, reads served on `POST` included (`/v1/ask`, `/v1/recall`), must
+also send the header `X-Shmem-Request` (any value) and, when the browser names an
 origin, come from the server's own (`SHMEM_SERVER_DOMAIN`): a page on
 another site can't set that header without a CORS preflight, which the
 server never grants.
