@@ -198,7 +198,8 @@ func placeholderWord(text string) string {
 // shell computes any of its arguments. A computed word is parsed as a
 // placeholder (see placeholderWord), so `shmem ask "$Q" --help` and
 // `shmem ask --project "$P"` (no question) still make no read, and
-// `shmem ask -n "$N" q` still makes one.
+// `shmem ask -n "$N" q` still makes one. A call with a computed word
+// whose arguments then fail to parse counts as a read of unknown question.
 func parseReadArgs(sub string, words []shellWord) (q string, read bool) {
 	args := make([]string, len(words))
 	computed := false
@@ -219,7 +220,13 @@ func parseReadArgs(sub string, words []shellWord) (q string, read bool) {
 	fs.String("ollama-url", "", "")
 	fs.BoolP("verbose", "v", false, "")
 	help := fs.BoolP("help", "h", false, "")
-	if err := fs.Parse(args); err != nil || *help || fs.NArg() == 0 {
+	if err := fs.Parse(args); err != nil {
+		// A placeholder can itself fail to parse (`-v"$X"` becomes
+		// `-v0`), so with a computed word a parse error says nothing:
+		// the call may have made a read.
+		return "", computed
+	}
+	if *help || fs.NArg() == 0 {
 		return "", false
 	}
 	if computed {

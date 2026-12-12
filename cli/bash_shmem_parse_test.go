@@ -30,6 +30,7 @@ func TestBashReadQueries(t *testing.T) {
 		{`shmem ask --project="$P"`, nil},
 		{`shmem query -p"$P"`, nil},
 		{`shmem ask --project="$P" q`, []string{""}},
+		{`shmem ask -v"$X" q`, []string{""}},
 		{`echo "shmem ask x"`, nil},
 	} {
 		if got := bashReadQueries(tc.cmd); !reflect.DeepEqual(got, tc.want) {

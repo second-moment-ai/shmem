@@ -27,7 +27,9 @@ var CLIJoinWindow = 10 * time.Minute
 // a same-directory read of another session's: when its own read is
 // missing, or when its own read carries a stale id after a /clear and so
 // ranks no higher than another session's read under the same directory,
-// in which case the older of the two is taken.
+// in which case the older of the two is taken. The same holds when
+// neither read's process knew its session and both were guessed from the
+// directory (see ResolveSession).
 //
 // queryHash is "" when the command could not be parsed (a question built
 // by $(...), say). The call's read is then joined only when exactly one
