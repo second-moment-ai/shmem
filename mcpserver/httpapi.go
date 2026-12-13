@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -40,11 +41,17 @@ func allowedOrigins() map[string]bool {
 			continue
 		}
 		u, err := url.Parse(raw)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.User != nil {
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.User != nil ||
+			strings.ContainsAny(u.Hostname(), "*%[]") {
 			log.Printf("WARNING: ignoring %q in %s: it must be an origin such as https://app.example.com", raw, AllowedOriginsEnv)
 			continue
 		}
-		set[strings.ToLower(u.Scheme+"://"+u.Host)] = true
+		// A browser's Origin leaves out the scheme's default port.
+		host := strings.ToLower(u.Host)
+		if port := u.Port(); (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
+			host = strings.ToLower(u.Hostname())
+		}
+		set[u.Scheme+"://"+host] = true
 	}
 	return set
 }
@@ -54,7 +61,7 @@ func allowedOrigins() map[string]bool {
 // carries no token), and marks every answer, errors and 401s included,
 // readable by them. Other origins get no CORS headers, so a browser
 // keeps the answer from their pages.
-func withCORS(allowed map[string]bool, h http.Handler) http.Handler {
+func withCORS(allowed map[string]bool, methods string, h http.Handler) http.Handler {
 	if len(allowed) == 0 {
 		return h
 	}
@@ -68,14 +75,31 @@ func withCORS(allowed map[string]bool, h http.Handler) http.Handler {
 		}
 		hdr.Set("Access-Control-Allow-Origin", origin)
 		if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
-			hdr.Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, DELETE")
+			hdr.Set("Access-Control-Allow-Methods", methods)
 			hdr.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
 			hdr.Set("Access-Control-Max-Age", "7200")
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		// So a page can back off on a 503 and see why a token failed.
+		hdr.Set("Access-Control-Expose-Headers", "Retry-After, WWW-Authenticate")
 		h.ServeHTTP(w, r)
 	})
+}
+
+// apiMethods lists every method an operation route uses, for a preflight's
+// Access-Control-Allow-Methods.
+func apiMethods() string {
+	seen := map[string]bool{http.MethodHead: true}
+	for _, op := range operations.All() {
+		seen[op.Describe().HTTP.Method] = true
+	}
+	methods := make([]string, 0, len(seen))
+	for m := range seen {
+		methods = append(methods, m)
+	}
+	sort.Strings(methods)
+	return strings.Join(methods, ", ")
 }
 
 // maxBodyBytes bounds a request body: room for the largest fact
@@ -90,12 +114,12 @@ const maxBodyBytes = 6*types.MaxFactSize + 64<<10
 // origins; a preflight's OPTIONS lands on the /v1/ catch-all, since
 // operation routes name their method.
 func apiRoutes(bearer func(http.Handler) http.Handler) map[string]http.Handler {
-	allowed := allowedOrigins()
+	allowed, methods := allowedOrigins(), apiMethods()
 	routes := map[string]http.Handler{}
 	for _, op := range operations.All() {
-		routes[op.Describe().HTTP.Pattern()] = withCORS(allowed, bearer(serveOp(op)))
+		routes[op.Describe().HTTP.Pattern()] = withCORS(allowed, methods, bearer(serveOp(op)))
 	}
-	routes["/v1/"] = withCORS(allowed, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	routes["/v1/"] = withCORS(allowed, methods, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeOpError(w, ops.Errorf(ops.NotFound, "no such API route"))
 	}))
 	return routes

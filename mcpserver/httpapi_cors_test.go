@@ -32,7 +32,7 @@ func cors(t *testing.T, method, url, origin string, header map[string]string) *h
 // preflight is answered before authentication, and every answer, errors
 // included, is readable by it. Any other origin gets no CORS headers.
 func TestAPICORS(t *testing.T) {
-	t.Setenv(AllowedOriginsEnv, appOrigin+", https://other-app.example.com/")
+	t.Setenv(AllowedOriginsEnv, appOrigin+":443, https://other-app.example.com/, https://*.example.com")
 	w := newFactAPIWorld(t)
 	fact := w.srv + "/v1/facts/" + w.shared
 	bob := map[string]string{"Authorization": "Bearer bob-token"}
@@ -49,6 +49,12 @@ func TestAPICORS(t *testing.T) {
 	if pre.Header.Get("Access-Control-Allow-Credentials") != "" {
 		t.Error("preflight allows credentials; the API takes no cookies")
 	}
+	// Every method a route uses, PATCH (projects.rename) included.
+	for _, m := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
+		if !strings.Contains(pre.Header.Get("Access-Control-Allow-Methods"), m) {
+			t.Errorf("preflight methods %q lack %s", pre.Header.Get("Access-Control-Allow-Methods"), m)
+		}
+	}
 
 	for name, c := range map[string]struct {
 		header map[string]string
@@ -63,15 +69,16 @@ func TestAPICORS(t *testing.T) {
 			url = w.srv + "/v1/facts/" + w.kept
 		}
 		resp := cors(t, http.MethodGet, url, appOrigin, c.header)
-		if resp.StatusCode != c.code || resp.Header.Get("Access-Control-Allow-Origin") != appOrigin {
-			t.Errorf("%s: %d, allow-origin %q", name, resp.StatusCode, resp.Header.Get("Access-Control-Allow-Origin"))
+		if resp.StatusCode != c.code || resp.Header.Get("Access-Control-Allow-Origin") != appOrigin ||
+			!strings.Contains(resp.Header.Get("Access-Control-Expose-Headers"), "WWW-Authenticate") {
+			t.Errorf("%s: %d, %v", name, resp.StatusCode, resp.Header)
 		}
 	}
 	if resp := cors(t, http.MethodGet, fact, "https://other-app.example.com", bob); resp.Header.Get("Access-Control-Allow-Origin") != "https://other-app.example.com" {
 		t.Errorf("second allowed origin: %v", resp.Header)
 	}
 
-	for _, origin := range []string{"https://evil.example", "https://app.example.com.evil.example", ""} {
+	for _, origin := range []string{"https://evil.example", "https://app.example.com.evil.example", "https://x.example.com", ""} {
 		if resp := cors(t, http.MethodGet, fact, origin, bob); resp.Header.Get("Access-Control-Allow-Origin") != "" {
 			t.Errorf("origin %q got allow-origin %q", origin, resp.Header.Get("Access-Control-Allow-Origin"))
 		}
