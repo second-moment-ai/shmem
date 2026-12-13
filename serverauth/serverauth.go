@@ -176,4 +176,3 @@ func StaticKey(key string, id Identity) Verifier {
 
 // retryAfter is the Retry-After, in seconds, sent with a 503.
 const retryAfter = "30"
-
