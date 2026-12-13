@@ -218,10 +218,9 @@ func displayName(scope RequestScope, account string) string {
 
 // --- The HTTP API (/v1): authentication. The routes are httpapi.go's. ---
 
-// PermalinkPattern is the route of a fact's permalink (see
-// types.PermalinkPath). The server answers it with a plain page; a
-// build that registers its own handler for this pattern replaces it.
-const PermalinkPattern = "GET /f/{id}"
+// permalinkPattern is the route of a fact's permalink (see
+// types.PermalinkPath), answered by permalinkFallback.
+const permalinkPattern = "GET /f/{id}"
 
 // requestCaller is the caller a /v1 request's bearer token named. The
 // API takes bearer tokens only, from every client: agents, the CLI, and
@@ -231,11 +230,11 @@ func requestCaller(r *http.Request) ops.Caller {
 	return ops.Caller{User: id.User, Root: id.Root, Agent: id.Agent}
 }
 
-// RedirectAPIClient sends a permalink request from an API client (one
+// redirectAPIClient sends a permalink request from an API client (one
 // presenting a bearer token, or asking for JSON rather than HTML) to the
-// fact API, and reports whether it did. A build serving its own
-// permalink page calls it first, so agents following a link get JSON.
-func RedirectAPIClient(w http.ResponseWriter, r *http.Request) bool {
+// fact API, and reports whether it did, so agents following a link get
+// JSON.
+func redirectAPIClient(w http.ResponseWriter, r *http.Request) bool {
 	accept := r.Header.Get("Accept")
 	api := r.Header.Get("Authorization") != "" ||
 		(strings.Contains(accept, "application/json") && !strings.Contains(accept, "text/html"))
@@ -251,9 +250,9 @@ func RedirectAPIClient(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// permalinkFallback serves PermalinkPattern on a server whose build adds
-// no page of its own: API clients go to the fact API, and a browser gets
-// a short page saying how to open the fact with shmem. When links live on
+// permalinkFallback serves permalinkPattern: API clients go to the fact
+// API, and a browser gets a short page saying how to open the fact with
+// shmem. When links live on
 // a web app (PermalinkBaseEnv), the server answers none: a link here is
 // not one it minted.
 func permalinkFallback() http.Handler {
@@ -262,7 +261,7 @@ func permalinkFallback() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if RedirectAPIClient(w, r) {
+		if redirectAPIClient(w, r) {
 			return
 		}
 		id := types.FactIDFromRef(r.URL.Path) // whatever the route calls its wildcard
