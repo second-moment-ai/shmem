@@ -1,12 +1,14 @@
 package mcpserver
 
 import (
-	"context"
 	"errors"
 	"html"
+	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -63,6 +65,42 @@ type Permalink struct {
 	Snippet string `json:"snippet,omitempty"`
 }
 
+// PermalinkBaseEnv names where fact links point: the address of the web
+// app that opens them, such as https://app.shmem.secondmoment.ai. Unset,
+// links point at this server, which answers them with a plain page.
+// Set, this server no longer answers /f/<id> itself: the links live on
+// the app.
+const PermalinkBaseEnv = "SHMEM_PERMALINK_BASE"
+
+// permalinkBase is where fact links point: PermalinkBaseEnv when it holds
+// an http(s) origin, else this server's public address, else "".
+func permalinkBase() string {
+	if base, ok := permalinkBaseOverride(); ok {
+		return base
+	}
+	return publicBaseURL()
+}
+
+// permalinkBaseOverride is PermalinkBaseEnv as an origin (scheme and
+// host, no path), and whether it holds one. A malformed value is ignored
+// and logged once.
+func permalinkBaseOverride() (string, bool) {
+	raw := strings.TrimSuffix(strings.TrimSpace(os.Getenv(PermalinkBaseEnv)), "/")
+	if raw == "" {
+		return "", false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		badPermalinkBase.Do(func() {
+			log.Printf("WARNING: ignoring %s=%q: it must be an origin such as https://app.example.com", PermalinkBaseEnv, raw)
+		})
+		return "", false
+	}
+	return u.Scheme + "://" + u.Host, true
+}
+
+var badPermalinkBase sync.Once
+
 // publicBaseURL is this server's public address (https://<host>), from
 // SHMEM_SERVER_DOMAIN, or "" when it isn't set.
 func publicBaseURL() string {
@@ -84,7 +122,7 @@ func viewFact(scope RequestScope, agent, id string) (FactView, error) {
 	if err != nil {
 		return FactView{}, err
 	}
-	base := publicBaseURL()
+	base := permalinkBase()
 	v := FactView{Kind: "fact"}
 	vis, err := ws.Pub.VisibilityOf(id)
 	if err != nil && !errors.Is(err, sharing.ErrFactNotFound) {
@@ -185,53 +223,12 @@ func displayName(scope RequestScope, account string) string {
 // build that registers its own handler for this pattern replaces it.
 const PermalinkPattern = "GET /f/{id}"
 
-// apiAuth authenticates /v1 requests other than by bearer token; nil
-// means bearer tokens only. See SetAPIAuth.
-var apiAuth serverauth.RequestAuthenticator
-
-// SetAPIAuth has the /v1 API also accept requests a authenticates, such
-// as a browser session. Such a request, other than GET or HEAD, must also pass the
-// cross-site check (RequestHeader). Bearer tokens are always accepted,
-// and MCP never consults a. Call before NewHTTPHandler.
-func SetAPIAuth(a serverauth.RequestAuthenticator) { apiAuth = a }
-
-// sessionKey carries the identity apiAuth resolved to the handler.
-type sessionKey struct{}
-
-// requestCaller is the caller a /v1 request was authenticated as.
+// requestCaller is the caller a /v1 request's bearer token named. The
+// API takes bearer tokens only, from every client: agents, the CLI, and
+// a web app that signs in the same way (OAuth with PKCE).
 func requestCaller(r *http.Request) ops.Caller {
-	if id, ok := r.Context().Value(sessionKey{}).(serverauth.Identity); ok {
-		return ops.Caller{User: id.User, Root: id.Root, Agent: id.Agent, Session: true}
-	}
 	id := serverauth.IdentityFromTokenInfo(auth.TokenInfoFromContext(r.Context()))
 	return ops.Caller{User: id.User, Root: id.Root, Agent: id.Agent}
-}
-
-// withAPIAuth wraps a /v1 handler: a request with a bearer token goes
-// through bearer (the server's own token check); one without, through
-// apiAuth when set; anything else is 401.
-func withAPIAuth(bearer func(http.Handler) http.Handler, h http.Handler) http.Handler {
-	viaBearer := bearer(h)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "" {
-			viaBearer.ServeHTTP(w, r)
-			return
-		}
-		if apiAuth != nil {
-			id, ok, err := apiAuth.AuthenticateRequest(r)
-			if err != nil {
-				writeOpError(w, ops.Wrap(ops.Unavailable, serverauth.ErrUnavailable))
-				return
-			}
-			if ok && id.User != "" {
-				h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, id)))
-				return
-			}
-		}
-		// The bearer middleware writes the 401 with the challenge that
-		// tells an OAuth client where to sign in.
-		viaBearer.ServeHTTP(w, r)
-	})
 }
 
 // RedirectAPIClient sends a permalink request from an API client (one
@@ -256,9 +253,15 @@ func RedirectAPIClient(w http.ResponseWriter, r *http.Request) bool {
 
 // permalinkFallback serves PermalinkPattern on a server whose build adds
 // no page of its own: API clients go to the fact API, and a browser gets
-// a short page saying how to open the fact with shmem.
+// a short page saying how to open the fact with shmem. When links live on
+// a web app (PermalinkBaseEnv), the server answers none: a link here is
+// not one it minted.
 func permalinkFallback() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, elsewhere := permalinkBaseOverride(); elsewhere {
+			http.NotFound(w, r)
+			return
+		}
 		if RedirectAPIClient(w, r) {
 			return
 		}

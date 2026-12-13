@@ -91,7 +91,7 @@ shmem-mcp --transport streamable-http --port 8705
 - `/auth/callback` is the page a browser lands on when `shmem login` runs where no browser can reach the machine (over SSH, or with `--no-browser`): it shows a sign-in code to paste back into the terminal. Its address carries a live authorization code, so keep this path's query string out of proxy and load-balancer access logs; `shmem-mcp` keeps no access log of its own. A provider with its own CLI client ID (rather than the metadata document) must list `https://<host>/auth/callback` as a redirect URI and set `SHMEM_AUTH_CALLBACK_REGISTERED=1` before the CLI uses the page.
 - A request whose token the server can't verify, because its account database or the identity provider's userinfo endpoint is unreachable, times out, or answers 5xx or 429, gets a 503 with `Retry-After` and no `WWW-Authenticate` challenge, so clients don't send the user to sign in again. The cause is in the server log (`auth: could not verify a token: ...`), not the response. Signatures are checked against the provider's signing keys, which the server caches; a token signed with a key it can't fetch, or any OIDC token when the provider was unreachable at startup, is still answered 401.
 - Identity providers that depart from these standards are adapted by an `oidcauth.Provider` (accepted tokens, the CLI's client ID, ending sessions, and optionally refusing tokens by their claims, such as the organization signed in to), set by a build of `shmem-mcp` that wraps `servermain.Main`. The standard build follows the standards.
-- A build can also serve its own page for fact links (a `Routes` handler for `GET /f/{id}`, which replaces the server's plain one) and let a browser session it signs in use the HTTP API (`servermain.Options.APIAuth`: `/v1` only, never MCP; see [The HTTP API](#the-http-api)).
+- A build can also serve its own page for fact links (a `Routes` handler for `GET /f/{id}`, which replaces the server's plain one). Or the links can point at a web app elsewhere (`SHMEM_PERMALINK_BASE`; see [The HTTP API](#the-http-api)).
 
 Client side (`.mcp.json`):
 
@@ -160,13 +160,19 @@ settings of the machine itself.
 
 
 **Credentials.** The account's bearer token, as for MCP
-(`Authorization: Bearer …`), or a browser session a build signs in
-(`servermain.Options.APIAuth`). A session's requests other than `GET` and
-`HEAD`, reads served on `POST` included (`/v1/ask`, `/v1/recall`), must
-also send the header `X-Shmem-Request` (any value) and, when the browser names an
-origin, come from the server's own (`SHMEM_SERVER_DOMAIN`): a page on
-another site can't set that header without a CORS preflight, which the
-server never grants.
+(`Authorization: Bearer …`), from every client. The API reads no cookies.
+A web app signs its users in the way `shmem login` does (OAuth
+authorization code with PKCE, as a public client) and sends the token it
+gets.
+
+**Web apps.** A page on another origin can read the API's answers only
+if `SHMEM_API_ALLOWED_ORIGINS` names that origin. The server then answers
+its CORS preflight before authentication (a preflight carries no token)
+and marks every answer, errors included, readable by it; it never allows
+credentials, since there are none to send. Fact links can point at such
+an app: with `SHMEM_PERMALINK_BASE` set, `share_show` builds them on that
+origin (`<base>/f/<id>`), and the server stops answering `/f/<id>` itself.
+The app opens a link by calling `GET /v1/facts/{id}`.
 
 **Errors** are JSON, `{"error": {"code": "…", "message": "…"}}`, with
 the status the code implies: `invalid` 400, `unauthenticated` 401,

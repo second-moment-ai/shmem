@@ -2367,8 +2367,8 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 		log.Printf("WARNING: No authentication configured — %s transport running WITHOUT auth", transport)
 	}
 
-	// The HTTP API: the same accounts as MCP, plus whatever a build's
-	// SetAPIAuth accepts. A server with no accounts has no API.
+	// The HTTP API: the same accounts as MCP, by bearer token. A server
+	// with no accounts has no API.
 	if verifier != nil || configured {
 		v := verifier
 		if v == nil {

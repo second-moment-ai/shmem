@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -11,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/second-moment-ai/shmem/internal/remotedb"
-	"github.com/second-moment-ai/shmem/serverauth"
 	"github.com/second-moment-ai/shmem/serverauth/accountdb"
 	"github.com/second-moment-ai/shmem/serverauth/keysfile"
 )
@@ -169,65 +167,6 @@ func TestPermalinkFallback(t *testing.T) {
 	resp, body := get(t, link, map[string]string{"Accept": "text/html,application/xhtml+xml"})
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "shmem share show "+w.shared) || strings.Contains(body, "release tag") {
 		t.Errorf("browser: %d %s", resp.StatusCode, body)
-	}
-}
-
-// fakeSession accepts the cookie session=<account>, as a build's own
-// browser sign-in would.
-type fakeSession struct {
-	users string
-	fail  bool
-}
-
-func (f fakeSession) AuthenticateRequest(r *http.Request) (serverauth.Identity, bool, error) {
-	if f.fail {
-		return serverauth.Identity{}, false, errors.New("identity provider unreachable")
-	}
-	c, err := r.Cookie("session")
-	if err != nil {
-		return serverauth.Identity{}, false, nil
-	}
-	return serverauth.Identity{User: c.Value, Root: filepath.Join(f.users, c.Value)}, true, nil
-}
-
-// A build's APIAuth lets a browser session read the API, for reads only,
-// and never reaches MCP.
-func TestFactAPISession(t *testing.T) {
-	w := newFactAPIWorld(t)
-	SetAPIAuth(fakeSession{users: w.users})
-	t.Cleanup(func() { SetAPIAuth(nil) })
-	cookie := func(user string) map[string]string { return map[string]string{"Cookie": "session=" + user} }
-
-	resp, body := get(t, w.srv+"/v1/facts/"+w.shared, map[string]string{"Authorization": "Bearer bob-token"})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("bearer still works: %d %s", resp.StatusCode, body)
-	}
-
-	req, _ := http.NewRequest(http.MethodPost, w.srv+"/v1/facts/"+w.shared, nil)
-	req.Header.Set("Cookie", "session=bob")
-	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode == http.StatusOK {
-		t.Errorf("session POST: %v %v, want refused", err, resp.StatusCode)
-	}
-
-	initReq, _ := http.NewRequest(http.MethodPost, w.srv+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`))
-	initReq.Header.Set("Cookie", "session=bob")
-	initReq.Header.Set("Content-Type", "application/json")
-	initReq.Header.Set("Accept", "application/json, text/event-stream")
-	if resp, err := http.DefaultClient.Do(initReq); err != nil || resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("session on /mcp: %v %v, want 401", err, resp.StatusCode)
-	}
-
-	if resp, _ := get(t, w.srv+"/v1/facts/"+w.shared, cookie("bob")); resp.StatusCode != http.StatusOK {
-		t.Errorf("session GET: %d, want 200", resp.StatusCode)
-	}
-
-	if resp, _ := get(t, w.srv+"/v1/facts/"+w.kept, cookie("bob")); resp.StatusCode != http.StatusNotFound {
-		t.Errorf("session GET of a fact not shared with bob: %d, want 404", resp.StatusCode)
-	}
-
-	SetAPIAuth(fakeSession{users: w.users, fail: true})
-	if resp, _ := get(t, w.srv+"/v1/facts/"+w.shared, cookie("bob")); resp.StatusCode != http.StatusServiceUnavailable {
-		t.Errorf("session check failing: %d, want 503", resp.StatusCode)
 	}
 }
 

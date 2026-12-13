@@ -106,20 +106,17 @@ func errCode(out map[string]any) string {
 	return s
 }
 
-// The HTTP API serves every operation the same way: bearer or session,
-// coded errors, and a cross-site check on a session's writes.
+// The HTTP API serves every operation the same way: bearer tokens and
+// coded errors.
 func TestHTTPOperations(t *testing.T) {
 	w := newFactAPIWorld(t)
-	SetAPIAuth(fakeSession{users: w.users})
-	t.Cleanup(func() { SetAPIAuth(nil) })
 	bob := map[string]string{"Authorization": "Bearer bob-token"}
-	bobSession := map[string]string{"Cookie": "session=bob"}
 
 	if code, out := apiCall(t, "GET", w.srv+"/v1/account", bob, ""); code != 200 || out["account"] != "bob" {
 		t.Errorf("account: %d %v", code, out)
 	}
-	if code, out := apiCall(t, "GET", w.srv+"/v1/account", bobSession, ""); code != 200 || out["account"] != "bob" {
-		t.Errorf("account by session: %d %v", code, out)
+	if code, out := apiCall(t, "GET", w.srv+"/v1/account", map[string]string{"Cookie": "session=bob"}, ""); code != 401 {
+		t.Errorf("account with only a cookie: %d %v, want 401", code, out)
 	}
 	if code, out := apiCall(t, "GET", w.srv+"/v1/account", nil, ""); code != 401 {
 		t.Errorf("account without credentials: %d %v", code, out)
@@ -140,22 +137,10 @@ func TestHTTPOperations(t *testing.T) {
 		t.Errorf("an unknown route: %d %v", code, out)
 	}
 
-	// A write by session needs the request header; by bearer it doesn't.
-	// Past the check, discarding an unknown nomination is a 404.
+	// Discarding an unknown nomination is a 404.
 	discard := w.srv + "/v1/nominations/n-0000/discard"
-	if code, out := apiCall(t, "POST", discard, bobSession, ""); code != 403 || errCode(out) != "forbidden" {
-		t.Errorf("session write without %s: %d %v", RequestHeader, code, out)
-	}
-	withHeader := map[string]string{"Cookie": "session=bob", RequestHeader: "1"}
-	if code, out := apiCall(t, "POST", discard, withHeader, ""); code != 404 {
-		t.Errorf("session write with %s: %d %v, want past the check", RequestHeader, code, out)
-	}
-	withHeader["Origin"] = "https://evil.example"
-	if code, out := apiCall(t, "POST", discard, withHeader, ""); code != 403 {
-		t.Errorf("session write from another origin: %d %v", code, out)
-	}
 	if code, out := apiCall(t, "POST", discard, bob, ""); code != 404 {
-		t.Errorf("bearer write: %d %v, want past the check", code, out)
+		t.Errorf("bearer write: %d %v", code, out)
 	}
 	if code, out := apiCall(t, "POST", discard, bob, `{"unknown":1}`); code != 400 || errCode(out) != "invalid" {
 		t.Errorf("a body with an unknown field: %d %v", code, out)

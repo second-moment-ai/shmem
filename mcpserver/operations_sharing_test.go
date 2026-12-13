@@ -9,13 +9,10 @@ import (
 )
 
 // The sharing operations over the HTTP API, one route each: what a
-// client gets back, the status each failure maps to, and the cross-site
-// check on a browser session's writes.
+// client gets back, and the status each failure maps to.
 func TestHTTPSharingOperations(t *testing.T) {
 	w := newFactAPIWorld(t)
 	t.Setenv("SHMEM_SCAN_PROVIDER", "mock") // scans never reach a real model
-	SetAPIAuth(fakeSession{users: w.users})
-	t.Cleanup(func() { SetAPIAuth(nil) })
 	alice := map[string]string{"Authorization": "Bearer alice-token"}
 	bob := map[string]string{"Authorization": "Bearer bob-token"}
 	carol := map[string]string{"Authorization": "Bearer carol-token"}
@@ -35,11 +32,9 @@ func TestHTTPSharingOperations(t *testing.T) {
 	if code, out := apiCall(t, "GET", w.srv+"/v1/sharing", carol, ""); code != 200 || out["sharing_off"] != true {
 		t.Errorf("sharing.get for carol, sharing off: %d %v", code, out)
 	}
-	code, out = apiCall(t, "PUT", w.srv+"/v1/sharing", map[string]string{"Cookie": "session=carol"}, `{"enabled":true}`)
-	want("sharing.set by session without the request header", 403, code, out)
-	code, out = apiCall(t, "PUT", w.srv+"/v1/sharing", map[string]string{"Cookie": "session=carol", RequestHeader: "1"}, `{"enabled":true}`)
+	code, out = apiCall(t, "PUT", w.srv+"/v1/sharing", carol, `{"enabled":true}`)
 	if code != 200 || out["enabled"] != true || out["changed"] != true {
-		t.Errorf("sharing.set by session: %d %v", code, out)
+		t.Errorf("sharing.set: %d %v", code, out)
 	}
 
 	// share_rules.get / share_rules.set
