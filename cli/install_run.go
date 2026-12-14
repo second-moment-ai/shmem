@@ -357,6 +357,7 @@ var autoImportHints = map[string]bool{
 	"shmem import --from claude-code": true,
 	"shmem import --from cursor":      true,
 	"shmem import --from codex-cli":   true,
+	"shmem import --from grok":        true,
 	"shmem import --from cline":       true,
 	"shmem import --from opencode":    true,
 }

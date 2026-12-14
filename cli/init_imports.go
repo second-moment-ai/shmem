@@ -49,6 +49,9 @@ func probeImportSources() []importProbe {
 	if p := probeCodex(home); p != nil {
 		out = append(out, *p)
 	}
+	if p := probeGrok(); p != nil {
+		out = append(out, *p)
+	}
 	if p := probeCline(home); p != nil {
 		out = append(out, *p)
 	}
@@ -120,6 +123,20 @@ func probeCodex(home string) *importProbe {
 		label:   "Codex CLI rollouts",
 		summary: fmtCount(len(matches), "rollout"),
 		hint:    "shmem import --from codex-cli",
+	}
+}
+
+// probeGrok counts the session directories under Grok Build's sessions
+// directory ($GROK_HOME or ~/.grok) that hold an update log.
+func probeGrok() *importProbe {
+	matches, err := filepath.Glob(filepath.Join(grokSessionsDir(), "*", "*", "updates.jsonl"))
+	if err != nil || len(matches) == 0 {
+		return nil
+	}
+	return &importProbe{
+		label:   "Grok Build sessions",
+		summary: fmtCount(len(matches), "session"),
+		hint:    "shmem import --from grok",
 	}
 }
 
@@ -307,6 +324,7 @@ var importersByHint = map[string]importerFn{
 	"shmem import --from claude-code": func() error { return runImportClaude("", time.Time{}, false, "") },
 	"shmem import --from cursor":      func() error { return runImportCursor(time.Time{}, false, "") },
 	"shmem import --from codex-cli":   func() error { return runImportCodex(time.Time{}, false, "") },
+	"shmem import --from grok":        func() error { return runImportGrok(time.Time{}, false, "") },
 	"shmem import --from cline":       func() error { return runImportCline(time.Time{}, false, "") },
 	"shmem import --from opencode":    func() error { return runImportOpenCode(time.Time{}, false, "") },
 	"shmem import --from chatgpt":     func() error { return runImportChatGPT("", time.Time{}, false, "") },

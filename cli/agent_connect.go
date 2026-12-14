@@ -74,6 +74,7 @@ const hookConnectInterval = 24 * time.Hour
 var agentConnectImports = map[string]string{
 	"claude-code": "shmem import --from claude-code",
 	"codex-cli":   "shmem import --from codex-cli",
+	"grok":        "shmem import --from grok",
 	"opencode":    "shmem import --from opencode",
 }
 

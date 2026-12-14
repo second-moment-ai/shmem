@@ -215,6 +215,7 @@ func TestImportersByHint_CoversAllPure(t *testing.T) {
 		"shmem import --from claude-code",
 		"shmem import --from cursor",
 		"shmem import --from codex-cli",
+		"shmem import --from grok",
 		"shmem import --from cline",
 		"shmem import --from chatgpt",
 	}
