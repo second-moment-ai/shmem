@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
 	"github.com/second-moment-ai/shmem/internal/storeloc"
 )
@@ -122,7 +123,7 @@ const CurrentSchemaVersion = 1
 
 // Open opens (creating if needed) the ledger under the given shmem root.
 func Open(root string) (*Ledger, error) {
-	return OpenAt(storeloc.Location{Root: root})
+	return OpenAt(projects.LocationOf(root))
 }
 
 // OpenAt opens (creating if needed) the ledger of the account at loc.
@@ -337,7 +338,7 @@ func (l *Ledger) ActiveShares() ([]Entry, error) {
 // under root, appends, and closes. Hooks and CLI paths that log a single
 // action use this to avoid holding the DB open.
 func AppendUnder(root string, e Entry) (Entry, error) {
-	return AppendAt(storeloc.Location{Root: root}, e)
+	return AppendAt(projects.LocationOf(root), e)
 }
 
 // AppendAt is AppendUnder for the account at loc.
