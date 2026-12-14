@@ -187,8 +187,8 @@ copy)").
 
 Links follow the share. Unsharing a fact, or the copy that stands in for
 it, retires its links. `--amend` shares a new fact in its place, so the
-link moves to the revision, and amending an edited copy still links from
-your original. Re-sharing a redacted fact, or editing a fact again,
+link moves to the revision, and amending a copy (edited or redacted)
+still links from your original. Re-sharing a redacted fact, or editing a fact again,
 mints a new copy with a new link.
 
 **Opening a link.** In a terminal signed in to the server,

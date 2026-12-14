@@ -699,25 +699,18 @@ func editProvenance(facts []types.Fact) []string {
 	return out
 }
 
-// editedFrom is the fact an edit of f stands in for: f itself, or when
-// f is an edited copy already, the fact f was edited from, so a
-// revision of a revision (an --amend of the copy) still links from the
-// original.
-func editedFrom(f types.Fact) string {
-	if from := f.Metadata[sharing.MetaEditedFrom]; from != "" {
-		return from
-	}
-	return string(f.ID)
-}
-
 // revisionProject is the project an edit of f is minted in: f's own,
-// unless f is there because it was shared there. Minted into a project
-// it was shared to, a revision would reach that audience without a
-// share, and the share placing it (an --amend's) would find it already
-// there.
+// unless f's own project is one with an audience that holds it (it was
+// shared there, or captured straight into a granted project). Minted
+// there, a revision would reach that audience without a share, and the
+// share placing it (an --amend's) would find it already there.
 func revisionProject(p sharing.Publisher, f types.Fact) string {
-	for _, s := range p.ShippedAs(string(f.ID)) {
-		if s.FactID == string(f.ID) && p.OwnTarget(s.Target) == p.OwnTarget(f.Project) {
+	placed, err := p.SharesOf(string(f.ID))
+	if err != nil {
+		return ""
+	}
+	for _, m := range placed {
+		if p.OwnTarget(m.Project) == p.OwnTarget(f.Project) {
 			return ""
 		}
 	}

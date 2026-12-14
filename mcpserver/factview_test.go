@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -153,6 +154,78 @@ func TestShareShowPermalinksOfAnEditedShare(t *testing.T) {
 	if same := shareEdited(w.kept, "  a private note\n"); same != w.kept {
 		t.Errorf("an unchanged edit shipped %s, want the fact itself (%s)", same, w.kept)
 	}
+}
+
+// Amending a copy keeps the original linked to what its target holds,
+// whatever made the copy: a revision of a filter-redacted copy is a
+// revision of the original, a revision the filters redact as it ships is
+// still the original's edited copy, and a fact captured straight into a
+// granted project can be amended there.
+func TestAmendedCopiesStayLinkedToTheOriginal(t *testing.T) {
+	w := newFactAPIWorld(t)
+	rules := filepath.Join(w.users, "alice", "projects", "team", ".shmemignore")
+	if err := os.MkdirAll(filepath.Dir(rules), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rules, []byte("s/tok-[0-9]+/[TOKEN]/g\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	show := func(id string) FactView {
+		t.Helper()
+		var v FactView
+		if err := json.Unmarshal([]byte(call(t, w.alice, "share_show", map[string]any{"fact_id": id})), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	share := func(id, edited string) string {
+		t.Helper()
+		args := map[string]any{"fact_ids": []string{id}, "to": "team"}
+		if edited != "" {
+			args["edited_content"] = edited
+		}
+		var res ShareResult
+		if _, err := w.alice.CallToolStructured(context.Background(), "share_facts", args, &res); err != nil || len(res.FactIDs) != 1 {
+			t.Fatalf("share_facts %v = %+v, %v", args, res, err)
+		}
+		return res.FactIDs[0]
+	}
+	// amend is what `shmem share --amend id` does in one space.
+	amend := func(id, edited string) string {
+		t.Helper()
+		revision := share(id, edited)
+		call(t, w.alice, "unshare_facts", map[string]any{"fact_id": id, "from": "team", "only_this": true})
+		return revision
+	}
+	wantLink := func(of, shipped string) {
+		t.Helper()
+		got := show(of).Permalinks
+		if len(got) != 1 || got[0].Target != "team" || got[0].FactID != shipped || got[0].Form != "edited" {
+			t.Errorf("permalinks of %s = %+v, want the edited copy %s in team", of, got, shipped)
+		}
+	}
+
+	// A filter-redacted copy, amended.
+	orig := factIDIn(t, call(t, w.alice, "add_memory", map[string]any{"content": "deploy with tok-1234"}))
+	redacted := share(orig, "")
+	if redacted == orig {
+		t.Fatal("the share filters left the fact as written")
+	}
+	revision := amend(redacted, "deploy with the release token")
+	wantLink(orig, revision)
+
+	// An edited revision the filters redact as it ships.
+	orig2 := factIDIn(t, call(t, w.alice, "add_memory", map[string]any{"content": "rotate the keys"}))
+	standIn := share(orig2, "rotate the keys, tok-5678 first")
+	wantLink(orig2, standIn)
+	if d := show(standIn).Derived; d == nil || d.Kind != "edited" {
+		t.Errorf("redacted revision's derived = %+v, want edited", d)
+	}
+
+	// A fact captured straight into the granted project, amended there.
+	captured := factIDIn(t, call(t, w.alice, "add_memory", map[string]any{"content": "the cache is cold on Mondays", "project": "team"}))
+	revision = amend(captured, "the cache is cold on Monday mornings")
+	wantLink(captured, revision)
 }
 
 func get(t *testing.T, url string, header map[string]string) (*http.Response, string) {

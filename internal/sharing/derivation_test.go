@@ -181,6 +181,62 @@ func TestShippedAs(t *testing.T) {
 	}
 }
 
+// An edited copy the share filters redact as it ships is still the
+// original's edited copy, and a revision of a redacted copy is a revision
+// of the original it stands in for.
+func TestRedactedEditsKeepTheirOriginal(t *testing.T) {
+	p, ids := newTestPublisher(t)
+	src := string(ids[0])
+	writeProjectIgnore(t, p.Root, "team-memories", "s/tok-[0-9]+/[TOKEN]/g\n")
+	edited, err := p.MintFact("the clamp needs tok-1234", "", map[string]string{"distilled_from": src, MetaEditedFrom: src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := p.Share([]string{string(edited)}, "team-memories")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantProject(t, "team-memories")
+	standIn := res.FactIDs[0]
+	if standIn == string(edited) {
+		t.Fatal("the filters left the edit as written")
+	}
+	if got, want := p.ShippedAs(src), []Shipped{{"team-memories", standIn, ShippedEdited}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ShippedAs = %+v, want %+v", got, want)
+	}
+	facts, err := p.LoadFacts([]string{standIn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := p.DerivationOf(facts[0]); d.Kind != DerivedEdited || !reflect.DeepEqual(d.SourceIDs, []string{src}) {
+		t.Errorf("stand-in's derivation = %+v, want edited from %s", d, src)
+	}
+	if got := p.EditedFrom(facts[0]); got != src {
+		t.Errorf("EditedFrom(stand-in) = %s, want %s", got, src)
+	}
+
+	// A copy the filters redacted from a fact shared as written names
+	// its original through the ledger.
+	other, err := p.MintFact("deploy with tok-5678", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = p.Share([]string{string(other)}, "team-memories")
+	if err != nil {
+		t.Fatal(err)
+	}
+	copies, err := p.LoadFacts(res.FactIDs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.EditedFrom(copies[0]); got != string(other) {
+		t.Errorf("EditedFrom(redacted copy) = %s, want %s", got, other)
+	}
+	if got := p.EditedFrom(types.Fact{ID: "plain"}); got != "plain" {
+		t.Errorf("EditedFrom(plain) = %s", got)
+	}
+}
+
 // A fact that isn't in the root is ErrFactNotFound, which callers tell
 // apart from a failure to read the store.
 func TestVisibilityOfMissingFact(t *testing.T) {

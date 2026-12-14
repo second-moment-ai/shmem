@@ -76,22 +76,51 @@ func (p Publisher) DerivationOf(f types.Fact) Derivation {
 		return Derivation{}
 	}
 	d := Derivation{Kind: DerivedRedacted}
+	if src := p.redactedSource(f.ID); src != "" {
+		d.SourceIDs = []string{src}
+	}
+	return d
+}
+
+// redactedSource is the fact a filter-redacted copy stands in for, as
+// the ledger recorded when the copy was shared, or "".
+func (p Publisher) redactedSource(id types.FactID) string {
 	ledger, err := shares.Open(p.Root)
 	if err != nil {
-		return d
+		return ""
 	}
 	defer ledger.Close()
-	entries, err := ledger.List(shares.Filter{Unit: shares.UnitFact, Selector: string(f.ID), Action: shares.ActionPublish})
+	entries, err := ledger.List(shares.Filter{Unit: shares.UnitFact, Selector: string(id), Action: shares.ActionPublish})
 	if err != nil {
-		return d
+		return ""
 	}
 	for _, e := range entries {
 		if src := e.Refs["redacted_source"]; src != "" {
-			d.SourceIDs = []string{src}
-			break
+			return src
 		}
 	}
-	return d
+	return ""
+}
+
+// EditedFrom is the fact an edit of f stands in for: f itself, unless f
+// is a copy that shipped in another fact's place, whose edit is a
+// revision of that original: an edited copy (its edited_from), a copy
+// the share filters redacted (the ledger's redacted_source), or a
+// redacted nomination's stand-in. So amending a copy keeps the original
+// linked to what its target holds.
+func (p Publisher) EditedFrom(f types.Fact) string {
+	if from := f.Metadata[MetaEditedFrom]; from != "" {
+		return from
+	}
+	if from := standInSource(f); from != "" {
+		return from
+	}
+	if f.Metadata[redactedByKey] != "" {
+		if d := p.redactedSource(f.ID); d != "" {
+			return d
+		}
+	}
+	return string(f.ID)
 }
 
 // Shipped forms: how a fact reached a target.
