@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/ignoresync"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
@@ -28,6 +29,15 @@ import (
 // structured result into dst when given, and returns its text. A
 // variable so tests can answer for the server.
 var shareTool = func(ctx context.Context, tool string, args map[string]any, dst any) (string, error) {
+	if err := beforeShareCall(ctx, tool); err != nil {
+		return "", err
+	}
+	return shareclient.Call(ctx, tool, args, dst)
+}
+
+// beforeShareCall brings the server up to date with this machine before
+// a sharing call that needs it.
+func beforeShareCall(ctx context.Context, tool string) error {
 	switch tool {
 	case "share_facts", "distill_facts", "scan_shares", "import_share_history":
 		// The facts must be on the server first: push writes still
@@ -35,7 +45,20 @@ var shareTool = func(ctx context.Context, tool string, args map[string]any, dst 
 		// moved nomination may name.
 		flushQueuedWrites(ctx)
 	}
-	return shareclient.Call(ctx, tool, args, dst)
+	switch tool {
+	case "share_facts", "scan_shares":
+		// The server filters what these share (a scan, through
+		// share-mode rules) with its copy of the .shmemignore rules: a
+		// rule edited here must reach it first, or the share goes out
+		// under the old rules. An edit that can't be sent stops it.
+		return syncIgnoreBeforeShare(ctx)
+	case "share_show":
+		// The preview is filtered the same way; it shares nothing, so
+		// an edit that can't be sent only leaves it stale, and the
+		// share itself stops.
+		_ = syncIgnoreBeforeShare(ctx)
+	}
+	return nil
 }
 
 // flushQueuedWrites pushes the pending queue to the default remote,
@@ -92,8 +115,8 @@ func requireShareServer(cmd *cobra.Command, _ []string) error {
 
 // shareErr restates a server's sharing error for the CLI.
 func shareErr(err error) error {
-	if err == nil {
-		return nil
+	if err == nil || errors.As(err, new(*ignoresync.ShareBlockedError)) {
+		return err
 	}
 	msg := err.Error()
 	if i := strings.Index(msg, " returned error: "); i >= 0 && strings.HasPrefix(msg, "remotedb: ") {

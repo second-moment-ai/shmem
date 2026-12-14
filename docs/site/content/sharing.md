@@ -304,7 +304,11 @@ still hold the fact, and `--everywhere` retracts from all of them.
    then your global rules and shmem's built-in credential rules. A
    redact/substitute hit mints the cleaned content as a new private fact
    and ships that — every shared fact is byte-identical to a fact in
-   your store. A drop hit blocks the share loudly.
+   your store. A drop hit blocks the share loudly. The filters run on
+   your server, with your account's copy of the rules: a share from this
+   machine first sends any edits you've made to your `.shmemignore`
+   files here, and stops if it can't (see
+   [.shmemignore](../shmemignore/)).
 3. **The ledger**: every act — shares, unshares, grants, discards, forgets — in an
    append-only private record.
 

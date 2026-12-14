@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/ignoresync"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/sharing"
@@ -163,7 +165,7 @@ func shareTo(ctx context.Context, ids []string, nomID string, targets []string, 
 		}
 		var res shareResult
 		if _, err := shareTool(ctx, "share_facts", args, &res); err != nil {
-			if nomID != "" && target == "" {
+			if nomID != "" && target == "" && !errors.As(err, new(*ignoresync.ShareBlockedError)) {
 				// The aim was copied from a rule at scan time, or chosen
 				// since; fixing the rule does not retarget a staged
 				// nomination.
