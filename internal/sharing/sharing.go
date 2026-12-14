@@ -971,8 +971,12 @@ func (p Publisher) mintFiltered(srcFacts []types.Fact, filtered []string) ([]typ
 			continue
 		}
 		redacted := p.standIn(f, filtered[i], "share-filter")
-		if df := f.Metadata["distilled_from"]; df != "" {
-			redacted.Metadata["distilled_from"] = df
+		// Provenance carries over: a redacted revision is still the
+		// edited copy of its original (see ShippedAs).
+		for _, k := range []string{"distilled_from", MetaEditedFrom} {
+			if v := f.Metadata[k]; v != "" {
+				redacted.Metadata[k] = v
+			}
 		}
 		if err := p.insertLocal(redacted); err != nil {
 			return nil, nil, nil, fmt.Errorf("minting redacted fact failed: %w", err)

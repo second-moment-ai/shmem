@@ -57,6 +57,7 @@ var structuralMeta = map[string]bool{
 	types.MetaNarrated: true,
 	"redacted_by":      true,
 	"distilled_from":   true,
+	"edited_from":      true,
 
 	// Capture provenance. It reaches the model only as an own fact's
 	// stamp line (see stampLine), never as attribution: as attribution it
