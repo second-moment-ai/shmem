@@ -11,12 +11,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
+	"github.com/second-moment-ai/shmem/internal/storeloc"
 
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -49,6 +51,18 @@ type Queue struct {
 // NOT yet reached the remote, so an older binary silently misreading a newer
 // queue drops pushes rather than costing a re-sync.
 const CurrentSchemaVersion = 1
+
+// OpenAt creates or attaches to the push queue of the account at loc.
+func OpenAt(loc storeloc.Location) (*Queue, error) {
+	return Open(loc.QueueDir())
+}
+
+// Exists reports whether the account at loc has a queue directory, so a
+// read-only caller can skip opening (and so creating) one.
+func Exists(loc storeloc.Location) bool {
+	_, err := os.Stat(loc.QueueDir())
+	return err == nil
+}
 
 // Open creates or attaches to a queue at dir/queue.db (0700 perms).
 func Open(dir string) (*Queue, error) {

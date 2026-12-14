@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/projectname"
+	"github.com/second-moment-ai/shmem/internal/storeloc"
 	"github.com/second-moment-ai/shmem/internal/warn"
 )
 
@@ -85,6 +86,12 @@ var (
 	ErrAlreadyExists = errors.New("project already exists")
 	ErrDeleteDefault = errors.New("cannot delete the default project")
 )
+
+// ActiveLocation is where this process's account keeps its stores: the
+// shmem root and the active fact database.
+func ActiveLocation() storeloc.Location {
+	return storeloc.Location{Root: GetShmemRoot(), DBPath: GetActiveDBPath()}
+}
 
 // GetShmemRoot returns the root shmem directory.
 // Uses SHMEM_ROOT env var if set, otherwise ~/.shmem.

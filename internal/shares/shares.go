@@ -25,6 +25,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
+	"github.com/second-moment-ai/shmem/internal/storeloc"
 )
 
 // Action is what happened.
@@ -102,7 +103,7 @@ type Ledger struct {
 
 // Path returns the ledger file path under root.
 func Path(root string) string {
-	return filepath.Join(root, "shares.db")
+	return storeloc.Location{Root: root}.LedgerPath()
 }
 
 // CurrentSchemaVersion is the on-disk schema this binary writes to
@@ -122,10 +123,16 @@ const CurrentSchemaVersion = 1
 
 // Open opens (creating if needed) the ledger under the given shmem root.
 func Open(root string) (*Ledger, error) {
-	if err := os.MkdirAll(root, 0700); err != nil {
+	return OpenAt(storeloc.Location{Root: root})
+}
+
+// OpenAt opens (creating if needed) the ledger of the account at loc.
+func OpenAt(loc storeloc.Location) (*Ledger, error) {
+	path := loc.LedgerPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, fmt.Errorf("create shmem root: %w", err)
 	}
-	db, err := sql.Open("sqlite", Path(root)+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, fmt.Errorf("open shares ledger: %w", err)
 	}
@@ -141,14 +148,14 @@ func Open(root string) (*Ledger, error) {
 	}
 	// The first query opened the database in WAL mode, creating its
 	// files under the umask; it holds memory content, so keep it private.
-	sqlitedrv.RestrictFileModes(Path(root))
+	sqlitedrv.RestrictFileModes(path)
 	if onDisk > CurrentSchemaVersion {
 		db.Close()
 		return nil, fmt.Errorf(
 			"shares ledger at %s was created by a newer version of shmem "+
 				"(on-disk schema v%d, this binary understands v%d) — "+
 				"upgrade shmem to open it: shmem upgrade",
-			Path(root), onDisk, CurrentSchemaVersion)
+			path, onDisk, CurrentSchemaVersion)
 	}
 
 	if _, err := db.Exec(schema); err != nil {
@@ -167,7 +174,7 @@ func Open(root string) (*Ledger, error) {
 	}
 
 	// User-private, matching the rest of the shmem data files.
-	os.Chmod(Path(root), 0600)
+	os.Chmod(path, 0600)
 	return &Ledger{db: db}, nil
 }
 
@@ -331,7 +338,12 @@ func (l *Ledger) ActiveShares() ([]Entry, error) {
 // under root, appends, and closes. Hooks and CLI paths that log a single
 // action use this to avoid holding the DB open.
 func AppendUnder(root string, e Entry) (Entry, error) {
-	l, err := Open(root)
+	return AppendAt(storeloc.Location{Root: root}, e)
+}
+
+// AppendAt is AppendUnder for the account at loc.
+func AppendAt(loc storeloc.Location, e Entry) (Entry, error) {
+	l, err := OpenAt(loc)
 	if err != nil {
 		return Entry{}, err
 	}

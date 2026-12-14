@@ -206,7 +206,7 @@ func Forget(pub sharing.Publisher, req ForgetRequest) (ForgetResult, error) {
 	if err := ib.Remove(ids); err != nil {
 		return ForgetResult{}, err
 	}
-	if ledger, lerr := shares.Open(pub.Root); lerr == nil {
+	if ledger, lerr := shares.OpenAt(pub.Loc()); lerr == nil {
 		for _, it := range going {
 			_, _ = ledger.Append(shares.Entry{
 				ActorUser:  pub.ActorUser,

@@ -60,11 +60,8 @@ func runAdminQueue(flush, clear, tailLog bool) error {
 		return nil
 	}
 
-	queueDir, err := hostedDir("pending")
-	if err != nil {
-		return fmt.Errorf("queue: %w", err)
-	}
-	queue, err := pending.Open(queueDir)
+	loc := projects.ActiveLocation()
+	queue, err := pending.OpenAt(loc)
 	if err != nil {
 		return fmt.Errorf("open queue: %w", err)
 	}
@@ -80,7 +77,7 @@ func runAdminQueue(flush, clear, tailLog bool) error {
 	}
 
 	if tailLog {
-		logPath := filepath.Join(queueDir, "log.jsonl")
+		logPath := filepath.Join(loc.QueueDir(), "log.jsonl")
 		if data, err := os.ReadFile(logPath); err == nil {
 			fmt.Print(string(data))
 		} else {
