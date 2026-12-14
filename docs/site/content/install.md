@@ -85,6 +85,8 @@ Writes the same three hooks to `~/.grok/hooks/shmem.json` (or `$GROK_HOME/hooks/
 
 Grok also runs the hooks and MCP servers in Claude Code's and Cursor's user config. With shmem wired for Claude Code on the same machine, Grok sessions were already being captured through those; shmem saves each event once whichever hook reports it, and labels it `grok` either way. A subagent's opening prompt is saved as the agent's words, not yours. In the interactive TUI Grok asks before running each memory tool until you choose "Always allow".
 
+Grok ignores what a hook prints when you send a prompt, so shmem's notes to the agent (a share nomination to offer, an auto-share to announce, a reminder to sign in) reach it with the result of the turn's first tool call instead. A turn with no tool call carries none; the note waits for the next one.
+
 ### OpenCode
 
 Registers the `shmem-mcp` server and the `shmem-opencode` capture plugin in `~/.config/opencode/opencode.json`. OpenCode installs the plugin from npm on next startup.

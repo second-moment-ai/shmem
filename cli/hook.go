@@ -127,10 +127,9 @@ func newHookUserMessageCmd() *cobra.Command {
 			// additionalContext with this prompt, even one that leaves
 			// nothing to save once system blocks are stripped. Not under
 			// Grok Build, which discards an allowing prompt hook's
-			// output: taking them there would spend notices that the
-			// user's other agents would have shown.
+			// output: the tool-use hook delivers them there.
 			if agent := resolveCallerAgent(cmd); agent != caller.Grok {
-				deliverHookContext(payload.Cwd, agent)
+				deliverHookContext("UserPromptSubmit", payload.Cwd, agent)
 			}
 
 			// Keep a claude.ai shmem connector's rules current for one
@@ -243,6 +242,8 @@ type hookToolUseInput struct {
 	ToolUseID    string          `json:"tool_use_id"`
 	SessionID    string          `json:"session_id"`
 	Cwd          string          `json:"cwd"`
+	// SubagentType is set by Grok Build in a subagent's session.
+	SubagentType string `json:"subagentType"`
 }
 
 func newHookToolUseCmd() *cobra.Command {
@@ -271,6 +272,16 @@ func newHookToolUseCmd() *cobra.Command {
 			joinReadToolUse(payload.ToolName, payload.ToolUseID, payload.SessionID)
 			joinBashRead(payload.ToolName, payload.ToolInput, payload.ToolUseID, payload.SessionID, payload.Cwd)
 
+			// Grok Build reads a hook's additionalContext only after a
+			// tool call, so the sign-in nudge and the scan delta ride
+			// with this result rather than with the prompt. Whether or
+			// not the call itself is worth saving; not in a subagent's
+			// session, which does not talk to the user.
+			agent := resolveCallerAgent(cmd)
+			if agent == caller.Grok && payload.SubagentType == "" {
+				deliverHookContext("PostToolUse", payload.Cwd, agent)
+			}
+
 			content := formatToolUseFact(payload)
 			if content == "" {
 				return run.skip(skipEmpty)
@@ -287,7 +298,6 @@ func newHookToolUseCmd() *cobra.Command {
 				return nil
 			}
 
-			agent := resolveCallerAgent(cmd)
 			return saveToMemoryMeta(content, types.SourceTool, payload.Cwd, agent, payload.SessionID,
 				sessionFields(input, nil))
 		},

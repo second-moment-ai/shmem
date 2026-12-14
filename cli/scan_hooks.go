@@ -16,7 +16,8 @@ import (
 // scans produced into a local inbox; the UserPromptSubmit hook delivers
 // the inbox (new drafts to offer, auto-shares to announce) to the agent
 // as additionalContext with the user's next message, without waiting on
-// the network. The server's delivery cursor is separate from its scan
+// the network. Grok Build discards a prompt hook's output, so there the
+// PostToolUse hook delivers it, next to the turn's first tool result. The server's delivery cursor is separate from its scan
 // cursor and from status's fixed window — an agent consuming updates can
 // never hide anything from the human surfaces.
 //
@@ -46,11 +47,12 @@ func maybeSpawnScan(string) {
 	c.Process.Release()
 }
 
-// deliverHookContext is called from the UserPromptSubmit hook. It
-// prints the Claude Code hook JSON that injects what shmem has to tell
-// the agent as additionalContext, if anything: a nudge to sign in and
-// the scan delta.
-func deliverHookContext(cwd, agent string) {
+// deliverHookContext prints the hook JSON that injects what shmem has to
+// tell the agent as additionalContext, if anything: a nudge to sign in
+// and the scan delta. event is the hook event it is called from, which
+// the output must name: UserPromptSubmit, or PostToolUse under an agent
+// that reads context only from that one.
+func deliverHookContext(event, cwd, agent string) {
 	var parts []string
 	for _, p := range []string{signInReminder(cwd, agent), scanDelta()} {
 		if p != "" {
@@ -62,7 +64,7 @@ func deliverHookContext(cwd, agent string) {
 	}
 	out := map[string]any{
 		"hookSpecificOutput": map[string]any{
-			"hookEventName":     "UserPromptSubmit",
+			"hookEventName":     event,
 			"additionalContext": strings.Join(parts, "\n\n"),
 		},
 	}
