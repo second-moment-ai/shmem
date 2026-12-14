@@ -414,6 +414,10 @@ func formatBuiltinToolResponse(toolName string, raw json.RawMessage) string {
 			text, ok = formatEditResponse(obj)
 		case "Write":
 			text, ok = formatWriteResponse(obj)
+		default:
+			// Grok Build's tools go by other names (read_file,
+			// run_terminal_command) and tag their results by kind.
+			text, ok = formatGrokToolResponse(obj)
 		}
 		if ok {
 			if strings.TrimSpace(text) == "" {
