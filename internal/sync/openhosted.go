@@ -12,6 +12,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/storeloc"
 )
 
 // OpenHosted wraps local with a SyncedMemoryDB targeting the named
@@ -58,11 +59,7 @@ func openHosted(local *db.MemoryDB, remoteName string, dial bool) (*SyncedMemory
 		return dir, true
 	}
 
-	queueDir, ok := mkdir("pending")
-	if !ok {
-		return nil, func() {}
-	}
-	queue, err := pending.Open(queueDir)
+	queue, err := pending.OpenAt(storeloc.Location{Root: root})
 	if err != nil {
 		return nil, func() {}
 	}
