@@ -64,7 +64,7 @@ from the act of sharing into it.
 | `shmem share <ids> [--to <target>]` | Adds memberships placing the facts in the target. A span of ids shares together and is remembered as a span. |
 | `shmem share --since 2h [--about topic]` | Distills a window of your captures into ONE new fact, a step-by-step record of what happened in reported speech (`User asked…`, `Agent ran…`; provenance stays private), and shares that. |
 | `shmem share <id> --edit` | Opens $EDITOR; the saved revision is minted as a new fact and that is what ships. |
-| `shmem share --amend <id>` | Retract-and-replace: unshares the fact from every space it's in, opens $EDITOR, mints the revision, shares it to the same spaces. |
+| `shmem share --amend <id>` | Retract-and-replace: unshares the fact from every space it's in, opens $EDITOR, mints the revision, shares it to the same spaces. A fact that reached its spaces only as copies (redacted, edited, narrated) isn't amended itself: the command lists each copy with the command that amends it. |
 | `shmem share show <id>` | Live visibility: which audience-bearing spaces hold the fact, joined with each project's grants. Computed from memberships, never replayed from history. |
 | `shmem share link <id> [--to <target>]` | Links that open a shared fact for the people it reached, one per target (see [Linking to a shared fact](#linking-to-a-shared-fact)). With `--to`, just that target's URL, ready to paste into Slack or any chat. `--mrkdwn` prints `<link\|title>` for messages sent through Slack's API. |
 | `shmem unshare <id>` | Removes the membership. Retracts the whole span by default (`--only` for one fact); `--from` picks a space, `--everywhere` retracts from all. Warns when other granted spaces still hold the fact. |

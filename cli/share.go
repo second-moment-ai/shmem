@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -344,6 +345,9 @@ func runShareAmend(ctx context.Context, f *shareFlags) error {
 		return err
 	}
 	if len(v.Placements) == 0 {
+		if copies := amendableCopies(v); copies != "" {
+			return fmt.Errorf("%s isn't shared itself; these copies of it are:\n%s", f.amend, copies)
+		}
 		return fmt.Errorf("%s is not currently shared anywhere — use 'shmem share %s --edit' to revise-and-share a private fact", f.amend, f.amend)
 	}
 	var targets []string
@@ -405,6 +409,33 @@ func runShareAmend(ctx context.Context, f *shareFlags) error {
 	}
 	return fmt.Errorf("amend incomplete in %d of %d space(s):\n  %s%s",
 		len(failures), len(targets), strings.Join(failures, "\n  "), hint)
+}
+
+// amendableCopies lists the copies of v that reached a target in its
+// place (a redacted, edited or distilled fact, a narrated line), one per
+// line, each with the command that amends it, or "" when there are none.
+// A narrated line is one of a record's several facts, set in the place
+// of the fact it narrates; a revision of it alone would ship as a
+// separate fact, out of the record, so it gets no command.
+func amendableCopies(v showView) string {
+	var b strings.Builder
+	w := tabwriter.NewWriter(&b, 0, 0, 3, ' ', 0)
+	for _, l := range v.Permalinks {
+		if l.FactID == v.ID {
+			continue
+		}
+		short := l.FactID
+		if len(short) > 8 {
+			short = short[:8] + "…"
+		}
+		how := "shmem share --amend " + l.FactID
+		if l.Form == sharing.ShippedNarrated {
+			how = "(one line of a narrated record: --amend can't revise it alone)"
+		}
+		fmt.Fprintf(w, "  %s\t%s copy\t%s\t%s\n", l.Target, l.Form, short, how)
+	}
+	w.Flush()
+	return strings.TrimRight(b.String(), "\n")
 }
 
 // saveAmendDraft keeps an amend's edited text when no share took it.
