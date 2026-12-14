@@ -41,7 +41,8 @@ func newInstallCmd() *cobra.Command {
 
   - creates the memory store (~/.shmem, or $SHMEM_ROOT)
   - wires every agent it detects — Claude Code, Codex CLI, Antigravity,
-    OpenCode — with capture hooks and a short note on recalling memory
+    Grok Build, OpenCode — with capture hooks and a short note on
+    recalling memory
   - imports those agents' past sessions (Claude Code, Codex, Cursor,
     Cline, OpenCode), printing progress as it goes
   - finds an LLM for answering questions, in this order: an existing
@@ -67,7 +68,7 @@ without --yes (otherwise it says how):
 
 On a signed-in machine it turns Claude Code's claude.ai shmem connector
 off, since local shmem covers the same account. Claude Code's config directory honors CLAUDE_CONFIG_DIR,
-Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
+Codex's CODEX_HOME, Grok Build's GROK_HOME, and OpenCode's XDG_CONFIG_HOME.
 
   shmem install                       # everything detected
   shmem install --for codex-cli       # wire one agent only
@@ -110,7 +111,7 @@ Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
 // Gemini CLI is deliberately absent: it is deprecated in favor of
 // Antigravity, so it is no longer advertised. normalizeHost and
 // installHosts still handle it, so existing setups keep working.
-var autoInstallableHosts = []string{"claude-code", "codex-cli", "antigravity", "opencode"}
+var autoInstallableHosts = []string{"claude-code", "codex-cli", "antigravity", "grok", "opencode"}
 
 // manualHosts are recognized hosts that shmem cannot wire unattended —
 // either the harness has no public hooks API (cursor) or the config lives
@@ -279,6 +280,9 @@ func detectConfiguredHosts() []string {
 	}
 	if dir := antigravityConfigDir(); dir != "" {
 		mark(filepath.Join(dir, "hooks.json"), "antigravity")
+	}
+	if grokConfigDir() != "" {
+		mark(grokHooksFile(), "grok")
 	}
 	return hosts
 }

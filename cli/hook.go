@@ -62,7 +62,7 @@ func newHookCmd() *cobra.Command {
 // SHMEM_CALLER_AGENT, then the agent detected from the environment.
 func resolveCallerAgent(cmd *cobra.Command) string {
 	flag, _ := cmd.Flags().GetString("caller-agent")
-	a, _ := caller.Resolve(flag, os.Getenv)
+	a, _ := caller.ResolveHook(flag, os.Getenv)
 	return a
 }
 
@@ -71,6 +71,9 @@ type hookUserMessageInput struct {
 	Prompt    string `json:"prompt"`
 	SessionID string `json:"session_id"`
 	Cwd       string `json:"cwd"`
+	// SubagentType is set by Grok Build when the prompt opens a subagent's
+	// session: the parent model wrote it, not the user.
+	SubagentType string `json:"subagentType"`
 }
 
 func newHookUserMessageCmd() *cobra.Command {
@@ -107,6 +110,9 @@ func newHookUserMessageCmd() *cobra.Command {
 			origin, prompt := classifyUserTurn(raw)
 			source := types.SourceUser
 			var extra map[string]string
+			if origin == injected.Human && payload.SubagentType != "" {
+				origin = injected.Agent
+			}
 			if origin == injected.Agent {
 				source = types.SourceLLM
 				extra = map[string]string{"origin": origin.String()}

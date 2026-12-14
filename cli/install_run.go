@@ -103,6 +103,15 @@ func installHosts() []installHost {
 			},
 		},
 		{
+			name:   "grok",
+			label:  "Grok Build",
+			wiring: "capture hooks, memory tools (MCP) and a recall note in rules/shmem.md",
+			present: func() bool {
+				return dirExists(grokConfigDir()) || onPath("grok")
+			},
+			wire: wireGrok,
+		},
+		{
 			name:   "opencode",
 			label:  "OpenCode",
 			wiring: "memory tools (MCP), a capture plugin and a recall note in shmem.md",
@@ -218,7 +227,7 @@ func runInstall(opts installOpts) error {
 	// that failed here.
 	recordPresentAgents(opts.noImport, failed)
 	if wired == 0 && len(failed) == 0 {
-		fmt.Printf("  %s no supported agents found (Claude Code, Codex, Antigravity, OpenCode).\n", markNote())
+		fmt.Printf("  %s no supported agents found (Claude Code, Codex, Antigravity, Grok Build, OpenCode).\n", markNote())
 		fmt.Println(dim("    Install one and shmem connects it the next time it runs."))
 	} else {
 		fmt.Println(dim("    From now on, their sessions are saved to memory automatically."))

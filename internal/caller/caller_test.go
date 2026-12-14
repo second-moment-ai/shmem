@@ -25,6 +25,11 @@ func TestResolve(t *testing.T) {
 		{"gemini inside claude code is gemini", "", map[string]string{"CLAUDECODE": "1", "GEMINI_CLI": "1"}, Gemini, FromDetected},
 		{"pi", "", map[string]string{"PI_CODING_AGENT": "true"}, Pi, FromDetected},
 		{"pi inside claude code is pi", "", map[string]string{"CLAUDECODE": "1", "AI_AGENT": "claude-code_x", "PI_CODING_AGENT": "true"}, Pi, FromDetected},
+		{"grok by GROK_AGENT", "", map[string]string{"GROK_AGENT": "1"}, Grok, FromDetected},
+		{"grok inside claude code is grok", "", map[string]string{"CLAUDECODE": "1", "GROK_AGENT": "1"}, Grok, FromDetected},
+		{"codex inside grok is codex", "", map[string]string{"GROK_AGENT": "1", "CODEX_THREAD_ID": "t"}, Codex, FromDetected},
+		{"grok hook", "", map[string]string{"GROK_HOOK_EVENT": "stop", "CLAUDECODE": "1"}, Grok, FromDetected},
+		{"GROK_AGENT naming an agent definition isn't grok", "", map[string]string{"GROK_AGENT": "reviewer"}, CLI, FromDefault},
 		{"GEMINI_CLI other than 1 isn't gemini", "", map[string]string{"GEMINI_CLI": "true"}, CLI, FromDefault},
 		{"CLAUDECODE other than 1 isn't claude code", "", map[string]string{"CLAUDECODE": "0"}, CLI, FromDefault},
 		{"unrelated AI_AGENT isn't claude code", "", map[string]string{"AI_AGENT": "other-agent"}, CLI, FromDefault},
@@ -37,5 +42,18 @@ func TestResolve(t *testing.T) {
 				t.Fatalf("Resolve = (%q, %q), want (%q, %q)", got, src, c.want, c.source)
 			}
 		})
+	}
+}
+
+func TestResolveHook(t *testing.T) {
+	// Under a Grok hook, Grok's marker wins over the flag and the env label.
+	got, src := ResolveHook("claude-code", env(map[string]string{"GROK_HOOK_EVENT": "post_tool_use", "SHMEM_CALLER_AGENT": "x"}))
+	if got != Grok || src != FromDetected {
+		t.Fatalf("ResolveHook under Grok = (%q, %q), want (%q, %q)", got, src, Grok, FromDetected)
+	}
+	// Anywhere else it is Resolve.
+	got, src = ResolveHook("claude-code", env(map[string]string{"GROK_AGENT": "1"}))
+	if got != "claude-code" || src != FromFlag {
+		t.Fatalf("ResolveHook outside a Grok hook = (%q, %q), want the flag", got, src)
 	}
 }

@@ -41,7 +41,7 @@ func TestResolveCallerAgent_EnvFallback(t *testing.T) {
 // so a test sees a plain terminal even when the suite runs under an agent.
 func clearAgentEnv(t *testing.T) {
 	t.Helper()
-	for _, k := range []string{"SHMEM_CALLER_AGENT", "CLAUDECODE", "AI_AGENT", "CODEX_THREAD_ID", "CODEX_SESSION_ID"} {
+	for _, k := range []string{"SHMEM_CALLER_AGENT", "CLAUDECODE", "AI_AGENT", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "GROK_HOOK_EVENT", "GROK_AGENT"} {
 		t.Setenv(k, "")
 	}
 }
@@ -66,6 +66,23 @@ func TestResolveCallerAgent_DetectsAgent(t *testing.T) {
 
 	if got := resolveCallerAgent(cmd); got != "codex-cli" {
 		t.Errorf("expected the detected agent, got %q", got)
+	}
+}
+
+// Grok Build runs Claude Code's hooks too, so a hook command tagged for
+// Claude can be running under Grok. Grok's hook marker decides.
+func TestResolveCallerAgent_GrokHookBeatsFlag(t *testing.T) {
+	clearAgentEnv(t)
+	t.Setenv("GROK_HOOK_EVENT", "stop")
+
+	cmd := &cobra.Command{}
+	cmd.Flags().String("caller-agent", "", "")
+	if err := cmd.Flags().Set("caller-agent", "claude-code"); err != nil {
+		t.Fatalf("set flag: %v", err)
+	}
+
+	if got := resolveCallerAgent(cmd); got != "grok" {
+		t.Errorf("a hook run by Grok should be labeled grok, got %q", got)
 	}
 }
 

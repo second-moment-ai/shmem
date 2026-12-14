@@ -14,6 +14,7 @@ const (
 	Codex      = "codex-cli"
 	Gemini     = "gemini-cli"
 	Pi         = "pi"
+	Grok       = "grok"
 	CLI        = "cli"
 )
 
@@ -27,6 +28,9 @@ const LegacyEnvDefault = ClaudeCode
 // in, from the variables agents set on the commands they run, or returns ""
 // when there is none.
 func DetectAgent(getenv func(string) string) string {
+	if UnderGrokHook(getenv) {
+		return Grok
+	}
 	// The other agents before Claude Code: one started inside a Claude
 	// Code session inherits Claude's variables, but only it sets its own.
 	if getenv("CODEX_THREAD_ID") != "" || getenv("CODEX_SESSION_ID") != "" {
@@ -38,10 +42,30 @@ func DetectAgent(getenv func(string) string) string {
 	if getenv("PI_CODING_AGENT") == "true" {
 		return Pi
 	}
+	if getenv("GROK_AGENT") == "1" {
+		return Grok
+	}
 	if getenv("CLAUDECODE") == "1" || strings.HasPrefix(getenv("AI_AGENT"), "claude-code") {
 		return ClaudeCode
 	}
 	return ""
+}
+
+// UnderGrokHook reports whether this process is a hook Grok Build started:
+// Grok sets GROK_HOOK_EVENT on every hook it runs, and on nothing else.
+func UnderGrokHook(getenv func(string) string) bool {
+	return getenv("GROK_HOOK_EVENT") != ""
+}
+
+// ResolveHook is Resolve for a `shmem hook` invocation. Grok Build runs the
+// hooks in Claude Code's and Cursor's settings as well as its own, so a hook
+// command that names another agent can still be running under Grok; there
+// Grok's own marker decides, over the flag and SHMEM_CALLER_AGENT.
+func ResolveHook(flag string, getenv func(string) string) (string, Source) {
+	if UnderGrokHook(getenv) {
+		return Grok, FromDetected
+	}
+	return Resolve(flag, getenv)
 }
 
 // Source says where a resolved label came from.
