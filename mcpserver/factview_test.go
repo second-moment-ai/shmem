@@ -97,6 +97,64 @@ func TestShareShowPermalinks(t *testing.T) {
 	}
 }
 
+// An edited share ships a new fact in its source's place: the source's
+// permalink names that copy, marked edited, until the copy is unshared.
+// A revision of the copy (an --amend) still links from the source, and
+// an edit that changed nothing ships the fact itself.
+func TestShareShowPermalinksOfAnEditedShare(t *testing.T) {
+	w := newFactAPIWorld(t)
+	show := func(id string) FactView {
+		t.Helper()
+		var v FactView
+		if err := json.Unmarshal([]byte(call(t, w.alice, "share_show", map[string]any{"fact_id": id})), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	shareEdited := func(id, content string) string {
+		t.Helper()
+		var res ShareResult
+		if _, err := w.alice.CallToolStructured(context.Background(), "share_facts", map[string]any{
+			"fact_ids": []string{id}, "to": "team", "edited_content": content,
+		}, &res); err != nil || len(res.FactIDs) != 1 {
+			t.Fatalf("share_facts = %+v, %v", res, err)
+		}
+		return res.FactIDs[0]
+	}
+	wantLink := func(of, copy, snippet string) {
+		t.Helper()
+		want := Permalink{Target: "team", FactID: copy, Form: "edited", URL: "https://shmem.example.com/f/" + copy, Snippet: snippet}
+		if got := show(of).Permalinks; len(got) != 1 || got[0] != want {
+			t.Errorf("permalinks of %s = %+v, want %+v", of, got, want)
+		}
+	}
+
+	copy := shareEdited(w.kept, "a private note, revised")
+	if copy == w.kept {
+		t.Fatal("the edit shipped the original")
+	}
+	wantLink(w.kept, copy, "a private note, revised")
+	if d := show(copy).Derived; d == nil || d.Kind != "edited" || len(d.SourceIDs) != 1 || d.SourceIDs[0] != w.kept {
+		t.Errorf("copy's derived = %+v, want edited from %s", d, w.kept)
+	}
+
+	// Amending the copy: its revision ships, the copy is retracted, and
+	// the original links to the revision.
+	revision := shareEdited(copy, "a private note, revised twice")
+	call(t, w.alice, "unshare_facts", map[string]any{"fact_id": copy, "from": "team", "only_this": true})
+	wantLink(w.kept, revision, "a private note, revised twice")
+
+	call(t, w.alice, "unshare_facts", map[string]any{"fact_id": revision, "from": "team", "only_this": true})
+	if got := show(w.kept).Permalinks; len(got) != 0 {
+		t.Errorf("after unsharing the revision: permalinks = %+v, want none", got)
+	}
+
+	// The same text again is no edit: the fact itself ships.
+	if same := shareEdited(w.kept, "  a private note\n"); same != w.kept {
+		t.Errorf("an unchanged edit shipped %s, want the fact itself (%s)", same, w.kept)
+	}
+}
+
 func get(t *testing.T, url string, header map[string]string) (*http.Response, string) {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodGet, url, nil)

@@ -14,7 +14,14 @@ import (
 const (
 	DerivedDistilled = "distilled" // written from its sources (distill, redact or narrate forms)
 	DerivedRedacted  = "redacted"  // a copy of one source with share filters applied
+	DerivedEdited    = "edited"    // a revision of one source, edited by hand when it was shared
 )
+
+// MetaEditedFrom names the one fact an edited share stands in for: a
+// share given edited text ships a new fact, which carries this beside
+// its distilled_from. It is the sharer's own bookkeeping and never
+// travels with the fact (the wire metadata allowlist leaves it out).
+const MetaEditedFrom = "edited_from"
 
 // Derivation is what a fact was made from. It is the sharer's private
 // provenance: the ids name facts only the sharer can open, so it is
@@ -49,14 +56,21 @@ func (p Publisher) Absent(ids []string) []string {
 }
 
 // DerivationOf reports what f was made from: the facts it was distilled
-// from (its distilled_from metadata), or for a filter-redacted copy, the
+// from (its distilled_from metadata; kind edited when f is a revision of
+// one fact, edited as it was shared), or for a filter-redacted copy, the
 // fact it stands in for (the ledger's redacted_source, recorded when the
 // copy was shared). A redacted copy whose share this root's ledger didn't
 // record reports its kind with no sources. A fact shared as written
 // reports neither.
 func (p Publisher) DerivationOf(f types.Fact) Derivation {
 	if df := f.Metadata["distilled_from"]; df != "" {
-		return Derivation{Kind: DerivedDistilled, SourceIDs: splitFactIDs(df)}
+		d := Derivation{Kind: DerivedDistilled, SourceIDs: splitFactIDs(df)}
+		// A revision of one fact is an edited copy of it; an edited
+		// distillation is still written from its sources.
+		if from := f.Metadata[MetaEditedFrom]; from != "" && slices.Equal(d.SourceIDs, []string{from}) {
+			d.Kind = DerivedEdited
+		}
+		return d
 	}
 	if f.Metadata["redacted_by"] == "" {
 		return Derivation{}
@@ -84,6 +98,7 @@ func (p Publisher) DerivationOf(f types.Fact) Derivation {
 const (
 	ShippedUnchanged = "unchanged" // the fact itself, under its own id
 	ShippedRedacted  = "redacted"  // a stand-in with share filters applied
+	ShippedEdited    = "edited"    // a revision of it, edited by hand when it was shared
 	ShippedNarrated  = "narrated"  // a narrated record written from it (linked by its first line)
 	ShippedDistilled = "distilled" // a fact distilled from it
 )
@@ -109,9 +124,9 @@ type Shipped struct {
 // ShippedAs lists where factID, one of this root's own facts, reached
 // and under which id, from the active shares in the ledger. A share
 // that rewrote the fact (redaction, a collapsed tool call, scrubbed
-// paths, narration) placed a different fact, so a teammate holds that
-// id, never the original's; this is the only place the two are tied
-// together. Facts no longer placed in their target are left out.
+// paths, narration, an edit) placed a different fact, so a teammate
+// holds that id, never the original's; this is the only place the two
+// are tied together. Facts no longer placed in their target are left out.
 func (p Publisher) ShippedAs(factID string) []Shipped {
 	ledger, err := shares.Open(p.Root)
 	if err != nil {
@@ -140,14 +155,14 @@ func (p Publisher) ShippedAs(factID string) []Shipped {
 			others = append(others, e)
 		}
 	}
-	// Distilled facts and narration lines name their sources in
-	// distilled_from. A narrated record is linked once per share: by
-	// this fact's own first line (narrated_from), else by the share's
-	// first narrated line that names it in distilled_from (lines from
-	// before narrated_from, or a record that gave this fact no line of
-	// its own). Every line of a span names the whole span, so in a share
-	// that shipped this fact as itself or a stand-in, its narrated
-	// neighbours aren't its narration.
+	// Edited copies name their fact in edited_from; distilled facts and
+	// narration lines name their sources in distilled_from. A narrated
+	// record is linked once per share: by this fact's own first line
+	// (narrated_from), else by the share's first narrated line that names
+	// it in distilled_from (lines from before narrated_from, or a record
+	// that gave this fact no line of its own). Every line of a span
+	// names the whole span, so in a share that shipped this fact as
+	// itself or a stand-in, its narrated neighbours aren't its narration.
 	if len(others) > 0 {
 		if memDB, err := db.Open(p.DBPath, llm.NewMockLLM(), nil); err == nil {
 			type pick struct {
@@ -159,6 +174,12 @@ func (p Publisher) ShippedAs(factID string) []Shipped {
 			for _, e := range others {
 				f, err := memDB.Store.Get(types.FactID(e.Selector))
 				if err != nil || f == nil {
+					continue
+				}
+				if f.Metadata[MetaEditedFrom] == factID {
+					// A revision shared in its place, by the share that
+					// minted it or by a later one sharing the copy itself.
+					out = append(out, Shipped{Target: e.Target, FactID: e.Selector, Form: ShippedEdited})
 					continue
 				}
 				if !slices.Contains(splitFactIDs(f.Metadata["distilled_from"]), factID) {

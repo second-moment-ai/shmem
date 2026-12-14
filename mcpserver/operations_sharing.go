@@ -672,18 +672,24 @@ var opSharesCreate = &ops.Op[sharesCreateIn, ShareResult]{
 			if err != nil {
 				return ShareResult{}, classifySharing(err)
 			}
-			// An edited span ships as one new fact, the facts it was
-			// written from its provenance.
-			var meta map[string]string
-			if from := editProvenance(facts); len(ids) > 1 || facts[0].Metadata["distilled_from"] != "" {
-				meta = map[string]string{"distilled_from": strings.Join(from, ",")}
+			// An edit that changed nothing ships the fact itself: a copy
+			// would be a duplicate under a new id.
+			if len(facts) > 1 || strings.TrimSpace(in.EditedContent) != strings.TrimSpace(facts[0].Content) {
+				// The edit ships as one new fact, the facts it was
+				// written from its provenance (distilled_from). An edit
+				// of one fact also names that fact (sharing.MetaEditedFrom),
+				// so the fact links to the copy that shipped in its place.
+				meta := map[string]string{"distilled_from": strings.Join(editProvenance(facts), ",")}
+				if len(facts) == 1 {
+					meta[sharing.MetaEditedFrom] = editedFrom(facts[0])
+				}
+				newID, err := p.MintFact(in.EditedContent, revisionProject(p, facts[0]), meta)
+				if err != nil {
+					return ShareResult{}, classifySharing(err)
+				}
+				minted = string(newID)
+				ids = []string{minted}
 			}
-			newID, err := p.MintFact(in.EditedContent, facts[0].Project, meta)
-			if err != nil {
-				return ShareResult{}, classifySharing(err)
-			}
-			minted = string(newID)
-			ids = []string{minted}
 		}
 
 		target := in.To

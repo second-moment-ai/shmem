@@ -142,16 +142,17 @@ never syncs from anywhere.
 ## Where a share came from
 
 What a share was made from is the sharer's alone. A distilled share
-records its source facts (`distilled_from`), and a copy that share
-filters redacted is tied to its original in the ledger; neither travels
-with the share, so readers see the shared fact and who shared it, never
-its sources.
+records its source facts (`distilled_from`), an edited copy (`--edit`,
+`--amend`, or `share_facts` with `edited_content`) names the fact it
+revises (`edited_from`), and a copy that share filters redacted is tied
+to its original in the ledger; none of it travels with the share, so
+readers see the shared fact and who shared it, never its sources.
 
 The sharer sees them. On the dashboard's Sharing tab, each shared fact
 and nomination has a **sources** list, shaped like the Sources under an
 `ask` answer: a fact shared as written is its own source, a distilled
-one lists the facts it was written from, a redacted copy names its
-original. Clicking a source opens it in full, and every fact id on the
+one lists the facts it was written from, a redacted or edited copy
+names its original. Clicking a source opens it in full, and every fact id on the
 tab links to the fact's page (`#/fact/<id>`), which for a distilled
 fact lists its sources too. Sources are your own facts, so they reach
 each of your machines through the normal sync, and deletes do too: a
@@ -172,15 +173,23 @@ that opens it for the people it was shared with and for nobody else.
 A link names the fact that **shipped**, not necessarily the one you
 shared. A fact that ships exactly as written keeps its id, but a share
 that rewrites it places a new fact in its place: a redaction, a tool
-call with its output left out, paths rewritten to `~`, or narration. A
-fact shared to two targets can become two new facts. Your teammates hold
-only what shipped, and nothing they receive points back to your
-original, so a link to the original would open for you alone. That is
-why there is one link per target, each naming what that target got.
+call with its output left out, paths rewritten to `~`, narration, or
+your own edit (`--edit`, `--amend`). A fact shared to two targets can
+become two new facts. Your teammates hold only what shipped, and nothing
+they receive points back to your original, so a link to the original
+would open for you alone. That is why there is one link per target, each
+naming what that target got.
 
-Links follow the share. Unsharing a fact retires its links, and so does
-`--amend`, which shares a new fact in its place. Re-sharing a redacted
-fact mints a new copy with a new link.
+Each link says how the fact got there (`form` in `permalinks`:
+`unchanged`, `redacted`, `edited`, `narrated` or `distilled`), and
+`shmem share show` labels a copy's link with it ("link for team (edited
+copy)").
+
+Links follow the share. Unsharing a fact, or the copy that stands in for
+it, retires its links. `--amend` shares a new fact in its place, so the
+link moves to the revision, and amending an edited copy still links from
+your original. Re-sharing a redacted fact, or editing a fact again,
+mints a new copy with a new link.
 
 **Opening a link.** In a terminal signed in to the server,
 `shmem share show <link>` takes the link in place of the id, and an

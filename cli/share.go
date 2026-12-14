@@ -362,6 +362,12 @@ func runShareAmend(ctx context.Context, f *shareFlags) error {
 		fmt.Println("Aborted (empty buffer). Nothing retracted, nothing shared.")
 		return nil
 	}
+	if edited == strings.TrimSpace(v.body()) {
+		// A revision identical to the fact would replace it with a copy
+		// of itself under a new id.
+		fmt.Println("No changes. Nothing retracted, nothing shared.")
+		return nil
+	}
 	fmt.Printf("Amending %s (retract-and-replace in %s)\n", f.amend, strings.Join(targets, ", "))
 	// Replace-then-retract one space at a time, continuing past failures:
 	// a space never goes without the fact, and a failure leaves at worst
@@ -767,8 +773,9 @@ func unshareProjectEverywhere(cmd *cobra.Command, project, group string) error {
 
 // newShareLinkCmd implements `shmem share link <id>`: the links that open
 // a shared fact for the people it reached, one per target. A share that
-// redacted or narrated the fact placed a new fact, which is the one each
-// link names; a link to the original would open only for its owner.
+// redacted, narrated or edited the fact placed a new fact, which is the
+// one each link names; a link to the original would open only for its
+// owner.
 func newShareLinkCmd() *cobra.Command {
 	var mrkdwn bool
 	var target string
@@ -777,8 +784,8 @@ func newShareLinkCmd() *cobra.Command {
 		Short: "Print links to a shared fact, one per target it reached",
 		Long: `Prints the links that open a shared fact for the people it was shared
 with: one per target, each naming the fact that shipped there. When a
-share redacted or narrated the fact, teammates hold a new fact, not your
-original, so each target gets its own link.
+share redacted, narrated or edited the fact, teammates hold a new fact,
+not your original, so each target gets its own link.
 
 Anyone who can see the fact opens the link in a browser on your shmem
 server; an agent passes it to the share_show tool, or runs

@@ -187,6 +187,31 @@ func TestAmendKeepsTheOriginalWhenTheShareFails(t *testing.T) {
 	}
 }
 
+// An amend that changes nothing replaces nothing: a revision identical
+// to the fact would retract it for a copy of itself.
+func TestAmendWithNoChangesDoesNothing(t *testing.T) {
+	hostedRoot(t, &fakeShareServer{})
+	t.Setenv("SHMEM_EDITOR", writeExecutable(t, "#!/bin/sh\nexit 0\n"))
+	t.Setenv("VISUAL", "")
+	t.Setenv("EDITOR", "")
+	var calls []string
+	shareTool = func(_ context.Context, tool string, _ map[string]any, _ any) (string, error) {
+		calls = append(calls, tool)
+		if tool == "share_show" {
+			return `{"kind":"fact","id":"f1","content":"the original\n","placements":[{"project":"team"}]}`, nil
+		}
+		return "", nil
+	}
+	out := captureStdout(t, func() {
+		if err := runShareAmend(context.Background(), &shareFlags{amend: "f1"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "No changes") || !slices.Equal(calls, []string{"share_show"}) {
+		t.Errorf("amend printed %q and called %v; want no changes reported and nothing shared or retracted", out, calls)
+	}
+}
+
 func TestShareLogSendsTheParsedTime(t *testing.T) {
 	hostedRoot(t, &fakeShareServer{})
 	var since string

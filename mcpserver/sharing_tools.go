@@ -291,8 +291,8 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			Name: "share_show",
 			Description: "Inspect ONE fact OR one staged nomination by id, and preview its full content. " +
 				"Pass a fact id, or a fact link (https://<server>/f/<id>, as pasted in chat), to see where it is visible right now (computed live from memberships and each project's grants — per audience-bearing space: the project, who can read it, who placed it, and when; empty = private) plus the fact's body. " +
-				"For your own fact, `derived` says what it was made from (kind distilled or redacted, the source fact ids, which get_facts opens, and any since deleted); for a teammate's, including one shared to you from their space, `shared_by` names them. " +
-				"`permalinks` gives one link per target the fact reached, naming the fact that shipped there (a share that redacted or narrated it placed a new fact, so teammates can open only that one's link); hand these out, never a link to the original. " +
+				"For your own fact, `derived` says what it was made from (kind distilled, redacted or edited, the source fact ids, which get_facts opens, and any since deleted); for a teammate's, including one shared to you from their space, `shared_by` names them. " +
+				"`permalinks` gives one link per target the fact reached, naming the fact that shipped there (a share that redacted, narrated or edited it placed a new fact, so teammates can open only that one's link); hand these out, never a link to the original. " +
 				"Pass a NOMINATION id (n-…, from share_status or a share-update notice) to preview EXACTLY what sharing it would publish — the narrated lines, or every fact of the span as it ships (redacted or as written) — before you decide; `form` words it (\"redacted span of 3 fact(s), ships as 9 (narrated in part)\") and `ships` counts the facts listed, which can differ from `source_count`. This is how you show the user a nomination's content without touching the database. " +
 				"Read-only and always safe.\n\n" +
 				"Long content is paged by CHARACTER: the response carries a window of the body plus its total character count. To read further, call again with `offset` set to the returned next_offset.\n\n" +
@@ -697,6 +697,31 @@ func editProvenance(facts []types.Fact) []string {
 		add(string(f.ID))
 	}
 	return out
+}
+
+// editedFrom is the fact an edit of f stands in for: f itself, or when
+// f is an edited copy already, the fact f was edited from, so a
+// revision of a revision (an --amend of the copy) still links from the
+// original.
+func editedFrom(f types.Fact) string {
+	if from := f.Metadata[sharing.MetaEditedFrom]; from != "" {
+		return from
+	}
+	return string(f.ID)
+}
+
+// revisionProject is the project an edit of f is minted in: f's own,
+// unless f is there because it was shared there. Minted into a project
+// it was shared to, a revision would reach that audience without a
+// share, and the share placing it (an --amend's) would find it already
+// there.
+func revisionProject(p sharing.Publisher, f types.Fact) string {
+	for _, s := range p.ShippedAs(string(f.ID)) {
+		if s.FactID == string(f.ID) && p.OwnTarget(s.Target) == p.OwnTarget(f.Project) {
+			return ""
+		}
+	}
+	return f.Project
 }
 
 // forgetMessage words forget_nomination's result.
