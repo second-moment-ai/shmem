@@ -157,6 +157,7 @@ func TestFactArrivals_BackfillExistingCorpus(t *testing.T) {
 	addFactAt(t, s, "second", "two", now.Add(-time.Hour))
 	for _, stmt := range []string{
 		`DROP TRIGGER fact_arrivals_ai`, `DROP TRIGGER fact_arrivals_ad`, `DROP TABLE fact_arrivals`,
+		forgetSchemaSteps,
 	} {
 		if _, err := s.db.Exec(stmt); err != nil {
 			t.Fatalf("teardown %q: %v", stmt, err)
@@ -291,6 +292,7 @@ func TestMigrateFactArrivals_ConcurrentOpens(t *testing.T) {
 	for _, stmt := range []string{
 		`DROP TRIGGER fact_arrivals_ai`, `DROP TRIGGER fact_arrivals_ad`,
 		`DROP TABLE fact_arrivals`, `DROP TABLE fact_arrivals_epoch`,
+		forgetSchemaSteps,
 	} {
 		if _, err := s.db.Exec(stmt); err != nil {
 			t.Fatal(err)

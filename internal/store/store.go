@@ -436,32 +436,10 @@ func openStore(dir string) (*FactStore, error) {
 	// failure is still fatal: it means a genuinely broken database, and
 	// continuing would produce confusing errors later.
 	if !readOnly {
-		if err := createTables(db); err != nil {
+		if err := migrateSchema(db, onDiskVersion); err != nil {
 			if !isReadOnlyErr(err) {
 				db.Close()
 				return nil, fmt.Errorf("create tables: %w", err)
-			}
-			readOnly = true
-		}
-	}
-
-	// Version-gated data migrations: run once, on the open that moves a
-	// store across the version, never again (they scan whole tables, so
-	// running them on every open would cost every read).
-	if !readOnly && onDiskVersion < 2 {
-		if err := migrateMemberships(db); err != nil {
-			if !isReadOnlyErr(err) {
-				db.Close()
-				return nil, err
-			}
-			readOnly = true
-		}
-	}
-	if !readOnly && onDiskVersion < 3 {
-		if err := migrateRedundantBareMemberships(db); err != nil {
-			if !isReadOnlyErr(err) {
-				db.Close()
-				return nil, err
 			}
 			readOnly = true
 		}
@@ -529,6 +507,10 @@ func openStore(dir string) (*FactStore, error) {
 	}, nil
 }
 
+// createTables is the schema as it stood when numbered steps began (see
+// schemaSteps). It runs once per store and is frozen: a schema change
+// after it is a new step, since a store already past this one never runs
+// it again. TestBaselineSchemaFrozen fails when it changes.
 func createTables(db *sql.DB) error {
 	_, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS facts (
@@ -616,6 +598,19 @@ func createTables(db *sql.DB) error {
 	if err := migrateFactArrivals(db); err != nil {
 		return err
 	}
+	if err := migrateRankIndex(db); err != nil {
+		return err
+	}
+	if err := migrateEmbeddings(db); err != nil {
+		return err
+	}
+	return migrateVecModels(db)
+}
+
+// openTasks is the schema work every open checks: additions that retry on
+// a later open when they fail, backfills paced across opens, and the log
+// prune. Each probes first, so a store with nothing pending only reads.
+func openTasks(db *sql.DB) error {
 	// One budget for every paced step below (see openBudget).
 	p := newOpenPace()
 	if err := migrateFactSession(db, p); err != nil {
@@ -630,16 +625,7 @@ func createTables(db *sql.DB) error {
 	if err := migrateUsageLog(db); err != nil {
 		return err
 	}
-	if err := pruneLogs(db, p); err != nil {
-		return err
-	}
-	if err := migrateRankIndex(db); err != nil {
-		return err
-	}
-	if err := migrateEmbeddings(db); err != nil {
-		return err
-	}
-	return migrateVecModels(db)
+	return pruneLogs(db, p)
 }
 
 // migrateFactTimes creates fact_times, each fact's timestamp as UTC

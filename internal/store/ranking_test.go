@@ -17,6 +17,7 @@ var dropRankIndex = []string{
 	`DROP TRIGGER fact_idents_gone_ad`, `DROP TABLE fact_idents`, `DROP TABLE ident_common`,
 	`DROP TABLE fact_ident_keys`, `DROP TABLE fact_idents_gone`,
 	`DROP TABLE term_df`, `DROP TABLE term_df_pending`, `DROP TABLE rank_index`,
+	forgetSchemaSteps,
 }
 
 func identIDs(t *testing.T, s *FactStore, ident string) []string {
