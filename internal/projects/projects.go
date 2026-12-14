@@ -93,6 +93,20 @@ func ActiveLocation() storeloc.Location {
 	return storeloc.Location{Root: GetShmemRoot(), DBPath: GetActiveDBPath()}
 }
 
+// LocationOf is where the account rooted at root keeps its stores. The
+// fact database is root/db, except that SHMEM_DB_PATH moves it for this
+// process's own root. An empty root stays empty, so opening it fails.
+func LocationOf(root string) storeloc.Location {
+	if root == "" {
+		return storeloc.Location{}
+	}
+	loc := storeloc.Location{Root: root, DBPath: filepath.Join(root, "db")}
+	if override := DBPathOverride(); override != "" && filepath.Clean(root) == filepath.Clean(GetShmemRoot()) {
+		loc.DBPath = override
+	}
+	return loc
+}
+
 // GetShmemRoot returns the root shmem directory.
 // Uses SHMEM_ROOT env var if set, otherwise ~/.shmem.
 func GetShmemRoot() string {
