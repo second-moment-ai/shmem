@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -129,7 +128,7 @@ func Open(root string) (*Ledger, error) {
 // OpenAt opens (creating if needed) the ledger of the account at loc.
 func OpenAt(loc storeloc.Location) (*Ledger, error) {
 	path := loc.LedgerPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err := os.MkdirAll(loc.Root, 0700); err != nil {
 		return nil, fmt.Errorf("create shmem root: %w", err)
 	}
 	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
