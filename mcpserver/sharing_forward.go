@@ -10,6 +10,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/ignoresync"
+	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
@@ -126,11 +128,33 @@ func forwardSharing(ctx context.Context, request *mcp.CallToolRequest) (_ *mcp.C
 	if request.Params.Name == "share_project" {
 		ensureRemoteProject(ctx, conn, args)
 	}
+	if err := syncIgnoreFirst(ctx, request.Params.Name, r.URL, conn); err != nil {
+		return nil, true, err
+	}
 	res, err := conn.CallToolResult(ctx, request.Params.Name, args)
 	if err == nil && !res.IsError {
 		mirrorLocally(request.Params.Name, args)
 	}
 	return res, true, err
+}
+
+// syncIgnoreFirst sends this machine's .shmemignore edits to the remote
+// before a relayed call it filters with its copy of them, as the CLI
+// does before the same calls: share_facts, and scan_shares, whose
+// share-mode rules share, fail closed when an edit can't be sent;
+// share_show only previews, so it goes ahead.
+func syncIgnoreFirst(ctx context.Context, tool, url string, conn *remotedb.RemoteMemoryDB) error {
+	switch tool {
+	case "share_facts", "scan_shares", "share_show":
+	default:
+		return nil
+	}
+	_, err := ignoresync.BeforeShareWith(ctx, projects.GetShmemRoot(), ignoresync.ServerKey(url), login.HostOf(url),
+		ignoresync.RemoteServer{Call: conn.CallToolStructured})
+	if tool == "share_show" {
+		return nil
+	}
+	return err
 }
 
 // ensureRemoteProject creates on the remote a project that exists only

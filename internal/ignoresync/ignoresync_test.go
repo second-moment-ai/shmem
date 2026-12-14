@@ -1,4 +1,4 @@
-package cli
+package ignoresync
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/ignore"
 )
@@ -52,9 +53,9 @@ func readRules(t *testing.T, root, tag string) string {
 	return string(data)
 }
 
-func syncNow(t *testing.T, root string, srv ignoreServer) ignoreSyncReport {
+func syncNow(t *testing.T, root string, srv Server) Report {
 	t.Helper()
-	rep, err := syncIgnoreRulesWith(context.Background(), root, testServer, srv, true)
+	rep, err := SyncWith(context.Background(), root, testServer, srv, Now)
 	if err != nil {
 		t.Fatalf("sync %s: %v", root, err)
 	}
@@ -171,14 +172,14 @@ func TestIgnoreSyncSkipsServerWhenIdle(t *testing.T) {
 	writeRules(t, a, "", "MINE\n")
 	syncNow(t, a, srv)
 	calls := srv.calls
-	if rep, err := syncIgnoreRulesWith(context.Background(), a, testServer, srv, false); err != nil || !rep.Skipped {
+	if rep, err := SyncWith(context.Background(), a, testServer, srv, Due); err != nil || !rep.Skipped {
 		t.Fatalf("want skipped, got %+v %v", rep, err)
 	}
 	if srv.calls != calls {
 		t.Error("an idle sync called the server")
 	}
 	writeRules(t, a, "", "MINE\nNEW\n")
-	if rep, _ := syncIgnoreRulesWith(context.Background(), a, testServer, srv, false); rep.Skipped || len(rep.Uploaded) != 1 {
+	if rep, _ := SyncWith(context.Background(), a, testServer, srv, Due); rep.Skipped || len(rep.Uploaded) != 1 {
 		t.Errorf("a local edit should sync right away, got %+v", rep)
 	}
 }
@@ -189,11 +190,11 @@ func TestIgnoreSyncNewAccountKeepsLocalRules(t *testing.T) {
 	a := t.TempDir()
 	writeRules(t, a, "", "MINE\n")
 	first := &fakeIgnoreServer{root: t.TempDir()}
-	if _, err := syncIgnoreRulesWith(context.Background(), a, testServer+" alice", first, true); err != nil {
+	if _, err := SyncWith(context.Background(), a, testServer+" alice", first, Now); err != nil {
 		t.Fatal(err)
 	}
 	second := &fakeIgnoreServer{root: t.TempDir()}
-	rep, err := syncIgnoreRulesWith(context.Background(), a, testServer+" bob", second, true)
+	rep, err := SyncWith(context.Background(), a, testServer+" bob", second, Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +206,7 @@ func TestIgnoreSyncNewAccountKeepsLocalRules(t *testing.T) {
 func TestIgnoreSyncAccountWithoutRoot(t *testing.T) {
 	a := t.TempDir()
 	writeRules(t, a, "", "MINE\n")
-	rep, err := syncIgnoreRulesWith(context.Background(), a, testServer, rootlessServer{}, true)
+	rep, err := SyncWith(context.Background(), a, testServer, rootlessServer{}, Now)
 	if err != nil || !rep.Unsupported {
 		t.Errorf("want unsupported and no error, got %+v %v", rep, err)
 	}
@@ -218,4 +219,93 @@ func (rootlessServer) Files(context.Context) ([]ignore.RuleFile, error) {
 }
 func (rootlessServer) Set(context.Context, string, string, string) (string, error) {
 	return "", errors.New("unexpected")
+}
+
+// failingSetServer answers reads but refuses every upload.
+type failingSetServer struct{ *fakeIgnoreServer }
+
+func (failingSetServer) Set(context.Context, string, string, string) (string, error) {
+	return "", errors.New("connection refused")
+}
+
+// A rule added just before a share is on the server when the share
+// runs, even inside the recheck interval a hook-driven sync waits out.
+func TestBeforeShareUploadsAFreshEdit(t *testing.T) {
+	srv := &fakeIgnoreServer{root: t.TempDir()}
+	a := t.TempDir()
+	writeRules(t, a, "", "MINE\n")
+	syncNow(t, a, srv)
+
+	writeRules(t, a, "", "MINE\ns/hunter2/[PW]/g\n")
+	rep, err := BeforeShareWith(context.Background(), a, testServer, "shmem.example.com", srv)
+	if err != nil || len(rep.Uploaded) != 1 {
+		t.Fatalf("want the edit uploaded, got %+v %v", rep, err)
+	}
+	m, err := ignore.LoadForProjectTagIn(srv.root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := m.Apply("pw hunter2"); strings.Contains(got, "hunter2") {
+		t.Errorf("the server's rules don't have the new rule: %q", got)
+	}
+}
+
+// With nothing edited since the last sync, a share costs no server
+// call, however long ago that sync was.
+func TestBeforeShareSkipsServerWithoutEdits(t *testing.T) {
+	srv := &fakeIgnoreServer{root: t.TempDir()}
+	a := t.TempDir()
+	writeRules(t, a, "", "MINE\n")
+	syncNow(t, a, srv)
+	st := LoadState(a)
+	st.CheckedAt = st.CheckedAt.Add(-time.Hour)
+	if err := saveState(a, st); err != nil {
+		t.Fatal(err)
+	}
+	calls := srv.calls
+	if rep, err := BeforeShareWith(context.Background(), a, testServer, "shmem.example.com", srv); err != nil || !rep.Skipped {
+		t.Fatalf("want skipped, got %+v %v", rep, err)
+	}
+	if srv.calls != calls {
+		t.Error("a share with no edits called the server")
+	}
+}
+
+// An edit that can't be sent blocks the share, and is sent next time.
+func TestBeforeShareFailsClosed(t *testing.T) {
+	srv := &fakeIgnoreServer{root: t.TempDir()}
+	a := t.TempDir()
+	writeRules(t, a, "", "MINE\n")
+	syncNow(t, a, srv)
+
+	writeRules(t, a, "", "MINE\nNEW\n")
+	_, err := BeforeShareWith(context.Background(), a, testServer, "shmem.example.com", failingSetServer{srv})
+	var blocked *ShareBlockedError
+	if !errors.As(err, &blocked) {
+		t.Fatalf("want a ShareBlockedError, got %v", err)
+	}
+	if msg := err.Error(); !strings.Contains(msg, "nothing was shared") || !strings.Contains(msg, "shmem.example.com") {
+		t.Errorf("error should say nothing was shared, and where: %q", msg)
+	}
+	if rep, err := BeforeShareWith(context.Background(), a, testServer, "shmem.example.com", srv); err != nil || len(rep.Uploaded) != 1 {
+		t.Errorf("the edit should upload on the next share, got %+v %v", rep, err)
+	}
+}
+
+// A server that keeps no rules for the account doesn't block sharing,
+// and is asked again on the next share in case it was upgraded.
+func TestBeforeShareServerWithoutRules(t *testing.T) {
+	srv := &fakeIgnoreServer{root: t.TempDir(), unknown: true}
+	a := t.TempDir()
+	writeRules(t, a, "", "MINE\n")
+	if rep, err := BeforeShareWith(context.Background(), a, testServer, "shmem.example.com", srv); err != nil || !rep.Unsupported {
+		t.Fatalf("want unsupported and no error, got %+v %v", rep, err)
+	}
+	if rep, err := BeforeShareWith(context.Background(), a, testServer, "shmem.example.com", rootlessServer{}); err != nil || !rep.Unsupported {
+		t.Fatalf("want unsupported and no error, got %+v %v", rep, err)
+	}
+	srv.unknown = false
+	if rep, err := BeforeShareWith(context.Background(), a, testServer, "shmem.example.com", srv); err != nil || len(rep.Uploaded) != 1 {
+		t.Errorf("an upgraded server should get the rules on the next share, got %+v %v", rep, err)
+	}
 }
