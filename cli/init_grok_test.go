@@ -155,3 +155,35 @@ func TestWireGrokMCP_RefusesUnparseableConfig(t *testing.T) {
 		t.Errorf("unparseable config was overwritten:\n%s", data)
 	}
 }
+
+// However the config already spells mcp_servers, adding shmem must leave a
+// file that parses with both servers in it. A bare [mcp_servers] header
+// takes the appended table; an inline table or dotted keys can't be
+// extended by a later header, so the file is rewritten.
+func TestWireGrokMCP_ExistingMCPServersSpellings(t *testing.T) {
+	for name, before := range map[string]string{
+		"bare header":  "[mcp_servers]\n[mcp_servers.other]\ncommand = \"other-mcp\"\n",
+		"inline table": "mcp_servers = { other = { command = \"other-mcp\" } }\n",
+		"dotted keys":  "mcp_servers.other.command = \"other-mcp\"\n",
+		"empty header": "[mcp_servers]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := grokTestHome(t)
+			if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(before), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := wireGrokMCP("shmem-mcp"); err != nil {
+				t.Fatalf("wireGrokMCP: %v", err)
+			}
+			_, root := readGrokConfig(t, dir)
+			servers, _ := root["mcp_servers"].(map[string]any)
+			entry, _ := servers["shmem"].(map[string]any)
+			if entry["command"] != "shmem-mcp" {
+				t.Errorf("shmem entry missing: %v", servers)
+			}
+			if name != "empty header" && servers["other"] == nil {
+				t.Errorf("the existing server was lost: %v", servers)
+			}
+		})
+	}
+}

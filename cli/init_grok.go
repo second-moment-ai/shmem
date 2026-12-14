@@ -116,18 +116,13 @@ func wireGrokMCP(shmemMCP string) error {
 		return fmt.Errorf("create %s: %w", dir, err)
 	}
 	if !exists {
-		block, err := toml.Marshal(map[string]any{"mcp_servers": map[string]any{mcpServerName: want}})
-		if err != nil {
-			return fmt.Errorf("marshal config.toml: %w", err)
+		if out, ok := appendGrokMCPTable(data, want); ok {
+			return os.WriteFile(path, out, 0o600)
 		}
-		out := data
-		if len(out) > 0 && !strings.HasSuffix(string(out), "\n") {
-			out = append(out, '\n')
-		}
-		if len(out) > 0 {
-			out = append(out, '\n')
-		}
-		return os.WriteFile(path, append(out, block...), 0o600)
+	}
+	if servers == nil {
+		servers = map[string]any{}
+		root["mcp_servers"] = servers
 	}
 	servers[mcpServerName] = want
 	out, err := toml.Marshal(root)
@@ -135,4 +130,36 @@ func wireGrokMCP(shmemMCP string) error {
 		return fmt.Errorf("marshal config.toml: %w", err)
 	}
 	return os.WriteFile(path, out, 0o600)
+}
+
+// appendGrokMCPTable returns config with shmem's server table added at the
+// end, and whether that is safe: the result must parse and hold the entry.
+// It doesn't when the config already spells mcp_servers in a way a later
+// [mcp_servers.shmem] header can't extend (an inline table, dotted keys),
+// and the caller then rewrites the file from the parsed tree instead.
+func appendGrokMCPTable(config []byte, entry map[string]any) ([]byte, bool) {
+	block, err := toml.Marshal(map[string]any{"mcp_servers": map[string]any{mcpServerName: entry}})
+	if err != nil {
+		return nil, false
+	}
+	// The marshaller opens with a bare [mcp_servers] header, which would
+	// define that table a second time in a config that has one.
+	text := strings.TrimPrefix(string(block), "[mcp_servers]\n")
+	out := string(config)
+	if out != "" && !strings.HasSuffix(out, "\n") {
+		out += "\n"
+	}
+	if out != "" {
+		out += "\n"
+	}
+	out += text
+	var parsed map[string]any
+	if toml.Unmarshal([]byte(out), &parsed) != nil {
+		return nil, false
+	}
+	servers, _ := parsed["mcp_servers"].(map[string]any)
+	if !jsonEqual(servers[mcpServerName], entry) {
+		return nil, false
+	}
+	return []byte(out), true
 }

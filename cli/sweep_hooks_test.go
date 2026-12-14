@@ -156,3 +156,41 @@ func TestHookUserMessage_ShortPromptStillGetsContext(t *testing.T) {
 		t.Errorf("short prompt got no signed-out reminder; stdout = %q", out)
 	}
 }
+
+// Grok Build discards what an allowing prompt hook prints, so a hook run
+// by Grok leaves the reminder for an agent that will show it.
+func TestHookUserMessage_GrokLeavesContextForOtherAgents(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	t.Setenv("SHMEM_DB_PATH", "")
+	t.Setenv("SHMEM_TREE_PATH", "")
+	t.Setenv(hookDedupDisableEnv, "off")
+	recordSpawns(t)
+	remotesJSON := `{"version": 1, "default": "r", "remotes": {"r": {"url": "http://127.0.0.1:1", "token": "",
+  "added_at": "2026-01-01T00:00:00Z", "session": {"token_url": "http://127.0.0.1:1/token",
+  "client_id": "c", "resource": "http://127.0.0.1:1", "expiry": "2026-01-01T00:00:00Z"}}}}`
+	if err := os.WriteFile(filepath.Join(root, "remotes.json"), []byte(remotesJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	run := func() string {
+		restore := withStdin(t, `{"prompt":"ok go","session_id":"s1","cwd":"`+cwd+`"}`)
+		defer restore()
+		return captureStdout(t, func() {
+			cmd := newHookUserMessageCmd()
+			cmd.SetArgs(nil)
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("hook user-message: %v", err)
+			}
+		})
+	}
+
+	t.Setenv("GROK_HOOK_EVENT", "user_prompt_submit")
+	if out := run(); strings.Contains(out, "signed out") {
+		t.Errorf("a hook run by Grok printed the reminder Grok would discard; stdout = %q", out)
+	}
+	t.Setenv("GROK_HOOK_EVENT", "")
+	if out := run(); !strings.Contains(out, "shmem is signed out of 127.0.0.1:1") {
+		t.Errorf("the reminder was spent on the Grok run; stdout = %q", out)
+	}
+}

@@ -125,8 +125,13 @@ func newHookUserMessageCmd() *cobra.Command {
 			// A nudge to sign in and the scan delta (new nominations,
 			// auto-shares) ride into the conversation as
 			// additionalContext with this prompt, even one that leaves
-			// nothing to save once system blocks are stripped.
-			deliverHookContext(payload.Cwd, resolveCallerAgent(cmd))
+			// nothing to save once system blocks are stripped. Not under
+			// Grok Build, which discards an allowing prompt hook's
+			// output: taking them there would spend notices that the
+			// user's other agents would have shown.
+			if agent := resolveCallerAgent(cmd); agent != caller.Grok {
+				deliverHookContext(payload.Cwd, agent)
+			}
 
 			// Keep a claude.ai shmem connector's rules current for one
 			// listed since login: off while signed in. Once a day; a
