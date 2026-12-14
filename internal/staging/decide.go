@@ -112,7 +112,7 @@ func Forget(pub sharing.Publisher, req ForgetRequest) (ForgetResult, error) {
 	case !req.All && len(req.IDs) == 0:
 		return res, mark(ErrInvalidRequest, "name the nominations to forget, or ask for all of them")
 	}
-	ib, err := Open(pub.Root)
+	ib, err := OpenAt(pub.Loc())
 	if err != nil {
 		return res, err
 	}
