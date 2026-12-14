@@ -22,8 +22,7 @@ import (
 	"sync"
 )
 
-// Kind says whether an operation changes anything. Transports gate on it:
-// a browser session may run a Write only past a cross-site request check.
+// Kind says whether an operation changes anything.
 type Kind int
 
 const (
@@ -47,8 +46,6 @@ type Caller struct {
 	// Agent labels the client (claude-code, web, …), stamped on what the
 	// operation writes.
 	Agent string
-	// Session is true for a browser session rather than a bearer token.
-	Session bool
 }
 
 // Route is where an operation lives in the HTTP API: a method and a path

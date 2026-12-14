@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -11,8 +10,6 @@ import (
 	"testing"
 
 	"github.com/second-moment-ai/shmem/internal/remotedb"
-	"github.com/second-moment-ai/shmem/serverauth"
-	"github.com/second-moment-ai/shmem/serverauth/accountdb"
 	"github.com/second-moment-ai/shmem/serverauth/keysfile"
 )
 
@@ -169,99 +166,5 @@ func TestPermalinkFallback(t *testing.T) {
 	resp, body := get(t, link, map[string]string{"Accept": "text/html,application/xhtml+xml"})
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "shmem share show "+w.shared) || strings.Contains(body, "release tag") {
 		t.Errorf("browser: %d %s", resp.StatusCode, body)
-	}
-}
-
-// fakeSession accepts the cookie session=<account>, as a build's own
-// browser sign-in would.
-type fakeSession struct {
-	users string
-	fail  bool
-}
-
-func (f fakeSession) AuthenticateRequest(r *http.Request) (serverauth.Identity, bool, error) {
-	if f.fail {
-		return serverauth.Identity{}, false, errors.New("identity provider unreachable")
-	}
-	c, err := r.Cookie("session")
-	if err != nil {
-		return serverauth.Identity{}, false, nil
-	}
-	return serverauth.Identity{User: c.Value, Root: filepath.Join(f.users, c.Value)}, true, nil
-}
-
-// A build's APIAuth lets a browser session read the API, for reads only,
-// and never reaches MCP.
-func TestFactAPISession(t *testing.T) {
-	w := newFactAPIWorld(t)
-	SetAPIAuth(fakeSession{users: w.users})
-	t.Cleanup(func() { SetAPIAuth(nil) })
-	cookie := func(user string) map[string]string { return map[string]string{"Cookie": "session=" + user} }
-
-	resp, body := get(t, w.srv+"/v1/facts/"+w.shared, map[string]string{"Authorization": "Bearer bob-token"})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("bearer still works: %d %s", resp.StatusCode, body)
-	}
-
-	req, _ := http.NewRequest(http.MethodPost, w.srv+"/v1/facts/"+w.shared, nil)
-	req.Header.Set("Cookie", "session=bob")
-	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode == http.StatusOK {
-		t.Errorf("session POST: %v %v, want refused", err, resp.StatusCode)
-	}
-
-	initReq, _ := http.NewRequest(http.MethodPost, w.srv+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`))
-	initReq.Header.Set("Cookie", "session=bob")
-	initReq.Header.Set("Content-Type", "application/json")
-	initReq.Header.Set("Accept", "application/json, text/event-stream")
-	if resp, err := http.DefaultClient.Do(initReq); err != nil || resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("session on /mcp: %v %v, want 401", err, resp.StatusCode)
-	}
-
-	if resp, _ := get(t, w.srv+"/v1/facts/"+w.shared, cookie("bob")); resp.StatusCode != http.StatusOK {
-		t.Errorf("session GET: %d, want 200", resp.StatusCode)
-	}
-
-	if resp, _ := get(t, w.srv+"/v1/facts/"+w.kept, cookie("bob")); resp.StatusCode != http.StatusNotFound {
-		t.Errorf("session GET of a fact not shared with bob: %d, want 404", resp.StatusCode)
-	}
-
-	SetAPIAuth(fakeSession{users: w.users, fail: true})
-	if resp, _ := get(t, w.srv+"/v1/facts/"+w.shared, cookie("bob")); resp.StatusCode != http.StatusServiceUnavailable {
-		t.Errorf("session check failing: %d, want 503", resp.StatusCode)
-	}
-}
-
-// A build's own permalink page replaces the server's however its pattern
-// is spelled, and a pattern that doesn't cover /f/<id> leaves the
-// server's in place.
-func TestPermalinkRouteProbe(t *testing.T) {
-	page := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {})
-	for pattern, want := range map[string]bool{
-		"GET /f/{id}": true, "GET /f/{ref}": true, "/f/{id}": true, "GET /f/{id...}": true, "/f/": true,
-		"GET /v1/embedded/": false, "GET /fx/{id}": false, "POST /f/{id}": false,
-		"GET /": false, "/": false, "GET /{path...}": false,
-	} {
-		if got := routesServe(map[string]http.Handler{pattern: page}, http.MethodGet, "/f/0b6f2c1e-4a8d-4f2b-9c3e-7d5a1b2c3d4e"); got != want {
-			t.Errorf("routesServe(%q) = %v, want %v", pattern, got, want)
-		}
-	}
-
-	isolateProjectEnv(t)
-	SetExtraRoutes(func(*accountdb.DB) map[string]http.Handler {
-		return map[string]http.Handler{"GET /f/{ref}": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if RedirectAPIClient(w, r) {
-				return
-			}
-			w.Write([]byte("the build's page"))
-		})}
-	})
-	t.Cleanup(func() { SetExtraRoutes(nil) })
-	srv, _ := authHTTPServer(t, nil, map[string]keysfile.Entry{"k": {User: "alice", Root: t.TempDir()}})
-	if _, body := get(t, srv.URL+"/f/0b6f2c1e-4a8d-4f2b-9c3e-7d5a1b2c3d4e", map[string]string{"Accept": "text/html"}); body != "the build's page" {
-		t.Errorf("a build route spelled GET /f/{ref} = %q, want the build's page", body)
-	}
-	// Its page sends an agent on to the API, whatever the wildcard is called.
-	if resp, _ := get(t, srv.URL+"/f/0b6f2c1e-4a8d-4f2b-9c3e-7d5a1b2c3d4e", map[string]string{"Accept": "application/json"}); resp.StatusCode != http.StatusTemporaryRedirect || resp.Header.Get("Location") != "/v1/facts/0b6f2c1e-4a8d-4f2b-9c3e-7d5a1b2c3d4e" {
-		t.Errorf("an API client at a GET /f/{ref} page: %d to %q, want 307 to the fact API", resp.StatusCode, resp.Header.Get("Location"))
 	}
 }

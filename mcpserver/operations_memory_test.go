@@ -85,39 +85,20 @@ func TestHTTPMemoryOperations(t *testing.T) {
 	}
 }
 
-// A browser session's memory writes pass the same cross-site check as
-// every other write.
-func TestHTTPMemoryWriteBySession(t *testing.T) {
+// A memory write and a read served on POST work by bearer token, the only
+// credential the API takes; a browser cookie is never one.
+func TestHTTPMemoryWriteByBearer(t *testing.T) {
 	w := newFactAPIWorld(t)
-	SetAPIAuth(fakeSession{users: w.users})
-	t.Cleanup(func() { SetAPIAuth(nil) })
-	if code, out := apiCall(t, "POST", w.srv+"/v1/memories", map[string]string{"Cookie": "session=alice"}, `{"content":"from a page"}`); code != 403 || errCode(out) != "forbidden" {
-		t.Errorf("session add without %s: %d %v", RequestHeader, code, out)
-	}
-	code, out := apiCall(t, "POST", w.srv+"/v1/memories", map[string]string{"Cookie": "session=alice", RequestHeader: "1"}, `{"content":"from a page"}`)
+	alice := map[string]string{"Authorization": "Bearer alice-token"}
+	code, out := apiCall(t, "POST", w.srv+"/v1/memories", alice, `{"content":"from a page"}`)
 	if res, _ := out["result"].(string); code != 200 || !strings.Contains(res, "Memory stored") {
-		t.Errorf("session add with %s: %d %v", RequestHeader, code, out)
+		t.Errorf("add: %d %v", code, out)
 	}
-}
-
-// A read served on POST (ask, recall) still runs, and spends, under the
-// session that sent it, so a session's POST gets the cross-site check
-// whatever the operation's kind; a GET read doesn't.
-func TestHTTPSessionPostReadsNeedTheCheck(t *testing.T) {
-	w := newFactAPIWorld(t)
-	SetAPIAuth(fakeSession{users: w.users})
-	t.Cleanup(func() { SetAPIAuth(nil) })
-	session := map[string]string{"Cookie": "session=alice", "Content-Type": "text/plain"}
-	for _, path := range []string{"/v1/ask", "/v1/recall"} {
-		if code, out := apiCall(t, "POST", w.srv+path, session, `{"question":"x","query":"x"}`); code != 403 || errCode(out) != "forbidden" {
-			t.Errorf("session POST %s without %s: %d %v, want 403", path, RequestHeader, code, out)
-		}
+	if code, out := apiCall(t, "POST", w.srv+"/v1/recall", alice, `{"query":"deploy"}`); code != 200 {
+		t.Errorf("recall: %d %v", code, out)
 	}
-	if code, out := apiCall(t, "POST", w.srv+"/v1/recall", map[string]string{"Cookie": "session=alice", RequestHeader: "1"}, `{"query":"deploy"}`); code != 200 {
-		t.Errorf("session POST /v1/recall with %s: %d %v", RequestHeader, code, out)
-	}
-	if code, out := apiCall(t, "GET", w.srv+"/v1/stats", map[string]string{"Cookie": "session=alice"}, ""); code != 200 {
-		t.Errorf("session GET /v1/stats: %d %v, want no check on a GET", code, out)
+	if code, out := apiCall(t, "POST", w.srv+"/v1/memories", map[string]string{"Cookie": "session=alice"}, `{"content":"x"}`); code != 401 {
+		t.Errorf("add with only a cookie: %d %v, want 401", code, out)
 	}
 }
 

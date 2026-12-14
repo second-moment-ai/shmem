@@ -82,14 +82,8 @@ func TestHTTPGroupOperations(t *testing.T) {
 		t.Errorf("groups without credentials: %d %v", code, out)
 	}
 
-	// A browser session's writes need the request header.
-	SetAPIAuth(fakeSession{users: w.users})
-	t.Cleanup(func() { SetAPIAuth(nil) })
-	if code, out := apiCall(t, "POST", w.srv+"/v1/groups", map[string]string{"Cookie": "session=bob"}, `{"name":"web-crew"}`); code != 403 || errCode(out) != "forbidden" {
-		t.Errorf("session create without %s: %d %v", RequestHeader, code, out)
-	}
-	if code, out := apiCall(t, "POST", w.srv+"/v1/groups", map[string]string{"Cookie": "session=bob", RequestHeader: "1"}, `{"name":"web-crew"}`); code != 200 || out["group"] != "bob/web-crew" {
-		t.Errorf("session create with %s: %d %v", RequestHeader, code, out)
+	if code, out := apiCall(t, "POST", w.srv+"/v1/groups", map[string]string{"Authorization": "Bearer bob-token"}, `{"name":"web-crew"}`); code != 200 || out["group"] != "bob/web-crew" {
+		t.Errorf("create by bearer: %d %v", code, out)
 	}
 }
 

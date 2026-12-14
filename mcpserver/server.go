@@ -2367,8 +2367,8 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 		log.Printf("WARNING: No authentication configured — %s transport running WITHOUT auth", transport)
 	}
 
-	// The HTTP API: the same accounts as MCP, plus whatever a build's
-	// SetAPIAuth accepts. A server with no accounts has no API.
+	// The HTTP API: the same accounts as MCP, by bearer token. A server
+	// with no accounts has no API.
 	if verifier != nil || configured {
 		v := verifier
 		if v == nil {
@@ -2380,30 +2380,12 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 		for pattern, h := range apiRoutes(serverauth.RequireBearerToken(v, opts)) {
 			routes[pattern] = h
 		}
-		if !routesServe(routes, http.MethodGet, types.PermalinkPath+"00000000-0000-4000-8000-000000000000") {
-			routes[PermalinkPattern] = permalinkFallback()
-		}
+		// Fact links are the server's: a plain page here, or a 404 when
+		// they live on a web app (PermalinkBaseEnv).
+		routes[permalinkPattern] = permalinkFallback()
 	}
 
 	return withAuthRoutes(handler, version, routes)
-}
-
-// routesServe reports whether one of routes is a permalink page that
-// would serve a method request for path: a build's own page replaces the
-// server's however its pattern is spelled, but a catch-all doesn't.
-func routesServe(routes map[string]http.Handler, method, path string) bool {
-	mux := http.NewServeMux()
-	for pattern, h := range routes {
-		mux.Handle(pattern, h)
-	}
-	req, err := http.NewRequest(method, path, nil)
-	if err != nil {
-		return false
-	}
-	// A catch-all ("GET /") matches too, but isn't a permalink page: only
-	// a route that names /f/ itself replaces the server's.
-	_, pattern := mux.Handler(req)
-	return strings.Contains(pattern, types.PermalinkPath)
 }
 
 // ErrSSEWithAuth is why a server with accounts refuses the sse
