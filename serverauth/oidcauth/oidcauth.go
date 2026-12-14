@@ -284,7 +284,8 @@ func (v *Verifier) Verify(ctx context.Context, token string) (serverauth.Identit
 		if err != nil {
 			return serverauth.Identity{}, fmt.Errorf("%w: claims: %v", serverauth.ErrInvalidToken, err)
 		}
-		if err := tc.CheckToken(c); errors.Is(err, serverauth.ErrUnavailable) {
+		var refusal *serverauth.Refusal
+		if err := tc.CheckToken(c); errors.Is(err, serverauth.ErrUnavailable) || errors.As(err, &refusal) {
 			return serverauth.Identity{}, fmt.Errorf("oidc: check token for sub %s: %w", tok.Subject, err)
 		} else if err != nil {
 			return serverauth.Identity{}, fmt.Errorf("%w: sub %s: %v", serverauth.ErrInvalidToken, tok.Subject, err)

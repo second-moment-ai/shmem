@@ -72,8 +72,25 @@ func TestRequireBearerToken(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "accountdb") {
 		t.Errorf("unverified token: body %q leaks the cause", rec.Body.String())
 	}
+	// A refusal is answered as it says, with no challenge: signing in
+	// again would not help. No later verifier is asked.
+	locked := VerifierFunc(func(context.Context, string) (Identity, error) {
+		return Identity{}, fmt.Errorf("check: %w", &Refusal{Status: http.StatusPaymentRequired, Code: "billing_locked", Message: "Pay to continue."})
+	})
+	rec, id = serve(Chain(refuse, locked, StaticKey("secret-token", Identity{User: "alice"})), "Bearer secret-token")
+	if rec.Code != http.StatusPaymentRequired || id.User != "" || rec.Header().Get("WWW-Authenticate") != "" {
+		t.Fatalf("refusal: status %d, identity %+v, headers %v; want 402 and no challenge", rec.Code, id, rec.Header())
+	}
+	if body := strings.TrimSpace(rec.Body.String()); body != `{"code":"billing_locked","message":"Pay to continue."}` {
+		t.Errorf("refusal: body %q", body)
+	}
+	bad := VerifierFunc(func(context.Context, string) (Identity, error) { return Identity{}, &Refusal{Status: 200, Code: "x"} })
+	if rec, _ := serve(bad, "Bearer t"); rec.Code != http.StatusForbidden {
+		t.Errorf("refusal with a status that is not an error: status %d, want 403", rec.Code)
+	}
+
 	logged := buf.String()
-	if !strings.Contains(logged, "not allowed") || !strings.Contains(logged, "could not verify") ||
+	if !strings.Contains(logged, "billing_locked") || !strings.Contains(logged, "not allowed") || !strings.Contains(logged, "could not verify") ||
 		!strings.Contains(logged, "database is locked") || strings.Contains(logged, "secret-token") {
 		t.Errorf("log = %q, want the refusal and the failure with their causes, and no token", logged)
 	}

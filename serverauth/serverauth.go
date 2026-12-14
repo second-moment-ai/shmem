@@ -12,6 +12,7 @@ package serverauth
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -51,6 +52,35 @@ var ErrInvalidToken = auth.ErrInvalidToken
 // verifier tell the two apart.
 var ErrUnavailable = errors.New("authentication temporarily unavailable")
 
+// Refusal is a Verifier's answer for a caller whose token is good but
+// who is not served right now: an account suspended for non-payment,
+// say. The HTTP layer answers it with Status and a JSON body of Code and
+// Message, which the caller is meant to read, in place of the 401 that
+// tells a client to sign in again: signing in again would not help. It
+// is not an ErrInvalidToken, and Chain stops at it.
+type Refusal struct {
+	// Status is the HTTP status, 400 to 599; anything else is answered
+	// 403.
+	Status int
+	// Code is a stable word a client can act on, e.g. "billing_locked".
+	Code string
+	// Message is for the person; it must hold nothing secret.
+	Message string
+}
+
+func (r *Refusal) Error() string { return "refused: " + r.Code + ": " + r.Message }
+
+// write answers a request with the refusal.
+func (r *Refusal) write(w http.ResponseWriter) {
+	status := r.Status
+	if status < 400 || status > 599 {
+		status = http.StatusForbidden
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"code": r.Code, "message": r.Message})
+}
+
 // Verifier resolves a bearer token to an Identity. Implementations
 // must return ErrInvalidToken (possibly wrapped) for a token they do
 // not accept, and only for that: a failure to reach a verdict must not
@@ -86,8 +116,12 @@ const tokenLifetime = 24 * time.Hour
 func TokenVerifier(v Verifier) auth.TokenVerifier {
 	return func(ctx context.Context, token string, r *http.Request) (*auth.TokenInfo, error) {
 		id, err := v.Verify(ctx, token)
+		var refusal *Refusal
 		if errors.Is(err, ErrInvalidToken) {
 			logAuthFailure(r, token, err)
+			return nil, err
+		} else if errors.As(err, &refusal) {
+			log.Printf("auth: %v", err)
 			return nil, err
 		} else if err != nil {
 			log.Printf("auth: could not verify a token: %v", err)
@@ -114,7 +148,8 @@ func TokenVerifier(v Verifier) auth.TokenVerifier {
 // WWW-Authenticate challenge. Any other error means the server could
 // not verify the token, and is answered 503 with Retry-After: a client
 // must not take it as a reason to sign in again. Neither response body
-// carries the verifier's error text, which is logged instead.
+// carries the verifier's error text, which is logged instead. A Refusal
+// is answered as it says.
 func RequireBearerToken(v Verifier, opts *auth.RequireBearerTokenOptions) func(http.Handler) http.Handler {
 	verify := TokenVerifier(v)
 	return func(next http.Handler) http.Handler {
@@ -131,6 +166,11 @@ func RequireBearerToken(v Verifier, opts *auth.RequireBearerTokenOptions) func(h
 			// The SDK answers a request without a bearer token itself.
 			if f := strings.Fields(r.Header.Get("Authorization")); len(f) == 2 && strings.EqualFold(f[0], "bearer") {
 				info, err := verify(r.Context(), f[1], r)
+				var refusal *Refusal
+				if errors.As(err, &refusal) {
+					refusal.write(w)
+					return
+				}
 				if err != nil && !errors.Is(err, ErrInvalidToken) {
 					w.Header().Set("Retry-After", retryAfter)
 					http.Error(w, ErrUnavailable.Error(), http.StatusServiceUnavailable)

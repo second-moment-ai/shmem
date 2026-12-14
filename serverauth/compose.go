@@ -32,6 +32,11 @@ func Chain(vs ...Verifier) Verifier {
 				}
 				return id, nil
 			}
+			// The verifier knew the token: no other will accept it.
+			var refusal *Refusal
+			if errors.As(err, &refusal) {
+				return Identity{}, err
+			}
 			if !errors.Is(err, ErrInvalidToken) {
 				if failure == nil {
 					failure = err
