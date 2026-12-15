@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"github.com/second-moment-ai/shmem/internal/accountdb"
+	"github.com/second-moment-ai/shmem/internal/storeloc"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -81,14 +83,23 @@ func groupNotFound(given, resolved string) error {
 	return fmt.Errorf("%w: %q (name a group you don't own as owner/name)", ErrGroupNotFound, resolved)
 }
 
-// loadGroups reads groups.json. Returns empty GroupsFile if file does not exist.
+// GroupsState names the groups of a shmem root: who owns each, its
+// members and its invitations. It is a row of the state table of
+// <root>/local.db, under the name its file had in older releases (see
+// accountdb.ReadState). The root is a machine's, or a server's, where
+// the groups are every account's; neither has an account database of
+// its own to hold them.
+const GroupsState = "groups.json"
+
+// loadGroups reads the groups of the root that path, its older
+// groups.json, is in. Returns an empty GroupsFile if there are none.
 func loadGroups(path string) (*GroupsFile, error) {
-	data, err := os.ReadFile(path)
+	data, ok, err := accountdb.ReadState(storeloc.Location{Root: filepath.Dir(path)}, accountdb.Local, GroupsState)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return &GroupsFile{Groups: make(map[string]*Group)}, nil
-		}
-		return nil, fmt.Errorf("read groups file: %w", err)
+		return nil, fmt.Errorf("read groups: %w", err)
+	}
+	if !ok {
+		return &GroupsFile{Groups: make(map[string]*Group)}, nil
 	}
 	var gf GroupsFile
 	if err := json.Unmarshal(data, &gf); err != nil {
@@ -100,17 +111,16 @@ func loadGroups(path string) (*GroupsFile, error) {
 	return &gf, nil
 }
 
-// saveGroups writes groups.json atomically (write to .tmp, rename).
+// saveGroups replaces the groups of the root that path is in.
 func saveGroups(path string, gf *GroupsFile) error {
 	data, err := json.MarshalIndent(gf, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal groups: %w", err)
 	}
-	tmpPath := path + ".tmp"
-	if err := os.WriteFile(tmpPath, append(data, '\n'), 0600); err != nil {
-		return fmt.Errorf("write groups tmp: %w", err)
+	if err := accountdb.WriteState(storeloc.Location{Root: filepath.Dir(path)}, accountdb.Local, GroupsState, append(data, '\n')); err != nil {
+		return fmt.Errorf("write groups: %w", err)
 	}
-	return os.Rename(tmpPath, path)
+	return nil
 }
 
 // CreateGroup creates a new group. The caller becomes the owner and first member.

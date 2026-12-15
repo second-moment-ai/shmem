@@ -26,6 +26,11 @@ import (
 // again afterwards is ignored. `shmem admin migrate --revert` writes
 // every row back to its file (RevertState).
 
+// LocationOf is where the account rooted at root keeps its stores. The
+// projects package replaces it with its own, which knows SHMEM_DB_PATH;
+// packages below projects call this one.
+var LocationOf = func(root string) storeloc.Location { return storeloc.Location{Root: root} }
+
 // Scope says which database holds a piece of state.
 type Scope int
 

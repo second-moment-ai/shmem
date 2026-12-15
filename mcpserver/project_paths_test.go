@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"context"
+	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,11 +27,15 @@ func TestProjectToolsRefuseNamesOutsideOwnRoot(t *testing.T) {
 	call(t, bob, "create_project", map[string]any{"name": "mine"})
 	call(t, bob, "create_group", map[string]any{"name": "pals"})
 
-	teamPerms := filepath.Join(aliceRoot, "projects", "team", ".permissions.json")
-	grantsBefore, err := os.ReadFile(teamPerms)
-	if err != nil {
-		t.Fatal(err)
+	teamGrants := func() []byte {
+		t.Helper()
+		data, ok, err := projects.ReadAccountStateAt(aliceRoot, "projects/team/.permissions.json")
+		if err != nil || !ok {
+			t.Fatalf("read alice's team grants: %v, %v", ok, err)
+		}
+		return data
 	}
+	grantsBefore := teamGrants()
 
 	for _, name := range []string{"../../alice/projects", "../../alice/projects/team", "..", "a/b"} {
 		if _, err := bob.CallTool(ctx, "share_project", map[string]any{"project": name, "group": "bob/pals", "permission": "rw"}); err == nil {
@@ -42,10 +48,10 @@ func TestProjectToolsRefuseNamesOutsideOwnRoot(t *testing.T) {
 			t.Errorf("project_info %q read alice's grants: %s", name, out)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(aliceRoot, "projects", ".permissions.json")); err == nil {
-		t.Error("a grant was written into alice's projects dir")
+	if pp, _ := permissions.LoadProjectPermissions(filepath.Join(aliceRoot, "projects")); pp != nil {
+		t.Error("a grant was written for alice's projects dir")
 	}
-	if got, _ := os.ReadFile(teamPerms); string(got) != string(grantsBefore) {
+	if got := teamGrants(); string(got) != string(grantsBefore) {
 		t.Errorf("alice's team grants changed:\nbefore %s\nafter  %s", grantsBefore, got)
 	}
 

@@ -7,6 +7,8 @@ import "github.com/second-moment-ai/shmem/internal/accountdb"
 // <root>/local.db, each under the name its file had in older releases
 // (see accountdb.ReadState).
 
+func init() { accountdb.LocationOf = LocationOf }
+
 // ReadLocalState returns the machine state called name under the active
 // root, and whether there is any. An unreadable database reads as none.
 func ReadLocalState(name string) ([]byte, bool) {

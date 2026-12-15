@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/pending"
+	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/staging"
@@ -69,9 +70,11 @@ func olderRoot(t *testing.T) string {
 // Settings and state files as an older version left them, one for the
 // account database and two for local.db.
 var olderFiles = map[string]string{
-	"share-rules.yml":  "# my rules\nrules: []\n",
-	".sync/state.json": `{"remote_url":"https://example.invalid/mcp"}`,
-	"agents.json":      `{"seen":{}}` + "\n",
+	"share-rules.yml":                 "# my rules\nrules: []\n",
+	".sync/state.json":                `{"remote_url":"https://example.invalid/mcp"}`,
+	"agents.json":                     `{"seen":{}}` + "\n",
+	"groups.json":                     `{"groups":{}}` + "\n",
+	"projects/team/.permissions.json": `{"owner":"me","grants":[{"group":"me/crew","perms":"r"}]}` + "\n",
 }
 
 func setSchemaVersion(t *testing.T, path string, v int) {
@@ -141,13 +144,16 @@ func TestRunMigrate(t *testing.T) {
 	if got := shareLogIDs(t); len(got) != 1 {
 		t.Errorf("share log after migrating = %v; want the one entry", got)
 	}
-	if !strings.Contains(out.String(), "imported 3 settings and state files") {
+	if !strings.Contains(out.String(), "imported 5 settings and state files") {
 		t.Errorf("output %q does not count the settings and state files", out.String())
 	}
 	for name := range olderFiles {
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(name))); err == nil {
 			t.Errorf("%s is still in place after migrating", name)
 		}
+	}
+	if pp, err := permissions.LoadProjectPermissions(filepath.Join(root, "projects", "team")); err != nil || pp == nil || len(pp.Grants) != 1 {
+		t.Errorf("team grants after migrating = %+v, %v; want the one grant", pp, err)
 	}
 	if doc, err := staging.ReadRules(root); err != nil || doc.Content != olderFiles["share-rules.yml"] {
 		t.Errorf("share rules after migrating = %q, %v", doc.Content, err)
@@ -206,9 +212,11 @@ func TestRunMigrateRevert(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{
-		"share-rules.yml":  newRules,
-		".sync/state.json": olderFiles[".sync/state.json"],
-		"agents.json":      olderFiles["agents.json"],
+		"share-rules.yml":                 newRules,
+		".sync/state.json":                olderFiles[".sync/state.json"],
+		"agents.json":                     olderFiles["agents.json"],
+		"groups.json":                     olderFiles["groups.json"],
+		"projects/team/.permissions.json": olderFiles["projects/team/.permissions.json"],
 	} {
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
 		if err != nil || string(data) != want {
@@ -348,5 +356,43 @@ func TestRunMigrate_NoStore(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "nothing to revert") {
 		t.Errorf("output = %q", out.String())
+	}
+}
+
+// A root with no memory store, as a server's is, still has groups to
+// move and to hand back.
+func TestRunMigrate_RootWithoutAStore(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	t.Setenv("SHMEM_DB_PATH", "")
+	t.Setenv("SHMEM_TREE_PATH", "")
+	const groups = `{"groups":{"alice/crew":{"owner":"alice","members":["alice"]}}}` + "\n"
+	file := filepath.Join(root, "groups.json")
+	if err := os.WriteFile(file, []byte(groups), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := permissions.CreateGroup(root, "bob", "pals"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(file); err == nil {
+		t.Error("groups.json is still in place after a group was created")
+	}
+	if ok, err := permissions.IsGroupMember(root, "alice", "alice/crew"); err != nil || !ok {
+		t.Errorf("alice in alice/crew = %v, %v; want the group the file held", ok, err)
+	}
+
+	var out bytes.Buffer
+	if err := runMigrateRevert(&out, projects.ActiveLocation()); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(data), "bob/pals") || !strings.Contains(string(data), "alice/crew") {
+		t.Errorf("groups.json after revert = %q, %v; want both groups", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "local.db")); err == nil {
+		t.Error("local.db should be gone")
+	}
+	if _, err := os.Stat(filepath.Join(root, "db")); err == nil {
+		t.Error("a memory store was created in a root that has none")
 	}
 }

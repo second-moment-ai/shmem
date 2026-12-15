@@ -31,38 +31,57 @@ func Open(loc storeloc.Location) (*sql.DB, error) {
 	}
 	path := loc.StoreFile()
 	dir := filepath.Dir(path)
-	// A store an older shmem wrote is brought up to date by opening the
-	// fact store, which owns the file's schema and its version stamp.
-	// Doing it here first keeps the order the same whichever store a
-	// process opens first, and refuses a reverted store (see
-	// store.ErrReverted) before any table is added to it.
-	if v, ok, err := store.SchemaVersionOf(dir); err != nil {
-		return nil, fmt.Errorf("open account database: %w", err)
-	} else if !ok || v < store.CurrentSchemaVersion {
-		st, err := store.Open(dir)
+	// A store an older shmem wrote (or none yet) is brought up to date
+	// by opening the fact store, which owns the file's schema and its
+	// version stamp. Doing it here first keeps the order the same
+	// whichever store a process opens first, and refuses a reverted
+	// store (see store.ErrReverted) before any table is added to it.
+	migrated := false
+	for {
+		if !exists(path) {
+			if migrated {
+				return nil, fmt.Errorf("open account database: no store at %s", path)
+			}
+			if err := migrate(dir); err != nil {
+				return nil, err
+			}
+			migrated = true
+			continue
+		}
+		db, err := sql.Open(sqlitedrv.DriverName, path+dsnOptions)
 		if err != nil {
 			return nil, fmt.Errorf("open account database: %w", err)
 		}
-		st.Close()
+		var onDisk int
+		if err := db.QueryRow("PRAGMA user_version").Scan(&onDisk); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("read account database schema version: %w", err)
+		}
+		if onDisk > store.CurrentSchemaVersion {
+			db.Close()
+			return nil, fmt.Errorf(
+				"database at %s was created by a newer version of shmem "+
+					"(on-disk schema v%d, this binary understands v%d) — "+
+					"upgrade shmem to open it: shmem upgrade",
+				path, onDisk, store.CurrentSchemaVersion)
+		}
+		if onDisk == store.CurrentSchemaVersion || migrated {
+			return db, nil
+		}
+		db.Close()
+		if err := migrate(dir); err != nil {
+			return nil, err
+		}
+		migrated = true
 	}
-	db, err := sql.Open(sqlitedrv.DriverName, path+dsnOptions)
+}
+
+func migrate(dir string) error {
+	st, err := store.Open(dir)
 	if err != nil {
-		return nil, fmt.Errorf("open account database: %w", err)
+		return fmt.Errorf("open account database: %w", err)
 	}
-	var onDisk int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&onDisk); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("read account database schema version: %w", err)
-	}
-	if onDisk > store.CurrentSchemaVersion {
-		db.Close()
-		return nil, fmt.Errorf(
-			"database at %s was created by a newer version of shmem "+
-				"(on-disk schema v%d, this binary understands v%d) — "+
-				"upgrade shmem to open it: shmem upgrade",
-			path, onDisk, store.CurrentSchemaVersion)
-	}
-	return db, nil
+	return st.Close()
 }
 
 // Legacy describes a database file an older release kept beside the

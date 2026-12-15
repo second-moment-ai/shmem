@@ -6,6 +6,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/accountdb"
 	"github.com/second-moment-ai/shmem/internal/ignoresync"
 	"github.com/second-moment-ai/shmem/internal/loginflow"
+	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"io"
 	"os"
@@ -30,8 +31,8 @@ func newMigrateCmd() *cobra.Command {
 		Short: "Bring this machine's memory up to the layout this version uses, now",
 		Long: `Brings what an older version of shmem left on disk into the database:
 the share log and staged nominations become tables of it, and so do your
-share rules, project list and other settings. What belongs to this
-machine alone (the queue of unsent writes, sync state) goes to local.db
+share rules, project list, grants and other settings. What belongs to this
+machine alone (the queue of unsent writes, sync state, groups) goes to local.db
 in your shmem directory. Your .env and .shmemignore files stay files.
 
 You don't need to run this. Every shmem command does the same when it
@@ -95,9 +96,15 @@ func sideStores(loc storeloc.Location) []sideStore {
 // versions kept in the shmem root, now rows of the account database and
 // of local.db (see accountdb.ReadState). Each is brought in when it is
 // first read; migrate brings them all in at once.
-func accountStateNames() []string {
+func accountStateNames(loc storeloc.Location) []string {
 	names := append([]string{}, staging.StateNames...)
-	return append(names, projects.RegistryState, projects.LocalOnlyState, accountdb.StoreMetaState)
+	names = append(names, projects.RegistryState, projects.LocalOnlyState, accountdb.StoreMetaState)
+	// Each project's grants.
+	grants, _ := filepath.Glob(filepath.Join(loc.Root, "projects", "*", ".permissions.json"))
+	for _, path := range grants {
+		names = append(names, "projects/"+filepath.Base(filepath.Dir(path))+"/.permissions.json")
+	}
+	return names
 }
 
 func localStateNames() []string {
@@ -106,6 +113,7 @@ func localStateNames() []string {
 		shareclient.InboxState, shareclient.AccountState,
 		shareMoveStateName, ignoresync.StateName, agentsSeenStateName,
 		account.AddedRulesState, account.AllowRulesState,
+		permissions.GroupsState,
 	}
 }
 
@@ -116,7 +124,16 @@ func runMigrate(w io.Writer, loc storeloc.Location, quiet bool) error {
 		return err
 	}
 	if !ok {
-		if !quiet {
+		// A root with no memory of its own, such as a server's, which
+		// holds every account's groups: only its machine state moves.
+		in, err := accountdb.ImportState(loc, accountdb.Local, localStateNames()...)
+		if err != nil {
+			return fmt.Errorf("migrate settings and state: %w", err)
+		}
+		switch {
+		case len(in) > 0:
+			fmt.Fprintf(w, "Migrated: imported %s. No memory store at %s.\n", stateFiles(len(in)), tildePath(loc.StoreFile()))
+		case !quiet:
 			fmt.Fprintf(w, "No memory store at %s yet; nothing to migrate.\n", tildePath(loc.StoreFile()))
 		}
 		return nil
@@ -153,7 +170,7 @@ func runMigrate(w io.Writer, loc storeloc.Location, quiet bool) error {
 	for _, scope := range []struct {
 		scope accountdb.Scope
 		names []string
-	}{{accountdb.Account, accountStateNames()}, {accountdb.Local, localStateNames()}} {
+	}{{accountdb.Account, accountStateNames(loc)}, {accountdb.Local, localStateNames()}} {
 		in, err := accountdb.ImportState(loc, scope.scope, scope.names...)
 		if err != nil {
 			return fmt.Errorf("migrate settings and state: %w", err)
@@ -161,7 +178,7 @@ func runMigrate(w io.Writer, loc storeloc.Location, quiet bool) error {
 		files = append(files, in...)
 	}
 	if len(files) > 0 {
-		did = append(did, fmt.Sprintf("imported %d settings and state files", len(files)))
+		did = append(did, "imported "+stateFiles(len(files)))
 	}
 
 	if len(did) == 0 {
@@ -188,7 +205,22 @@ func runMigrateRevert(w io.Writer, loc storeloc.Location) error {
 		return err
 	}
 	if !ok {
-		fmt.Fprintf(w, "No memory store at %s; nothing to revert.\n", tildePath(loc.StoreFile()))
+		// A root with no memory of its own (see runMigrate). Nothing
+		// here can carry the mark that stops this build bringing the
+		// files in again, so revert it with nothing running on it.
+		wrote, err := accountdb.RevertState(loc, accountdb.Local)
+		if err != nil {
+			return fmt.Errorf("revert settings and state: %w", err)
+		}
+		if len(wrote) == 0 {
+			fmt.Fprintf(w, "No memory store at %s; nothing to revert.\n", tildePath(loc.StoreFile()))
+			return nil
+		}
+		if err := accountdb.RemoveLocal(loc.Root); err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "Reverted: wrote %s back where older versions read them.\n", stateFiles(len(wrote)))
+		fmt.Fprintln(w, "This directory has no memory store to mark, so this version brings them in again the next time it runs here.")
 		return nil
 	}
 	if v > store.CurrentSchemaVersion {
@@ -220,7 +252,7 @@ func runMigrateRevert(w io.Writer, loc storeloc.Location) error {
 		files += len(wrote)
 	}
 	if files > 0 {
-		did = append(did, fmt.Sprintf("%d settings and state files", files))
+		did = append(did, stateFiles(files))
 	}
 	// Everything local.db held has gone back to files.
 	if err := accountdb.RemoveLocal(loc.Root); err != nil {
@@ -242,6 +274,13 @@ func runMigrateRevert(w io.Writer, loc storeloc.Location) error {
 	fmt.Fprintln(w, "until you do, this version refuses the database rather than migrate it again.")
 	fmt.Fprintln(w, "To come back to this version instead, run 'shmem admin migrate'.")
 	return nil
+}
+
+func stateFiles(n int) string {
+	if n == 1 {
+		return "1 settings or state file"
+	}
+	return fmt.Sprintf("%d settings and state files", n)
 }
 
 func joinAnd(items []string) string {

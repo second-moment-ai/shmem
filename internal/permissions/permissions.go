@@ -4,7 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"github.com/second-moment-ai/shmem/internal/accountdb"
+	"github.com/second-moment-ai/shmem/internal/storeloc"
 	"path/filepath"
 	"strings"
 )
@@ -108,17 +109,34 @@ func PermsAllow(granted, required string) bool {
 	return false
 }
 
+// grantsFile is the last part of the name of a project's grants in its
+// account's state (see accountdb.ReadState): the path its .permissions.json had
+// under the account's root in older releases.
+const grantsFile = ".permissions.json"
+
+// grantsState names the grants of the project directory projectPath:
+// the account they belong to and their name in its state. A project
+// directory is <root>/projects/<name>; one anywhere else keeps its
+// grants in a database of its own.
+func grantsState(projectPath string) (storeloc.Location, string) {
+	parent := filepath.Dir(projectPath)
+	if filepath.Base(parent) == "projects" {
+		return accountdb.LocationOf(filepath.Dir(parent)), "projects/" + filepath.Base(projectPath) + "/" + grantsFile
+	}
+	return storeloc.Location{Root: projectPath}, grantsFile
+}
+
 // LoadProjectPermissions reads .permissions.json from a project directory.
 // Returns nil, nil if the file does not exist (backward compatible — owner-only).
 // Legacy single-group files are normalized into the Grants list.
 func LoadProjectPermissions(projectPath string) (*ProjectPermissions, error) {
-	path := filepath.Join(projectPath, ".permissions.json")
-	data, err := os.ReadFile(path)
+	loc, name := grantsState(projectPath)
+	data, ok, err := accountdb.ReadState(loc, accountdb.Account, name)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
 		return nil, fmt.Errorf("read permissions: %w", err)
+	}
+	if !ok {
+		return nil, nil
 	}
 	var pp ProjectPermissions
 	if err := json.Unmarshal(data, &pp); err != nil {
@@ -153,8 +171,8 @@ func SaveProjectPermissions(projectPath string, pp *ProjectPermissions) error {
 	if err != nil {
 		return fmt.Errorf("marshal permissions: %w", err)
 	}
-	path := filepath.Join(projectPath, ".permissions.json")
-	return os.WriteFile(path, append(data, '\n'), 0600)
+	loc, name := grantsState(projectPath)
+	return accountdb.WriteState(loc, accountdb.Account, name, append(data, '\n'))
 }
 
 // UserRegistry maps usernames to their filesystem root paths.
