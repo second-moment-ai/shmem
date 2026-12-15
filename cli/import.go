@@ -642,6 +642,9 @@ type claudeRecord struct {
 	SessionID string          `json:"sessionId"`
 	PromptID  string          `json:"promptId"`
 	Message   json.RawMessage `json:"message"`
+	// ToolUseResult is the harness's structured result on a tool_result
+	// entry. Only an AskUserQuestion result is read from it.
+	ToolUseResult json.RawMessage `json:"toolUseResult"`
 }
 
 // claudeMarkers are the provenance markers on a Claude Code user record.
@@ -711,6 +714,10 @@ func parseClaudeSession(path string, sessionID string, matcher *ignore.Matcher) 
 
 	callerUser := os.Getenv("SHMEM_CALLER_USER")
 
+	// Ids of the AskUserQuestion calls seen so far: the tool_result entry
+	// answering one carries the user's pick.
+	askIDs := map[string]bool{}
+
 	for scanner.Scan() {
 		var rec claudeRecord
 		if json.Unmarshal(scanner.Bytes(), &rec) != nil {
@@ -721,6 +728,10 @@ func parseClaudeSession(path string, sessionID string, matcher *ignore.Matcher) 
 
 		switch rec.Type {
 		case "user":
+			if f, ok := askUserQuestionFact(rec, askIDs, sessionID, ts, callerUser, matcher); ok {
+				facts = append(facts, f)
+				continue
+			}
 			content := extractUserContent(rec.Message)
 			if content == "" {
 				continue
@@ -758,6 +769,9 @@ func parseClaudeSession(path string, sessionID string, matcher *ignore.Matcher) 
 			})
 
 		case "assistant":
+			for _, id := range toolUseIDs(rec.Message, askUserQuestionTool) {
+				askIDs[id] = true
+			}
 			textFacts, toolFacts := extractAssistantContent(rec.Message, sessionID, ts, callerUser, matcher)
 			facts = append(facts, textFacts...)
 			facts = append(facts, toolFacts...)
