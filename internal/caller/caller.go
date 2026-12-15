@@ -23,25 +23,49 @@ const (
 // exactly this value from that file.
 const LegacyEnvDefault = ClaudeCode
 
+// agentEnv is how DetectAgent recognizes each agent: a variable the agent
+// sets on the commands it runs, and the values that mean it is there. The
+// other agents come before Claude Code: one started inside a Claude Code
+// session inherits Claude's variables, but only it sets its own.
+var agentEnv = []struct {
+	agent string
+	key   string
+	match func(string) bool
+}{
+	{Codex, "CODEX_THREAD_ID", nonEmpty},
+	{Codex, "CODEX_SESSION_ID", nonEmpty},
+	{Gemini, "GEMINI_CLI", equals("1")},
+	{Pi, "PI_CODING_AGENT", equals("true")},
+	{ClaudeCode, "CLAUDECODE", equals("1")},
+	{ClaudeCode, "AI_AGENT", hasPrefix("claude-code")},
+}
+
+func nonEmpty(v string) bool               { return v != "" }
+func equals(want string) func(string) bool { return func(v string) bool { return v == want } }
+func hasPrefix(pre string) func(string) bool {
+	return func(v string) bool { return strings.HasPrefix(v, pre) }
+}
+
 // DetectAgent names the coding agent whose environment this process runs
 // in, from the variables agents set on the commands they run, or returns ""
 // when there is none.
 func DetectAgent(getenv func(string) string) string {
-	// The other agents before Claude Code: one started inside a Claude
-	// Code session inherits Claude's variables, but only it sets its own.
-	if getenv("CODEX_THREAD_ID") != "" || getenv("CODEX_SESSION_ID") != "" {
-		return Codex
-	}
-	if getenv("GEMINI_CLI") == "1" {
-		return Gemini
-	}
-	if getenv("PI_CODING_AGENT") == "true" {
-		return Pi
-	}
-	if getenv("CLAUDECODE") == "1" || strings.HasPrefix(getenv("AI_AGENT"), "claude-code") {
-		return ClaudeCode
+	for _, e := range agentEnv {
+		if e.match(getenv(e.key)) {
+			return e.agent
+		}
 	}
 	return ""
+}
+
+// DetectionEnv lists the variables DetectAgent reads. Tests clear them so
+// that running inside an agent session doesn't change what they see.
+func DetectionEnv() []string {
+	keys := make([]string, 0, len(agentEnv))
+	for _, e := range agentEnv {
+		keys = append(keys, e.key)
+	}
+	return keys
 }
 
 // Source says where a resolved label came from.
