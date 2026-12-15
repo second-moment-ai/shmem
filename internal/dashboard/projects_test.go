@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,11 +35,11 @@ func TestProjectsListNoProjectAsDefault(t *testing.T) {
 	memDB.Close()
 
 	rec := httptest.NewRecorder()
-	srv.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/projects", nil))
+	srv.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/projects", nil))
 	var got struct {
 		Projects []struct {
 			Name      string `json:"name"`
-			FactCount int    `json:"fact_count"`
+			FactCount int    `json:"facts"`
 		} `json:"projects"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
@@ -80,21 +81,35 @@ func TestOverviewSkipsShareEvents(t *testing.T) {
 	}
 	memDB.Close()
 
-	rec := httptest.NewRecorder()
-	srv.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
 	var got struct {
-		FactCount    int            `json:"fact_count"`
-		ProjectCount int            `json:"project_count"`
-		Sources      map[string]int `json:"sources"`
-		Recent       []struct {
+		FactCount int            `json:"facts"`
+		Sources   map[string]int `json:"sources"`
+		Recent    []struct {
 			Content string `json:"content"`
-		} `json:"recent"`
+		} `json:"facts_list"`
+		Projects []struct{ Name string } `json:"projects"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
+	// The overview is these four reads.
+	get := func(method, path, body string, into any) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+		if err := json.Unmarshal(rec.Body.Bytes(), into); err != nil {
+			t.Fatalf("%s %s: %v: %s", method, path, err, rec.Body.String())
+		}
+		return rec
 	}
-	if got.FactCount != 2 || got.ProjectCount != 2 || got.Sources["tool"] != 0 {
-		t.Errorf("overview = facts %d, projects %d, sources %v; want 2, 2 (team, default), no tool", got.FactCount, got.ProjectCount, got.Sources)
+	get(http.MethodGet, "/v1/stats", "", &got)
+	get(http.MethodGet, "/v1/sources", "", &got)
+	get(http.MethodGet, "/v1/projects", "", &got)
+	var latest struct {
+		Facts []struct {
+			Content string `json:"content"`
+		} `json:"facts"`
+	}
+	rec := get(http.MethodPost, "/v1/recall", `{"query":"","max_facts":10,"all_projects":true}`, &latest)
+	got.Recent = latest.Facts
+	if got.FactCount != 2 || len(got.Projects) != 2 || got.Sources["tool"] != 0 || len(got.Recent) != 2 {
+		t.Errorf("overview = facts %d, projects %v, sources %v, recent %d; want 2, 2 (team, default), no tool, 2", got.FactCount, got.Projects, got.Sources, len(got.Recent))
 	}
 	for _, f := range got.Recent {
 		if f.Content == "[share-event] share 1 fact(s) by alice" {

@@ -25,9 +25,9 @@ func dashCount(t *testing.T, dbPath, q string) int {
 
 // With usage recording on, a dashboard search is still one activity_log
 // row, now carrying its usage columns, and what it returned is its
-// retrievals rows, ranked. With it off, the row is the plain one and no
-// retrievals rows are written, as before the usage log.
-func TestHandleFacts_UsageLog(t *testing.T) {
+// retrievals rows, ranked. With it off, the rows are the plain ones any
+// recall writes, with no usage columns.
+func TestRecall_UsageLog(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		if on {
 			t.Setenv("SHMEM_USAGE", "on")
@@ -35,7 +35,7 @@ func TestHandleFacts_UsageLog(t *testing.T) {
 			t.Setenv("SHMEM_USAGE", "off")
 		}
 		srv, dbPath := setupDashboardTest(t)
-		req := httptest.NewRequest(http.MethodGet, "/api/facts?q=seed", nil)
+		req := httptest.NewRequest(http.MethodPost, "/v1/recall", strings.NewReader(`{"query":"seed","all_projects":true}`))
 		srv.ServeHTTP(httptest.NewRecorder(), local(srv, req))
 
 		if rows := activityRows(t, dbPath); len(rows) != 1 {
@@ -49,17 +49,17 @@ func TestHandleFacts_UsageLog(t *testing.T) {
 		if on && (withCols != 1 || ranked != 1 || all != 1) {
 			t.Errorf("usage on: row with columns %d, ranked retrievals %d of %d; want 1, 1, 1", withCols, ranked, all)
 		}
-		if !on && (withCols != 0 || all != 0) {
-			t.Errorf("usage off: row with columns %d, retrievals %d; want 0, 0", withCols, all)
+		if !on && (withCols != 0 || all != 1) {
+			t.Errorf("usage off: row with columns %d, retrievals %d; want 0, 1", withCols, all)
 		}
 	}
 }
 
 // A dashboard ask is one activity_log row with its usage columns.
-func TestHandleAsk_UsageLog(t *testing.T) {
+func TestAsk_UsageLog(t *testing.T) {
 	t.Setenv("SHMEM_USAGE", "on")
 	srv, dbPath := setupDashboardTest(t)
-	req := httptest.NewRequest(http.MethodPost, "/api/ask", strings.NewReader(`{"question":"what did we work on?"}`))
+	req := httptest.NewRequest(http.MethodPost, "/v1/ask", strings.NewReader(`{"question":"what did we work on?"}`))
 	req.Header.Set("Content-Type", "application/json")
 	srv.ServeHTTP(httptest.NewRecorder(), local(srv, req))
 	if rows := activityRows(t, dbPath); len(rows) != 1 {

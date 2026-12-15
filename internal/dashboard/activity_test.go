@@ -3,6 +3,7 @@ package dashboard
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -53,7 +54,7 @@ func setupDashboardTest(t *testing.T) (*Server, string) {
 	}
 	memDB.Close()
 
-	srv := NewServer(mock, mock, "")
+	srv := NewServer(mock, mock)
 	return srv, dbPath
 }
 
@@ -99,10 +100,10 @@ func activityRows(t *testing.T, dbPath string) []activityRow {
 	return out
 }
 
-func TestHandleAsk_LogsActivity(t *testing.T) {
+func TestAsk_LogsActivity(t *testing.T) {
 	srv, dbPath := setupDashboardTest(t)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/ask", bytes.NewBufferString(`{"question":"what did we work on?"}`))
+	req := httptest.NewRequest(http.MethodPost, "/v1/ask", bytes.NewBufferString(`{"question":"what did we work on?"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, local(srv, req))
@@ -123,10 +124,10 @@ func TestHandleAsk_LogsActivity(t *testing.T) {
 	}
 }
 
-func TestHandleFacts_WithQuery_LogsRecall(t *testing.T) {
+func TestRecall_WithQuery_LogsRecall(t *testing.T) {
 	srv, dbPath := setupDashboardTest(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/facts?q=seed", nil)
+	req := httptest.NewRequest(http.MethodPost, "/v1/recall", bytes.NewBufferString(`{"query":"seed","all_projects":true}`))
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, local(srv, req))
 
@@ -146,16 +147,22 @@ func TestHandleFacts_WithQuery_LogsRecall(t *testing.T) {
 	}
 }
 
-// The empty-query branch of handleFacts serves the recent-facts feed,
-// which is passive browsing rather than a reach for memory. It must
-// not write to activity_log — otherwise every dashboard page load
-// would inflate the recall count.
-func TestHandleFacts_WithoutQuery_DoesNotLog(t *testing.T) {
+// A recall with no query serves the recent-facts feed, which is passive
+// browsing rather than a reach for memory. It must not write to
+// activity_log — otherwise every dashboard page load would inflate the
+// recall count.
+func TestRecall_WithoutQuery_DoesNotLog(t *testing.T) {
 	srv, dbPath := setupDashboardTest(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/facts", nil)
+	req := httptest.NewRequest(http.MethodPost, "/v1/recall", bytes.NewBufferString(`{"query":"","max_facts":10,"all_projects":true}`))
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, local(srv, req))
+	var got struct {
+		Facts []struct{ Content string }
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Facts) != 1 || got.Facts[0].Content != "seed fact for query keyword match" {
+		t.Fatalf("latest facts = %s (%v)", rec.Body.String(), err)
+	}
 
 	rows := activityRows(t, dbPath)
 	if len(rows) != 0 {
@@ -163,11 +170,11 @@ func TestHandleFacts_WithoutQuery_DoesNotLog(t *testing.T) {
 	}
 }
 
-// /api/overview is pure dashboard navigation. Same invariant.
-func TestHandleOverview_DoesNotLog(t *testing.T) {
+// The overview's counts are pure dashboard navigation. Same invariant.
+func TestStats_DoesNotLog(t *testing.T) {
 	srv, dbPath := setupDashboardTest(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/overview", nil)
+	req := httptest.NewRequest(http.MethodGet, "/v1/stats", nil)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, local(srv, req))
 

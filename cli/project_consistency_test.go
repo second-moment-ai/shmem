@@ -151,20 +151,20 @@ func TestProjectCountsAgreeEverywhere(t *testing.T) {
 	}
 
 	// The dashboard's project list.
-	dash := dashboard.NewServer(llm.NewMockLLM(), llm.NewMockLLM(), "")
+	dash := dashboard.NewServer(llm.NewMockLLM(), llm.NewMockLLM())
 	dash.SetToken("consistency-test-token-0123456789abcdef")
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/projects", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/v1/projects", nil)
 	req.Header.Set("Authorization", "Bearer consistency-test-token-0123456789abcdef")
 	rec := httptest.NewRecorder()
 	dash.ServeHTTP(rec, req)
 	var page struct {
 		Projects []struct {
 			Name      string `json:"name"`
-			FactCount int    `json:"fact_count"`
+			FactCount int    `json:"facts"`
 		} `json:"projects"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
-		t.Fatalf("dashboard /api/projects: %v: %s", err, rec.Body.String())
+		t.Fatalf("dashboard /v1/projects: %v: %s", err, rec.Body.String())
 	}
 	got := map[string]int{}
 	for _, p := range page.Projects {

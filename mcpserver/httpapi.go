@@ -134,12 +134,17 @@ func serveOp(op ops.Handler) http.Handler {
 			writeOpError(w, classify(err))
 			return
 		}
-		h := w.Header()
-		h.Set("Content-Type", "application/json")
-		h.Set("Cache-Control", "private, no-store")
-		h.Set("X-Content-Type-Options", "nosniff")
-		json.NewEncoder(w).Encode(out)
+		writeOpResult(w, out)
 	})
+}
+
+// writeOpResult answers with an operation's output as JSON.
+func writeOpResult(w http.ResponseWriter, out any) {
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Cache-Control", "private, no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	json.NewEncoder(w).Encode(out)
 }
 
 // writeOpError answers with err's status and {"error": {"code", "message"}}.
@@ -203,9 +208,10 @@ func decodeInput(r *http.Request, in any) error {
 	return nil
 }
 
-// setField parses raw into a string, bool or integer field.
+// setField parses raw into a string, bool or integer field. raw is
+// already decoded: the query parser and ServeMux's path values each
+// unescape once, and a second pass would mangle a literal percent sign.
 func setField(field reflect.Value, raw string) error {
-	raw, _ = url.PathUnescape(raw)
 	switch field.Kind() {
 	case reflect.String:
 		field.SetString(raw)

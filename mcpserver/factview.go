@@ -45,6 +45,42 @@ type FactView struct {
 	// reached: one per target, naming the fact that shipped there.
 	Permalinks []Permalink `json:"permalinks,omitempty"`
 	Content    string      `json:"content"`
+	// What the store records about the fact: where it came from, who
+	// stored it, and its metadata.
+	Source      string            `json:"source,omitempty"`
+	Project     string            `json:"project,omitempty"`
+	CallerUser  string            `json:"caller_user,omitempty"`
+	CallerAgent string            `json:"caller_agent,omitempty"`
+	OwnerUser   string            `json:"owner_user,omitempty"`
+	Metadata    map[string]string `json:"metadata,omitempty"`
+}
+
+// record copies f's stored record into the view.
+func (v *FactView) record(f types.Fact) {
+	v.Source, v.Project = string(f.Source), f.Project
+	v.CallerUser, v.CallerAgent, v.OwnerUser = f.CallerUser, f.CallerAgent, f.OwnerUser
+	v.Metadata = f.Metadata
+}
+
+// viewLocalFact is viewFact for this machine's own user: the fact as
+// the local store holds it. Where it was shared is the server's to say.
+func viewLocalFact(scope RequestScope, id string) (FactView, error) {
+	memDB, _, release, err := cachedDB(viewLLM(), scope)
+	if err != nil {
+		return FactView{}, err
+	}
+	defer release()
+	f, err := memDB.Store.Get(types.FactID(id))
+	if err != nil {
+		return FactView{}, err
+	}
+	if f == nil {
+		return FactView{}, errFactNotVisible
+	}
+	v := FactView{Kind: "fact", ID: string(f.ID), Snippet: sharing.FactSnippet(*f), Created: f.Timestamp,
+		Placements: []sharing.Placement{}, Content: f.Content}
+	v.record(*f)
+	return v, nil
 }
 
 // Permalink is the link to a fact as it reached one target. A share
@@ -116,7 +152,7 @@ func publicBaseURL() string {
 // grant. Anything else is errFactNotVisible.
 func viewFact(scope RequestScope, agent, id string) (FactView, error) {
 	if scope.User == "" {
-		return FactView{}, errFactNotVisible
+		return viewLocalFact(scope, id)
 	}
 	ws, err := ownWorkspace(scope, agent)
 	if err != nil {
@@ -141,6 +177,7 @@ func viewFact(scope RequestScope, agent, id string) (FactView, error) {
 		v.Created = f.Timestamp
 		v.Placements = []sharing.Placement{{Project: ref}}
 		v.Content = f.Content
+		v.record(f)
 		if owner := f.Person(); owner != "" && owner != scope.User {
 			v.SharedBy = displayName(scope, owner)
 		}
@@ -156,6 +193,7 @@ func viewFact(scope RequestScope, agent, id string) (FactView, error) {
 		return v, nil
 	}
 	v.Created = facts[0].Timestamp
+	v.record(facts[0])
 	// What the fact was made from, for its owner only: the ids name the
 	// owner's own facts, which nobody else can open. Anyone else's fact
 	// names who shared it instead.

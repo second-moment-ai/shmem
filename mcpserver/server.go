@@ -148,6 +148,9 @@ type RequestScope struct {
 	// writers race.
 	CrossUser bool
 	Owner     string // owner of the resolved root (= User when not cross-user)
+	// AllProjects asks a read to cover every project, whatever the
+	// working directory's project or the environment's default is.
+	AllProjects bool
 	// Meta is the per-request metadata filter (from the tool's metadata
 	// param): reads see only facts whose metadata matches it.
 	Meta types.MetaFilter
@@ -511,6 +514,13 @@ func RecallMemory(l llm.LLM, scope RequestScope, query string, maxFacts int, tok
 // read's activity_log row records (project, counts, timing, abstain
 // reason) and logging it with its retrievals rows.
 func recallMemory(rec *usage.Read, l llm.LLM, scope RequestScope, query string, maxFacts int, tokenBudget int, maxFactTokens int, since, before string, callerUser, callerAgent string) (string, error) {
+	text, _, err := recallFacts(rec, l, scope, query, maxFacts, tokenBudget, maxFactTokens, since, before, callerUser, callerAgent)
+	return text, err
+}
+
+// recallFacts is recallMemory with the facts it found beside the text
+// that lists them, whole (the text truncates a long one).
+func recallFacts(rec *usage.Read, l llm.LLM, scope RequestScope, query string, maxFacts int, tokenBudget int, maxFactTokens int, since, before string, callerUser, callerAgent string) (string, []types.Fact, error) {
 	if rec == nil {
 		rec = &usage.Read{}
 	}
@@ -527,7 +537,7 @@ func recallMemory(rec *usage.Read, l llm.LLM, scope RequestScope, query string, 
 	// PRAGMA data_version, which Get() observes and reloads on.
 	memDB, _, release, err := cachedDB(l, scope)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer release()
 
@@ -538,7 +548,13 @@ func recallMemory(rec *usage.Read, l llm.LLM, scope RequestScope, query string, 
 	// Logged under the reader, not the caller filter arguments.
 	reader := readerIdentity(scope)
 	status := "attempted"
+	// No query is a look at the latest facts, newest first: nothing to
+	// rank, and not a reach for memory, so it isn't logged as a read.
+	browse := strings.TrimSpace(query) == ""
 	defer func() {
+		if browse {
+			return
+		}
 		logRead(memDB.Store, scope, "recall", status, reader, rec)
 		if status == "succeeded" {
 			telemetry.Activation(telemetry.MilestoneFirstRead)
@@ -550,30 +566,33 @@ func recallMemory(rec *usage.Read, l llm.LLM, scope RequestScope, query string, 
 	sinceTime, err := parseTimeRef(since)
 	if err != nil {
 		status = "failed"
-		return "", fmt.Errorf("since: %w", err)
+		return "", nil, fmt.Errorf("since: %w", err)
 	}
 	beforeTime, err := parseTimeRef(before)
 	if err != nil {
 		status = "failed"
-		return "", fmt.Errorf("before: %w", err)
+		return "", nil, fmt.Errorf("before: %w", err)
 	}
 	if !sinceTime.IsZero() || !beforeTime.IsZero() || !scope.Meta.IsZero() {
 		recallOpts = append(recallOpts, db.RecallOptions{Since: sinceTime, Before: beforeTime, Meta: scope.Meta})
 	}
 
 	retrievalStart := time.Now()
-	result, err := memDB.Recall(query, maxFacts, tokenBudget, recallOpts...)
-	rec.RetrievalMs = usage.Ms(time.Since(retrievalStart).Milliseconds())
-	if err != nil {
-		status = "failed"
-		return "", fmt.Errorf("recall failed: %w", err)
+	result := types.RecallResult{Query: query}
+	if !browse {
+		result, err = memDB.Recall(query, maxFacts, tokenBudget, recallOpts...)
+		rec.RetrievalMs = usage.Ms(time.Since(retrievalStart).Milliseconds())
+		if err != nil {
+			status = "failed"
+			return "", nil, fmt.Errorf("recall failed: %w", err)
+		}
 	}
 
 	// Post-retrieval filters. Project filter precedence (mirrors the CLI
 	// in cli/scoping.go): explicit scope.Project → cwd .shmem/project
 	// marker → SHMEM_DEFAULT_PROJECT env → "" (no project filter).
 	// SHMEM_DEFAULT_PROJECT=ALL disables the cwd/env auto-default.
-	wantProject, autoScoped := resolveEffectiveProject(scope.Project)
+	wantProject, autoScoped := effectiveProject(scope)
 	sets := loadProjectSets(memDB.Store, wantProject, autoScoped)
 	inScope := inProjectScope(scope, sets)
 	applyFilters := func(in []types.Fact, project string) []types.Fact {
@@ -592,13 +611,34 @@ func recallMemory(rec *usage.Read, l llm.LLM, scope RequestScope, query string, 
 		}
 		return out
 	}
-	filtered := applyFilters(result.Facts, wantProject)
+	var filtered []types.Fact
+	if browse {
+		filtered, err = latestFacts(memDB.Store, maxFacts, func(in []types.Fact) []types.Fact {
+			kept := make([]types.Fact, 0, len(in))
+			for _, f := range in {
+				if (!sinceTime.IsZero() && f.Timestamp.Before(sinceTime)) || (!beforeTime.IsZero() && !f.Timestamp.Before(beforeTime)) {
+					continue
+				}
+				if !scope.Meta.IsZero() && !scope.Meta.Matches(f.Metadata) {
+					continue
+				}
+				kept = append(kept, f)
+			}
+			return applyFilters(kept, wantProject)
+		})
+		rec.RetrievalMs = usage.Ms(time.Since(retrievalStart).Milliseconds())
+		if err != nil {
+			return "", nil, fmt.Errorf("recall failed: %w", err)
+		}
+	} else {
+		filtered = applyFilters(result.Facts, wantProject)
+	}
 
 	// Auto-broaden: if the cwd-driven auto-scope kept nothing from the
 	// project itself (only account-wide memory, or nothing), retry without the project filter and prepend a one-line note so
 	// the calling agent can tell its user what scope it ended up using.
 	broadenedFrom := ""
-	if autoScoped && noProjectHits(filtered, sets, wantProject) {
+	if !browse && autoScoped && noProjectHits(filtered, sets, wantProject) {
 		broadenedFrom = wantProject
 		filtered = applyFilters(result.Facts, "")
 	}
@@ -612,7 +652,7 @@ func recallMemory(rec *usage.Read, l llm.LLM, scope RequestScope, query string, 
 	if len(result.Facts) == 0 {
 		status = "no_facts"
 		if accountIsEmpty(scope, memDB) {
-			return emptyAccountAnswer(), nil
+			return emptyAccountAnswer(), nil, nil
 		}
 		// A miss on a populated store is ordinary and stays quiet; a miss
 		// on an empty store that has legacy per-project databases beside
@@ -620,10 +660,10 @@ func recallMemory(rec *usage.Read, l llm.LLM, scope RequestScope, query string, 
 		// rather than reporting "no memories" forever.
 		if n, lenErr := memDB.Len(); lenErr == nil {
 			if hint := legacyMigrationNotice(n); hint != "" {
-				return "No relevant memories found.\n\n" + hint, nil
+				return "No relevant memories found.\n\n" + hint, nil, nil
 			}
 		}
-		return "No relevant memories found.", nil
+		return "No relevant memories found.", nil, nil
 	}
 	status = "succeeded"
 
@@ -636,7 +676,9 @@ func recallMemory(rec *usage.Read, l llm.LLM, scope RequestScope, query string, 
 		for _, f := range result.Facts {
 			ids = append(ids, string(f.ID))
 		}
-		logReadRetrievals(memDB.Store, scope, "recall", ids, query, reader, rec)
+		if !browse {
+			logReadRetrievals(memDB.Store, scope, "recall", ids, query, reader, rec)
+		}
 	}
 
 	// Build header
@@ -668,7 +710,29 @@ func recallMemory(rec *usage.Read, l llm.LLM, scope RequestScope, query string, 
 		lines = append(lines, fmt.Sprintf("\n%d. [%s] (%s) %s", i+1, ts, others(fact), content))
 	}
 
-	return strings.Join(lines, "\n"), nil
+	return strings.Join(lines, "\n"), result.Facts, nil
+}
+
+// latestFacts returns the newest max facts that keep lets through,
+// newest first. The store can only cut by time, so it reads a widening
+// window of the newest facts until enough survive or the store runs out.
+func latestFacts(st *store.FactStore, max int, keep func([]types.Fact) []types.Fact) ([]types.Fact, error) {
+	if max <= 0 {
+		max = 20
+	}
+	for n := max * 4; ; n *= 8 {
+		pool, err := st.RecentFacts(n, "")
+		if err != nil {
+			return nil, err
+		}
+		kept := keep(pool)
+		if len(kept) >= max {
+			return kept[:max], nil
+		}
+		if len(pool) < n || n >= 1<<20 {
+			return kept, nil
+		}
+	}
 }
 
 // othersLabel returns how recall labels a fact: its source, plus whose
@@ -1177,10 +1241,44 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 // delete also writes delete events into their root, so their other
 // machines drop their copies on their next pull (publishOwnDeletes).
 func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, error) {
+	res, err := deleteMemory(l, scope, factIDs)
+	return res.Result, err
+}
+
+// DeleteResult is what a delete did: the sentence the delete_memory tool
+// answers with, and the same as counts.
+type DeleteResult struct {
+	Result string `json:"result"`
+	// Requested is how many facts the delete named or matched; Deleted,
+	// how many it removed.
+	Requested int `json:"requested"`
+	Deleted   int `json:"deleted"`
+	// NotFound counts ids the store doesn't hold (a local store's
+	// delete reports them; elsewhere an absent id is simply not deleted).
+	NotFound int `json:"not_found"`
+	// Kept maps a fact that was not deleted to the spaces still holding
+	// it, which the caller can only read.
+	Kept map[string][]string `json:"kept,omitempty"`
+	// RetractedFrom lists the shared spaces facts were retracted from.
+	RetractedFrom []string `json:"retracted_from,omitempty"`
+}
+
+func retractedFrom(retracted map[string][]string) []string {
+	out := make([]string, 0, len(retracted))
+	for space := range retracted {
+		out = append(out, space)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// deleteMemory is DeleteMemory with the structured result.
+func deleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (DeleteResult, error) {
 	if len(factIDs) == 0 {
-		return "", errNoFactIDs
+		return DeleteResult{}, errNoFactIDs
 	}
 
+	res := DeleteResult{Requested: len(factIDs)}
 	var result string
 	var events []types.Fact // retraction events written
 	err := withWriteLockScoped(scope, func() error {
@@ -1280,6 +1378,7 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 			return delErr
 		}
 		result = fmt.Sprintf("Deleted %d of %d requested facts.", deleted, len(factIDs)) + retractionNotes(retracted)
+		res.Deleted, res.RetractedFrom = deleted, retractedFrom(retracted)
 		return nil
 	})
 	// A cross-user retraction is the deleter's act too: record the
@@ -1288,20 +1387,21 @@ func DeleteMemory(l llm.LLM, scope RequestScope, factIDs []string) (string, erro
 	for _, ev := range events {
 		recordForSharer(l, scope, ev)
 	}
-	return result, err
+	res.Result = result
+	return res, err
 }
 
 // deleteLocal is delete_memory for a local (unauthenticated) caller:
 // it deletes through the sharing layer, so a fact in a shared space is
 // retracted from every space the user can write — its audience drops
 // their copies — and in hosted mode the delete reaches the server root.
-func deleteLocal(scope RequestScope, factIDs []string, agent string) (string, error) {
+func deleteLocal(scope RequestScope, factIDs []string, agent string) (DeleteResult, error) {
 	if len(factIDs) == 0 {
-		return "", errNoFactIDs
+		return DeleteResult{}, errNoFactIDs
 	}
 	path, err := GetDBPathScoped(scope)
 	if err != nil {
-		return "", err
+		return DeleteResult{}, err
 	}
 	p := sharing.NewPublisher()
 	p.ActorAgent = agent
@@ -1317,15 +1417,19 @@ func deleteLocal(scope RequestScope, factIDs []string, agent string) (string, er
 	notes := strings.Join(append(retracted, kept...), "\n")
 	if err != nil {
 		if notes != "" {
-			return "", fmt.Errorf("%w\nAlready done before the failure:\n%s", err, notes)
+			return DeleteResult{}, fmt.Errorf("%w\nAlready done before the failure:\n%s", err, notes)
 		}
-		return "", err
+		return DeleteResult{}, err
 	}
-	result := fmt.Sprintf("Deleted %d of %d requested facts.", len(res.Deleted), len(factIDs))
+	out := DeleteResult{
+		Result:    fmt.Sprintf("Deleted %d of %d requested facts.", len(res.Deleted), len(factIDs)),
+		Requested: len(factIDs), Deleted: len(res.Deleted), NotFound: len(res.NotFound),
+		Kept: res.Kept, RetractedFrom: retractedFrom(res.Retracted),
+	}
 	if notes != "" {
-		result += "\n" + notes
+		out.Result += "\n" + notes
 	}
-	return result, nil
+	return out, nil
 }
 
 // callerFromRequest extracts caller identity from the MCP request's auth token.
@@ -1404,6 +1508,15 @@ type AskOutput struct {
 	// when it ran somewhere that didn't report them.
 	QuestionType   string `json:"question_type,omitempty"`
 	FactsConsulted *int   `json:"facts_consulted,omitempty"`
+	// AnswerMarked is the answer with its citation markers (⟦n⟧) left
+	// in place, for a page that links each to its source. RetrievalMs
+	// and SynthesisMs time the two halves of the synthesis. Absent when
+	// it ran somewhere that didn't report them.
+	// ReadID names this read in the usage log, when it was recorded.
+	ReadID       string  `json:"read_id,omitempty"`
+	AnswerMarked string  `json:"answer_marked,omitempty"`
+	RetrievalMs  float64 `json:"retrieval_ms,omitempty"`
+	SynthesisMs  float64 `json:"synthesis_ms,omitempty"`
 }
 
 // askMemory is AskMemory with the structured result. Text answers from a
@@ -1508,7 +1621,7 @@ func askMemory(rec *usage.Read, l llm.LLM, scope RequestScope, question string, 
 	// project tag (explicit scope.Project → cwd marker → env →
 	// nothing). Project filter precedence and auto-broaden semantics
 	// mirror RecallMemory and the CLI's `shmem ask`.
-	wantProject, autoScoped := resolveEffectiveProject(scope.Project)
+	wantProject, autoScoped := effectiveProject(scope)
 	sets := loadProjectSets(memDB.Store, wantProject, autoScoped)
 	inScope := inProjectScope(scope, sets)
 	buildFilter := func(project string) qa.FactFilter {
@@ -1606,6 +1719,7 @@ func askMemory(rec *usage.Read, l llm.LLM, scope RequestScope, question string, 
 	return fmt.Sprintf("%s\n\n%s", header, body), AskOutput{
 		Answer: result.RawResponse, Citations: cites,
 		QuestionType: string(result.QuestionType), FactsConsulted: &consulted,
+		AnswerMarked: result.MarkedResponse, RetrievalMs: result.RetrievalMs, SynthesisMs: result.SynthesisMs,
 	}, nil
 }
 
@@ -1620,6 +1734,15 @@ var stdioTransport, localQANoted atomic.Bool
 // vs an explicit request. autoScoped=true signals to the caller that
 // it should retry with project="" if the initial filter yields zero
 // matches. Mirrors cli/scoping.go's effectiveProject + autoScoped.
+// effectiveProject is resolveEffectiveProject for a request's scope: no
+// project at all when the request asked for every project.
+func effectiveProject(scope RequestScope) (project string, autoScoped bool) {
+	if scope.AllProjects {
+		return "", false
+	}
+	return resolveEffectiveProject(scope.Project)
+}
+
 func resolveEffectiveProject(explicit string) (project string, autoScoped bool) {
 	if explicit != "" {
 		return explicit, false
@@ -2078,6 +2201,7 @@ type RecallInput struct {
 	CallerUser    string         `json:"caller_user,omitempty" jsonschema:"Filter results to facts stored by this user"`
 	CallerAgent   string         `json:"caller_agent,omitempty" jsonschema:"Filter results to facts stored by this agent"`
 	Project       string         `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
+	AllProjects   bool           `json:"all_projects,omitempty" jsonschema:"Search every project instead of the current one; not with project"`
 	Metadata      map[string]any `json:"metadata,omitempty" jsonschema:"Only include facts whose metadata matches: an object of key to value, or key to a list of values (any of them matches). Keys are ANDed; a fact missing a key never matches. Example: {\"branch\": \"dev\", \"thread\": [\"t1\", \"t2\"]}"`
 }
 
@@ -2129,6 +2253,7 @@ type AskInput struct {
 	CallerUser  string         `json:"caller_user,omitempty" jsonschema:"Filter context to facts stored by this user"`
 	CallerAgent string         `json:"caller_agent,omitempty" jsonschema:"Filter context to facts stored by this agent"`
 	Project     string         `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
+	AllProjects bool           `json:"all_projects,omitempty" jsonschema:"Answer from every project instead of the current one; not with project"`
 	Metadata    map[string]any `json:"metadata,omitempty" jsonschema:"Only draw the answer from facts whose metadata matches: an object of key to value, or key to a list of values (any of them matches). Keys are ANDed; a fact missing a key never matches. Example: {\"branch\": \"dev\", \"thread\": [\"t1\", \"t2\"]}"`
 }
 

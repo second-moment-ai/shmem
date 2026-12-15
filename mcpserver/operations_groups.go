@@ -299,10 +299,12 @@ var opProjectsList = &ops.Op[projectsListIn, Projects]{
 	Info: ops.Info{Name: "projects.list", Summary: "The caller's projects, with their fact counts.",
 		Kind: ops.Read, HTTP: ops.Route{Method: "GET", Path: "/v1/projects"}},
 	Run: func(_ context.Context, c ops.Caller, in projectsListIn) (Projects, error) {
-		if err := needCaller(c, "requires authenticated access"); err != nil {
-			return Projects{}, err
+		current := projects.DisplayName(in.Current)
+		if c.User == "" && in.Current == "" {
+			// This machine's own user: the project its commands run in.
+			current = projects.GetCurrentProject()
 		}
-		p, err := projectsOf(scopeOf(c), projects.DisplayName(in.Current))
+		p, err := projectsOf(scopeOf(c), current)
 		return p, classifyGroups(err)
 	},
 }

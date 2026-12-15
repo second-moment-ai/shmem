@@ -170,7 +170,7 @@ func TestSharingViewsShowStandingShares(t *testing.T) {
 	}
 }
 
-// The page's config names the server the dashboard reads, so two
+// The page's account names the server the dashboard reads, so two
 // dashboards open at once can be told apart; with no remote it names
 // none.
 func TestConfigNamesTheServer(t *testing.T) {
@@ -180,14 +180,14 @@ func TestConfigNamesTheServer(t *testing.T) {
 	get := func() map[string]any {
 		t.Helper()
 		w := httptest.NewRecorder()
-		srv.mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/config", nil))
+		srv.mux.ServeHTTP(w, httptest.NewRequest("GET", "/v1/account", nil))
 		var cfg map[string]any
 		if err := json.Unmarshal(w.Body.Bytes(), &cfg); err != nil {
 			t.Fatal(err)
 		}
 		return cfg
 	}
-	if cfg := get(); cfg["server"] != nil || cfg["account"] != nil {
+	if cfg := get(); cfg["server"] != nil || cfg["account"] != "" {
 		t.Errorf("no remote: config = %v, want no server or account", cfg)
 	}
 	data, _ := json.Marshal(map[string]any{

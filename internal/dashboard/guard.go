@@ -100,6 +100,10 @@ func (s *Server) OpenURL(base string) string {
 	return strings.TrimRight(base, "/") + "/?" + tokenParam + "=" + s.token
 }
 
+// ProjectParam is the page's query parameter naming the project it
+// opens scoped to.
+const ProjectParam = "project"
+
 func (s *Server) guard(next http.Handler) http.Handler {
 	cop := http.NewCrossOriginProtection()
 	return cop.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -132,10 +136,18 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			return
 		}
 		if needsToken(r.URL.Path) && !s.authed(r) {
+			const msg = "not signed in to this dashboard: open the link shmem dashboard prints"
 			if strings.HasPrefix(r.URL.Path, "/api/") {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusUnauthorized)
-				fmt.Fprint(w, `{"error":"not signed in to this dashboard: open the link shmem dashboard prints"}`)
+				fmt.Fprintf(w, `{"error":%q}`, msg)
+				return
+			}
+			// The operations answer errors in their own shape.
+			if strings.HasPrefix(r.URL.Path, "/v1/") {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				fmt.Fprintf(w, `{"error":{"code":"unauthenticated","message":%q}}`, msg)
 				return
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -152,7 +164,7 @@ func (s *Server) guard(next http.Handler) http.Handler {
 // needsToken reports whether path serves memory: the API and the app
 // page. Script, styles, fonts and icons are the same for everyone.
 func needsToken(path string) bool {
-	return path == "/" || path == "/index.html" || strings.HasPrefix(path, "/api/")
+	return path == "/" || path == "/index.html" || strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/v1/")
 }
 
 func (s *Server) authed(r *http.Request) bool {

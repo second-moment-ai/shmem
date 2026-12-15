@@ -329,6 +329,9 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			out := map[string]any{}
 			b, _ := json.Marshal(view)
 			_ = json.Unmarshal(b, &out)
+			// A fact's metadata is for a page that shows the record; an
+			// agent previewing a fact has no use for it.
+			delete(out, "metadata")
 			window, total, hasMore, next := windowContent(body, input.Offset, input.Limit)
 			out["content"] = window
 			out["content_total_chars"] = total

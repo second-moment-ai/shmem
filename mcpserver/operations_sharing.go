@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -1113,6 +1114,9 @@ type SharedProject struct {
 	Project     string `json:"project"` // owner/name
 	Group       string `json:"group"`
 	Permissions string `json:"permissions"`
+	// Facts counts the project's facts this machine holds a copy of,
+	// for a caller on the machine itself, which isn't told the grant.
+	Facts int `json:"facts,omitempty"`
 }
 
 // SharedProjects lists the projects shared with the caller.
@@ -1131,7 +1135,7 @@ var opSharedProjectsList = &ops.Op[struct{}, SharedProjects]{
 		Kind: ops.Read, HTTP: ops.Route{Method: "GET", Path: "/v1/shared-projects"}},
 	Run: func(_ context.Context, c ops.Caller, _ struct{}) (SharedProjects, error) {
 		if c.User == "" {
-			return SharedProjects{}, errSharingNeedsAuth
+			return localSharedProjects(scopeOf(c))
 		}
 		reg := userRegistry.Load()
 		if reg == nil {
@@ -1156,6 +1160,25 @@ var opSharedProjectsList = &ops.Op[struct{}, SharedProjects]{
 		out.Unreadable = unreadable
 		return out, nil
 	},
+}
+
+// localSharedProjects answers this machine's own user: the shared
+// projects its store holds copies of, which sync pulled through the
+// account's grants.
+func localSharedProjects(scope RequestScope) (SharedProjects, error) {
+	counts, err := scopedFactCounts(scope)
+	if err != nil {
+		return SharedProjects{}, classifySharing(err)
+	}
+	out := SharedProjects{Projects: []SharedProject{}}
+	for name, n := range counts {
+		if projects.IsSharedSpace(name) {
+			out.Projects = append(out.Projects, SharedProject{Project: name, Facts: n})
+		}
+	}
+	sort.Slice(out.Projects, func(i, j int) bool { return out.Projects[i].Project < out.Projects[j].Project })
+	out.Grouped = len(out.Projects) > 0
+	return out, nil
 }
 
 // sharedProjectsText is list_shared_projects' text, from the listing.

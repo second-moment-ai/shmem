@@ -77,7 +77,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 		},
 		func(ctx context.Context, request *mcp.CallToolRequest, input DeleteInput) (*mcp.CallToolResult, any, error) {
 			ctx, _ = withMCPCall(ctx, request)
-			res, err := opMemoriesDelete.Run(ctx, callerOf(request), input)
+			res, err := opMemoriesDelete.Run(ctx, callerOf(request), memoriesDeleteIn{DeleteInput: input})
 			if err != nil {
 				return nil, nil, err
 			}
@@ -118,7 +118,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			Project string `json:"project,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			res, err := opMemoriesStats.Run(ctx, callerOf(request), memoryProjectIn{Project: input.Project})
+			res, err := opMemoriesStats.Run(ctx, callerOf(request), memoriesStatsIn{Project: input.Project})
 			if err != nil {
 				return nil, nil, err
 			}

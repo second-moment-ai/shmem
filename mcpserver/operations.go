@@ -9,6 +9,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/ops"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/staging"
@@ -70,14 +71,20 @@ func workspaceOf(c ops.Caller) (sharingWorkspace, error) {
 type Account struct {
 	Account string `json:"account"`
 	Name    string `json:"name,omitempty"`
+	// Server is the host this machine syncs with, for a caller on the
+	// machine itself; Account is then the account it syncs as, empty
+	// when it has none or hasn't learned it.
+	Server string `json:"server,omitempty"`
 }
 
 var opAccountGet = &ops.Op[struct{}, Account]{
-	Info: ops.Info{Name: "account.get", Summary: "The account the caller is signed in as.",
+	Info: ops.Info{Name: "account.get", Summary: "The account the caller is signed in as, or the one this machine syncs as.",
 		Kind: ops.Read, HTTP: ops.Route{Method: "GET", Path: "/v1/account"}},
 	Run: func(_ context.Context, c ops.Caller, _ struct{}) (Account, error) {
 		if c.User == "" {
-			return Account{}, ops.Errorf(ops.Unauthenticated, "no authenticated identity on this request")
+			// This machine's own user: the account it syncs as.
+			st := account.Load()
+			return Account{Account: st.Account, Server: st.Server}, nil
 		}
 		a := Account{Account: c.User}
 		if n := displayName(scopeOf(c), c.User); n != c.User {
@@ -94,7 +101,7 @@ type factsGetIn struct {
 }
 
 var opFactsGet = &ops.Op[factsGetIn, FactView]{
-	Info: ops.Info{Name: "facts.get", Summary: "One fact, as the caller may see it: their own, or one shared with them.",
+	Info: ops.Info{Name: "facts.get", Summary: "One fact, as the caller may see it: their own, or one shared with them. Its metadata comes with it.",
 		Kind: ops.Read, HTTP: ops.Route{Method: "GET", Path: "/v1/facts/{id}"}},
 	Run: func(_ context.Context, c ops.Caller, in factsGetIn) (FactView, error) {
 		id := types.FactIDFromRef(in.ID)
