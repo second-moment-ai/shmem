@@ -627,6 +627,9 @@ func createTables(db *sql.DB) error {
 	if err := migrateLogTsMs(db, p); err != nil {
 		return err
 	}
+	if err := migrateReadKind(db, p); err != nil {
+		return err
+	}
 	if err := migrateUsageLog(db); err != nil {
 		return err
 	}
