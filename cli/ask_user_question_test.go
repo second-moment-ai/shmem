@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/second-moment-ai/shmem/internal/caller"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/llm"
@@ -144,6 +145,10 @@ func askHookEnv(t *testing.T) string {
 	t.Setenv("SHMEM_ROOT", t.TempDir())
 	t.Setenv("SHMEM_INCOGNITO", "")
 	t.Setenv(hookDedupDisableEnv, "off")
+	// The hook as Claude Code runs it: it records the tool_use_id only
+	// for Claude Code, and the replay check keys on it. Set it so the
+	// test doesn't depend on running inside an agent.
+	t.Setenv("SHMEM_CALLER_AGENT", caller.ClaudeCode)
 	recordSpawns(t)
 	return storePath
 }
