@@ -260,7 +260,20 @@ func newHookToolUseCmd() *cobra.Command {
 			joinReadToolUse(payload.ToolName, payload.ToolUseID, payload.SessionID)
 			joinBashRead(payload.ToolName, payload.ToolInput, payload.ToolUseID, payload.SessionID, payload.Cwd)
 
-			content := formatToolUseFact(payload)
+			// The answer to an AskUserQuestion is the user's pick: keep
+			// it as their words, the way the importer does, not as tool
+			// output. A result with no answer falls through to the usual
+			// tool fact.
+			source := types.SourceTool
+			content := ""
+			if payload.ToolName == askUserQuestionTool {
+				if content = formatAskUserQuestionAnswers(payload.ToolResponse); content != "" {
+					source = types.SourceUser
+				}
+			}
+			if content == "" {
+				content = formatToolUseFact(payload)
+			}
 			if content == "" {
 				return run.skip(skipEmpty)
 			}
@@ -277,7 +290,7 @@ func newHookToolUseCmd() *cobra.Command {
 			}
 
 			agent := resolveCallerAgent(cmd)
-			return saveToMemoryMeta(content, types.SourceTool, payload.Cwd, agent, payload.SessionID,
+			return saveToMemoryMeta(content, source, payload.Cwd, agent, payload.SessionID,
 				messageFields(msgHookTool, agent, input, sessionFields(input, nil)))
 		},
 	}
