@@ -405,6 +405,9 @@ func TestLoadSummaryMissingFile(t *testing.T) {
 	if id, err := LatestSession(dir); err != nil || id != "" {
 		t.Errorf("LatestSession = %q, %v", id, err)
 	}
+	if got := SkippedToolUses(dir, "s"); got != nil {
+		t.Errorf("SkippedToolUses = %v", got)
+	}
 	if _, err := os.Stat(Path(dir)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("the reader created shmem.db")
 	}
@@ -432,6 +435,9 @@ func TestReadersDoNotWrite(t *testing.T) {
 	_, _ = LoadSummary(dir, Filter{})
 	_, _, _ = LoadReach(dir, Filter{})
 	_, _ = LatestSession(dir)
+	if got := SkippedToolUses(dir, "s"); !got["t"] {
+		t.Errorf("SkippedToolUses = %v", got)
+	}
 	after, err := os.ReadFile(Path(dir))
 	if err != nil {
 		t.Fatal(err)

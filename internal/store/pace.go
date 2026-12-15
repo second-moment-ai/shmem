@@ -4,7 +4,7 @@ import "time"
 
 // openBudget is how long one store open may spend, in all, on the paced
 // background work it does after the schema is in place: the side-table
-// backfills (fact_session, log ts_ms) and the log retention
+// backfills (fact_session, fact_message, log ts_ms) and the log retention
 // prune. They share it, so an open that finds several of them pending
 // spends at most about this long rather than this long each; what does not
 // fit is left to the next open. Variable so tests can change it.

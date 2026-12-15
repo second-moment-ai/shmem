@@ -153,8 +153,8 @@ const (
 // other paced step, and leaves the rest to the next, or to a detached
 // drain a write requests (see rankBacklogged), so no single command, a
 // hook included, stalls for long on a large store. The same pacing serves
-// every side table derived from facts.metadata. Variables so tests can
-// change them.
+// every side table derived from facts.metadata (fact_message too).
+// Variables so tests can change them.
 var (
 	factSessionBatch    int64 = 20_000
 	factSessionFirst    int64 = 2_000
@@ -218,8 +218,8 @@ func backfillFactSession(db *sql.DB, p *openPace) error {
 	return pacedBackfill(db, p, "fact_session", "fact_session_backfill", factSessionInsert)
 }
 
-// pacedBackfill is the batch loop behind backfillFactSession, for any side
-// table derived from facts.metadata. It runs
+// pacedBackfill is the batch loop behind backfillFactSession, shared with
+// the other side tables derived from facts.metadata (fact_message). It runs
 // backfillBatchStep batch by batch, sized and spaced as described at
 // factSessionBatch, within the open's budget p.
 func pacedBackfill(db *sql.DB, p *openPace, table, resumeTable, insert string) error {
@@ -305,9 +305,14 @@ type metaBackfill struct {
 }
 
 // metaBackfills are the backfills FinishSessionBackfill finishes, in the
-// order it runs them.
+// order it runs them. fact_message's insert reads only facts, not
+// fact_session, so the order is not a data dependency; it is the order
+// each open keeps too (backfillFactMessageBestEffort waits for
+// fact_session), so the finisher and the opens never work on both at
+// once, and session neighbours, which every ask can use, come first.
 var metaBackfills = []metaBackfill{
 	{"fact_session", "fact_session_backfill", factSessionInsert},
+	{"fact_message", "fact_message_backfill", factMessageInsert},
 }
 
 // backfillPending reports, reading only, whether resumeTable exists and
@@ -356,9 +361,11 @@ func metaBackfillStep(db *sql.DB, size int64) (done bool, err error) {
 }
 
 // SessionBackfillLeft returns about how many facts the session-tracking
-// backfills (metaBackfills) have left to read, summed: each counts the
-// rowids past its resume point, deleted facts' gaps included. 0 once all
-// are done, or on a store without fact_session.
+// backfills (metaBackfills: fact_session, then fact_message) have left to
+// read, summed: each counts the rowids past its resume point, deleted
+// facts' gaps included, so a store with both unfinished counts each fact
+// twice, once per read. 0 once both are done, or on a store without
+// fact_session.
 func (s *FactStore) SessionBackfillLeft() (int, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -395,12 +402,13 @@ func (s *FactStore) sessionBackfillLeftLocked() (int, error) {
 }
 
 // FinishSessionBackfill runs the session-tracking backfills
-// (metaBackfills) to the end in one call, rather than a batch per open, in
-// batches of about maxBatch each (at most factSessionBatch rowids),
-// pausing factSessionYield between them so other processes' writes get
-// the write lock. It stops early, with the resume points kept, once ctx
-// is done, and calls progress, if set, with SessionBackfillLeft after each
-// batch. It reports whether every backfill is done.
+// (metaBackfills: fact_session, then fact_message) to the end in one
+// call, rather than a batch per open, in batches of about maxBatch each
+// (at most factSessionBatch rowids), pausing factSessionYield between
+// them so other processes' writes get the write lock. It stops early,
+// with the resume points kept, once ctx is done, and calls progress, if
+// set, with SessionBackfillLeft after each batch. It reports whether
+// both backfills are done.
 func (s *FactStore) FinishSessionBackfill(ctx context.Context, maxBatch time.Duration, progress func(left int)) (bool, error) {
 	if s.readOnly || s.noFactSession {
 		return true, nil

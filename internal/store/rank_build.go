@@ -87,8 +87,8 @@ var rateSampleMin = 1000
 // should take.
 type UpgradeEstimate struct {
 	// RankFacts is the facts the ranking index lacks (RankBacklog), and
-	// SessionFacts about how many the session-tracking backfills have
-	// left to read (SessionBackfillLeft).
+	// SessionFacts about how many the session-tracking backfills
+	// (fact_session, fact_message) have left to read (SessionBackfillLeft).
 	RankFacts, SessionFacts int
 	// RankPerFact and SessionPerFact are the rates the estimate uses.
 	RankPerFact, SessionPerFact time.Duration
