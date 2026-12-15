@@ -99,7 +99,11 @@ func All(w io.Writer, root string, revert bool) error {
 	if revert {
 		verb = "reverted"
 	}
-	fmt.Fprintf(w, "%d accounts and the server root checked: %d %s, %d failed.\n", len(roots)-1, changed, verb, failed)
+	accounts := fmt.Sprintf("%d accounts", len(roots)-1)
+	if len(roots) == 2 {
+		accounts = "1 account"
+	}
+	fmt.Fprintf(w, "%s and the server root checked: %d %s, %d failed.\n", accounts, changed, verb, failed)
 	if failed > 0 {
 		return fmt.Errorf("%d of %d failed", failed, len(roots))
 	}

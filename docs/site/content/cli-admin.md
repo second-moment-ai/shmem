@@ -203,6 +203,46 @@ Manage groups for project sharing. Groups use `owner/name` namespacing (e.g. `al
 | `list` | List groups you own, belong to, and pending invitations |
 | `members <[owner/]name>` | Show members of a group |
 
+## shmem admin migrate
+
+Brings what an older version of shmem left on disk into its databases,
+now. You don't need to run it: every shmem command does the same work
+when it first opens your memory, and `shmem upgrade` runs it for you.
+
+```bash
+shmem admin migrate            # migrate this machine's memory
+shmem admin migrate --revert   # hand it back to the older version
+```
+
+Older versions kept the share log, staged nominations, the queue of
+unsent writes, your share rules, project list, groups, grants and sync
+state in separate files under `~/.shmem`. This version keeps them in two
+databases:
+
+| Database | Holds |
+|---|---|
+| `~/.shmem/db/facts/shmem.db` | Your memory, and what belongs to your account: the share log, staged nominations, share rules, project list and grants. |
+| `~/.shmem/local.db` | What belongs to this machine alone: the queue of unsent writes, sync state, groups, and which agents are connected. |
+
+`.env` and `.shmemignore` stay files you edit. The files a migration
+replaces are kept in `~/.shmem/legacy/`; once migrated, a file put back
+in its old place is ignored.
+
+**Going back.** A migrated store is refused by older versions of shmem,
+which say to upgrade. `--revert` undoes the migration: it writes
+everything back to the files older versions read and hands the database
+back to them. Install the older version afterwards. Until you do, this
+version refuses the database rather than migrate it again; running
+`shmem admin migrate`, or upgrading to a newer version, brings it
+forward again. Nothing written since the migration is lost either way.
+
+**Servers.** `--all` does every account under a server's root
+(`users/<account>`) and the root itself, which holds the groups, and
+lists any account that failed. `shmem-mcp migrate` is the same sweep in
+the server binary. Accounts also migrate when they are first used, so
+the sweep only finishes the rest. Stop the server before
+`--revert --all`.
+
 ## shmem admin migrate-owner-identity
 
 Repoint `owner_user` at your account identity on facts written before that
