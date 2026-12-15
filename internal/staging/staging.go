@@ -356,6 +356,12 @@ CREATE TABLE IF NOT EXISTS items (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_items_span_target ON items(span_hash, target);
 CREATE INDEX IF NOT EXISTS idx_items_status ON items(status, created);
+-- One-time passes over the items, by name: a row means the pass is done.
+-- Added IF NOT EXISTS, which older binaries ignore (see CurrentSchemaVersion).
+CREATE TABLE IF NOT EXISTS passes (
+	name TEXT PRIMARY KEY,
+	done TEXT NOT NULL -- RFC3339Nano UTC
+);
 `
 
 // Close closes the staging.
