@@ -32,6 +32,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qa"
 	"github.com/second-moment-ai/shmem/internal/qasetup"
+	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -1135,7 +1136,7 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 				facts = []types.Fact{}
 			}
 			if scope.CrossUser {
-				fenceForAudience(facts, scope.Project)
+				facts = fenceForAudience(facts, scope.Project)
 			}
 			out.Facts, out.HasMore, out.NextSeq, out.SeqEpoch = facts, more, &next, epoch
 			return out, nil
@@ -1156,14 +1157,16 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 		return out, err
 	}
 	out.HasMore = len(facts) >= limit
-	if scope.CrossUser {
-		// The same fence get_facts applies: a feed is no wider a read.
-		fenceForAudience(facts, scope.Project)
-	}
-	out.Facts = facts
 	if len(facts) > 0 {
 		out.NextSince = facts[len(facts)-1].Timestamp.Format(time.RFC3339Nano)
 	}
+	if scope.CrossUser {
+		// The same fence get_facts applies: a feed is no wider a read.
+		// The cursor above is from the page before the fence, so facts
+		// it leaves out are still stepped past.
+		facts = fenceForAudience(facts, scope.Project)
+	}
+	out.Facts = facts
 	return out, nil
 }
 
@@ -1684,10 +1687,14 @@ func loadProjectSets(st *store.FactStore, project string, autoScoped bool) proje
 // fact in the project, one the auto-default adds through spaces, or
 // account-wide memory (store.AccountWide), which belongs to no project
 // and so answers in all of them. Reading another user's project never
-// includes that user's account-wide memory.
+// includes that user's account-wide memory, nor their reads, which
+// never reach another account (readfact.Shareable).
 func inProjectScope(scope RequestScope, sets projectSets) func(f types.Fact, project string) bool {
 	me := askerIdentities(scope)
 	return func(f types.Fact, project string) bool {
+		if scope.CrossUser && !readfact.Shareable(f.Metadata) {
+			return false
+		}
 		if inProjectProper(sets, f, project) {
 			return true
 		}

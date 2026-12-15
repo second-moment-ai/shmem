@@ -1,5 +1,6 @@
-// Package readfact holds the label that marks a fact as a read (an agent
-// asking shmem for memory) and the rule recall and ask apply to it.
+// Package readfact decides which facts are reads: an agent asking shmem
+// for memory. It holds the label that marks them, the rule recall and ask
+// apply to it, and the check that recognises a read in captured content.
 //
 // # The rule
 //
@@ -17,9 +18,16 @@
 // The label is under a shmem_ key (see types.ReservedMetaPrefix), not a
 // key a user or agent may write: a user's own fact tagged kind=read is
 // theirs, and recall returns it like any other.
+//
+// Read facts sync to their owner's own account but are never shared to a
+// team: a read's result can quote facts that were shared with the reader,
+// and sharing rules for reads are not worked out yet.
 package readfact
 
 import (
+	"regexp"
+	"strings"
+
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -43,6 +51,21 @@ func Excluded(meta types.MetaFilter) types.MetaFilter {
 	return types.MetaFilter{Key: {Kind}}
 }
 
+// readTools are shmem's MCP tools that return memory.
+var readTools = []string{"ask_memory", "recall_memory"}
+
+// ToolName returns the bare read tool an MCP tool name refers to
+// (ask_memory or recall_memory; see IsReadTool for the spellings), or ""
+// when it is not a read tool.
+func ToolName(name string) string {
+	for _, t := range readTools {
+		if name == t || strings.HasSuffix(name, "__"+t) || strings.HasSuffix(name, "_"+t) {
+			return t
+		}
+	}
+	return ""
+}
+
 // IsRead reports whether a fact's metadata carries the read label.
 func IsRead(meta map[string]string) bool { return meta[Key] == Kind }
 
@@ -53,4 +76,158 @@ func Label(meta map[string]string) map[string]string {
 	}
 	meta[Key] = Kind
 	return meta
+}
+
+// IsReadTool reports whether an MCP tool name is one of shmem's read tools:
+// bare (ask_memory), as an agent harness names it (mcp__shmem__ask_memory,
+// mcp__<connector-id>__ask_memory), or as a multiplexing gateway prefixes it
+// with a target name (shmem_ask_memory).
+func IsReadTool(name string) bool { return ToolName(name) != "" }
+
+// IsReadCapture reports whether captured content records a read: an MCP
+// capture of a read tool ("[mcp__shmem__ask_memory] {…}"), or a shell
+// capture whose command line runs `shmem ask` or `shmem query`.
+func IsReadCapture(content string) bool {
+	s := strings.TrimSpace(content)
+	if rest, ok := strings.CutPrefix(s, "["); ok {
+		if end := strings.IndexByte(rest, ']'); end > 0 {
+			if tool := rest[:end]; tool != "Bash" && IsReadTool(tool) {
+				return true
+			}
+		}
+	}
+	return isShmemQueryInvocation(s)
+}
+
+// IsShellReadCapture reports whether content is a capture of a `shmem ask`
+// or `shmem query` command (see isShmemQueryInvocation).
+func IsShellReadCapture(content string) bool { return isShmemQueryInvocation(content) }
+
+// isShmemQueryInvocation reports whether content is a capture of a
+// `shmem ask` or `shmem query` command.
+//
+// In a Bash capture ("[Bash] " prefix) the read may be any command on
+// the first line (`cd sub && shmem query x`); other content (a prompt, a
+// reply, a bare command) matches only when it starts with the read.
+//
+// The program may be named by path (`/usr/local/bin/shmem query …`,
+// `./bin/shmem ask …`, `C:\tools\shmem.exe ask …`), possibly quoted: its
+// basename must be shmem (or shmem.exe), so another program whose path
+// merely contains "shmem" (shmem-mcp, ~/shmem/bin/tool) does not match.
+func isShmemQueryInvocation(content string) bool {
+	s := strings.TrimSpace(content)
+	cmd, ok := strings.CutPrefix(s, "[Bash] ")
+	if !ok {
+		// Prose (a prompt, a reply) or a bare command: only one that
+		// starts with the read, so a turn that merely mentions
+		// `shmem ask` after a ( or | is still captured.
+		return startsWithShmemRead(s)
+	}
+	// A Bash capture: the command is the first line (the tool's output
+	// follows), and the read may be any command on it.
+	if i := strings.IndexByte(cmd, '\n'); i >= 0 {
+		cmd = cmd[:i]
+	}
+	for _, c := range shellCommands(cmd) {
+		if startsWithShmemRead(c) {
+			return true
+		}
+	}
+	return false
+}
+
+// startsWithShmemRead reports whether s starts with a shmem program word
+// (see isShmemProgram) followed by the ask or query subcommand and an
+// argument.
+func startsWithShmemRead(s string) bool {
+	prog, rest, ok := cutShellWord(s)
+	if !ok || !isShmemProgram(prog) {
+		return false
+	}
+	rest = strings.TrimLeft(rest, " \t")
+	for _, sub := range []string{"ask", "query"} {
+		if after, found := strings.CutPrefix(rest, sub); found && after != "" &&
+			(after[0] == ' ' || after[0] == '\t' || after[0] == '\n') {
+			return true
+		}
+	}
+	return false
+}
+
+// shellCommands splits a command line into its commands at &&, ||, ;, |
+// and (, outside quotes, and drops each command's leading spaces and
+// variable assignments (`SHMEM_ROOT=/tmp/x shmem query q`).
+func shellCommands(line string) []string {
+	var cmds []string
+	var quote byte
+	start := 0
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == ';' || c == '(' || c == '|' || c == '&':
+			cmds = append(cmds, line[start:i])
+			if (c == '|' || c == '&') && i+1 < len(line) && line[i+1] == c {
+				i++
+			}
+			start = i + 1
+		}
+	}
+	cmds = append(cmds, line[start:])
+	for i, c := range cmds {
+		c = strings.TrimLeft(c, " \t")
+		for {
+			word, rest, ok := cutShellWord(c)
+			if !ok || !shellAssignment.MatchString(word) {
+				break
+			}
+			c = strings.TrimLeft(rest, " \t")
+		}
+		cmds[i] = c
+	}
+	return cmds
+}
+
+// shellAssignment matches a variable assignment word (NAME=value).
+var shellAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+
+// cutShellWord splits the first word off s: up to the first space or tab,
+// or, when s starts with a quote, up to the matching quote (without the
+// quotes). rest must begin with a space or tab; ok is false otherwise.
+func cutShellWord(s string) (word, rest string, ok bool) {
+	if s == "" {
+		return "", "", false
+	}
+	if q := s[0]; q == '"' || q == '\'' {
+		end := strings.IndexByte(s[1:], q)
+		if end < 0 {
+			return "", "", false
+		}
+		word, rest = s[1:1+end], s[2+end:]
+	} else {
+		end := strings.IndexAny(s, " \t")
+		if end < 0 {
+			return "", "", false
+		}
+		word, rest = s[:end], s[end:]
+	}
+	if rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
+		return "", "", false
+	}
+	return word, rest, true
+}
+
+// isShmemProgram reports whether prog, a command's program word, names
+// the shmem binary: its basename, after either path separator, is shmem
+// or shmem.exe.
+func isShmemProgram(prog string) bool {
+	if i := strings.LastIndexAny(prog, "/\\"); i >= 0 {
+		prog = prog[i+1:]
+	}
+	return prog == "shmem" || strings.EqualFold(prog, "shmem.exe")
 }

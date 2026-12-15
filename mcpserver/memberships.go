@@ -11,6 +11,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -124,6 +125,13 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 		fact, err := memDB.Store.Get(types.FactID(factID))
 		if err != nil {
 			return err
+		}
+		// A read never reaches another account (readfact.Shareable).
+		// Sharing clients refuse one before sending it; this holds for
+		// any other caller.
+		if scope.CrossUser && ((payload != nil && !readfact.Shareable(payload.Metadata)) ||
+			(fact != nil && !readfact.Shareable(fact.Metadata))) {
+			return fmt.Errorf("%w: fact %s is a read, and reads are not shared", permissions.ErrPermissionDenied, factID)
 		}
 		if fact != nil && scope.CrossUser {
 			// Proof of possession: attaching an EXISTING fact by bare
@@ -328,17 +336,53 @@ func ListMembershipsSinceSrv(l llm.LLM, scope RequestScope, since string, limit 
 	if err != nil {
 		return out, err
 	}
-	out.Memberships = rows
 	out.HasMore = limit > 0 && len(rows) >= limit
+	if len(rows) > 0 {
+		out.NextSince = rows[len(rows)-1].TS.Format(time.RFC3339Nano)
+	}
+	if scope.CrossUser {
+		// Read facts never reach another account (readfact.Shareable):
+		// their rows are left out, and the total leaves them out too, so
+		// a reader holding rows for reads from before finds its copy
+		// larger than the server's and reconciles them away. The cursor
+		// and has_more above still come from every row read.
+		if rows, err = withoutReads(memDB.Store, rows); err != nil {
+			return out, err
+		}
+	}
+	out.Memberships = rows
 	if scope.Project != "" {
-		total, err := memDB.Store.MembershipCount(scope.Project)
+		count := memDB.Store.MembershipCount
+		if scope.CrossUser {
+			count = memDB.Store.SharedMembershipCount
+		}
+		total, err := count(scope.Project)
 		if err != nil {
 			return out, err
 		}
 		out.ProjectTotal = &total
 	}
-	if len(rows) > 0 {
-		out.NextSince = rows[len(rows)-1].TS.Format(time.RFC3339Nano)
+	return out, nil
+}
+
+// withoutReads returns rows less those whose fact is a read.
+func withoutReads(st *store.FactStore, rows []store.Membership) ([]store.Membership, error) {
+	if len(rows) == 0 {
+		return rows, nil
+	}
+	ids := make([]types.FactID, len(rows))
+	for i, m := range rows {
+		ids[i] = m.FactID
+	}
+	reads, err := st.ReadFactIDs(ids)
+	if err != nil || len(reads) == 0 {
+		return rows, err
+	}
+	out := make([]store.Membership, 0, len(rows)-len(reads))
+	for _, m := range rows {
+		if !reads[m.FactID] {
+			out = append(out, m)
+		}
 	}
 	return out, nil
 }
@@ -388,26 +432,34 @@ func GetFactsSrv(l llm.LLM, scope RequestScope, factIDs []string) (GetFactsOutpu
 		return out, err
 	}
 	if scope.CrossUser {
-		fenceForAudience(facts, scope.Project)
+		facts = fenceForAudience(facts, scope.Project)
 	}
 	out.Facts = facts
 	return out, nil
 }
 
 // fenceForAudience rewrites facts read across users so the reader sees
-// only what the grant covers. Metadata is cut to audience-safe keys:
+// only what the grant covers, and returns them. Read facts are left out:
+// they never reach another account (readfact.Shareable), even when a
+// project they belong to is shared. Metadata is cut to audience-safe keys:
 // provenance (distilled_from), sync internals (dedup_key, via), and
 // other private markers stay author-side. Allowlist, not blocklist.
 // Project is fenced to the granted project too: the computed value is
 // the fact's OLDEST membership across ALL projects, which would
 // otherwise leak the name of another (possibly private) project the
 // fact also belongs to.
-func fenceForAudience(facts []types.Fact, project string) {
-	for i := range facts {
-		facts[i].Metadata = audienceMetadata(facts[i].Metadata)
-		facts[i].DedupKey = ""
-		facts[i].Project = project
+func fenceForAudience(facts []types.Fact, project string) []types.Fact {
+	out := facts[:0]
+	for _, f := range facts {
+		if !readfact.Shareable(f.Metadata) {
+			continue
+		}
+		f.Metadata = audienceMetadata(f.Metadata)
+		f.DedupKey = ""
+		f.Project = project
+		out = append(out, f)
 	}
+	return out
 }
 
 // audienceMetadata filters fact metadata down to the keys a cross-user
