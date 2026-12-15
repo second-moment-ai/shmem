@@ -85,6 +85,7 @@ func runImportSnapshot(args []string, targetProject string, dryRun bool) error {
 		f.Content = out
 		filtered = append(filtered, f)
 	}
+	remapSnapshotParents(filtered)
 
 	sink, dbPath, err := openUnifiedImportSink(dryRun)
 	if err != nil {
@@ -120,6 +121,32 @@ func runImportSnapshot(args []string, targetProject string, dryRun bool) error {
 		telemetry.Activation(telemetry.MilestoneImported)
 	}
 	return nil
+}
+
+// remapSnapshotParents points each fact's types.MetaParentFactID, which
+// holds an id from the exporting store, at the id the parent was given on
+// import. A link whose parent is not among facts (not in the snapshot,
+// unreadable, or emptied by .shmemignore) is dropped: kept, it would name
+// a fact that is missing here, or a different one. The fact's
+// parent_message_id still finds a parent captured with a message id.
+func remapSnapshotParents(facts []types.Fact) {
+	newID := make(map[string]types.FactID, len(facts))
+	for _, f := range facts {
+		if old := f.Metadata["snapshot_id"]; old != "" {
+			newID[old] = f.ID
+		}
+	}
+	for _, f := range facts {
+		old, ok := f.Metadata[types.MetaParentFactID]
+		if !ok {
+			continue
+		}
+		if id, found := newID[old]; found && old != "" {
+			f.Metadata[types.MetaParentFactID] = string(id)
+		} else {
+			delete(f.Metadata, types.MetaParentFactID)
+		}
+	}
 }
 
 // snapshotStats counts the lines parseSnapshot skipped, by reason.

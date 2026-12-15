@@ -191,3 +191,54 @@ func TestImportSnapshot_Errors(t *testing.T) {
 		t.Errorf("nothing importable: err = %v", err)
 	}
 }
+
+// A message-tree link (parent_fact_id) names a fact in the exporting
+// store. After a round trip it must name the parent's imported copy, or
+// be dropped when the parent was not imported.
+func TestImportSnapshot_RemapsParentFactID(t *testing.T) {
+	_ = scratchRoot(t)
+	const (
+		parentOld = "11111111-1111-4111-8111-111111111111"
+		childOld  = "22222222-2222-4222-8222-222222222222"
+		orphanOld = "33333333-3333-4333-8333-333333333333"
+		missing   = "44444444-4444-4444-8444-444444444444"
+	)
+	p := writeSnapshot(t,
+		`{"id":"`+parentOld+`","content":"Rename the tally service.","source":"user","timestamp":"2026-05-01T10:00:00Z","metadata":{"session_id":"s1","prompt_hash":"aaaa"}}`,
+		`{"id":"`+childOld+`","content":"Edited tally/main.go to rename the service.","source":"tool","timestamp":"2026-05-01T10:00:05Z","metadata":{"session_id":"s1","tool_use_id":"toolu_1","parent_fact_id":"`+parentOld+`"}}`,
+		`{"id":"`+orphanOld+`","content":"Ran the tally tests.","source":"tool","timestamp":"2026-05-01T10:00:09Z","metadata":{"session_id":"s1","tool_use_id":"toolu_2","parent_fact_id":"`+missing+`"}}`,
+	)
+	withSilencedStderr(t, func() {
+		if err := runImportSnapshot([]string{p}, "snap-tree", false); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	memDB, err := db.Open(projects.GetUnifiedDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	facts, err := memDB.Store.AllByProject("snap-tree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byOld := map[string]types.Fact{}
+	for _, f := range facts {
+		byOld[f.Metadata["snapshot_id"]] = f
+	}
+	parent, child, orphan := byOld[parentOld], byOld[childOld], byOld[orphanOld]
+	if parent.ID == "" || child.ID == "" || orphan.ID == "" {
+		t.Fatalf("not all records imported: %v", byOld)
+	}
+
+	if got := child.Metadata[types.MetaParentFactID]; got != string(parent.ID) {
+		t.Errorf("child parent_fact_id = %q, want the imported parent %q", got, parent.ID)
+	}
+	if got, err := memDB.Store.Parent(child.ID); err != nil || got != parent.ID {
+		t.Errorf("Parent(child) = %q, %v; want %q", got, err, parent.ID)
+	}
+	if got, ok := orphan.Metadata[types.MetaParentFactID]; ok {
+		t.Errorf("a link to a parent outside the snapshot was kept: %q", got)
+	}
+}
