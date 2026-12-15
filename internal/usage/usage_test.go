@@ -92,6 +92,48 @@ func openTest(t *testing.T) (*DB, string) {
 	return d, dir
 }
 
+// A direct writer that reaches a store at usage schema 1 first brings it
+// to the current version and writes, rather than dropping its row; the
+// v1 store's query_hash values carry over to cli_join_hash.
+func TestOpenWriter_UpgradesOlderSchema(t *testing.T) {
+	dir := t.TempDir()
+	newStore(t, dir, true)
+	d, err := OpenWriter(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO activity_log(event_type, status, caller_user, caller_agent, read_id, surface, query_hash)
+			VALUES ('ask', 'succeeded', 'u', 'a', 'r1', 'cli', 'abc')`,
+		`DROP INDEX idx_activity_cli_join_hash`,
+		`UPDATE log_meta SET value = '1' WHERE key = 'usage_schema'`,
+	} {
+		if _, err := d.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.Close()
+	if _, err := OpenReadOnly(dir); !errors.Is(err, ErrNoSchema) {
+		t.Fatalf("read-only open of a v1 store: %v, want ErrNoSchema (readers do not migrate)", err)
+	}
+
+	d, err = OpenWriter(dir)
+	if err != nil {
+		t.Fatalf("OpenWriter on a v1 store: %v", err)
+	}
+	defer d.Close()
+	if !SchemaReady(d.db) {
+		t.Fatal("schema not upgraded")
+	}
+	var h sql.NullString
+	if err := d.db.QueryRow(`SELECT cli_join_hash FROM activity_log WHERE read_id = 'r1'`).Scan(&h); err != nil || h.String != "abc" {
+		t.Errorf("cli_join_hash = %v, %v; want abc", h, err)
+	}
+	if err := d.InsertHookRun(HookRun{Agent: "claude-code", Event: "Stop", Outcome: HookSaved}); err != nil {
+		t.Errorf("hook run after upgrade: %v", err)
+	}
+}
+
 // insertRead writes r as the store does, with status, at r.Time (now
 // when unset).
 func insertRead(d *DB, r *Read, status string) error {
@@ -255,7 +297,7 @@ func TestInsertReadAndOutcome(t *testing.T) {
 	d, _ := openTest(t)
 	r := &Read{ID: "r_1", Kind: KindAsk, Surface: SurfaceCLI, SessionID: "s", SessionSource: SessionEnv,
 		CwdHash: "c", Branch: "main", Project: "p", CrossUser: true, Model: "m", RetrievalMs: Ms(3),
-		NRetrieved: 4, NCited: 1, QueryHash: HashQuery("Q"), AbstainReason: AbstainUncited, TotalMs: 9,
+		NRetrieved: 4, NCited: 1, CLIJoinHash: HashCLIJoin("Q"), AbstainReason: AbstainUncited, TotalMs: 9,
 		RequesterUser: "u", RequesterAgent: "a"}
 	if err := insertRead(d, r, "succeeded"); err != nil {
 		t.Fatal(err)
@@ -271,7 +313,7 @@ func TestInsertReadAndOutcome(t *testing.T) {
 	if got.ID != "r_1" || got.Kind != KindAsk || got.Surface != SurfaceCLI || got.SessionID != "s" ||
 		got.SessionSource != SessionEnv || got.Branch != "main" || got.Project != "p" || !got.CrossUser ||
 		got.Model != "m" || *got.RetrievalMs != 3 || got.SynthesisMs != nil || got.NRetrieved != 4 ||
-		got.NCited != 1 || got.QueryHash != HashQuery("q") || got.TotalMs != 9 || got.RequesterUser != "u" ||
+		got.NCited != 1 || got.CLIJoinHash != HashCLIJoin("q") || got.TotalMs != 9 || got.RequesterUser != "u" ||
 		got.Status != "succeeded" || got.Outcome() != OutcomeAbstain {
 		t.Errorf("read back %+v", got)
 	}

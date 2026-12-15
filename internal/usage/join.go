@@ -16,7 +16,16 @@ var CLIJoinWindow = 10 * time.Minute
 // tool_use_join). Only reads with surface cli, no tool-use id yet, and a
 // time in the CLIJoinWindow before at are candidates.
 //
-// queryHash is HashQuery of the question parsed from the call's command.
+// Session and time do most of the work: a CLI read records its session
+// from the agent's environment, and the hook knows the call's session and
+// end. The hash (cli_join_hash) only tells apart reads that session and
+// time cannot: two read calls running at once in one session (common
+// when an agent makes tool calls in parallel), and a read that no hook
+// claimed, such as a `!` shell command, a failed call or a
+// background call, left in the window. It is kept for that tiebreak
+// alone; MCP reads are linked by their client's tool-use id instead.
+//
+// joinHash is HashCLIJoin of the question parsed from the call's command.
 // When set, only a read with that hash is joined. Candidates are those in
 // sessionID, under cwdHash, or naming no session; one in sessionID is
 // preferred, then one under cwdHash, then the oldest, so a question asked
@@ -31,13 +40,13 @@ var CLIJoinWindow = 10 * time.Minute
 // neither read's process knew its session and both were guessed from the
 // directory (see ResolveSession).
 //
-// queryHash is "" when the command could not be parsed (a question built
+// joinHash is "" when the command could not be parsed (a question built
 // by $(...), say). The call's read is then joined only when exactly one
 // candidate is in the window in sessionID or under cwdHash; with two or
 // more, which one it made is unknowable and none is joined.
 //
 // It returns the joined read's id, or "" when none was joined.
-func JoinCLIRead(x DBTX, toolUseID, sessionID, cwdHash, queryHash string, at time.Time) (string, error) {
+func JoinCLIRead(x DBTX, toolUseID, sessionID, cwdHash, joinHash string, at time.Time) (string, error) {
 	if toolUseID == "" {
 		return "", nil
 	}
@@ -47,12 +56,12 @@ func JoinCLIRead(x DBTX, toolUseID, sessionID, cwdHash, queryHash string, at tim
 	from, to := at.Add(-CLIJoinWindow).UnixMilli(), at.UnixMilli()
 	const local = `((? <> '' AND session_id = ?) OR (? <> '' AND cwd_hash = ?))`
 	var id string
-	if queryHash != "" {
+	if joinHash != "" {
 		err := x.QueryRow(`SELECT read_id FROM activity_log
-			WHERE query_hash = ? AND read_id IS NOT NULL AND surface = ? AND tool_use_id = '' AND ts_ms BETWEEN ? AND ?
+			WHERE cli_join_hash = ? AND read_id IS NOT NULL AND surface = ? AND tool_use_id = '' AND ts_ms BETWEEN ? AND ?
 			AND (`+local+` OR session_id = '')
 			ORDER BY (? <> '' AND session_id = ?) DESC, (? <> '' AND cwd_hash = ?) DESC, ts_ms, read_id LIMIT 1`,
-			queryHash, SurfaceCLI, from, to, sessionID, sessionID, cwdHash, cwdHash, sessionID, sessionID, cwdHash, cwdHash).Scan(&id)
+			joinHash, SurfaceCLI, from, to, sessionID, sessionID, cwdHash, cwdHash, sessionID, sessionID, cwdHash, cwdHash).Scan(&id)
 		if err == sql.ErrNoRows {
 			return "", nil
 		}
@@ -109,8 +118,8 @@ func JoinCLIRead(x DBTX, toolUseID, sessionID, cwdHash, queryHash string, at tim
 // in the call's command; "" for one that could not be parsed). Parsed
 // questions join first, so an unparsed one's fallback sees only what is
 // left. Errors are swallowed.
-func RecordCLIReadJoin(dir, toolUseID, sessionID, cwdHash string, queryHashes []string) {
-	if !Enabled() || dir == "" || toolUseID == "" || len(queryHashes) == 0 {
+func RecordCLIReadJoin(dir, toolUseID, sessionID, cwdHash string, joinHashes []string) {
+	if !Enabled() || dir == "" || toolUseID == "" || len(joinHashes) == 0 {
 		return
 	}
 	d, err := OpenWriter(dir)
@@ -119,7 +128,7 @@ func RecordCLIReadJoin(dir, toolUseID, sessionID, cwdHash string, queryHashes []
 	}
 	defer d.Close()
 	for _, unparsed := range []bool{false, true} {
-		for _, h := range queryHashes {
+		for _, h := range joinHashes {
 			if (h == "") == unparsed {
 				_, _ = JoinCLIRead(d.db, toolUseID, sessionID, cwdHash, h, time.Time{})
 			}

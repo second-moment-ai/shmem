@@ -36,7 +36,7 @@ func (f *joinFixture) add(id, q string, offset time.Duration, r Read) {
 	if r.Surface == "" {
 		r.Surface = SurfaceCLI
 	}
-	r.QueryHash = HashQuery(q)
+	r.CLIJoinHash = HashCLIJoin(q)
 	r.Time = f.base.Add(offset)
 	if err := insertRead(f.d, &r, "succeeded"); err != nil {
 		f.t.Fatal(err)
@@ -45,7 +45,7 @@ func (f *joinFixture) add(id, q string, offset time.Duration, r Read) {
 
 func (f *joinFixture) join(toolUse, q string) string {
 	f.t.Helper()
-	id, err := JoinCLIRead(f.d.db, toolUse, "S", "c1", HashQuery(q), f.base)
+	id, err := JoinCLIRead(f.d.db, toolUse, "S", "c1", HashCLIJoin(q), f.base)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestRecordCLIReadJoin_ParsedFirst(t *testing.T) {
 	f := newJoinFixture(t)
 	f.add("r_Q", "computed", -2*time.Minute, Read{SessionID: "S"})
 	f.add("r_a", "a", -time.Minute, Read{SessionID: "S"})
-	RecordCLIReadJoin(f.dir, "toolu_X", "S", "c1", []string{"", HashQuery("a")})
+	RecordCLIReadJoin(f.dir, "toolu_X", "S", "c1", []string{"", HashCLIJoin("a")})
 	for _, id := range []string{"r_Q", "r_a"} {
 		if tu := f.joinedTo(id); tu != "toolu_X" {
 			t.Errorf("%s joined to %q, want toolu_X", id, tu)

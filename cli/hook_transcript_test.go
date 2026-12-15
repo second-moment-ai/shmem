@@ -317,7 +317,7 @@ func cliRead(t *testing.T, dbPath, id, cwd, query string, ago time.Duration) {
 	defer d.Close()
 	at := time.Now().Add(-ago)
 	if err := d.InsertRead(&usage.Read{ID: id, Surface: usage.SurfaceCLI, CwdHash: usage.HashCwd(cwd),
-		QueryHash: usage.HashQuery(query), Time: at}, usage.RowAt(usage.KindAsk, "succeeded", at)); err != nil {
+		CLIJoinHash: usage.HashCLIJoin(query), Time: at}, usage.RowAt(usage.KindAsk, "succeeded", at)); err != nil {
 		t.Fatal(err)
 	}
 }
