@@ -21,7 +21,7 @@ import (
 var usageLogObjects = []string{
 	"hook_runs", "sessions", "log_meta",
 	"idx_activity_read_id", "idx_activity_read_ts", "idx_activity_session", "idx_activity_tool_use",
-	"idx_activity_query_hash", "idx_retrievals_read_id", "idx_hook_runs_ts", "idx_hook_runs_session",
+	"idx_activity_cli_join_hash", "idx_retrievals_read_id", "idx_hook_runs_ts", "idx_hook_runs_session",
 	"idx_sessions_cwd", "idx_sessions_last_seen",
 }
 
@@ -41,7 +41,7 @@ func assertUsageLogSchema(t *testing.T, s *FactStore) {
 	}
 	for _, c := range []string{"read_id", "surface", "session_id", "session_source", "tool_use_id", "cwd_hash",
 		"branch", "project", "cross_user", "abstain_reason", "model", "retrieval_ms", "synthesis_ms",
-		"total_ms", "n_retrieved", "n_cited", "query_hash"} {
+		"total_ms", "n_retrieved", "n_cited", "query_hash", "cli_join_hash"} {
 		if !hasColumn(t, s.db, "activity_log", c) {
 			t.Errorf("activity_log lacks %s", c)
 		}
@@ -88,12 +88,12 @@ func TestUsageLog_OldShapeStore(t *testing.T) {
 	var readID, qh sql.NullString
 	var surface, session string
 	var total sql.NullInt64
-	if err := s.db.QueryRow(`SELECT ts_ms, read_id, surface, session_id, total_ms, query_hash FROM activity_log
+	if err := s.db.QueryRow(`SELECT ts_ms, read_id, surface, session_id, total_ms, cli_join_hash FROM activity_log
 		ORDER BY rowid DESC LIMIT 1`).Scan(&ts, &readID, &surface, &session, &total, &qh); err != nil {
 		t.Fatal(err)
 	}
 	if !ts.Valid || readID.Valid || surface != "" || session != "" || total.Valid || qh.Valid {
-		t.Errorf("older-binary activity row: ts_ms %v read_id %v surface %q session %q total %v query_hash %v",
+		t.Errorf("older-binary activity row: ts_ms %v read_id %v surface %q session %q total %v cli_join_hash %v",
 			ts, readID, surface, session, total, qh)
 	}
 	var rts sql.NullInt64
@@ -110,6 +110,43 @@ func TestUsageLog_OldShapeStore(t *testing.T) {
 	var n int
 	if err := s.db.QueryRow(`SELECT count(*) FROM activity_log WHERE read_id IS NULL AND ts_ms IS NOT NULL`).Scan(&n); err != nil || n != 4 {
 		t.Errorf("activity rows with ts_ms and no read = %d, %v; want 4", n, err)
+	}
+}
+
+// A store at usage schema 1 (v0.3.49 to v0.3.51) moves to 2 on open: its
+// query_hash values are copied into cli_join_hash, the old index goes, and
+// query_hash stays, so a version-1 binary can keep inserting it by name.
+func TestUsageLog_Version1To2(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "facts")
+	s := mustOpen(t, dir)
+	for _, q := range []string{
+		`INSERT INTO activity_log(event_type, status, caller_user, caller_agent, read_id, surface, query_hash)
+			VALUES ('ask', 'succeeded', 'u', 'a', 'r1', 'cli', 'abc')`,
+		`DROP INDEX idx_activity_cli_join_hash`,
+		`CREATE INDEX idx_activity_query_hash ON activity_log(query_hash, ts_ms) WHERE query_hash IS NOT NULL`,
+		`UPDATE log_meta SET value = '1' WHERE key = 'usage_schema'`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+
+	s = mustOpen(t, dir)
+	defer s.Close()
+	assertUsageLogSchema(t, s)
+	var h sql.NullString
+	if err := s.db.QueryRow(`SELECT cli_join_hash FROM activity_log WHERE read_id = 'r1'`).Scan(&h); err != nil || h.String != "abc" {
+		t.Errorf("cli_join_hash = %v, %v; want abc copied from query_hash", h, err)
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name = 'idx_activity_query_hash'`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("idx_activity_query_hash still present: %d, %v", n, err)
+	}
+	// A version-1 binary's insert, naming query_hash, still works.
+	if _, err := s.db.Exec(`INSERT INTO activity_log(event_type, status, caller_user, caller_agent, read_id, surface, query_hash)
+		VALUES ('ask', 'succeeded', 'u', 'a', 'r2', 'cli', 'def')`); err != nil {
+		t.Errorf("version-1 insert: %v", err)
 	}
 }
 

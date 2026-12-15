@@ -14,8 +14,9 @@ import (
 // session id from the environment (SHMEM_SESSION_ID, CODEX_THREAD_ID,
 // CLAUDE_CODE_SESSION_ID); failing that, usage guesses from the cwd. nil
 // when usage recording is off. query is the command's positional words
-// joined by spaces, recorded only as usage.HashQuery so the Bash hook can
-// match the call that ran it (see joinBashRead).
+// joined by spaces, recorded only as usage.HashCLIJoin so the Bash hook can
+// tell this read from others in the same session when it links the call
+// that ran it (see joinBashRead and usage.JoinCLIRead).
 func newCLIRead(kind, query, callerUser, callerAgent string) *usage.Read {
 	if !usage.Enabled() {
 		return nil
@@ -28,7 +29,7 @@ func newCLIRead(kind, query, callerUser, callerAgent string) *usage.Read {
 		Agent:          callerAgent,
 		RequesterUser:  callerUser,
 		RequesterAgent: callerAgent,
-		QueryHash:      usage.HashQuery(query),
+		CLIJoinHash:    usage.HashCLIJoin(query),
 	}
 	if cwd, err := os.Getwd(); err == nil {
 		r.CwdHash = usage.HashCwd(cwd)

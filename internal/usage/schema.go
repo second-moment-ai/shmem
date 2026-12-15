@@ -36,8 +36,9 @@ import (
 // no usage yet.
 
 // LogSchemaVersion is the usage log schema this package writes, kept in
-// log_meta under usageSchemaKey.
-const LogSchemaVersion = 1
+// log_meta under usageSchemaKey. Version 2 added cli_join_hash in place
+// of query_hash (see activityColumns).
+const LogSchemaVersion = 2
 
 const (
 	usageSchemaKey = "usage_schema"
@@ -74,6 +75,17 @@ var activityColumns = []column{
 	{"total_ms", "INTEGER"},
 	{"n_retrieved", "INTEGER"},
 	{"n_cited", "INTEGER"},
+	// cli_join_hash is HashCLIJoin of a CLI read's question. It is set only
+	// on `shmem ask` / `shmem query` rows, and its one use is to break a tie
+	// when the Bash hook links a CLI read to the tool call that ran it (see
+	// JoinCLIRead); MCP reads are linked by the tool-use id their client
+	// sends, and dashboard reads have no tool call. It is not a key for
+	// counting or grouping questions: read facts (kind: read) hold the text.
+	{"cli_join_hash", "TEXT"},
+	// query_hash is cli_join_hash's name in schema version 1 (v0.3.49 to
+	// v0.3.51). Those binaries write it by name, so it stays in the schema,
+	// new stores included, though this package no longer writes or reads
+	// it; version 2's migration copies it into cli_join_hash.
 	{"query_hash", "TEXT"},
 }
 
@@ -93,7 +105,11 @@ var schemaStatements = []string{
 	`CREATE INDEX IF NOT EXISTS idx_activity_read_ts ON activity_log(ts_ms) WHERE read_id IS NOT NULL`,
 	`CREATE INDEX IF NOT EXISTS idx_activity_session ON activity_log(session_id, ts_ms) WHERE read_id IS NOT NULL`,
 	`CREATE INDEX IF NOT EXISTS idx_activity_tool_use ON activity_log(tool_use_id) WHERE tool_use_id <> ''`,
-	`CREATE INDEX IF NOT EXISTS idx_activity_query_hash ON activity_log(query_hash, ts_ms) WHERE query_hash IS NOT NULL`,
+	`CREATE INDEX IF NOT EXISTS idx_activity_cli_join_hash ON activity_log(cli_join_hash, ts_ms) WHERE cli_join_hash IS NOT NULL`,
+	// Version 1 to 2: carry query_hash over, once (Migrate runs only below
+	// the current version), and drop its index, which nothing reads now.
+	`UPDATE activity_log SET cli_join_hash = query_hash WHERE query_hash IS NOT NULL AND cli_join_hash IS NULL`,
+	`DROP INDEX IF EXISTS idx_activity_query_hash`,
 	`CREATE INDEX IF NOT EXISTS idx_retrievals_read_id ON retrievals(read_id) WHERE read_id IS NOT NULL`,
 	`CREATE TABLE IF NOT EXISTS hook_runs (
 		id          INTEGER PRIMARY KEY AUTOINCREMENT,

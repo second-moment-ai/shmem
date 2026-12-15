@@ -141,7 +141,7 @@ func newHookUserMessageCmd() *cobra.Command {
 
 			agent := resolveCallerAgent(cmd)
 			return saveToMemoryMeta(prompt, source, payload.Cwd, agent, payload.SessionID,
-				sessionFields(input, extra))
+				messageFields(msgHookPrompt, agent, input, sessionFields(input, extra)))
 		},
 	}
 }
@@ -212,7 +212,7 @@ func newHookResponseCmd() *cobra.Command {
 
 			agent := resolveCallerAgent(cmd)
 			err = saveToMemoryMeta(content, types.SourceLLM, payload.Cwd, agent, payload.SessionID,
-				sessionFields(input, nil))
+				messageFields(msgHookReply, agent, input, sessionFields(input, nil)))
 
 			// A completed turn is the natural moment to check whether
 			// this session has accumulated a share-worthy outcome. The
@@ -278,7 +278,7 @@ func newHookToolUseCmd() *cobra.Command {
 
 			agent := resolveCallerAgent(cmd)
 			return saveToMemoryMeta(content, types.SourceTool, payload.Cwd, agent, payload.SessionID,
-				sessionFields(input, nil))
+				messageFields(msgHookTool, agent, input, sessionFields(input, nil)))
 		},
 	}
 }
@@ -1132,6 +1132,12 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 	dbPath := projects.DBPathOverride()
 	if dbPath == "" {
 		dbPath = projects.GetActiveDBPath()
+	}
+	// A resumed session or a replayed hook re-delivers a message already
+	// captured: one indexed lookup, before the store is loaded.
+	if isDupMessage(dbPath, sessionID, source, extra) {
+		hookSkip(skipDupMessage)
+		return nil
 	}
 	projectTag, projectSource := projects.ResolveProjectWithSource(cwd)
 

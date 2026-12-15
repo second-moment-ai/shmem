@@ -44,6 +44,16 @@ var structuralMeta = map[string]bool{
 	types.MetaSubagentID:     true,
 	types.MetaTranscriptPath: true,
 
+	// The message tree: transcript entry and tool-call ids. Opaque ids
+	// the reader cannot use.
+	types.MetaMessageID:       true,
+	types.MetaParentMessageID: true,
+	types.MetaToolUseID:       true,
+	types.MetaParentToolUseID: true,
+	types.MetaPromptHash:      true,
+	types.MetaReplyHash:       true,
+	types.MetaParentFactID:    true,
+
 	"caller_agent": true,
 	"caller_user":  true,
 	"dedup_key":    true,

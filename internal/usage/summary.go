@@ -262,7 +262,7 @@ func isNotExist(err error) bool { return errors.Is(err, os.ErrNotExist) }
 func (d *DB) RecentReads(n int) ([]Read, error) {
 	rows, err := d.db.Query(`SELECT read_id, ts_ms, event_type, surface, session_id, session_source, tool_use_id,
 		cwd_hash, branch, project, caller_user, caller_agent, cross_user, status, abstain_reason, model,
-		retrieval_ms, synthesis_ms, total_ms, n_retrieved, n_cited, COALESCE(query_hash, '')
+		retrieval_ms, synthesis_ms, total_ms, n_retrieved, n_cited, COALESCE(cli_join_hash, '')
 		FROM activity_log WHERE read_id IS NOT NULL ORDER BY ts_ms DESC, rowid DESC LIMIT ?`, n)
 	if err != nil {
 		return nil, err
@@ -275,7 +275,7 @@ func (d *DB) RecentReads(n int) ([]Read, error) {
 		var ret, syn, total, nret, ncit sql.NullInt64
 		if err := rows.Scan(&r.ID, &ts, &r.Kind, &r.Surface, &r.SessionID, &r.SessionSource, &r.ToolUseID,
 			&r.CwdHash, &r.Branch, &r.Project, &r.RequesterUser, &r.RequesterAgent, &cross, &r.Status, &r.AbstainReason,
-			&r.Model, &ret, &syn, &total, &nret, &ncit, &r.QueryHash); err != nil {
+			&r.Model, &ret, &syn, &total, &nret, &ncit, &r.CLIJoinHash); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -355,4 +355,39 @@ func LatestSession(dir string) (string, error) {
 		return "", nil
 	}
 	return id, err
+}
+
+// SkippedToolUses returns the tool_use ids of session's PostToolUse hooks
+// that saved no fact, from dir's store; nil when there is none (or no
+// usage log). The message tree uses it to link a fact past a tool
+// call that was never captured, such as a shmem read itself. A call
+// that some run saved is left out, whatever another run skipped it for
+// (a second registration of the hook skips as deferred or dedup), and
+// so is a dup_message skip: a fact from that message exists.
+func SkippedToolUses(dir, sessionID string) map[string]bool {
+	if sessionID == "" {
+		return nil
+	}
+	d, err := OpenReadOnly(dir)
+	if err != nil {
+		return nil
+	}
+	defer d.Close()
+	rows, err := d.db.Query(`SELECT tool_use_id FROM hook_runs WHERE session_id = ?
+		AND event = 'PostToolUse' AND outcome = ? AND tool_use_id <> ''
+		AND skip_reason <> 'dup_message'
+		AND tool_use_id NOT IN (SELECT tool_use_id FROM hook_runs WHERE session_id = ?
+			AND event = 'PostToolUse' AND outcome = ?)`, sessionID, HookSkipped, sessionID, HookSaved)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			out[id] = true
+		}
+	}
+	return out
 }

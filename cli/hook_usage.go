@@ -29,6 +29,7 @@ const (
 	skipNoKey            = "no_conversation"    // Antigravity: no conversation id or transcript
 	skipLocked           = "locked"             // Antigravity: another Stop for the conversation is saving
 	skipNothingNew       = "nothing_new"        // Antigravity: every turn already saved
+	skipDupMessage       = "dup_message"        // the session already has a fact from this message
 	skipUnknown          = "unknown"            // returned without saving and without a reason
 )
 

@@ -600,6 +600,9 @@ func createTables(db *sql.DB) error {
 	if err := migrateFactSession(db, p); err != nil {
 		return err
 	}
+	if err := migrateFactMessage(db, p); err != nil {
+		return err
+	}
 	if err := migrateLogTsMs(db, p); err != nil {
 		return err
 	}
