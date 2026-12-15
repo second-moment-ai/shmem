@@ -118,8 +118,8 @@ settings of the machine itself.
 
 | Route | Operation |
 |---|---|
-| `GET /v1/account` | The account the caller is signed in as |
-| `GET /v1/facts/{id}` | One fact, as the caller may see it (what `share_show` shows for a fact id) |
+| `GET /v1/account` | The account the caller is signed in as (`whoami`) |
+| `GET /v1/facts/{id}` | One fact, as the caller may see it (what `share_show` shows for a fact id), with its source, author and metadata |
 | `GET /v1/nominations/{id}?to=<target>` | What sharing a nomination would publish (`share_show` with a nomination id) |
 | `POST /v1/nominations/{id}/discard` | Discard a staged nomination (`discard_nomination`) |
 | `GET /v1/shares/log?project=&since=&include_private=` | Share and unshare history (`share_log`) |
@@ -152,12 +152,21 @@ settings of the machine itself.
 | `PATCH /v1/projects/{name}` | Rename a project: `{"to"}` (`rename_project`) |
 | `DELETE /v1/projects/{name}` | Delete a project and every fact in it, irreversibly (`delete_project`) |
 | `POST /v1/memories` | Store one fact (`add_memory`); body as its arguments |
-| `POST /v1/recall` | Raw facts ranked by relevance (`recall_memory`); body as its arguments |
-| `POST /v1/ask` | A grounded answer with citations (`ask_memory`); body as its arguments. Both make LLM calls and can take tens of seconds |
-| `POST /v1/memories/delete` | Delete facts, `{"fact_ids": [...]}` (`delete_memory`) |
-| `GET /v1/stats?project=` | Fact count, index sizes, storage (`get_stats`) |
-| `GET /v1/sources?project=` | Facts counted by origin (`list_sources`) |
+| `POST /v1/recall` | Raw facts ranked by relevance (`recall_memory`); body as its arguments. Answers with the tool's text as `result` and the same facts whole as `facts`. An empty `query` is the latest facts, newest first |
+| `POST /v1/ask` | A grounded answer with citations (`ask_memory`); body as its arguments. `answer_marked` is the answer with its citation markers left in. Both make LLM calls and can take tens of seconds |
+| `POST /v1/memories/delete` | Delete facts, `{"fact_ids": [...]}` (`delete_memory`), or every fact a filter matches in your own store: `{"before", "project"}` for those older than a time, `{"all": true, "project"}` for a whole project. Answers with counts (`deleted`, `not_found`, `kept`, `retracted_from`) beside the tool's text |
+| `GET /v1/stats?project=&days=` | Fact count, index sizes, storage (`get_stats`), with `facts`, `authors` (facts by who stored them) and `activity` (facts per day over `days`, default 90) for the project |
+| `GET /v1/sources?project=` | Facts counted by origin (`list_sources`), as text and as `sources` |
 
+
+**On your own machine.** `shmem dashboard` serves some of these routes
+for the local store, to its own page: the memory routes, `GET
+/v1/account`, `/v1/facts/{id}`, `/v1/projects` and `/v1/shared-projects`.
+There the caller is the machine's user rather than an account, so
+`/v1/account` names the account and server the machine syncs with (empty
+when it has none), and `/v1/shared-projects` lists the shared projects
+the store holds copies of. They are guarded as the dashboard is (its
+token, loopback only), not by a bearer token.
 
 **Credentials.** The account's bearer token, as for MCP
 (`Authorization: Bearer …`), from every client. The API reads no cookies.

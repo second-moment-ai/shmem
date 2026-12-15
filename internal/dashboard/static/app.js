@@ -36,6 +36,49 @@
     return res.json();
   }
 
+  // The store is read and changed through /v1, the operations a server
+  // offers too. Their errors are {error: {code, message}}; the pages
+  // read error as text, so it is flattened here (the code stays in
+  // error_code).
+  async function v1(path, body) {
+    const opts = body === undefined ? undefined
+      : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+    const data = await fetch(path, opts).then(r => r.json());
+    if (data && data.error && typeof data.error === 'object') {
+      data.error_code = data.error.code;
+      data.error = data.error.message || data.error.code || 'Error';
+    }
+    return data;
+  }
+
+  // The project picker's scope, as a read's arguments and as a query.
+  // No project means every project, not the one this process runs in.
+  const projectScope = () => (currentProject ? { project: currentProject } : { all_projects: true });
+  const projectQuery = extra => {
+    const q = new URLSearchParams(extra || {});
+    if (currentProject) q.set('project', currentProject);
+    const str = q.toString();
+    return str ? `?${str}` : '';
+  };
+
+  // The latest facts in the picker's scope: a recall with no query.
+  const latestFacts = n => v1('/v1/recall', { query: '', max_facts: n, ...projectScope() });
+
+  // The picker's projects: this store's own, then the shared projects
+  // it holds copies of.
+  async function loadProjects() {
+    const [own, shared] = await Promise.all([v1('/v1/projects'), v1('/v1/shared-projects')]);
+    const list = (own.projects || []).map(p => ({
+      name: p.name, fact_count: p.facts || 0, description: p.description || '', is_current: !!p.current,
+    }));
+    (shared.projects || []).forEach(p => {
+      if (!list.some(x => x.name === p.project)) {
+        list.push({ name: p.project, fact_count: p.facts || 0, description: 'Shared with you', is_current: false });
+      }
+    });
+    return list;
+  }
+
   // --- Router ---
 
   const pages = { overview, activity, insights, users, search, ask, projects, prune, sharing, history: historyPage };
@@ -64,12 +107,12 @@
   // --- Init ---
 
   async function init() {
-    // Fetch server config to get the default project
-    const config = await fetch('/api/config').then(r => r.json());
-    currentProject = config.default_project || '';
+    // shmem dashboard --project opens the page scoped to a project.
+    currentProject = new URLSearchParams(location.search).get('project') || '';
     // Say whose memory this is and which server it syncs with, so two
     // dashboards open side by side can be told apart.
-    const who = [config.account, config.server].filter(Boolean).join(' · ');
+    const account = await v1('/v1/account');
+    const who = [account.account, account.server].filter(Boolean).join(' · ');
     if (who) {
       const el = $('#whoami');
       el.textContent = who;
@@ -77,7 +120,7 @@
       el.hidden = false;
     }
 
-    const data = await api('/api/projects');
+    const data = { projects: await loadProjects() };
     const sel = $('#project-select');
     sel.innerHTML = '';
 
@@ -108,8 +151,17 @@
   async function overview() {
     const app = $('#app');
     app.innerHTML = '<div class="spinner"></div>';
-    const data = await api('/api/overview');
-    const src = data.sources || {};
+    const [stats, sources, recent, projectList] = await Promise.all([
+      v1(`/v1/stats${projectQuery({ days: 90 })}`), v1(`/v1/sources${projectQuery()}`), latestFacts(10), loadProjects(),
+    ]);
+    const data = {
+      fact_count: stats.facts,
+      user_count: new Set((stats.authors || []).map(a => a.caller_user)).size,
+      project_count: projectList.length,
+      activity: stats.activity,
+      recent: recent.facts,
+    };
+    const src = sources.sources || {};
     const total = (src.user || 0) + (src.llm || 0) + (src.tool || 0);
 
     app.innerHTML = `
@@ -139,7 +191,8 @@
   async function activity() {
     const app = $('#app');
     app.innerHTML = '<div class="spinner"></div>';
-    const data = await api('/api/activity?days=90');
+    const [stats, recent] = await Promise.all([v1(`/v1/stats${projectQuery({ days: 90 })}`), latestFacts(20)]);
+    const data = { activity: stats.activity, recent: recent.facts };
 
     app.innerHTML = `
       <div class="section">
@@ -391,8 +444,8 @@
   async function users() {
     const app = $('#app');
     app.innerHTML = '<div class="spinner"></div>';
-    const data = await api('/api/users');
-    const userList = data.users || [];
+    const data = await v1(`/v1/stats${projectQuery()}`);
+    const userList = data.authors || [];
 
     app.innerHTML = `
       <div class="section">
@@ -440,7 +493,13 @@
       if (!q) return;
       $('#search-info').textContent = 'Searching...';
       $('#search-results').innerHTML = '';
-      const data = await api(`/api/facts?q=${encodeURIComponent(q)}&limit=50`);
+      // The budget is recall's cap on what an agent reads; a page of 50
+      // results shouldn't be cut short by it.
+      const data = await v1('/v1/recall', { query: q, max_facts: 50, token_budget: 1000000, ...projectScope() });
+      if (data.error) {
+        $('#search-info').textContent = data.error;
+        return;
+      }
       const facts = data.facts || [];
       $('#search-info').textContent = `${facts.length} result${facts.length !== 1 ? 's' : ''} (${data.elapsed_ms || 0}ms)`;
       renderFactList($('#search-results'), facts, q);
@@ -472,11 +531,7 @@
       resultDiv.innerHTML = '<div class="spinner"></div> Thinking...';
       btn.disabled = true;
       try {
-        const data = await api('/api/ask', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ question: q, project: currentProject }),
-        });
+        const data = await v1('/v1/ask', { question: q, ...projectScope() });
         if (data.error) {
           resultDiv.innerHTML = `<div class="warning">${esc(data.error)}</div>`;
         } else {
@@ -485,9 +540,13 @@
             <div class="answer-box">${renderMarkdown(data.answer_marked || data.answer)}</div>
             ${renderSources(cites)}
             <div class="answer-meta">
-              ${data.question_type} &middot; ${data.facts_consulted} facts consulted &middot;
-              ${cites.length} cited &middot;
-              retrieval ${Math.round(data.retrieval_ms)}ms &middot; synthesis ${Math.round(data.synthesis_ms)}ms
+              ${[
+                data.question_type,
+                data.facts_consulted === undefined ? '' : `${data.facts_consulted} facts consulted`,
+                `${cites.length} cited`,
+                data.synthesis_ms ? `retrieval ${Math.round(data.retrieval_ms || 0)}ms` : '',
+                data.synthesis_ms ? `synthesis ${Math.round(data.synthesis_ms)}ms` : '',
+              ].filter(Boolean).map(esc).join(' &middot; ')}
             </div>
             <div id="fact-detail"></div>`;
           linkCitations($('.answer-box', resultDiv), cites);
@@ -512,8 +571,7 @@
   async function projects() {
     const app = $('#app');
     app.innerHTML = '<div class="spinner"></div>';
-    const data = await api('/api/projects');
-    const list = data.projects || [];
+    const list = await loadProjects();
 
     app.innerHTML = `
       <div class="section">
@@ -525,10 +583,9 @@
     list.forEach(p => {
       const card = document.createElement('div');
       card.className = 'project-card' + (p.is_current ? ' current' : '');
-      const ago = timeAgo(p.created_at);
       card.innerHTML = `
         <h3>${esc(p.name)}${p.is_current ? ' <span class="tag-current">current</span>' : ''}</h3>
-        <div class="meta">${p.fact_count} facts &middot; created ${ago}</div>
+        <div class="meta">${p.fact_count} facts</div>
         <div class="meta">${esc(p.description)}</div>`;
       card.addEventListener('click', () => {
         currentProject = p.name;
@@ -541,8 +598,7 @@
 
   async function prune() {
     const app = $('#app');
-    const projectsData = await api('/api/projects');
-    const projectList = (projectsData.projects || []).map(p => p.name);
+    const projectList = (await loadProjects()).map(p => p.name);
 
     const today = new Date().toISOString().slice(0, 10);
     const projectOptions = projectList.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join('');
@@ -591,14 +647,13 @@
       const btn = $('#prune-date-btn');
       btn.disabled = true;
       btn.textContent = 'Deleting…';
-      const url = `/api/facts?before=${encodeURIComponent(before)}${proj ? '&project=' + encodeURIComponent(proj) : ''}`;
-      const data = await fetch(url, { method: 'DELETE' }).then(r => r.json());
+      const data = await v1('/v1/memories/delete', proj ? { before, project: proj } : { before });
       btn.disabled = false;
       btn.textContent = 'Delete';
       const el = $('#prune-date-result');
-      if (data.deleted !== undefined) {
+      if (!data.error && data.deleted !== undefined) {
         el.textContent = pruneSummary(data);
-        el.style.color = data.kept ? 'var(--warning)' : 'var(--ok)';
+        el.style.color = keptCount(data) ? 'var(--warning)' : 'var(--ok)';
       } else {
         el.textContent = data.error || 'Error';
         el.style.color = 'var(--danger)';
@@ -612,13 +667,13 @@
       const btn = $('#prune-project-btn');
       btn.disabled = true;
       btn.textContent = 'Deleting…';
-      const data = await fetch(`/api/facts?project=${encodeURIComponent(proj)}`, { method: 'DELETE' }).then(r => r.json());
+      const data = await v1('/v1/memories/delete', { all: true, project: proj });
       btn.disabled = false;
       btn.textContent = 'Delete all';
       const el = $('#prune-project-result');
-      if (data.deleted !== undefined) {
+      if (!data.error && data.deleted !== undefined) {
         el.textContent = pruneSummary(data);
-        el.style.color = data.kept ? 'var(--warning)' : 'var(--ok)';
+        el.style.color = keptCount(data) ? 'var(--warning)' : 'var(--ok)';
       } else {
         el.textContent = data.error || 'Error';
         el.style.color = 'var(--danger)';
@@ -712,11 +767,15 @@
             <button data-cancel>Cancel</button>
           </div>`;
         actionsDiv.querySelector('[data-confirm]').addEventListener('click', async () => {
-          const data = await api(`/api/facts/${encodeURIComponent(id)}`, { method: 'DELETE' });
-          // "fact not found" means it is already gone (another tab, the
-          // CLI): the row should go too. Any other error keeps the row.
-          if (data.error && data.error !== 'fact not found') {
-            actionsDiv.innerHTML = `<span class="text-danger">${esc(data.error)}</span>`;
+          const data = await v1('/v1/memories/delete', { fact_ids: [id] });
+          // A fact that wasn't found is already gone (another tab, the
+          // CLI): the row should go too. An error, or a fact a shared
+          // space still holds, keeps the row.
+          const kept = (data.kept || {})[id];
+          const problem = data.error || (kept && kept.length
+            ? `still in ${kept.join(', ')}, which you can only read — ask the space's owner to remove it` : '');
+          if (problem) {
+            actionsDiv.innerHTML = `<span class="text-danger">${esc(problem)}</span>`;
             return;
           }
           item.remove();
@@ -1124,7 +1183,7 @@
     container.innerHTML = '<div class="spinner"></div>';
     let f;
     try {
-      f = await api(`/api/facts/${encodeURIComponent(id)}`);
+      f = await v1(`/v1/facts/${encodeURIComponent(id)}`);
     } catch (e) {
       f = { error: e.message };
     }
@@ -1143,7 +1202,7 @@
           <button class="fact-detail-close" title="Close" aria-label="Close" hidden>&times;</button>
         </div>
         <div class="fact-meta">
-          <span>${new Date(f.timestamp).toLocaleString()}</span>
+          <span>${new Date(f.created).toLocaleString()}</span>
           <span class="badge badge-${esc(f.source)}">${esc(f.source)}</span>
           ${f.project ? `<span>${esc(f.project)}</span>` : ''}
           ${who ? `<span>${esc(who)}</span>` : ''}
@@ -2336,13 +2395,17 @@
   // pruneSummary renders a bulk delete's result: facts deleted, shared
   // spaces they were retracted from, and facts kept because a space the
   // user can only read still holds them.
+  // How many facts a delete left in place: kept maps each to the spaces
+  // still holding it.
+  const keptCount = data => Object.keys(data.kept || {}).length;
+
   function pruneSummary(data) {
     let msg = `Deleted ${data.deleted} fact${data.deleted !== 1 ? 's' : ''}.`;
     if (data.retracted_from && data.retracted_from.length) {
       msg += ` Retracted from ${data.retracted_from.join(', ')}.`;
     }
-    if (data.kept) {
-      msg += ` Kept ${data.kept}: still in a shared space you can only read.`;
+    if (keptCount(data)) {
+      msg += ` Kept ${keptCount(data)}: still in a shared space you can only read.`;
     }
     if (data.not_found) {
       msg += ` ${data.not_found} already deleted elsewhere.`;

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,7 +21,7 @@ import (
 // A bulk prune deletes through the sharing layer, so a shared fact in
 // the pruned range is retracted from its space (subscribers drop their
 // copies) rather than silently deleted only here.
-func TestHandleFactsBulkDelete_RetractsSharedFacts(t *testing.T) {
+func TestDeleteBefore_RetractsSharedFacts(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("SHMEM_ROOT", root)
 	t.Setenv("HOME", root) // keep remotes.Load away from the real ~/.shmem
@@ -57,22 +58,22 @@ func TestHandleFactsBulkDelete_RetractsSharedFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv := NewServer(mock, mock, "")
+	srv := NewServer(mock, mock)
 	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, local(srv, httptest.NewRequest(http.MethodDelete, "/api/facts?before=2021-01-01", nil)))
+	srv.ServeHTTP(rec, local(srv, httptest.NewRequest(http.MethodPost, "/v1/memories/delete", strings.NewReader(`{"before":"2021-01-01"}`))))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body)
 	}
 	var got struct {
-		Deleted       int      `json:"deleted"`
-		Kept          int      `json:"kept"`
-		NotFound      int      `json:"not_found"`
-		RetractedFrom []string `json:"retracted_from"`
+		Deleted       int                 `json:"deleted"`
+		Kept          map[string][]string `json:"kept"`
+		NotFound      int                 `json:"not_found"`
+		RetractedFrom []string            `json:"retracted_from"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Deleted != 2 || got.Kept != 0 || got.NotFound != 0 || !slices.Equal(got.RetractedFrom, []string{"team"}) {
+	if got.Deleted != 2 || len(got.Kept) != 0 || got.NotFound != 0 || !slices.Equal(got.RetractedFrom, []string{"team"}) {
 		t.Errorf("prune result = %+v, want 2 deleted, retracted from team", got)
 	}
 

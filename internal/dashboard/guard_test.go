@@ -22,7 +22,7 @@ func local(srv *Server, req *http.Request) *http.Request {
 func guardServer(t *testing.T) *Server {
 	t.Helper()
 	t.Setenv("SHMEM_ROOT", t.TempDir())
-	return NewServer(llm.NewMockLLM(), llm.NewMockLLM(), "")
+	return NewServer(llm.NewMockLLM(), llm.NewMockLLM())
 }
 
 // A DNS-rebinding page's requests carry the attacker's hostname; the
@@ -30,7 +30,7 @@ func guardServer(t *testing.T) *Server {
 func TestGuardRefusesForeignHost(t *testing.T) {
 	srv := guardServer(t)
 	for _, host := range []string{"attacker.example:8706", "rebind.attacker.test", "192.168.1.5:8706"} {
-		req := local(srv, httptest.NewRequest(http.MethodGet, "/api/facts", nil))
+		req := local(srv, httptest.NewRequest(http.MethodGet, "/v1/stats", nil))
 		req.Host = host
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, req)
@@ -39,7 +39,7 @@ func TestGuardRefusesForeignHost(t *testing.T) {
 		}
 	}
 	for _, host := range []string{"127.0.0.1:8706", "localhost:8706", "[::1]:8706", "LOCALHOST"} {
-		req := local(srv, httptest.NewRequest(http.MethodGet, "/api/config", nil))
+		req := local(srv, httptest.NewRequest(http.MethodGet, "/v1/account", nil))
 		req.Host = host
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, req)
@@ -57,8 +57,9 @@ func TestGuardRequiresToken(t *testing.T) {
 		method, path string
 		want         int
 	}{
-		{http.MethodGet, "/api/facts", http.StatusUnauthorized},
-		{http.MethodDelete, "/api/facts?before=2030-01-01", http.StatusUnauthorized},
+		{http.MethodGet, "/v1/stats", http.StatusUnauthorized},
+		{http.MethodPost, "/v1/memories/delete", http.StatusUnauthorized},
+		{http.MethodGet, "/api/insights", http.StatusUnauthorized},
 		{http.MethodGet, "/", http.StatusUnauthorized},
 		{http.MethodGet, "/app.js", http.StatusOK},
 		{http.MethodGet, "/style.css", http.StatusOK},
@@ -71,7 +72,7 @@ func TestGuardRequiresToken(t *testing.T) {
 			t.Errorf("%s %s: status %d, want %d", tc.method, tc.path, rec.Code, tc.want)
 		}
 	}
-	req := httptest.NewRequest(http.MethodGet, "/api/facts", nil)
+	req := httptest.NewRequest(http.MethodGet, "/v1/stats", nil)
 	req.Host = "127.0.0.1:8706"
 	req.Header.Set("Authorization", "Bearer wrong")
 	rec := httptest.NewRecorder()
@@ -101,7 +102,7 @@ func TestGuardTokenLinkSetsCookie(t *testing.T) {
 	if cookies[0].Value == srv.token || cookies[0].Name != "shmem_dashboard_8706" || cookies[0].MaxAge != 0 {
 		t.Fatalf("cookie %s=%s (MaxAge %d): want a per-run session named for the port", cookies[0].Name, cookies[0].Value, cookies[0].MaxAge)
 	}
-	req = httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	req = httptest.NewRequest(http.MethodGet, "/v1/account", nil)
 	req.Host = "127.0.0.1:8706"
 	req.AddCookie(cookies[0])
 	rec = httptest.NewRecorder()
@@ -115,11 +116,8 @@ func TestGuardTokenLinkSetsCookie(t *testing.T) {
 // with the cookie the browser holds.
 func TestGuardRefusesCrossOriginWrites(t *testing.T) {
 	srv := guardServer(t)
-	for _, path := range []string{"/api/ask", "/api/facts?before=2030-01-01"} {
+	for _, path := range []string{"/v1/ask", "/v1/memories/delete", "/api/insights/decisions"} {
 		method := http.MethodPost
-		if strings.HasPrefix(path, "/api/facts") {
-			method = http.MethodDelete
-		}
 		req := local(srv, httptest.NewRequest(method, path, strings.NewReader(`{"question":"x"}`)))
 		req.Header.Set("Origin", "https://evil.example")
 		req.Header.Set("Sec-Fetch-Site", "cross-site")
@@ -134,7 +132,7 @@ func TestGuardRefusesCrossOriginWrites(t *testing.T) {
 func TestGuardSetsCSP(t *testing.T) {
 	srv := guardServer(t)
 	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, local(srv, httptest.NewRequest(http.MethodGet, "/api/config", nil)))
+	srv.ServeHTTP(rec, local(srv, httptest.NewRequest(http.MethodGet, "/v1/account", nil)))
 	if !strings.Contains(rec.Header().Get("Content-Security-Policy"), "script-src 'self'") {
 		t.Errorf("CSP = %q", rec.Header().Get("Content-Security-Policy"))
 	}
@@ -167,7 +165,7 @@ func TestGuardCookieIsNotTheToken(t *testing.T) {
 		{Name: "shmem_dashboard_8706", Value: srv.token},
 		{Name: "shmem_dashboard_8707", Value: srv.session},
 	} {
-		req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+		req := httptest.NewRequest(http.MethodGet, "/v1/account", nil)
 		req.Host = "127.0.0.1:8706"
 		req.AddCookie(c)
 		rec := httptest.NewRecorder()

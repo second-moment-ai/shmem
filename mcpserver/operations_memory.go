@@ -3,7 +3,7 @@ package mcpserver
 import (
 	"context"
 	"errors"
-	"github.com/second-moment-ai/shmem/internal/usage"
+	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -12,7 +12,9 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/ops"
 	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
+	"github.com/second-moment-ai/shmem/internal/usage"
 )
 
 // The memory operations: storing, finding, answering from and deleting
@@ -61,6 +63,9 @@ type mcpCall struct {
 	// ask or recall it made records (nil when the usage log is off).
 	mcp  bool
 	read *usage.Read
+	// surface names the usage-log surface of a call that came from a
+	// page on this machine (LocalAPI), whose reads get a usage row too.
+	surface string
 }
 
 type mcpCallKey struct{}
@@ -86,10 +91,14 @@ func mcpCallOf(ctx context.Context) *mcpCall {
 // call from another transport, whose read is logged without the MCP
 // client's session and tool-use id.
 func (call *mcpCall) startRead(scope RequestScope, kind, tool string) *usage.Read {
-	if !call.mcp {
-		return nil
+	switch {
+	case call.mcp:
+		call.read = newMCPRead(call.client, scope, kind, tool)
+	case call.surface != "" && usage.Enabled():
+		reader := readerIdentity(scope)
+		call.read = &usage.Read{ID: usage.NewReadID(), Time: time.Now(), Kind: kind, Surface: call.surface,
+			Agent: reader.Agent, RequesterUser: reader.User, RequesterAgent: reader.Agent, CrossUser: scope.CrossUser}
 	}
-	call.read = newMCPRead(call.client, scope, kind, tool)
 	return call.read
 }
 
@@ -128,13 +137,17 @@ func memoryScope(ctx context.Context, c ops.Caller, project string, meta types.M
 	return scope, nil
 }
 
+// errProjectAndAll refuses a read asked to cover one project and all of
+// them.
+var errProjectAndAll = ops.Errorf(ops.Invalid, "give project or all_projects, not both")
+
 // classifyMemory is classify with the memory operations' own input and
 // permission errors.
 func classifyMemory(err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, errBadTimeRef), errors.Is(err, errEmptyFact), errors.Is(err, errInvalidFactID),
+	case errors.Is(err, errBadTimeRef), errors.Is(err, errEmptyFact), errors.Is(err, errInvalidFactID), errors.Is(err, errDeleteFilter),
 		errors.Is(err, errNoFactIDs), errors.Is(err, types.ErrFactTooLarge):
 		return ops.Wrap(ops.Invalid, err)
 	case errors.Is(err, permissions.ErrPermissionDenied):
@@ -209,13 +222,21 @@ var opMemoriesAsk = &ops.Op[AskInput, AskResult]{
 		if err != nil {
 			return AskResult{}, ops.Wrap(ops.Invalid, err)
 		}
+		if in.AllProjects && in.Project != "" {
+			return AskResult{}, errProjectAndAll
+		}
 		scope, err := memoryScope(ctx, c, in.Project, meta, permissions.PermRead)
 		if err != nil {
 			return AskResult{}, err
 		}
-		text, out, err := askMemory(mcpCallOf(ctx).startRead(scope, usage.KindAsk, "ask_memory"), memLLM(), scope, in.Question, in.Now, in.CallerUser, in.CallerAgent)
+		scope.AllProjects = in.AllProjects
+		rec := mcpCallOf(ctx).startRead(scope, usage.KindAsk, "ask_memory")
+		text, out, err := askMemory(rec, memLLM(), scope, in.Question, in.Now, in.CallerUser, in.CallerAgent)
 		if err != nil {
 			return AskResult{}, classifyMemory(err)
+		}
+		if rec != nil {
+			out.ReadID = rec.ID
 		}
 		return AskResult{AskOutput: out, Text: text}, nil
 	},
@@ -223,49 +244,144 @@ var opMemoriesAsk = &ops.Op[AskInput, AskResult]{
 
 // --- memories.recall ---
 
-var opMemoriesRecall = &ops.Op[RecallInput, MemoryResult]{
-	Info: ops.Info{Name: "memories.recall", Summary: "Raw facts ranked by relevance to a query. Long-running on a large store.",
+// RecalledFact is one fact a recall found, whole.
+type RecalledFact struct {
+	ID          string    `json:"id"`
+	Content     string    `json:"content"`
+	Source      string    `json:"source"`
+	Timestamp   time.Time `json:"timestamp"`
+	Project     string    `json:"project,omitempty"`
+	CallerUser  string    `json:"caller_user,omitempty"`
+	CallerAgent string    `json:"caller_agent,omitempty"`
+}
+
+// RecallResult is what a recall found: the text the recall_memory tool
+// answers with (each fact cut to max_fact_tokens), and the same facts
+// whole, in the same order.
+type RecallResult struct {
+	Result    string         `json:"result"`
+	Facts     []RecalledFact `json:"facts"`
+	ElapsedMs int64          `json:"elapsed_ms"`
+	// ReadID names this read in the usage log, when it was recorded.
+	ReadID string `json:"read_id,omitempty"`
+}
+
+var opMemoriesRecall = &ops.Op[RecallInput, RecallResult]{
+	Info: ops.Info{Name: "memories.recall", Summary: "Raw facts ranked by relevance to a query, or the latest facts when the query is empty. Long-running on a large store.",
 		Kind: ops.Read, HTTP: ops.Route{Method: "POST", Path: "/v1/recall"}},
-	Run: func(ctx context.Context, c ops.Caller, in RecallInput) (MemoryResult, error) {
+	Run: func(ctx context.Context, c ops.Caller, in RecallInput) (RecallResult, error) {
 		meta, err := ParseMetaFilter(in.Metadata)
 		if err != nil {
-			return MemoryResult{}, ops.Wrap(ops.Invalid, err)
+			return RecallResult{}, ops.Wrap(ops.Invalid, err)
+		}
+		if in.AllProjects && in.Project != "" {
+			return RecallResult{}, errProjectAndAll
 		}
 		scope, err := memoryScope(ctx, c, in.Project, meta, permissions.PermRead)
 		if err != nil {
-			return MemoryResult{}, err
+			return RecallResult{}, err
 		}
-		result, err := recallMemory(mcpCallOf(ctx).startRead(scope, usage.KindRecall, "recall_memory"), memLLM(), scope, in.Query, in.MaxFacts, in.TokenBudget, in.MaxFactTokens, in.Since, in.Before, in.CallerUser, in.CallerAgent)
+		scope.AllProjects = in.AllProjects
+		rec := mcpCallOf(ctx).startRead(scope, usage.KindRecall, "recall_memory")
+		start := time.Now()
+		text, facts, err := recallFacts(rec, memLLM(), scope, in.Query, in.MaxFacts, in.TokenBudget, in.MaxFactTokens, in.Since, in.Before, in.CallerUser, in.CallerAgent)
 		if err != nil {
-			return MemoryResult{}, classifyMemory(err)
+			return RecallResult{}, classifyMemory(err)
 		}
-		return MemoryResult{Result: result}, nil
+		out := RecallResult{Result: text, Facts: make([]RecalledFact, 0, len(facts)), ElapsedMs: time.Since(start).Milliseconds()}
+		for _, f := range facts {
+			out.Facts = append(out.Facts, RecalledFact{ID: string(f.ID), Content: f.Content, Source: string(f.Source),
+				Timestamp: f.Timestamp, Project: f.Project, CallerUser: f.CallerUser, CallerAgent: f.CallerAgent})
+		}
+		if rec != nil {
+			out.ReadID = rec.ID
+		}
+		return out, nil
 	},
 }
 
 // --- memories.delete ---
 
-var opMemoriesDelete = &ops.Op[DeleteInput, MemoryResult]{
-	Info: ops.Info{Name: "memories.delete", Summary: "Delete facts, retracting them from every shared space the caller can write.",
+// memoriesDeleteIn names the facts to delete: by id, as delete_memory
+// does, or every fact a filter matches.
+type memoriesDeleteIn struct {
+	DeleteInput
+	// Before deletes the facts older than this time (as recall's
+	// before), in Project when one is given.
+	Before string `json:"before,omitempty"`
+	// All deletes every fact in Project, which it requires.
+	All bool `json:"all,omitempty"`
+}
+
+var opMemoriesDelete = &ops.Op[memoriesDeleteIn, DeleteResult]{
+	Info: ops.Info{Name: "memories.delete", Summary: "Delete facts by id, or every fact older than a time or in a project, retracting them from every shared space the caller can write.",
 		Kind: ops.Write, HTTP: ops.Route{Method: "POST", Path: "/v1/memories/delete"}},
-	Run: func(ctx context.Context, c ops.Caller, in DeleteInput) (MemoryResult, error) {
+	Run: func(ctx context.Context, c ops.Caller, in memoriesDeleteIn) (DeleteResult, error) {
 		scope, err := memoryScope(ctx, c, in.Project, types.MetaFilter{}, permissions.PermWrite)
 		if err != nil {
-			return MemoryResult{}, err
+			return DeleteResult{}, err
 		}
-		var result string
+		ids := in.FactIDs
+		if in.Before != "" || in.All {
+			if ids, err = factsToDelete(scope, in); err != nil {
+				return DeleteResult{}, classifyMemory(err)
+			}
+			if len(ids) == 0 {
+				return DeleteResult{Result: "No facts matched."}, nil
+			}
+		}
+		var res DeleteResult
 		if scope.User == "" {
-			result, err = deleteLocal(scope, in.FactIDs, c.Agent)
+			res, err = deleteLocal(scope, ids, c.Agent)
 		} else {
-			// Authenticated callers delete server-side; DeleteMemory
+			// Authenticated callers delete server-side; deleteMemory
 			// retracts from the shared projects the caller can write.
-			result, err = DeleteMemory(memLLM(), scope, in.FactIDs)
+			res, err = deleteMemory(memLLM(), scope, ids)
 		}
-		if err != nil {
-			return MemoryResult{}, classifyMemory(err)
-		}
-		return MemoryResult{Result: result}, nil
+		return res, classifyMemory(err)
 	},
+}
+
+// errDeleteFilter refuses a delete whose filter is malformed.
+var errDeleteFilter = errors.New("invalid delete filter")
+
+// factsToDelete lists the ids a filter delete matches in the caller's
+// own store. Another account's project is refused: a filter there would
+// sweep up facts the caller never saw.
+func factsToDelete(scope RequestScope, in memoriesDeleteIn) ([]string, error) {
+	switch {
+	case len(in.FactIDs) > 0:
+		return nil, fmt.Errorf("%w: give fact_ids, or before/all, not both", errDeleteFilter)
+	case in.Before != "" && in.All:
+		return nil, fmt.Errorf("%w: give before or all, not both", errDeleteFilter)
+	case in.All && in.Project == "":
+		return nil, fmt.Errorf("%w: all needs a project", errDeleteFilter)
+	case scope.CrossUser:
+		return nil, fmt.Errorf("%w: a project shared by another account is deleted from by fact id", errDeleteFilter)
+	}
+	memDB, _, release, err := cachedDB(memLLM(), scope)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	var facts []types.Fact
+	if in.All {
+		facts, err = memDB.Store.AllByFilter(store.FactFilter{Project: in.Project})
+	} else {
+		var before time.Time
+		if before, err = parseTimeRef(in.Before); err != nil {
+			return nil, fmt.Errorf("before: %w", err)
+		}
+		facts, err = memDB.Store.AllBefore(before, in.Project)
+	}
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(facts))
+	for i, f := range facts {
+		ids[i] = string(f.ID)
+	}
+	return ids, nil
 }
 
 // --- memories.stats and memories.sources ---
@@ -274,29 +390,102 @@ type memoryProjectIn struct {
 	Project string `query:"project" json:"project,omitempty"`
 }
 
-var opMemoriesStats = &ops.Op[memoryProjectIn, MemoryResult]{
-	Info: ops.Info{Name: "memories.stats", Summary: "Fact count, index sizes and storage details.",
+type memoriesStatsIn struct {
+	Project string `query:"project" json:"project,omitempty"`
+	// Days is how far back Activity counts (default 90).
+	Days int `query:"days" json:"days,omitempty"`
+}
+
+// StatsResult describes the caller's store: the text the get_stats tool
+// answers with, which covers the whole store, and counts for Project
+// (the whole store when none is given).
+type StatsResult struct {
+	Result string `json:"result"`
+	Facts  int    `json:"facts"`
+	// Authors counts facts by who stored them; Activity, by day.
+	Authors  []store.UserStat `json:"authors"`
+	Activity []store.DayCount `json:"activity"`
+}
+
+var opMemoriesStats = &ops.Op[memoriesStatsIn, StatsResult]{
+	Info: ops.Info{Name: "memories.stats", Summary: "Fact count, index sizes and storage details, with facts counted by author and by day.",
 		Kind: ops.Read, HTTP: ops.Route{Method: "GET", Path: "/v1/stats"}},
-	Run: func(ctx context.Context, c ops.Caller, in memoryProjectIn) (MemoryResult, error) {
+	Run: func(ctx context.Context, c ops.Caller, in memoriesStatsIn) (StatsResult, error) {
 		scope, err := memoryProjectScope(c, in.Project)
 		if err != nil {
-			return MemoryResult{}, err
+			return StatsResult{}, err
 		}
-		result, err := GetStats(memLLM(), scope)
-		return MemoryResult{Result: result}, classifyMemory(err)
+		text, err := GetStats(memLLM(), scope)
+		if err != nil {
+			return StatsResult{}, classifyMemory(err)
+		}
+		memDB, _, release, err := cachedDB(memLLM(), scope)
+		if err != nil {
+			return StatsResult{}, classifyMemory(err)
+		}
+		defer release()
+		days := in.Days
+		if days < 1 || days > 3650 {
+			days = 90
+		}
+		out := StatsResult{Result: text, Authors: []store.UserStat{}, Activity: []store.DayCount{}}
+		bySource, err := memDB.Store.Stats(in.Project)
+		if err != nil {
+			return StatsResult{}, classifyMemory(err)
+		}
+		for _, n := range bySource {
+			out.Facts += n
+		}
+		if authors, err := memDB.Store.UserStats(in.Project); err != nil {
+			return StatsResult{}, classifyMemory(err)
+		} else if authors != nil {
+			out.Authors = authors
+		}
+		if activity, err := memDB.Store.FactsByDay(days, in.Project); err != nil {
+			return StatsResult{}, classifyMemory(err)
+		} else if activity != nil {
+			out.Activity = activity
+		}
+		return out, nil
 	},
 }
 
-var opMemoriesSources = &ops.Op[memoryProjectIn, MemoryResult]{
+// SourcesResult counts stored facts by origin: the text the list_sources
+// tool answers with, which covers the whole store, and the counts for
+// Project (the whole store when none is given).
+type SourcesResult struct {
+	Result  string         `json:"result"`
+	Total   int            `json:"total"`
+	Sources map[string]int `json:"sources"`
+}
+
+var opMemoriesSources = &ops.Op[memoryProjectIn, SourcesResult]{
 	Info: ops.Info{Name: "memories.sources", Summary: "Stored facts counted by origin: user, LLM, tool.",
 		Kind: ops.Read, HTTP: ops.Route{Method: "GET", Path: "/v1/sources"}},
-	Run: func(ctx context.Context, c ops.Caller, in memoryProjectIn) (MemoryResult, error) {
+	Run: func(ctx context.Context, c ops.Caller, in memoryProjectIn) (SourcesResult, error) {
 		scope, err := memoryProjectScope(c, in.Project)
 		if err != nil {
-			return MemoryResult{}, err
+			return SourcesResult{}, err
 		}
-		result, err := ListSources(memLLM(), scope)
-		return MemoryResult{Result: result}, classifyMemory(err)
+		text, err := ListSources(memLLM(), scope)
+		if err != nil {
+			return SourcesResult{}, classifyMemory(err)
+		}
+		memDB, _, release, err := cachedDB(memLLM(), scope)
+		if err != nil {
+			return SourcesResult{}, classifyMemory(err)
+		}
+		defer release()
+		bySource, err := memDB.Store.Stats(in.Project)
+		if err != nil {
+			return SourcesResult{}, classifyMemory(err)
+		}
+		out := SourcesResult{Result: text, Sources: map[string]int{}}
+		for src, n := range bySource {
+			out.Sources[string(src)] = n
+			out.Total += n
+		}
+		return out, nil
 	},
 }
 

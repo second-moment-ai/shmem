@@ -17,6 +17,7 @@ Use when you need raw facts from past conversations — e.g. scanning recent ent
 | `caller_user` | string | no | Filter by user (e.g. "alice@macbook") |
 | `caller_agent` | string | no | Filter by agent (e.g. "claude-code") |
 | `project` | string | no | Project name or cross-user reference like "alice/my-app". When omitted, uses the effective-project default (see below). |
+| `all_projects` | boolean | no | Search every project, skipping the effective-project default. Not with `project`. |
 | `metadata` | object | no | Only include facts whose metadata matches, e.g. `{"branch": "dev", "thread": ["t1", "t2"]}` (see [Metadata filters](#metadata-filters)) |
 
 **Effective project defaulting** (matches `shmem ask` / `shmem query`): when `project` is omitted, `shmem-mcp` resolves the effective project in this order — `.shmem/project` marker walking up from the server's cwd → `SHMEM_DEFAULT_PROJECT` env → none. If retrieval scoped to the resolved project returns zero facts, it auto-broadens to all projects and prepends `(no facts in project=<X> — broadened to all projects)` to the response so the calling agent can surface that to its user. Set `SHMEM_DEFAULT_PROJECT=ALL` in the server's env to disable the auto-default entirely. Any project scope, explicit or resolved, also includes your account-wide memory: your own memories with no project, such as what the Claude app saves (see [Projects](../projects/)). Reading another user's project never includes theirs.
@@ -42,6 +43,7 @@ Use when the user asks about past work, decisions, or conversations. Retrieves r
 | `caller_user` | string | no | Filter context by user |
 | `caller_agent` | string | no | Filter context by agent |
 | `project` | string | no | Project name or cross-user reference. When omitted, uses the effective-project default — same shape as `recall_memory`. |
+| `all_projects` | boolean | no | Answer from every project, skipping the effective-project default. Not with `project`. |
 | `metadata` | object | no | Only draw the answer from facts whose metadata matches — same shape as `recall_memory`. |
 
 The pipeline classifies the question type, extracts time filters, retrieves via multi-index search, formats context with timestamps and session grouping, runs a type-specific prompt, and returns a clean answer.
