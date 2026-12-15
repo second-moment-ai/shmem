@@ -265,6 +265,9 @@ func runAddBatch(treePath, defaultSource string) error {
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
 			return fmt.Errorf("line %d: parse JSON: %w", lineNum, err)
 		}
+		if err := types.CheckClientMetaKeys(rec.Metadata); err != nil {
+			return fmt.Errorf("line %d: %w", lineNum, err)
+		}
 
 		content, err := matcher.Apply(rec.Content)
 		if err != nil {

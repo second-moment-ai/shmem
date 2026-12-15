@@ -135,7 +135,7 @@ func classifyMemory(err error) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, errBadTimeRef), errors.Is(err, errEmptyFact), errors.Is(err, errInvalidFactID),
-		errors.Is(err, errNoFactIDs), errors.Is(err, types.ErrFactTooLarge):
+		errors.Is(err, errNoFactIDs), errors.Is(err, types.ErrFactTooLarge), errors.Is(err, types.ErrReservedMetaKey):
 		return ops.Wrap(ops.Invalid, err)
 	case errors.Is(err, permissions.ErrPermissionDenied):
 		return ops.Wrap(ops.Forbidden, err)
@@ -158,6 +158,15 @@ var opMemoriesAdd = &ops.Op[AddInput, MemoryResult]{
 		scope, err := memoryScope(ctx, c, in.Project, types.MetaFilter{}, permissions.PermWrite)
 		if err != nil {
 			return MemoryResult{}, err
+		}
+		// Keys under shmem_ are shmem's own (see types.ReservedMetaPrefix):
+		// an agent may not write them. A replicated insert (sync pushing
+		// a fact already stored, which carries its dedup_key) brings them
+		// with the fact.
+		if in.DedupKey == "" {
+			if err := types.CheckClientMetaKeys(in.Metadata); err != nil {
+				return MemoryResult{}, classifyMemory(err)
+			}
 		}
 		meta := writeStamps(mcpCallOf(ctx).client, in.Metadata, in.AppProject, in.Project)
 		source := in.Source

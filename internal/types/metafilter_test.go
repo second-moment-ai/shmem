@@ -44,11 +44,11 @@ func TestMetaFilter_Validate(t *testing.T) {
 
 func TestMetaFilter_SQL(t *testing.T) {
 	cond, args := MetaFilter{"thread": {"t1", "t2"}, "branch": {"dev"}}.SQL("metadata")
-	const x = "json_extract(CASE WHEN json_valid(metadata) THEN metadata END, ?)"
-	if want := x + " IN (?) AND " + x + " IN (?,?)"; cond != want {
+	const x = `json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$."%s"')`
+	if want := fmt.Sprintf(x, "branch") + " IN (?) AND " + fmt.Sprintf(x, "thread") + " IN (?,?)"; cond != want {
 		t.Errorf("cond = %q, want %q", cond, want)
 	}
-	if got, want := fmt.Sprint(args), `[$."branch" dev $."thread" t1 t2]`; got != want {
+	if got, want := fmt.Sprint(args), `[dev t1 t2]`; got != want {
 		t.Errorf("args = %s, want %s", got, want)
 	}
 }

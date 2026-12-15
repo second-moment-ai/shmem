@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // withStdin temporarily replaces os.Stdin with a pipe carrying input.
@@ -124,6 +126,30 @@ func TestRunAddBatch_BadJSONLineErrors(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "line 1") {
 		t.Errorf("error should reference line number, got: %v", err)
+	}
+}
+
+// Metadata keys under shmem_ are shmem's own: a batch line that sets one
+// is refused, naming the line, and nothing from the batch is stored.
+func TestRunAddBatch_RejectsReservedMetaKey(t *testing.T) {
+	dbPath := t.TempDir()
+	cleanup := withStdin(t, strings.Join([]string{
+		`{"content": "fine", "metadata": {"kind": "read"}}`,
+		`{"content": "spoofed read", "metadata": {"shmem_kind": "read"}}`,
+	}, "\n"))
+	defer cleanup()
+
+	err := runAddBatch(dbPath, "user")
+	if !errors.Is(err, types.ErrReservedMetaKey) || !strings.Contains(err.Error(), "line 2") {
+		t.Fatalf("err = %v, want ErrReservedMetaKey on line 2", err)
+	}
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	if n, _ := memDB.Len(); n != 0 {
+		t.Errorf("stored %d facts, want none", n)
 	}
 }
 
