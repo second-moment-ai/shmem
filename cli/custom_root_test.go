@@ -20,7 +20,7 @@ func TestInstall_WritesCustomRootIntoAgentConfig(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	runInstallCaptured(t, installOpts{noImport: true})
+	runInstallCaptured(t, installOpts{noImport: true, statusline: "on"})
 
 	read := func(path string) string {
 		t.Helper()

@@ -27,8 +27,8 @@ last 30 minutes, and a hollow ○ while incognito (SHMEM_INCOGNITO) is on.
 It never fails: on any error it prints "shmem". NO_COLOR or
 SHMEM_STATUSLINE_COLOR=off turns colour off.
 
-shmem install sets it as Claude Code's statusLine when that slot is free;
-shmem install --no-statusline removes it.`,
+shmem install --statusline sets it as Claude Code's statusLine when that
+slot is free; shmem install --no-statusline removes it.`,
 		Args: cobra.ArbitraryArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			if root, _ := cmd.Flags().GetString("root"); root != "" && os.Getenv("SHMEM_ROOT") == "" {

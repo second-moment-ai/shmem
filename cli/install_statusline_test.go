@@ -17,13 +17,28 @@ func statusLineOf(t *testing.T, claudeDir string) any {
 	return s["statusLine"]
 }
 
-func TestInstall_StatusLineAddedWhenEmpty(t *testing.T) {
+// The status line is opt-in: a plain install leaves the slot empty.
+func TestInstall_StatusLineOffByDefault(t *testing.T) {
 	_, claudeDir, _ := installSandbox(t)
-	t.Setenv(statusLineOffEnv, "")
-	os.Unsetenv(statusLineOffEnv)
-	opts := installOpts{noImport: true, provider: "mock", noPrompt: true}
+	out := runInstallCaptured(t, installOpts{noImport: true, provider: "mock", noPrompt: true})
+	if sl := statusLineOf(t, claudeDir); sl != nil {
+		t.Fatalf("plain install set the status line: %v", sl)
+	}
+	if strings.Contains(out, "status line") {
+		t.Errorf("plain install talked about the status line:\n%s", out)
+	}
+	if got := statusLineStatus(); !strings.HasPrefix(got, "off") {
+		t.Errorf("admin status row = %q", got)
+	}
+}
 
-	out := runInstallCaptured(t, opts)
+func TestInstall_StatusLineOptIn(t *testing.T) {
+	_, claudeDir, _ := installSandbox(t)
+	opts := installOpts{noImport: true, provider: "mock", noPrompt: true}
+	on := opts
+	on.statusline = "on"
+
+	out := runInstallCaptured(t, on)
 	sl, _ := statusLineOf(t, claudeDir).(map[string]any)
 	if sl["type"] != "command" || !strings.HasSuffix(sl["command"].(string), statusLineCommand("shmem")) {
 		t.Fatalf("statusLine = %v", sl)
@@ -35,94 +50,51 @@ func TestInstall_StatusLineAddedWhenEmpty(t *testing.T) {
 		t.Errorf("admin status row = %q", got)
 	}
 
-	// Re-running keeps it, quietly.
+	// A later plain install keeps it, quietly.
 	out = runInstallCaptured(t, opts)
 	if strings.Contains(out, "status line") {
 		t.Errorf("second install talked about the status line:\n%s", out)
 	}
 	if !isShmemStatusLine(statusLineOf(t, claudeDir)) {
-		t.Error("second install lost the status line")
-	}
-}
-
-func TestInstall_StatusLineLeavesTheUsersOwn(t *testing.T) {
-	_, claudeDir, _ := installSandbox(t)
-	os.Unsetenv(statusLineOffEnv)
-	own := `{"statusLine":{"type":"command","command":"~/bin/my-line.sh","padding":1}}`
-	if err := os.WriteFile(filepath.Join(claudeDir, "settings.json"), []byte(own), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	out := runInstallCaptured(t, installOpts{noImport: true, provider: "mock", noPrompt: true})
-	sl, _ := statusLineOf(t, claudeDir).(map[string]any)
-	if sl["command"] != "~/bin/my-line.sh" || sl["padding"] != float64(1) {
-		t.Fatalf("user's status line changed: %v", sl)
-	}
-	if !strings.Contains(out, `{"statusLine":{"command":"shmem statusline --root `) {
-		t.Errorf("no snippet:\n%s", out)
-	}
-	if got := statusLineStatus(); !strings.Contains(got, "its own") {
-		t.Errorf("admin status row = %q", got)
-	}
-}
-
-func TestInstall_NoStatusLineRemovesAndSticks(t *testing.T) {
-	_, claudeDir, _ := installSandbox(t)
-	os.Unsetenv(statusLineOffEnv)
-	opts := installOpts{noImport: true, provider: "mock", noPrompt: true}
-	runInstallCaptured(t, opts)
-	if !isShmemStatusLine(statusLineOf(t, claudeDir)) {
-		t.Fatal("not added")
+		t.Error("a plain install dropped the status line")
 	}
 
+	// --no-statusline removes it, and a later plain install doesn't add
+	// it back, under this data root or another.
 	off := opts
-	off.noStatusline = true
-	out := runInstallCaptured(t, off)
+	off.statusline = "off"
+	out = runInstallCaptured(t, off)
 	if statusLineOf(t, claudeDir) != nil {
 		t.Fatal("--no-statusline left it in place")
 	}
 	if !strings.Contains(out, "removed shmem's status line") {
 		t.Errorf("no confirmation:\n%s", out)
 	}
-	if _, err := os.Stat(filepath.Join(claudeDir, statusLineOffMarker)); err != nil {
-		t.Errorf("opt-out not recorded beside settings.json: %v", err)
-	}
-
+	runInstallCaptured(t, opts)
+	t.Setenv("SHMEM_ROOT", filepath.Join(t.TempDir(), "other-root"))
 	runInstallCaptured(t, opts)
 	if statusLineOf(t, claudeDir) != nil {
 		t.Error("a later install re-added it")
 	}
-	if got := statusLineStatus(); got != "off (shmem install --no-statusline)" {
-		t.Errorf("admin status row = %q", got)
-	}
-
-	// One settings.json serves every data root: an install under another
-	// root keeps the opt-out too.
-	t.Setenv("SHMEM_ROOT", filepath.Join(t.TempDir(), "other-root"))
-	runInstallCaptured(t, opts)
-	if statusLineOf(t, claudeDir) != nil {
-		t.Error("an install under another data root re-added it")
-	}
-	if got := statusLineStatus(); got != "off (shmem install --no-statusline)" {
-		t.Errorf("admin status row under another root = %q", got)
-	}
 }
 
-// SHMEM_STATUSLINE=off in the data root's env file keeps the status
-// line off.
-func TestInstall_StatusLineOffInEnvFile(t *testing.T) {
-	root, claudeDir, _ := installSandbox(t)
-	os.Unsetenv(statusLineOffEnv)
-	if err := os.MkdirAll(root, 0o700); err != nil {
+func TestInstall_StatusLineLeavesTheUsersOwn(t *testing.T) {
+	_, claudeDir, _ := installSandbox(t)
+	own := `{"statusLine":{"type":"command","command":"~/bin/my-line.sh","padding":1}}`
+	if err := os.WriteFile(filepath.Join(claudeDir, "settings.json"), []byte(own), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("SHMEM_STATUSLINE=off\n"), 0o600); err != nil {
-		t.Fatal(err)
+	for _, mode := range []string{"", "on", "off"} {
+		out := runInstallCaptured(t, installOpts{noImport: true, provider: "mock", noPrompt: true, statusline: mode})
+		sl, _ := statusLineOf(t, claudeDir).(map[string]any)
+		if sl["command"] != "~/bin/my-line.sh" || sl["padding"] != float64(1) {
+			t.Fatalf("mode %q changed the user's status line: %v", mode, sl)
+		}
+		if snip := strings.Contains(out, `{"statusLine":{"command":"shmem statusline --root `); snip != (mode == "on") {
+			t.Errorf("mode %q: snippet printed = %v:\n%s", mode, snip, out)
+		}
 	}
-	runInstallCaptured(t, installOpts{noImport: true, provider: "mock", noPrompt: true})
-	if statusLineOf(t, claudeDir) != nil {
-		t.Error("install set the status line despite SHMEM_STATUSLINE=off")
-	}
-	if got := statusLineStatus(); got != "off (SHMEM_STATUSLINE=off)" {
+	if got := statusLineStatus(); !strings.Contains(got, "its own") {
 		t.Errorf("admin status row = %q", got)
 	}
 }
