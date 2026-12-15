@@ -18,8 +18,11 @@ var (
 func main() {
 	// The harness runs the status line after every message: skip the
 	// command tree, agent auto-connect, telemetry and update checks.
-	// With any argument (such as --help) it goes through the command tree.
-	if len(os.Args) == 2 && os.Args[1] == "statusline" {
+	// A --root DIR (install writes one for a custom data root) is applied
+	// first; any other argument (such as --help) goes through the command
+	// tree.
+	if len(os.Args) >= 2 && os.Args[1] == "statusline" && cli.StatuslineFastArgs(os.Args[2:]) {
+		config.ApplyRootFlag(os.Args[2:])
 		statusline.Main()
 		return
 	}

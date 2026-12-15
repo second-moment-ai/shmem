@@ -329,6 +329,8 @@ shmem ● 42 saved · 3 asks (2 used)
 
 The mark is green normally, a yellow `!` after a capture failure in the last 30 minutes, and a hollow `○` while incognito (`SHMEM_INCOGNITO`) is on. It never fails: on any error it prints `shmem`. `NO_COLOR` or `SHMEM_STATUSLINE_COLOR=off` turns colour off. It reads only the local usage log and makes no network call.
 
+`--root DIR` reads the store under that data root. Install adds it when you install with a custom `SHMEM_ROOT`, as it does for the hooks, because Claude Code runs the status line without your shell's environment.
+
 ## shmem delete
 
 Delete facts by ID. Accepts IDs as arguments or from stdin.

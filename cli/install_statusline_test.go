@@ -25,7 +25,7 @@ func TestInstall_StatusLineAddedWhenEmpty(t *testing.T) {
 
 	out := runInstallCaptured(t, opts)
 	sl, _ := statusLineOf(t, claudeDir).(map[string]any)
-	if sl["type"] != "command" || !strings.HasSuffix(sl["command"].(string), "shmem statusline") {
+	if sl["type"] != "command" || !strings.HasSuffix(sl["command"].(string), statusLineCommand("shmem")) {
 		t.Fatalf("statusLine = %v", sl)
 	}
 	if !strings.Contains(out, "status line shows this session's memory") {
@@ -57,7 +57,7 @@ func TestInstall_StatusLineLeavesTheUsersOwn(t *testing.T) {
 	if sl["command"] != "~/bin/my-line.sh" || sl["padding"] != float64(1) {
 		t.Fatalf("user's status line changed: %v", sl)
 	}
-	if !strings.Contains(out, `{"statusLine":{"command":"shmem statusline","type":"command"}}`) {
+	if !strings.Contains(out, `{"statusLine":{"command":"shmem statusline --root `) {
 		t.Errorf("no snippet:\n%s", out)
 	}
 	if got := statusLineStatus(); !strings.Contains(got, "its own") {
@@ -105,6 +105,9 @@ func TestIsShmemStatusLine(t *testing.T) {
 		"shmem stats":                                     false,
 		"my-line.sh":                                      false,
 		"notshmem statusline":                             false,
+		"shmem statusline --root /data/shmem":             true,
+		"shmem statusline --root '/a b/shmem'":            true,
+		"shmem statusline --verbose":                      false,
 	} {
 		if got := isShmemStatusLine(map[string]any{"type": "command", "command": cmd}); got != want {
 			t.Errorf("%q: got %v", cmd, got)
@@ -112,5 +115,30 @@ func TestIsShmemStatusLine(t *testing.T) {
 	}
 	if isShmemStatusLine("shmem statusline") {
 		t.Error("a bare string counted as ours")
+	}
+}
+
+// A custom data root goes into the command as --root, which the fast
+// path accepts; the default root adds nothing.
+func TestStatusLineCommandRoot(t *testing.T) {
+	home, _ := os.UserHomeDir()
+	t.Setenv("SHMEM_ROOT", filepath.Join(home, ".shmem"))
+	if got := statusLineCommand("shmem"); got != "shmem statusline" {
+		t.Errorf("default root: %q", got)
+	}
+	t.Setenv("SHMEM_ROOT", "/data/my shmem")
+	got := statusLineCommand("shmem")
+	if got != "shmem statusline --root '/data/my shmem'" {
+		t.Errorf("custom root: %q", got)
+	}
+	if !isShmemStatusLine(map[string]any{"type": "command", "command": got}) {
+		t.Errorf("%q not recognised as ours", got)
+	}
+	for args, want := range map[string]bool{
+		"": true, "--root /d": true, "--root=/d": true, "--help": false, "--root": false, "--root /d x": false,
+	} {
+		if got := StatuslineFastArgs(strings.Fields(args)); got != want {
+			t.Errorf("StatuslineFastArgs(%q) = %v, want %v", args, got, want)
+		}
 	}
 }

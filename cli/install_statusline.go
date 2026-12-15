@@ -15,19 +15,33 @@ import (
 // install leaves Claude Code's status line alone.
 const statusLineOffEnv = "SHMEM_STATUSLINE"
 
-// statusLineCommand is the statusLine command install writes.
-func statusLineCommand(shmemCmd string) string { return shmemCmd + " statusline" }
+// statusLineCommand is the statusLine command install writes. A custom
+// data root is passed as --root, as for the hooks: Claude Code runs the
+// status line without the installing shell's SHMEM_ROOT.
+func statusLineCommand(shmemCmd string) string {
+	cmd := shmemCmd + " statusline"
+	if root := customRoot(); root != "" {
+		cmd += " --root " + shellQuote(root)
+	}
+	return cmd
+}
 
 // isShmemStatusLine reports whether a settings.json statusLine value is
-// one shmem wrote: a command entry running `<…shmem> statusline`.
+// one shmem wrote: a command entry running `<…shmem> statusline`, with
+// or without a --root.
 func isShmemStatusLine(v any) bool {
 	m, ok := v.(map[string]any)
 	if !ok {
 		return false
 	}
 	cmd, _ := m["command"].(string)
-	bin, ok := strings.CutSuffix(strings.TrimSpace(cmd), " statusline")
-	if !ok {
+	cmd = strings.TrimSpace(cmd)
+	i := strings.LastIndex(cmd, " statusline")
+	if i < 0 {
+		return false
+	}
+	bin, rest := cmd[:i], strings.TrimSpace(cmd[i+len(" statusline"):])
+	if rest != "" && !strings.HasPrefix(rest, "--root ") && !strings.HasPrefix(rest, "--root=") {
 		return false
 	}
 	base := filepath.Base(strings.Trim(strings.TrimSpace(bin), `"'`))
