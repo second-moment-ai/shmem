@@ -213,6 +213,8 @@ func runStatus(version string, probe bool) error {
 		fmt.Printf("Capture: %s\n", line)
 	}
 
+	fmt.Printf("Status line: %s\n", statusLineStatus())
+
 	// Env file
 	envPath := config.EnvFilePath()
 	if _, err := os.Stat(envPath); err == nil {

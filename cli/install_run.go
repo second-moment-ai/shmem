@@ -30,6 +30,10 @@ type installOpts struct {
 	// allowMemory is --allow-memory-tools: "yes" allows Claude Code's
 	// memory tools, "no" removes the rules shmem wrote, "" asks once.
 	allowMemory string
+
+	// noStatusline is --no-statusline: remove shmem's Claude Code status
+	// line and record SHMEM_STATUSLINE=off.
+	noStatusline bool
 }
 
 // installHost is one agent `shmem install` knows how to wire.
@@ -213,6 +217,9 @@ func runInstall(opts installOpts) error {
 	}
 	if wiredNames["claude-code"] || opts.allowMemory == "no" {
 		installMemoryToolsAllow(opts)
+	}
+	if wiredNames["claude-code"] || opts.noStatusline {
+		installStatusLine(shmemCmd, opts.noStatusline)
 	}
 	// Later runs connect agents installed after this one, and retry any
 	// that failed here.

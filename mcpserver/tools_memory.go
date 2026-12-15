@@ -123,7 +123,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: res.Result + updateNotice(version)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: res.Result + sessionUsageBlock(request, scopeFromRequest(request)) + updateNotice(version)}},
 			}, nil, nil
 		},
 	)

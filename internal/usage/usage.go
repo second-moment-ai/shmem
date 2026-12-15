@@ -22,8 +22,8 @@
 // before; SHMEM_HOOK_RUNS=off stops only the hook_runs rows. Under
 // `go test` recording is off unless SHMEM_USAGE=on.
 //
-// The reader side (OpenReadOnly, Summary) is meant for summaries read on
-// every prompt, so it must stay fast to import and
+// The reader side (OpenReadOnly, Summary) is what `shmem stats` and the
+// status line call on every prompt, so it must stay fast to import and
 // run: it opens shmem.db read-only (mode=ro), runs no migration, and
 // treats a store without the usage schema as having no usage yet. This
 // package therefore imports only the standard library and the repo's
