@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+
+	"github.com/second-moment-ai/shmem/internal/caller"
 )
 
 // resolveCallerAgent precedence: --caller-agent flag wins over the
@@ -41,7 +43,7 @@ func TestResolveCallerAgent_EnvFallback(t *testing.T) {
 // so a test sees a plain terminal even when the suite runs under an agent.
 func clearAgentEnv(t *testing.T) {
 	t.Helper()
-	for _, k := range []string{"SHMEM_CALLER_AGENT", "CLAUDECODE", "AI_AGENT", "CODEX_THREAD_ID", "CODEX_SESSION_ID"} {
+	for _, k := range append([]string{"SHMEM_CALLER_AGENT"}, caller.DetectionEnv()...) {
 		t.Setenv(k, "")
 	}
 }
