@@ -560,7 +560,14 @@ func TestFactForParent_ReplyHash(t *testing.T) {
 	addMsgFact(t, s, "p1", types.SourceUser, 0, types.MetaPromptHash, "hp")
 	addMsgFact(t, s, "r1", types.SourceLLM, 1, types.MetaReplyHash, "hr", types.MetaParentFactID, "p1")
 	addMsgFact(t, s, "r0", types.SourceUser, 2, types.MetaPromptHash, "hr") // a prompt with the same hash
+	addMsgFact(t, s, "g1", types.SourceLLM, 3, types.MetaPromptHash, "hg")  // a prompt another agent wrote
 	s.Close()
+	if got := FactForParent(dir, "S", "", nil, "hg", ""); got != "g1" {
+		t.Errorf("FactForParent(agent prompt hash) = %q, want g1", got)
+	}
+	if got := FactForParent(dir, "S", "", nil, "", "hg"); got != "" {
+		t.Errorf("FactForParent(reply hash of a prompt) = %q, want none", got)
+	}
 	if got := FactForParent(dir, "S", "a9", nil, "", "hr"); got != "r1" {
 		t.Errorf("FactForParent(reply hash) = %q, want r1", got)
 	}

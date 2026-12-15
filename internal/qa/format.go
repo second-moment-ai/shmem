@@ -52,6 +52,7 @@ var structuralMeta = map[string]bool{
 	types.MetaParentToolUseID: true,
 	types.MetaPromptHash:      true,
 	types.MetaReplyHash:       true,
+	types.MetaParentFactID:    true,
 
 	"caller_agent": true,
 	"caller_user":  true,

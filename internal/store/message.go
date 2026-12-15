@@ -533,16 +533,18 @@ func FactForParent(factsDir, session, messageID string, toolUseIDs []string, pro
 			return id
 		}
 	}
-	byHash := func(hash string, src types.Source) string {
+	// The column holds a prompt's or a reply's hash; the metadata key says
+	// which. Not the source: a prompt another agent wrote is saved as llm.
+	byHash := func(hash, key string) string {
 		return one(`SELECT f.id FROM fact_message m JOIN facts f ON f.rowid = m.rid
-			WHERE m.session = ? AND m.prompt_hash = ? AND f.source = ? ORDER BY m.rid DESC LIMIT 1`,
-			session, hash, string(src))
+			WHERE m.session = ? AND m.prompt_hash = ? AND `+messageStr("f", key)+` = ?
+			ORDER BY m.rid DESC LIMIT 1`, session, hash, hash)
 	}
 	if promptHash != "" {
-		return byHash(promptHash, types.SourceUser)
+		return byHash(promptHash, types.MetaPromptHash)
 	}
 	if replyHash != "" {
-		return byHash(replyHash, types.SourceLLM)
+		return byHash(replyHash, types.MetaReplyHash)
 	}
 	return ""
 }

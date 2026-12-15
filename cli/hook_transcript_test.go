@@ -286,9 +286,12 @@ func TestHookDupMessageSkipsReplay(t *testing.T) {
 	if toolFact == "" || reply == "" {
 		t.Fatalf("facts by message: tool %q reply %q", toolFact, reply)
 	}
+	// The Agent call (a3) ran no hook here, so it has no fact: the reply
+	// links past it to the saved call.
 	f, _ := s.Get(reply)
-	if f.Metadata[types.MetaParentMessageID] != "a3" {
-		t.Errorf("reply parent_message_id = %q, want a3", f.Metadata[types.MetaParentMessageID])
+	if f.Metadata[types.MetaParentMessageID] != "a2" || f.Metadata[types.MetaParentFactID] != string(toolFact) {
+		t.Errorf("reply parent = %q / %q, want a2 / %q", f.Metadata[types.MetaParentMessageID],
+			f.Metadata[types.MetaParentFactID], toolFact)
 	}
 }
 
@@ -588,6 +591,9 @@ func TestSkippedToolUses_FromUsageLog(t *testing.T) {
 		{SessionID: "S", Event: "PostToolUse", ToolUseID: "toolu_read", Outcome: usage.HookSkipped, SkipReason: "shmem_query"},
 		{SessionID: "S", Event: "PostToolUse", ToolUseID: "toolu_dup", Outcome: usage.HookSkipped, SkipReason: "dup_message"},
 		{SessionID: "S", Event: "PostToolUse", ToolUseID: "toolu_ls", Outcome: usage.HookSaved},
+		// The hook registered twice: one run saves, the other skips.
+		{SessionID: "S", Event: "PostToolUse", ToolUseID: "toolu_twice", Outcome: usage.HookSaved},
+		{SessionID: "S", Event: "PostToolUse", ToolUseID: "toolu_twice", Outcome: usage.HookSkipped, SkipReason: "deferred"},
 		{SessionID: "T", Event: "PostToolUse", ToolUseID: "toolu_other", Outcome: usage.HookSkipped, SkipReason: "short"},
 	} {
 		h.Time = time.Now()
@@ -888,5 +894,97 @@ func TestHookPromptAfterUnsavedReply(t *testing.T) {
 	defer s.Close()
 	if got, err := s.Parent(types.FactID(next)); err != nil || string(got) != call {
 		t.Errorf("prompt after an unsaved reply: Parent = %q, %v; want the call %q", got, err, call)
+	}
+}
+
+// In a transcript longer than both windows, a reply (whose entry Claude
+// Code writes after Stop) and a call whose entry trails PostToolUse still
+// take their parent from the leaf: the window holds their turn's prompt,
+// so their entry is known not to be written yet.
+func TestMessageFields_LeafInLongTranscript(t *testing.T) {
+	oldTail, oldWide := transcriptTailBytes, transcriptWideBytes
+	transcriptTailBytes, transcriptWideBytes = 4<<10, 8<<10
+	t.Cleanup(func() { transcriptTailBytes, transcriptWideBytes = oldTail, oldWide })
+
+	tp := filepath.Join(t.TempDir(), "sess.jsonl")
+	entries := []map[string]any{tUser("u0", "", "audit every handler")}
+	parent := "u0"
+	big := strings.Repeat("x", 1<<10)
+	for i := 0; i < 32; i++ { // ~32 KB of an earlier turn
+		a, r := "fa"+itoa(i), "fr"+itoa(i)
+		entries = append(entries, tToolUse(a, parent, "toolu_f"+itoa(i)), tResult(r, a, "toolu_f"+itoa(i), big))
+		parent = r
+	}
+	turn := turnOne()[:8]
+	turn[0] = tUser("u1", parent, "why is the burst clamp failing?")
+	writeTreeTranscript(t, tp, append(entries, turn...)...)
+	if fi, _ := os.Stat(tp); fi.Size() <= transcriptWideBytes {
+		t.Fatalf("transcript is %d bytes, not past the wide window", fi.Size())
+	}
+	got := messageFields(msgHookReply, caller.ClaudeCode, payloadJSON(map[string]any{
+		"transcript_path": tp, "last_assistant_message": "The limiter resets its bucket on every deploy."}), nil)
+	if got[types.MetaMessageID] != "" || got[types.MetaParentMessageID] != "a3" {
+		t.Errorf("reply: got %v, want no message id, parent a3", got)
+	}
+	got = messageFields(msgHookTool, caller.ClaudeCode, payloadJSON(map[string]any{
+		"transcript_path": tp, "tool_use_id": "toolu_next"}), nil)
+	if got[types.MetaMessageID] != "" || got[types.MetaParentMessageID] != "a3" {
+		t.Errorf("call not yet written: got %v, want no message id, parent a3", got)
+	}
+}
+
+// A call whose hook never ran (it failed, or was denied: no PostToolUse)
+// leaves no fact; the reply after it links past it, to the turn's prompt.
+func TestHookReplyAfterFailedCall(t *testing.T) {
+	dbPath := usageHookEnv(t)
+	t.Setenv("SHMEM_CALLER_AGENT", caller.ClaudeCode)
+	cwd := t.TempDir()
+	tp := filepath.Join(t.TempDir(), "sess.jsonl")
+	base := map[string]any{"session_id": "S", "cwd": cwd, "transcript_path": tp}
+	with := func(kv ...any) map[string]any {
+		m := map[string]any{}
+		for k, v := range base {
+			m[k] = v
+		}
+		for i := 0; i+1 < len(kv); i += 2 {
+			m[kv[i].(string)] = kv[i+1]
+		}
+		return m
+	}
+	saved := func() string {
+		t.Helper()
+		d, err := usage.OpenReadOnly(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		runs, _ := d.RecentHookRuns(1)
+		if len(runs) == 0 || runs[0].Outcome != usage.HookSaved {
+			t.Fatalf("last hook run = %+v, want saved", runs)
+		}
+		return runs[0].FactID
+	}
+
+	prompt := "rename the limiter package"
+	writeTreeTranscript(t, tp, tSystem("s0", ""))
+	if err := runHookCmd(t, newHookUserMessageCmd(), with("prompt", prompt)); err != nil {
+		t.Fatal(err)
+	}
+	promptFact := saved()
+	writeTreeTranscript(t, tp, tSystem("s0", ""), tUser("u1", "s0", prompt),
+		tToolUse("a1", "u1", "toolu_1"), tResult("r1", "a1", "toolu_1", "permission denied"))
+	if err := runHookCmd(t, newHookResponseCmd(), with("last_assistant_message",
+		"The rename was refused, so the limiter package keeps its name for now.")); err != nil {
+		t.Fatal(err)
+	}
+	replyFact := saved()
+
+	s, err := store.Open(filepath.Join(dbPath, "facts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got, err := s.Parent(types.FactID(replyFact)); err != nil || string(got) != promptFact {
+		t.Errorf("reply after a failed call: Parent = %q, %v; want the prompt %q", got, err, promptFact)
 	}
 }

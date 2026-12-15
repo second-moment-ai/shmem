@@ -235,10 +235,16 @@ type msgRef struct {
 	parentToolUses   []string
 	parentPromptHash string
 	parentReplyHash  string
-	// pastReply, when the parent is a reply, is the parent resolved past
-	// it, for a reply the Stop hook did not save (too short, or a repeat).
-	pastReply *msgRef
+	// past resolves the parent past this one, for a parent whose hook saved
+	// no fact: a reply too short or a repeat, a prompt skipped, a tool
+	// call that failed or was denied (no PostToolUse). nil when there is
+	// nothing past it in the parsed tail.
+	past func() *msgRef
 }
+
+// maxPastHops bounds how far messageFields walks past parents that have no
+// saved fact, each hop one store lookup.
+const maxPastHops = 8
 
 // transcriptFind picks the target entry in a parsed tail. It returns the
 // target's index, or -1 for none; fromLeaf asks for no target and a parent
@@ -251,7 +257,9 @@ type transcriptFind func(entries []tEntry) (idx int, fromLeaf bool)
 //
 // leafFallback, for a tool call or a reply, resolves the parent from the
 // transcript's last entry when the whole file is read and the fact's own
-// entry is not in it yet.
+// entry is not in it yet. A find that knows the entry is not written yet
+// (its turn's prompt is in the window) asks for the leaf itself, whether
+// or not the file was read whole.
 func locateMessage(path string, find transcriptFind, acceptText, leafFallback bool, skipped map[string]bool) msgRef {
 	var best msgRef
 	for _, n := range []int64{transcriptTailBytes, transcriptWideBytes} {
@@ -292,8 +300,10 @@ func locateMessage(path string, find transcriptFind, acceptText, leafFallback bo
 }
 
 // parentRef resolves the parent from start (see resolveParent) and what
-// finds its fact without its message id. For a reply parent it also
-// resolves the parent past the reply, in case the reply was not saved.
+// finds its fact without its message id. Its past resolves the parent past
+// that one, in case its hook saved nothing; text entries count there, so a
+// walk past a skipped prompt reaches the previous turn's reply (an interim
+// text entry has no fact and is passed in turn).
 func parentRef(entries []tEntry, start string, acceptText bool, skipped map[string]bool) (msgRef, bool) {
 	var ref msgRef
 	parent, resolved := resolveParent(entries, start, acceptText, skipped)
@@ -306,9 +316,17 @@ func parentRef(entries []tEntry, start string, acceptText bool, skipped map[stri
 			ref.parentPromptHash = promptHash(pe.text)
 		case kindAssistantText:
 			ref.parentReplyHash = promptHash(pe.text)
-			if past, ok := parentRef(entries, pe.ParentUUID, false, skipped); ok && past.ParentMessageID != "" {
-				ref.pastReply = &past
+		}
+		from := pe.ParentUUID
+		if from == "" {
+			from = pe.LogicalParentUUID
+		}
+		ref.past = func() *msgRef {
+			past, ok := parentRef(entries, from, true, skipped)
+			if !ok || past.ParentMessageID == "" {
+				return nil
 			}
+			return &past
 		}
 	}
 	return ref, resolved
@@ -387,9 +405,16 @@ func allSkipped(ids []string, skipped map[string]bool) bool {
 	return true
 }
 
+// findToolUse finds the call's entry. When the tail holds a prompt but not
+// the call, the call's turn is in the tail and its entry is not written
+// yet (it can trail PostToolUse), so the parent comes from the leaf.
 func findToolUse(toolUseID string) transcriptFind {
 	return func(entries []tEntry) (int, bool) {
+		sawPrompt := false
 		for i := len(entries) - 1; i >= 0; i-- {
+			if entries[i].kind == kindPrompt {
+				sawPrompt = true
+			}
 			if entries[i].kind != kindToolUse {
 				continue
 			}
@@ -399,22 +424,23 @@ func findToolUse(toolUseID string) transcriptFind {
 				}
 			}
 		}
-		return -1, false
+		return -1, sawPrompt
 	}
 }
 
 // findReply finds the latest turn's reply entry: the one whose text
 // matches last, or with no text to match, the newest text entry. Claude
 // Code writes the reply entry after its Stop hook runs, so usually it is
-// not there; an earlier text entry of the turn (an interim "Let me look.")
-// is never taken for it.
+// not there: once the walk back reaches the turn's prompt, the parent comes
+// from the leaf, however long the file. An earlier text entry of the turn
+// (an interim "Let me look.") is never taken for it.
 func findReply(last string) transcriptFind {
 	last = strings.TrimSpace(last)
 	return func(entries []tEntry) (int, bool) {
 		for i := len(entries) - 1; i >= 0; i-- {
 			e := entries[i]
 			if e.kind == kindPrompt {
-				break // the reply belongs to the latest turn
+				return -1, true // the reply belongs to the latest turn
 			}
 			if e.kind != kindAssistantText {
 				continue
@@ -541,11 +567,17 @@ func messageFields(kind int, agent string, input []byte, extra map[string]string
 	set(types.MetaMessageID, ref.MessageID)
 	if ref.ParentMessageID != "" {
 		pf := factForParent(p.SessionID, ref)
-		if pf == "" && ref.pastReply != nil {
-			// The parent reply was not saved: link past it, to the
-			// turn's last saved fact.
-			if alt := factForParent(p.SessionID, *ref.pastReply); alt != "" {
-				ref.ParentMessageID, pf = ref.pastReply.ParentMessageID, alt
+		// The parent's hook saved nothing: link past it, to the nearest
+		// earlier entry that has a saved fact.
+		cur := ref
+		for hops := 0; pf == "" && cur.past != nil && hops < maxPastHops; hops++ {
+			next := cur.past()
+			if next == nil {
+				break
+			}
+			cur = *next
+			if alt := factForParent(p.SessionID, cur); alt != "" {
+				ref.ParentMessageID, pf = cur.ParentMessageID, alt
 			}
 		}
 		set(types.MetaParentMessageID, ref.ParentMessageID)
