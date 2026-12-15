@@ -15,7 +15,7 @@ shmem install
 | `--for <host>` | Wire only this agent: `claude-code`, `codex-cli`, `antigravity`, or `opencode`. Cursor, Cowork, nanoclaw and OpenClaw need manual wiring; the error links to the steps. |
 | `--provider <name>` | Skip LLM detection and use this provider (`anthropic`, `openai`, `gemini`, `openrouter`, `ollama`, `claude-cli`, `codex-cli`, `mock`). |
 | `--no-import` | Skip importing past sessions. |
-| `--no-statusline` | Remove shmem's Claude Code status line and keep later installs from adding it back (records `SHMEM_STATUSLINE=off` in `~/.shmem/.env`). |
+| `--no-statusline` | Remove shmem's Claude Code status line and keep later installs from adding it back (records the choice in `shmem-statusline-off` beside Claude Code's `settings.json`, so it holds for installs under any data root; delete that file to undo). |
 
 LLM detection order: an existing `SHMEM_QA_PROVIDER`; an API key in the environment (Anthropic, OpenAI, Gemini, OpenRouter); Claude Code's Bedrock or Vertex settings (`CLAUDE_CODE_USE_BEDROCK` / `CLAUDE_CODE_USE_VERTEX`); a signed-in Claude Code or Codex CLI, used headlessly (`claude-cli` / `codex-cli`); and only when none of those exists and no hosted remote is configured, a running Ollama with a model pulled, with a warning that local answers are slower and weaker. The choice is written to `~/.shmem/.env`. With none, install prints how to add one and exits 0 — capture works without an LLM.
 

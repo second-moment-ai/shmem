@@ -32,7 +32,7 @@ type installOpts struct {
 	allowMemory string
 
 	// noStatusline is --no-statusline: remove shmem's Claude Code status
-	// line and record SHMEM_STATUSLINE=off.
+	// line and record the opt-out beside its settings.json.
 	noStatusline bool
 }
 

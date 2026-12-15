@@ -105,7 +105,7 @@ Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
 		"Claude Code: allow shmem's memory tools in permissions.allow (yes), or remove the rules shmem wrote (no)")
 	cmd.Flags().Lookup("allow-memory-tools").NoOptDefVal = "yes"
 	cmd.Flags().BoolVar(&noStatus, "no-statusline", false,
-		"Claude Code: remove shmem's status line and don't add it again (records SHMEM_STATUSLINE=off)")
+		"Claude Code: remove shmem's status line and don't add it again (records shmem-statusline-off beside settings.json)")
 	return cmd
 }
 

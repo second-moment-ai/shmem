@@ -66,7 +66,7 @@ func TestInstall_StatusLineLeavesTheUsersOwn(t *testing.T) {
 }
 
 func TestInstall_NoStatusLineRemovesAndSticks(t *testing.T) {
-	root, claudeDir, _ := installSandbox(t)
+	_, claudeDir, _ := installSandbox(t)
 	os.Unsetenv(statusLineOffEnv)
 	opts := installOpts{noImport: true, provider: "mock", noPrompt: true}
 	runInstallCaptured(t, opts)
@@ -83,13 +83,44 @@ func TestInstall_NoStatusLineRemovesAndSticks(t *testing.T) {
 	if !strings.Contains(out, "removed shmem's status line") {
 		t.Errorf("no confirmation:\n%s", out)
 	}
-	if env := readFile(t, filepath.Join(root, ".env")); !strings.Contains(env, "SHMEM_STATUSLINE=off") {
-		t.Errorf("not recorded in .env:\n%s", env)
+	if _, err := os.Stat(filepath.Join(claudeDir, statusLineOffMarker)); err != nil {
+		t.Errorf("opt-out not recorded beside settings.json: %v", err)
 	}
 
 	runInstallCaptured(t, opts)
 	if statusLineOf(t, claudeDir) != nil {
 		t.Error("a later install re-added it")
+	}
+	if got := statusLineStatus(); got != "off (shmem install --no-statusline)" {
+		t.Errorf("admin status row = %q", got)
+	}
+
+	// One settings.json serves every data root: an install under another
+	// root keeps the opt-out too.
+	t.Setenv("SHMEM_ROOT", filepath.Join(t.TempDir(), "other-root"))
+	runInstallCaptured(t, opts)
+	if statusLineOf(t, claudeDir) != nil {
+		t.Error("an install under another data root re-added it")
+	}
+	if got := statusLineStatus(); got != "off (shmem install --no-statusline)" {
+		t.Errorf("admin status row under another root = %q", got)
+	}
+}
+
+// SHMEM_STATUSLINE=off in the data root's env file keeps the status
+// line off.
+func TestInstall_StatusLineOffInEnvFile(t *testing.T) {
+	root, claudeDir, _ := installSandbox(t)
+	os.Unsetenv(statusLineOffEnv)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("SHMEM_STATUSLINE=off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runInstallCaptured(t, installOpts{noImport: true, provider: "mock", noPrompt: true})
+	if statusLineOf(t, claudeDir) != nil {
+		t.Error("install set the status line despite SHMEM_STATUSLINE=off")
 	}
 	if got := statusLineStatus(); got != "off (SHMEM_STATUSLINE=off)" {
 		t.Errorf("admin status row = %q", got)
