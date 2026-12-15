@@ -37,7 +37,7 @@ func joinBashRead(toolName string, toolInput json.RawMessage, toolUseID, session
 	// waiting in the session, if there is exactly one.
 	var hashes []string
 	for _, q := range bashReadQueries(in.Command) {
-		hashes = append(hashes, usage.HashQuery(q))
+		hashes = append(hashes, usage.HashCLIJoin(q))
 	}
 	usage.RecordCLIReadJoin(projects.GetActiveDBPath(), toolUseID, sessionID, usage.HashCwd(cwd), hashes)
 }

@@ -255,7 +255,7 @@ func TestInsertReadAndOutcome(t *testing.T) {
 	d, _ := openTest(t)
 	r := &Read{ID: "r_1", Kind: KindAsk, Surface: SurfaceCLI, SessionID: "s", SessionSource: SessionEnv,
 		CwdHash: "c", Branch: "main", Project: "p", CrossUser: true, Model: "m", RetrievalMs: Ms(3),
-		NRetrieved: 4, NCited: 1, QueryHash: HashQuery("Q"), AbstainReason: AbstainUncited, TotalMs: 9,
+		NRetrieved: 4, NCited: 1, CLIJoinHash: HashCLIJoin("Q"), AbstainReason: AbstainUncited, TotalMs: 9,
 		RequesterUser: "u", RequesterAgent: "a"}
 	if err := insertRead(d, r, "succeeded"); err != nil {
 		t.Fatal(err)
@@ -271,7 +271,7 @@ func TestInsertReadAndOutcome(t *testing.T) {
 	if got.ID != "r_1" || got.Kind != KindAsk || got.Surface != SurfaceCLI || got.SessionID != "s" ||
 		got.SessionSource != SessionEnv || got.Branch != "main" || got.Project != "p" || !got.CrossUser ||
 		got.Model != "m" || *got.RetrievalMs != 3 || got.SynthesisMs != nil || got.NRetrieved != 4 ||
-		got.NCited != 1 || got.QueryHash != HashQuery("q") || got.TotalMs != 9 || got.RequesterUser != "u" ||
+		got.NCited != 1 || got.CLIJoinHash != HashCLIJoin("q") || got.TotalMs != 9 || got.RequesterUser != "u" ||
 		got.Status != "succeeded" || got.Outcome() != OutcomeAbstain {
 		t.Errorf("read back %+v", got)
 	}
