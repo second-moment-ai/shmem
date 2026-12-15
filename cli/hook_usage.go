@@ -21,7 +21,6 @@ const (
 	skipDedup            = "dedup"              // another registration already claimed this event
 	skipDeferred         = "deferred"           // a more specific settings level registers the hook
 	skipIncognito        = "incognito"          // SHMEM_INCOGNITO
-	skipShmemQuery       = "shmem_query"        // a captured `shmem ask` / `shmem query` invocation
 	skipShmemignore      = "shmemignore"        // a .shmemignore drop rule matched
 	skipEmptyAfterFilter = "empty_after_filter" // nothing left once .shmemignore redacted
 	skipOversize         = "oversize"           // over types.MaxFactSize

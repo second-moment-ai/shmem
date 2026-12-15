@@ -294,8 +294,11 @@ func newHookToolUseCmd() *cobra.Command {
 			}
 
 			agent := resolveCallerAgent(cmd)
-			return saveToMemoryMeta(content, source, payload.Cwd, agent, payload.SessionID,
-				messageFields(msgHookTool, agent, input, sessionFields(input, extra)))
+			meta := messageFields(msgHookTool, agent, input, sessionFields(input, extra))
+			if readfact.IsReadCapture(content) {
+				meta = toolReadMeta(payload, meta)
+			}
+			return saveToMemoryMeta(content, source, payload.Cwd, agent, payload.SessionID, meta)
 		},
 	}
 }
@@ -360,13 +363,14 @@ func formatToolUseFact(p hookToolUseInput) string {
 	var response string
 	if strings.HasPrefix(p.ToolName, "mcp__") {
 		response = formatMCPToolResponse(p.ToolResponse)
-		if strings.HasSuffix(p.ToolName, "ask_memory") {
-			// The notes on an answer are for the agent in this turn;
-			// stored, they would come back in later recalls.
-			response = agentnote.Strip(response)
-		}
 	} else {
 		response = formatBuiltinToolResponse(p.ToolName, p.ToolResponse)
+	}
+	if readfact.ToolName(p.ToolName) == "ask_memory" {
+		// The notes on an answer are for the agent in this turn;
+		// stored, they would come back in later recalls. Any
+		// harness's name for the tool (OpenCode's shmem_ask_memory).
+		response = agentnote.Strip(response)
 	}
 
 	if response != "" {
@@ -1136,15 +1140,11 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 		return nil
 	}
 
-	// Drop shmem CLI query invocations captured by tool-use hooks.
-	// When an agent runs `shmem ask "..."` via Bash, the hook captures
-	// "[Bash] shmem ask ..." as a fact. That fact then pollutes the corpus:
-	// future asks retrieve the query itself as top context and synthesize
-	// "the user asked about X on DATE" instead of answering X.
-	if readfact.IsShellReadCapture(content) {
-		hookSkip(skipShmemQuery)
-		return nil
-	}
+	// A read (an MCP ask or recall, a `shmem ask` or `shmem query` run
+	// in a shell, a prompt that is one) is stored labelled; the rule is
+	// readfact's package comment. Decided on the content as captured,
+	// before .shmemignore rewrites it.
+	read := readfact.IsReadCapture(content) || readfact.IsRead(extra)
 
 	dbPath := projects.DBPathOverride()
 	if dbPath == "" {
@@ -1173,6 +1173,9 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 	for k, v := range extra {
 		meta[k] = v
 	}
+	if read {
+		readfact.Label(meta)
+	}
 
 	// Apply .shmemignore filtering — per-project rules at
 	// ~/.shmem/projects/<tag>/.shmemignore plus the global file.
@@ -1192,6 +1195,15 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 	if strings.TrimSpace(content) == "" {
 		hookSkip(skipEmptyAfterFilter)
 		return nil // nothing left after filtering — intended
+	}
+	// A read's query repeats text from the content, so it passes the
+	// same rules; one they drop or empty is left off.
+	if q := meta[readfact.KeyQuery]; q != "" {
+		if fq, err := matcher.Apply(q); err != nil || strings.TrimSpace(fq) == "" {
+			delete(meta, readfact.KeyQuery)
+		} else {
+			meta[readfact.KeyQuery] = fq
+		}
 	}
 
 	// Oversized captures (e.g. a tool result embedding a whole transcript)

@@ -1,6 +1,8 @@
 package readfact
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -197,5 +199,30 @@ func TestToolName(t *testing.T) {
 		if got := ToolName(name); got != want {
 			t.Errorf("ToolName(%q) = %q, want %q", name, got, want)
 		}
+	}
+}
+
+func TestIDsIn(t *testing.T) {
+	const a, b = "0b9f5f3e-1c2d-4e5f-8a9b-0c1d2e3f4a5b", "7A6B5C4D-3E2F-4A1B-9C8D-7E6F5A4B3C2D"
+	text := "Sources\n  [1] x\n      " + a + "\n  [2] y\n      https://app.example/f/" + b + "\n  [3] " + a + " again; not-an-id 0b9f5f3e"
+	if got, want := strings.Join(IDsIn(text), ","), a+","+strings.ToLower(b); got != want {
+		t.Errorf("IDsIn = %q, want %q", got, want)
+	}
+	var many strings.Builder
+	for i := 0; i < MaxReturned+10; i++ {
+		fmt.Fprintf(&many, "%08x-0000-4000-8000-000000000000\n", i)
+	}
+	if n := len(IDsIn(many.String())); n != MaxReturned {
+		t.Errorf("IDsIn kept %d ids, want %d", n, MaxReturned)
+	}
+	if got := JoinIDs(nil); got != "" {
+		t.Errorf("JoinIDs(nil) = %q", got)
+	}
+	ids := make([]string, MaxReturned+5)
+	for i := range ids {
+		ids[i] = "f"
+	}
+	if n := strings.Count(JoinIDs(ids), ",") + 1; n != MaxReturned {
+		t.Errorf("JoinIDs kept %d ids, want %d", n, MaxReturned)
 	}
 }
