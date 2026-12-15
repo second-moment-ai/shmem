@@ -21,7 +21,7 @@ type Filter struct {
 	Since     time.Time
 }
 
-// Summary is a count of hook runs and reads over a Filter.
+// Summary is what `shmem stats` and the status line show.
 type Summary struct {
 	// Hook runs.
 	Saved, Skipped, Failed int

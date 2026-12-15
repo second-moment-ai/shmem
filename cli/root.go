@@ -77,6 +77,8 @@ func NewRootCmd(version string) *cobra.Command {
 		newLoginCmd(),
 		newSyncCmd(),
 		newLogoutCmd(),
+		newStatsCmd(),
+		newStatuslineCmd(),
 		newTraceCmd(),
 	)
 

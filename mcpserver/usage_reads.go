@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"fmt"
 	"path/filepath"
 	"time"
 
@@ -109,4 +110,35 @@ func finishMCPRead(r *usage.Read) mcp.Meta {
 		return nil
 	}
 	return mcp.Meta{MetaKeyReadID: r.ID}
+}
+
+// sessionUsageBlock is get_stats' "This session" line from the usage log, for
+// a local request whose client names its session (as newMCPRead decides
+// it); "" otherwise, or when nothing was recorded.
+func sessionUsageBlock(request *mcp.CallToolRequest, scope RequestScope) string {
+	if scope.User != "" || scope.CrossUser {
+		return ""
+	}
+	client := clientOf(request)
+	if !stdioTransport.Load() && client.name == clientClaudeCode {
+		return ""
+	}
+	id := client.sessionID()
+	if id == "" {
+		return ""
+	}
+	return sessionUsageLine(usageDir(scope), id)
+}
+
+func sessionUsageLine(dir, sessionID string) string {
+	if dir == "" {
+		return ""
+	}
+	s, err := usage.LoadSummary(dir, usage.Filter{SessionID: sessionID})
+	if err != nil || (s.Saved+s.Skipped+s.Failed+s.Reads()) == 0 {
+		return ""
+	}
+	skipped, _, _ := s.UserSkips()
+	return fmt.Sprintf("\n\nThis session: %d saved, %d skipped, %d failed captures; %d asks (%d cited memory), %d recalls",
+		s.Saved, skipped, s.Failed, s.Asks, s.AsksUsed, s.Recalls)
 }

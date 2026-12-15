@@ -33,6 +33,7 @@ func newInstallCmd() *cobra.Command {
 		provider string
 		noImport bool
 		allowMem string
+		noStatus bool
 	)
 	cmd := &cobra.Command{
 		Use:   "install",
@@ -65,6 +66,11 @@ without --yes (otherwise it says how):
   - when you already use shmem in the Claude app and this machine isn't
     signed in, whether to sign it in to the same account.
 
+It sets Claude Code's status line to "shmem statusline" (this session's
+saves and asks) when no other status line is configured; with one, it
+prints the setting to add instead. --no-statusline removes it and keeps
+later installs from adding it back.
+
 On a signed-in machine it turns Claude Code's claude.ai shmem connector
 off, since local shmem covers the same account. Claude Code's config directory honors CLAUDE_CONFIG_DIR,
 Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
@@ -83,7 +89,7 @@ Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
 			default:
 				return fmt.Errorf("--allow-memory-tools takes yes or no, not %q", allowMem)
 			}
-			return runInstall(installOpts{host: hostFlag, provider: provider, noImport: noImport, noPrompt: yes, allowMemory: allowMem})
+			return runInstall(installOpts{host: hostFlag, provider: provider, noImport: noImport, noPrompt: yes, allowMemory: allowMem, noStatusline: noStatus})
 		},
 	}
 
@@ -98,6 +104,8 @@ Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
 	cmd.Flags().StringVar(&allowMem, "allow-memory-tools", "",
 		"Claude Code: allow shmem's memory tools in permissions.allow (yes), or remove the rules shmem wrote (no)")
 	cmd.Flags().Lookup("allow-memory-tools").NoOptDefVal = "yes"
+	cmd.Flags().BoolVar(&noStatus, "no-statusline", false,
+		"Claude Code: remove shmem's status line and don't add it again (records SHMEM_STATUSLINE=off)")
 	return cmd
 }
 
