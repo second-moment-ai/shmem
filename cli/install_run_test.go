@@ -419,3 +419,30 @@ func TestInstall_OneOptDirIsNotMuse(t *testing.T) {
 		t.Error("/opt/muse alone should not count as Muse")
 	}
 }
+
+// Muse runs each command in a fresh shell, so a custom root must ride on
+// the commands install hands it, or they'd use ~/.shmem.
+func TestInstall_ForMusePinsCustomRoot(t *testing.T) {
+	root, _, _ := installSandbox(t)
+	ws := filepath.Join(t.TempDir(), "workspace")
+	t.Setenv("MUSE_WORKSPACE", ws)
+
+	out := runInstallCaptured(t, installOpts{host: "muse", noImport: true})
+
+	want := "SHMEM_ROOT=" + shellQuote(customRoot())
+	if customRoot() == "" {
+		t.Fatalf("sandbox root %s should be a custom root", root)
+	}
+	doc, err := os.ReadFile(filepath.Join(ws, "custom-connectors", "custom.shmem", "CONNECTOR.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"shmem ask", "shmem-mcp call", "shmem add"} {
+		if !strings.Contains(string(doc), want+" ") || !strings.Contains(string(doc), cmd) {
+			t.Errorf("CONNECTOR.md: %q not pinned to %s", cmd, want)
+		}
+	}
+	if !strings.Contains(out, want+" shmem import --from muse") {
+		t.Errorf("setup block's import isn't pinned to %s:\n%s", want, out)
+	}
+}

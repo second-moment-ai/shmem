@@ -306,3 +306,28 @@ func TestConnectNewAgents_NewlySupportedAgentIsSuggestedNotWired(t *testing.T) {
 		t.Errorf("the suggestion should be made once; got %q", out.String())
 	}
 }
+
+// Muse found after setup isn't wired from a hook: its capture job is a
+// step only its agent can take, so shmem says how instead of claiming it
+// connected Muse.
+func TestConnectNewAgents_MuseIsSuggestedNotWired(t *testing.T) {
+	installSandbox(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+	runInstallCaptured(t, installOpts{noImport: true})
+
+	t.Setenv("HATCH_API_SOCKET", "/run/hatch.sock")
+	var out bytes.Buffer
+	connectNewAgents(&out)
+	if !strings.Contains(out.String(), "shmem install --for muse") || strings.Contains(out.String(), "connected Muse") {
+		t.Errorf("want a suggestion to run install --for muse; got %q", out.String())
+	}
+	if museConfigured() {
+		t.Error("the connector shouldn't be written from a hook")
+	}
+
+	out.Reset()
+	connectNewAgents(&out)
+	if out.Len() != 0 {
+		t.Errorf("Muse is suggested once; got %q", out.String())
+	}
+}

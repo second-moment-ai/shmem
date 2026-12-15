@@ -23,7 +23,7 @@ import (
 type museItem struct {
 	ChatID       string `json:"chat_id"`
 	TurnID       string `json:"turn_id"`
-	Seq          int64  `json:"seq"`
+	Seq          *int64 `json:"seq"`
 	Role         string `json:"role"`
 	OccurredAtMs int64  `json:"occurred_at_ms"`
 	Content      string `json:"content"`
@@ -79,16 +79,16 @@ func runImportMuse(o museImportOpts) error {
 		if items[i].ChatID != items[j].ChatID {
 			return items[i].ChatID < items[j].ChatID
 		}
-		return items[i].Seq < items[j].Seq
+		return seqOf(items[i]) < seqOf(items[j])
 	})
 
-	facts, skippedDev, err := museFacts(items, o.chatID, o.includeDeveloper, os.Getenv("SHMEM_CALLER_USER"), matcher)
+	facts, skips, err := museFacts(items, o.chatID, o.includeDeveloper, os.Getenv("SHMEM_CALLER_USER"), matcher)
 	if err != nil {
 		return err
 	}
 	if len(facts) == 0 {
-		fmt.Fprintf(os.Stderr, "No Muse messages to import (%d %s read, %d developer %s skipped).\n",
-			len(items), plural(len(items), "item", "items"), skippedDev, plural(skippedDev, "item", "items"))
+		fmt.Fprintf(os.Stderr, "No Muse messages to import (%d %s read).\n", len(items), plural(len(items), "item", "items"))
+		printMuseSkips(skips)
 		return nil
 	}
 
@@ -110,11 +110,28 @@ func runImportMuse(o museImportOpts) error {
 	}
 	fmt.Fprintf(os.Stderr, "Done: %d Muse %s imported, %d already stored, into project %q\n",
 		newCount, plural(newCount, "message", "messages"), dupeCount, shmemProject)
-	if skippedDev > 0 {
-		fmt.Fprintf(os.Stderr, "  Skipped %d developer %s (--include-system imports them).\n",
-			skippedDev, plural(skippedDev, "item", "items"))
-	}
+	printMuseSkips(skips)
 	return nil
+}
+
+// printMuseSkips reports the items an import left out.
+func printMuseSkips(s museSkips) {
+	if s.developer > 0 {
+		fmt.Fprintf(os.Stderr, "  Skipped %d developer %s (--include-system imports them).\n",
+			s.developer, plural(s.developer, "item", "items"))
+	}
+	if s.unusable > 0 {
+		fmt.Fprintf(os.Stderr, "  Skipped %d %s with an unknown role or no occurred_at_ms.\n",
+			s.unusable, plural(s.unusable, "item", "items"))
+	}
+}
+
+// seqOf is an item's seq, or -1 for none (museFacts rejects those).
+func seqOf(it museItem) int64 {
+	if it.Seq == nil {
+		return -1
+	}
+	return *it.Seq
 }
 
 // museValue is one JSON value in a Muse capture file: a history page
@@ -199,17 +216,31 @@ func readMuseItems(path string) ([]museItem, error) {
 	return items, nil
 }
 
+// museSkips counts items museFacts left out.
+type museSkips struct {
+	developer int // developer items, without includeDeveloper
+	unusable  int // an unknown role or no occurred_at_ms
+}
+
 // museFacts turns items into facts. defaultChat is the chat for items
-// without a chat_id; an item with neither is an error, since its sequence
-// number alone doesn't identify it.
-func museFacts(items []museItem, defaultChat string, includeDeveloper bool, callerUser string, matcher *ignore.Matcher) (facts []types.Fact, skippedDev int, err error) {
+// without a chat_id. An item with no chat or no seq is an error: without
+// both it can't be keyed, so it can't be told apart from the next one.
+// An item that can be keyed but not stored (a role shmem doesn't know, no
+// date) is skipped and counted instead, so one odd item in the history
+// doesn't stop every later capture: the job re-pages from its watermark
+// until an import succeeds.
+func museFacts(items []museItem, defaultChat string, includeDeveloper bool, callerUser string, matcher *ignore.Matcher) (facts []types.Fact, skips museSkips, err error) {
 	for i, it := range items {
 		chat := strings.TrimSpace(it.ChatID)
 		if chat == "" {
 			chat = strings.TrimSpace(defaultChat)
 		}
+		if it.Seq == nil {
+			return nil, skips, fmt.Errorf("item %d has no seq", i+1)
+		}
+		seq := strconv.FormatInt(*it.Seq, 10)
 		if chat == "" {
-			return nil, 0, fmt.Errorf("item %d (seq %d) has no chat_id; add one to each line or pass --muse-chat", i+1, it.Seq)
+			return nil, skips, fmt.Errorf("item %d (seq %s) has no chat_id; add one to each line or pass --muse-chat", i+1, seq)
 		}
 		var src types.Source
 		switch strings.ToLower(strings.TrimSpace(it.Role)) {
@@ -219,15 +250,17 @@ func museFacts(items []museItem, defaultChat string, includeDeveloper bool, call
 			src = types.SourceLLM
 		case "developer":
 			if !includeDeveloper {
-				skippedDev++
+				skips.developer++
 				continue
 			}
 			src = types.SourceTool
 		default:
-			return nil, 0, fmt.Errorf("item %d (seq %d) has role %q; expected user, assistant or developer", i+1, it.Seq, it.Role)
+			skips.unusable++
+			continue
 		}
 		if it.OccurredAtMs <= 0 {
-			return nil, 0, fmt.Errorf("item %d (seq %d) has no occurred_at_ms", i+1, it.Seq)
+			skips.unusable++
+			continue
 		}
 		text := strings.TrimSpace(it.Content)
 		if matcher != nil && text != "" {
@@ -243,8 +276,8 @@ func museFacts(items []museItem, defaultChat string, includeDeveloper bool, call
 		meta := map[string]string{
 			"imported_from":   "muse",
 			"conversation_id": chat,
-			"seq":             strconv.FormatInt(it.Seq, 10),
-			importKeyMeta:     "muse:" + chat + ":" + strconv.FormatInt(it.Seq, 10),
+			"seq":             seq,
+			importKeyMeta:     "muse:" + chat + ":" + seq,
 		}
 		if it.TurnID != "" {
 			meta["turn_id"] = it.TurnID
@@ -259,5 +292,5 @@ func museFacts(items []museItem, defaultChat string, includeDeveloper bool, call
 			Metadata:    meta,
 		})
 	}
-	return facts, skippedDev, nil
+	return facts, skips, nil
 }

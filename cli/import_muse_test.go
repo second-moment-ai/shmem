@@ -121,14 +121,15 @@ func TestImportMuse_ChatIDFromFlag(t *testing.T) {
 	}
 }
 
-func TestImportMuse_RejectsMalformedInput(t *testing.T) {
+func TestImportMuse_RejectsUnkeyableInput(t *testing.T) {
 	_ = scratchRoot(t)
 	for name, line := range map[string]string{
-		"not JSON":       `{"seq":1,`,
-		"unknown role":   `{"chat_id":"c","seq":1,"role":"robot","occurred_at_ms":1,"content":"x"}`,
-		"no occurred_at": `{"chat_id":"c","seq":1,"role":"user","content":"x"}`,
+		"not JSON": `{"seq":1,`,
+		// Without a seq every such item would share one import key, and
+		// all but the first would be dropped as duplicates.
+		"no seq": `{"chat_id":"c","role":"user","occurred_at_ms":1,"content":"x"}`,
 	} {
-		p := writeMuseItems(t, "bad.jsonl", line)
+		p := writeMuseItems(t, "bad.jsonl", line, `{"chat_id":"c","seq":2,"role":"user","occurred_at_ms":1,"content":"fine"}`)
 		withSilencedStderr(t, func() {
 			if err := runImportMuse(museImportOpts{paths: []string{p}, targetProject: "muse-bad"}); err == nil {
 				t.Errorf("%s: want an error", name)
@@ -137,6 +138,24 @@ func TestImportMuse_RejectsMalformedInput(t *testing.T) {
 	}
 	if got := unifiedDBProjectCount(t, "muse-bad"); got != 0 {
 		t.Errorf("a rejected file stored %d facts", got)
+	}
+}
+
+// An item that can be keyed but not stored is skipped, so one odd item
+// doesn't stop the capture job for good.
+func TestImportMuse_SkipsUnusableItems(t *testing.T) {
+	_ = scratchRoot(t)
+	p := writeMuseItems(t, "odd.jsonl",
+		`{"chat_id":"c","seq":1,"role":"system","occurred_at_ms":1767225600000,"content":"a role shmem doesn't know"}`,
+		`{"chat_id":"c","seq":2,"role":"user","content":"no date"}`,
+		`{"chat_id":"c","seq":3,"role":"user","occurred_at_ms":1767225600000,"content":"a normal message"}`)
+	withSilencedStderr(t, func() {
+		if err := runImportMuse(museImportOpts{paths: []string{p}, targetProject: "muse-odd"}); err != nil {
+			t.Fatalf("odd items should be skipped, not fail the import: %v", err)
+		}
+	})
+	if got := unifiedDBProjectCount(t, "muse-odd"); got != 1 {
+		t.Errorf("%d facts, want 1", got)
 	}
 }
 

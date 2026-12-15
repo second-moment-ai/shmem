@@ -81,8 +81,16 @@ func musePresent() bool {
 	return dirExists(museConnectorsDir())
 }
 
-// museFill replaces the templates' placeholders.
+// museFill replaces the templates' placeholders. Muse runs each command,
+// the capture job's included, in a fresh shell without the install's
+// environment, so a custom root is pinned on every command, as hooks and
+// MCP entries pin it for other hosts. A prefix rather than --root, which
+// shmem-mcp call and most shmem commands don't take.
 func museFill(s, shmemCmd, shmemMCP string) string {
+	if root := customRoot(); root != "" {
+		prefix := "SHMEM_ROOT=" + shellQuote(root) + " "
+		shmemCmd, shmemMCP = prefix+shmemCmd, prefix+shmemMCP
+	}
 	return strings.NewReplacer(
 		"{{SHMEM}}", shmemCmd,
 		"{{SHMEM_MCP}}", shmemMCP,
