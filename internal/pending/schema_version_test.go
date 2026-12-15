@@ -3,6 +3,7 @@ package pending
 import (
 	"database/sql"
 	"fmt"
+	"github.com/second-moment-ai/shmem/internal/accountdb"
 	"github.com/second-moment-ai/shmem/internal/storeloc"
 	"os"
 	"path/filepath"
@@ -150,8 +151,8 @@ func TestOpenAtImportsLegacyQueue(t *testing.T) {
 	}
 }
 
-// Revert writes the queue back to pending/queue.db in order and removes
-// local.db. A second revert, after an empty local.db has reappeared,
+// Revert writes the queue back to pending/queue.db in order, after
+// which local.db can go. A second revert, after an empty local.db has reappeared,
 // leaves the restored file alone.
 func TestRevertRestoresLegacyQueue(t *testing.T) {
 	root := t.TempDir()
@@ -200,8 +201,11 @@ func TestRevertRestoresLegacyQueue(t *testing.T) {
 	if got := readUserVersion(t, legacy); got != legacySchemaVersion {
 		t.Errorf("queue.db user_version = %d, want %d", got, legacySchemaVersion)
 	}
+	if err := accountdb.RemoveLocal(root); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := os.Stat(filepath.Join(root, LocalDBFile)); err == nil {
-		t.Error("local.db should be gone")
+		t.Error("local.db should be gone once the queue is out of it")
 	}
 
 	// An empty local.db beside the restored file.

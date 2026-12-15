@@ -2,7 +2,6 @@ package staging
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -308,8 +307,8 @@ func TestReplayWindowNotSavedIsAnError(t *testing.T) {
 	if _, err := StartReplay(root, dbPath, time.Time{}, 2, false); err != nil {
 		t.Fatal(err)
 	}
-	renameReplay = func(string, string) error { return errors.New("in use") }
-	t.Cleanup(func() { renameReplay = os.Rename })
+	writeReplay = func(string, string, []byte) error { return errors.New("in use") }
+	t.Cleanup(func() { writeReplay = writeState })
 
 	pub := sharing.Publisher{Root: root, DBPath: dbPath, ActorUser: "dan"}
 	res, err := ScanReplaySegment(pub, scanLLM{nomination: `[]`}, 0)
@@ -325,7 +324,7 @@ func TestReplayWindowNotSavedIsAnError(t *testing.T) {
 		t.Errorf("temporary files left behind: %v", left)
 	}
 
-	renameReplay = os.Rename
+	writeReplay = writeState
 	if n := runReplay(t, root, dbPath, scanLLM{nomination: `[]`}); n != 2 {
 		t.Fatalf("the replay evaluated %d facts once saves worked; want 2", n)
 	}

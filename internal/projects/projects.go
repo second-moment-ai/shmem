@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/second-moment-ai/shmem/internal/accountdb"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -133,10 +134,13 @@ func GetUnifiedDBPath() string {
 	return filepath.Join(GetShmemRoot(), "db")
 }
 
-// getRegistryPath returns the projects registry file path.
-func getRegistryPath() string {
-	return filepath.Join(GetShmemRoot(), "projects.json")
-}
+// RegistryState and LocalOnlyState name the account state this package
+// keeps: rows of the account database's state table, under the names
+// their files had in older releases (see accountdb.ReadState).
+const (
+	RegistryState  = "projects.json"
+	LocalOnlyState = localOnlyFile
+)
 
 // ValidateProjectName validates a project name.
 func ValidateProjectName(name string) error {
@@ -700,9 +704,8 @@ type registryMeta struct {
 }
 
 func loadRegistry() registry {
-	path := getRegistryPath()
-	data, err := os.ReadFile(path)
-	if err != nil {
+	data, ok, err := accountdb.ReadState(LocationOf(GetShmemRoot()), accountdb.Account, RegistryState)
+	if err != nil || !ok {
 		return registry{Version: "1.0.0", Projects: make(map[string]registryMeta)}
 	}
 	var reg registry
@@ -716,15 +719,11 @@ func loadRegistry() registry {
 }
 
 func saveRegistry(reg registry) {
-	path := getRegistryPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return
-	}
 	data, err := json.MarshalIndent(reg, "", "  ")
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(path, data, 0600)
+	_ = accountdb.WriteState(LocationOf(GetShmemRoot()), accountdb.Account, RegistryState, data)
 }
 
 func updateRegistry(name string, meta registryMeta) {

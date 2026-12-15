@@ -2,6 +2,11 @@ package cli
 
 import (
 	"fmt"
+	"github.com/second-moment-ai/shmem/internal/account"
+	"github.com/second-moment-ai/shmem/internal/accountdb"
+	"github.com/second-moment-ai/shmem/internal/ignoresync"
+	"github.com/second-moment-ai/shmem/internal/loginflow"
+	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"io"
 	"os"
 	"os/exec"
@@ -24,8 +29,10 @@ func newMigrateCmd() *cobra.Command {
 		Use:   "migrate",
 		Short: "Bring this machine's memory up to the layout this version uses, now",
 		Long: `Brings what an older version of shmem left on disk into the database:
-the share log and staged nominations become tables of it, and the queue
-of unsent writes moves to local.db in your shmem directory.
+the share log and staged nominations become tables of it, and so do your
+share rules, project list and other settings. What belongs to this
+machine alone (the queue of unsent writes, sync state) goes to local.db
+in your shmem directory. Your .env and .shmemignore files stay files.
 
 You don't need to run this. Every shmem command does the same when it
 first opens your memory; 'shmem upgrade' runs it so the first command
@@ -84,6 +91,24 @@ func sideStores(loc storeloc.Location) []sideStore {
 	}
 }
 
+// accountStateNames and localStateNames are the small files older
+// versions kept in the shmem root, now rows of the account database and
+// of local.db (see accountdb.ReadState). Each is brought in when it is
+// first read; migrate brings them all in at once.
+func accountStateNames() []string {
+	names := append([]string{}, staging.StateNames...)
+	return append(names, projects.RegistryState, projects.LocalOnlyState, accountdb.StoreMetaState)
+}
+
+func localStateNames() []string {
+	return []string{
+		".sync/state.json", ".sync/history.json", loginflow.PendingChoiceState,
+		shareclient.InboxState, shareclient.AccountState,
+		shareMoveStateName, ignoresync.StateName, agentsSeenStateName,
+		account.AddedRulesState, account.AllowRulesState,
+	}
+}
+
 func runMigrate(w io.Writer, loc storeloc.Location, quiet bool) error {
 	dir := filepath.Dir(loc.StoreFile())
 	before, ok, err := store.SchemaVersionOf(dir)
@@ -122,6 +147,21 @@ func runMigrate(w io.Writer, loc storeloc.Location, quiet bool) error {
 		if !isLegacyData(s.legacy) {
 			did = append(did, "imported "+s.name)
 		}
+	}
+
+	var files []string
+	for _, scope := range []struct {
+		scope accountdb.Scope
+		names []string
+	}{{accountdb.Account, accountStateNames()}, {accountdb.Local, localStateNames()}} {
+		in, err := accountdb.ImportState(loc, scope.scope, scope.names...)
+		if err != nil {
+			return fmt.Errorf("migrate settings and state: %w", err)
+		}
+		files = append(files, in...)
+	}
+	if len(files) > 0 {
+		did = append(did, fmt.Sprintf("imported %d settings and state files", len(files)))
 	}
 
 	if len(did) == 0 {
@@ -170,6 +210,21 @@ func runMigrateRevert(w io.Writer, loc storeloc.Location) error {
 		if wrote {
 			did = append(did, s.name)
 		}
+	}
+	files := 0
+	for _, scope := range []accountdb.Scope{accountdb.Account, accountdb.Local} {
+		wrote, err := accountdb.RevertState(loc, scope)
+		if err != nil {
+			return fmt.Errorf("revert settings and state: %w", err)
+		}
+		files += len(wrote)
+	}
+	if files > 0 {
+		did = append(did, fmt.Sprintf("%d settings and state files", files))
+	}
+	// Everything local.db held has gone back to files.
+	if err := accountdb.RemoveLocal(loc.Root); err != nil {
+		return err
 	}
 	if v < store.CurrentSchemaVersion && len(did) == 0 {
 		fmt.Fprintln(w, "This memory store is already in the older layout; nothing to revert.")

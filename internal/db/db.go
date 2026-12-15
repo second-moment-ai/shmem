@@ -4,6 +4,8 @@ package db
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/second-moment-ai/shmem/internal/accountdb"
+	"github.com/second-moment-ai/shmem/internal/storeloc"
 	"math"
 	"os"
 	"path/filepath"
@@ -1127,11 +1129,18 @@ func (db *MemoryDB) Save() error {
 	if err != nil {
 		return fmt.Errorf("marshal db.json: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(db.path, "db.json"), data, 0600); err != nil {
-		return fmt.Errorf("write db.json: %w", err)
+	if err := accountdb.WriteState(metaLocation(db.path), accountdb.Account, accountdb.StoreMetaState, data); err != nil {
+		return fmt.Errorf("save store settings: %w", err)
 	}
 
 	return nil
+}
+
+// metaLocation names the database in path for its own settings and
+// counters, which older releases kept in db.json beside the facts
+// directory. path is all a MemoryDB knows of its account.
+func metaLocation(path string) storeloc.Location {
+	return storeloc.Location{Root: path, DBPath: path}
 }
 
 // Load loads a MemoryDB from disk.
@@ -1143,8 +1152,7 @@ func Load(path string, l llm.LLM) (*MemoryDB, error) {
 	config := DefaultMemoryConfig()
 	statsInserts, statsDeletes, statsRecalls := 0, 0, 0
 
-	dbJSONPath := filepath.Join(path, "db.json")
-	if data, err := os.ReadFile(dbJSONPath); err == nil {
+	if data, ok, err := accountdb.ReadState(metaLocation(path), accountdb.Account, accountdb.StoreMetaState); err == nil && ok {
 		var meta map[string]any
 		if err := json.Unmarshal(data, &meta); err == nil {
 			if cfg, ok := meta["config"].(map[string]any); ok {

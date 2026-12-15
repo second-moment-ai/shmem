@@ -15,6 +15,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/shares"
+	"github.com/second-moment-ai/shmem/internal/staging"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -53,7 +54,24 @@ func olderRoot(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
+	for name, content := range olderFiles {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return root
+}
+
+// Settings and state files as an older version left them, one for the
+// account database and two for local.db.
+var olderFiles = map[string]string{
+	"share-rules.yml":  "# my rules\nrules: []\n",
+	".sync/state.json": `{"remote_url":"https://example.invalid/mcp"}`,
+	"agents.json":      `{"seen":{}}` + "\n",
 }
 
 func setSchemaVersion(t *testing.T, path string, v int) {
@@ -123,6 +141,17 @@ func TestRunMigrate(t *testing.T) {
 	if got := shareLogIDs(t); len(got) != 1 {
 		t.Errorf("share log after migrating = %v; want the one entry", got)
 	}
+	if !strings.Contains(out.String(), "imported 3 settings and state files") {
+		t.Errorf("output %q does not count the settings and state files", out.String())
+	}
+	for name := range olderFiles {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(name))); err == nil {
+			t.Errorf("%s is still in place after migrating", name)
+		}
+	}
+	if doc, err := staging.ReadRules(root); err != nil || doc.Content != olderFiles["share-rules.yml"] {
+		t.Errorf("share rules after migrating = %q, %v", doc.Content, err)
+	}
 
 	// Again: nothing to do, and --quiet says nothing.
 	out.Reset()
@@ -163,9 +192,28 @@ func TestRunMigrateRevert(t *testing.T) {
 	}
 	q.Close()
 
+	rules, err := staging.ReadRules(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const newRules = "# changed since\nrules: []\n"
+	if _, err := staging.WriteRules(root, newRules, rules.Version); err != nil {
+		t.Fatal(err)
+	}
+
 	var out bytes.Buffer
 	if err := runMigrateRevert(&out, loc); err != nil {
 		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"share-rules.yml":  newRules,
+		".sync/state.json": olderFiles[".sync/state.json"],
+		"agents.json":      olderFiles["agents.json"],
+	} {
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
+		if err != nil || string(data) != want {
+			t.Errorf("%s after revert = %q, %v; want %q", name, data, err, want)
+		}
 	}
 	if !strings.Contains(out.String(), "the share log") || !strings.Contains(out.String(), "the queue of unsent writes") {
 		t.Errorf("output = %q", out.String())
@@ -185,7 +233,7 @@ func TestRunMigrateRevert(t *testing.T) {
 	if got := countRows(t, filepath.Join(root, "pending", "queue.db"), "queue"); got != 1 {
 		t.Errorf("pending/queue.db rows = %d, want the queued write", got)
 	}
-	if got := countRows(t, storeFile, "sqlite_master WHERE name IN ('share_log', 'staging_items', 'legacy_imports')"); got != 0 {
+	if got := countRows(t, storeFile, "sqlite_master WHERE name IN ('share_log', 'staging_items', 'legacy_imports', 'state')"); got != 0 {
 		t.Errorf("%d imported tables left in the store", got)
 	}
 	if _, err := os.Stat(filepath.Join(root, "local.db")); err == nil {
@@ -222,6 +270,9 @@ func TestRunMigrateRevert(t *testing.T) {
 	}
 	if got := shareLogIDs(t); len(got) != 2 {
 		t.Errorf("share log after migrating again = %v, want both entries", got)
+	}
+	if doc, err := staging.ReadRules(root); err != nil || doc.Content != newRules {
+		t.Errorf("share rules after migrating again = %q, %v", doc.Content, err)
 	}
 	q, err = pending.OpenAt(loc)
 	if err != nil {

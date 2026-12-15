@@ -36,26 +36,14 @@ type Queue struct {
 	mu   sync.Mutex
 }
 
-// LocalDBFile is the machine's own database: state that belongs to this
-// machine and never syncs. The push queue is its first table.
-const LocalDBFile = "local.db"
+// LocalDBFile is the machine's own database (see accountdb.OpenLocal).
+// The push queue is one of its tables.
+const LocalDBFile = accountdb.LocalDBFile
 
-// CurrentSchemaVersion is the on-disk schema this binary writes to
-// local.db, stamped via PRAGMA user_version. Open refuses a database
-// stamped higher — it was written by a newer shmem, so running our own
-// schema against a shape we don't understand could corrupt it.
-//
-// Bump this ONLY when a release changes the schema in a way an older
-// binary cannot safely operate on (a dropped/renamed column, a new table
-// older code's DDL would fight). A plain IF-NOT-EXISTS addition an older
-// binary ignores does not warrant a bump. A bump is a one-way gate: once a
-// database is stamped vN, no shmem older than vN opens it.
-//
-// It matters more here than "internal scratch state" suggests: the queue
-// holds local writes that have NOT yet reached the remote, so an older
-// binary silently misreading a newer queue drops pushes rather than
-// costing a re-sync.
-const CurrentSchemaVersion = 1
+// CurrentSchemaVersion is the schema this binary writes to local.db
+// (see accountdb.LocalSchemaVersion). Open refuses a database stamped
+// higher.
+const CurrentSchemaVersion = accountdb.LocalSchemaVersion
 
 // legacySchemaVersion is the newest schema of pending/queue.db, the file
 // the queue had to itself before local.db.
@@ -176,9 +164,10 @@ const queueSchema = `
 `
 
 // Revert writes the queue of the account at loc back to
-// pending/queue.db, the file releases before local.db read, and removes
-// local.db, which holds nothing else. It reports whether there was a
-// queue to write.
+// pending/queue.db, the file releases before local.db read, and drops
+// the table. It reports whether there was a queue to write. The caller
+// removes local.db once everything in it has gone back
+// (accountdb.RemoveLocal).
 func Revert(loc storeloc.Location) (bool, error) {
 	path := filepath.Join(loc.Root, LocalDBFile)
 	if _, err := os.Stat(path); err != nil {
@@ -201,19 +190,8 @@ func Revert(loc storeloc.Location) (bool, error) {
 			return err
 		},
 	})
-	if err == nil {
-		// Fold the write-ahead log in so removing the file leaves no
-		// stray -wal behind.
-		_, _ = db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
-	}
 	_ = db.Close()
-	if err != nil || !did {
-		return did, err
-	}
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		_ = os.Remove(path + suffix)
-	}
-	return true, nil
+	return did, err
 }
 
 // Close releases the SQLite handle. Safe to call on nil.

@@ -27,8 +27,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -88,12 +86,15 @@ const (
 // made elsewhere.
 const Recheck = 10 * time.Minute
 
-func statePath(root string) string { return filepath.Join(root, "ignore-sync.json") }
+// StateName names the record of what the last sync saw: a row of the
+// machine's local state (see projects.ReadLocalState), under the name
+// its file had in older releases.
+const StateName = "ignore-sync.json"
 
 // LoadState reads what the last sync saw.
 func LoadState(root string) State {
 	var st State
-	if data, err := os.ReadFile(statePath(root)); err == nil {
+	if data, ok := projects.ReadLocalStateAt(root, StateName); ok {
 		_ = json.Unmarshal(data, &st)
 	}
 	return st
@@ -104,11 +105,7 @@ func saveState(root string, st State) error {
 	if err != nil {
 		return err
 	}
-	tmp := statePath(root) + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, statePath(root))
+	return projects.WriteLocalStateAt(root, StateName, data)
 }
 
 func rulesHash(content string) string {

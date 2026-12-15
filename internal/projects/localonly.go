@@ -2,9 +2,8 @@ package projects
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
+	"github.com/second-moment-ai/shmem/internal/accountdb"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -41,8 +40,8 @@ func canonical(project string) string { return DisplayName(project) }
 // LocalOnlyProjects returns the local-only projects, sorted. A missing
 // or unreadable list is empty.
 func LocalOnlyProjects() []string {
-	data, err := os.ReadFile(localOnlyPath())
-	if err != nil {
+	data, ok, err := accountdb.ReadState(LocationOf(GetShmemRoot()), accountdb.Account, LocalOnlyState)
+	if err != nil || !ok {
 		return nil
 	}
 	var l localOnlyList
@@ -120,16 +119,5 @@ func SetLocalOnly(project string, on bool) error {
 	if err != nil {
 		return err
 	}
-	path := localOnlyPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return errors.Join(err, os.Remove(tmp))
-	}
-	return nil
+	return accountdb.WriteState(LocationOf(GetShmemRoot()), accountdb.Account, LocalOnlyState, append(data, '\n'))
 }

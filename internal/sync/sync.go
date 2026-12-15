@@ -15,6 +15,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/second-moment-ai/shmem/internal/accountdb"
+	"github.com/second-moment-ai/shmem/internal/storeloc"
 	"os"
 	"path/filepath"
 	"sync"
@@ -941,21 +943,41 @@ func (s *State) LostSpacesSince(t time.Time) []LostSpace {
 	return out
 }
 
+// Sync state is this machine's: rows of the state table in local.db,
+// each under the path its file had below the shmem root in older
+// releases (".sync/state.json"; see accountdb.ReadState). The root is
+// the directory holding the sync directory.
+func syncStateKey(path string) (storeloc.Location, string) {
+	dir := filepath.Dir(path)
+	return projects.LocationOf(filepath.Dir(dir)), filepath.Base(dir) + "/" + filepath.Base(path)
+}
+
+func readSyncState(path string) ([]byte, bool, error) {
+	loc, name := syncStateKey(path)
+	return accountdb.ReadState(loc, accountdb.Local, name)
+}
+
+func writeSyncState(path string, data []byte) error {
+	loc, name := syncStateKey(path)
+	return accountdb.WriteState(loc, accountdb.Local, name, data)
+}
+
 // LoadState reads (or creates) state.json at dir. Mismatched
 // RemoteURL is treated as a fresh start.
 func LoadState(dir, expectedRemoteURL string) (*State, error) {
+	// The directory still holds the locks and stamps of a sync.
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("sync state: create dir: %w", err)
 	}
 	path := filepath.Join(dir, "state.json")
 	st := &State{path: path, RemoteURL: expectedRemoteURL}
 
-	data, err := os.ReadFile(path)
+	data, ok, err := readSyncState(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return st, nil
-		}
 		return nil, fmt.Errorf("sync state: read: %w", err)
+	}
+	if !ok {
+		return st, nil
 	}
 	var on disk
 	if err := json.Unmarshal(data, &on); err != nil {
@@ -1023,29 +1045,5 @@ func (s *State) Save() error {
 	if err != nil {
 		return err
 	}
-	// Temp file + rename: a concurrent reader (another process's
-	// LoadState) sees the old file or the new one, never a torn write
-	// it would read as corrupt and reset every cursor over.
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".state-*.json")
-	if err != nil {
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	if err := os.Chmod(tmp.Name(), 0600); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	if err := os.Rename(tmp.Name(), s.path); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	return nil
+	return writeSyncState(s.path, data)
 }

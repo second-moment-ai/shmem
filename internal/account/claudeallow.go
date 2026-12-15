@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"github.com/second-moment-ai/shmem/internal/projects"
 )
 
 // Claude Code's auto mode runs every tool call that no permissions.allow
@@ -69,13 +67,9 @@ type allowState struct {
 	Declined bool     `json:"declined,omitempty"`
 }
 
-func allowStatePath() string {
-	return filepath.Join(projects.GetShmemRoot(), "claude-allow-rules.json")
-}
-
 func loadAllowState() allowState {
 	var s allowState
-	_ = readJSON(allowStatePath(), &s)
+	_ = readState(AllowRulesState, &s)
 	return s
 }
 
@@ -193,7 +187,7 @@ func syncAllow(explicit bool) ([]string, error) {
 	// Record before writing settings: a crash between the two leaves a
 	// record of a rule that isn't there, which removal tolerates, never
 	// a rule shmem wrote but forgot.
-	if err := writeJSON(allowStatePath(), state); err != nil {
+	if err := writeState(AllowRulesState, state); err != nil {
 		return nil, err
 	}
 	if len(added) == 0 {
@@ -201,7 +195,7 @@ func syncAllow(explicit bool) ([]string, error) {
 	}
 	setPermList(settings, "allow", allow)
 	if err := writeSettings(path, settings); err != nil {
-		_ = writeJSON(allowStatePath(), before)
+		_ = writeState(AllowRulesState, before)
 		return nil, err
 	}
 	return added, nil
@@ -219,7 +213,7 @@ func DeclineMemoryTools() ([]string, error) {
 	if err := removeAllowRules(state); err != nil {
 		return nil, err
 	}
-	return removed, writeJSON(allowStatePath(), allowState{Declined: true})
+	return removed, writeState(AllowRulesState, allowState{Declined: true})
 }
 
 // removedRules lists the recorded rules still in the settings file.

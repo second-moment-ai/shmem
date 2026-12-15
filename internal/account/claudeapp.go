@@ -149,13 +149,35 @@ type addedRules struct {
 	Rules    []string `json:"rules,omitempty"`
 }
 
-func addedRulesPath() string {
-	return filepath.Join(projects.GetShmemRoot(), "claude-app-rules.json")
+// AddedRulesState and AllowRulesState name this package's machine state
+// (see projects.ReadLocalState).
+const (
+	AddedRulesState = "claude-app-rules.json"
+	AllowRulesState = "claude-allow-rules.json"
+)
+
+func readState(name string, v any) error {
+	data, ok := projects.ReadLocalState(name)
+	if !ok {
+		return os.ErrNotExist
+	}
+	return json.Unmarshal(data, v)
+}
+
+func writeState(name string, v any) error {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return err
+	}
+	return projects.WriteLocalState(name, buf.Bytes())
 }
 
 func loadAppState() addedRules {
 	var a addedRules
-	_ = readJSON(addedRulesPath(), &a)
+	_ = readState(AddedRulesState, &a)
 	return a
 }
 
@@ -219,19 +241,19 @@ func DisableConnectors() error {
 	// record of a rule that isn't there, which removal tolerates, never
 	// a rule shmem wrote but forgot.
 	added.Settings = path
-	if err := writeJSON(addedRulesPath(), mergeRecords(before, added)); err != nil {
+	if err := writeState(AddedRulesState, mergeRecords(before, added)); err != nil {
 		return err
 	}
 	if err := writeSettings(path, settings); err != nil {
 		// Put the record back as it was, or rules just added would read
 		// as removed by the user and never be written again.
-		_ = writeJSON(addedRulesPath(), before)
+		_ = writeState(AddedRulesState, before)
 		return err
 	}
 	if len(added.Rules) == 0 {
-		return os.Remove(addedRulesPath())
+		return projects.DeleteLocalState(AddedRulesState)
 	}
-	return writeJSON(addedRulesPath(), added)
+	return writeState(AddedRulesState, added)
 }
 
 // mergeRecords is the record to hold while settings are written: every
@@ -283,7 +305,7 @@ func RestoreConnectors() error {
 			return err
 		}
 	}
-	return os.Remove(addedRulesPath())
+	return projects.DeleteLocalState(AddedRulesState)
 }
 
 // SyncConnectors brings the connector rules in line with this machine's
