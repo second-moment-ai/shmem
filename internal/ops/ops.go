@@ -46,6 +46,10 @@ type Caller struct {
 	// Agent labels the client (claude-code, web, …), stamped on what the
 	// operation writes.
 	Agent string
+	// Session is the agent session the call comes from, when the
+	// transport knows it (an MCP client that names its session); "" when
+	// there is none.
+	Session string
 }
 
 // Route is where an operation lives in the HTTP API: a method and a path
