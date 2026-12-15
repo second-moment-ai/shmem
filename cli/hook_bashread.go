@@ -2,9 +2,12 @@ package cli
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"regexp"
 
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/usage"
 )
 
@@ -37,4 +40,25 @@ func joinBashRead(toolName string, toolInput json.RawMessage, toolUseID, session
 		hashes = append(hashes, usage.HashQuery(q))
 	}
 	usage.RecordCLIReadJoin(projects.GetActiveDBPath(), toolUseID, sessionID, usage.HashCwd(cwd), hashes)
+}
+
+// isDupMessage reports whether the store at dbPath already holds a fact
+// of source from the message extra's message-tree keys name in sessionID
+// (for a tool fact, the tool call; for a prompt whose entry was not found,
+// the same parent and prompt text): a resumed session or replayed hook
+// delivering it again. One or two read-only indexed lookups; the store is
+// not loaded.
+func isDupMessage(dbPath, sessionID string, source types.Source, extra map[string]string) bool {
+	k := store.MessageKey{
+		Session:   sessionID,
+		Source:    source,
+		MessageID: extra[types.MetaMessageID],
+	}
+	switch source {
+	case types.SourceTool:
+		k.ToolUseID = extra[types.MetaToolUseID]
+	default:
+		k.ParentMessageID, k.PromptHash = extra[types.MetaParentMessageID], extra[types.MetaPromptHash]
+	}
+	return store.HasMessageFact(filepath.Join(dbPath, "facts"), k)
 }

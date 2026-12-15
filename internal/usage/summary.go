@@ -356,3 +356,34 @@ func LatestSession(dir string) (string, error) {
 	}
 	return id, err
 }
+
+// SkippedToolUses returns the tool_use ids of session's PostToolUse hooks
+// that saved no fact, from dir's store; nil when there is none (or no
+// usage log). The message tree uses it to link a fact past a tool
+// call that was never captured, such as a shmem read itself. A
+// dup_message skip is left out: a fact from that message exists.
+func SkippedToolUses(dir, sessionID string) map[string]bool {
+	if sessionID == "" {
+		return nil
+	}
+	d, err := OpenReadOnly(dir)
+	if err != nil {
+		return nil
+	}
+	defer d.Close()
+	rows, err := d.db.Query(`SELECT tool_use_id FROM hook_runs WHERE session_id = ?
+		AND event = 'PostToolUse' AND outcome = ? AND tool_use_id <> ''
+		AND skip_reason <> 'dup_message'`, sessionID, HookSkipped)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			out[id] = true
+		}
+	}
+	return out
+}
