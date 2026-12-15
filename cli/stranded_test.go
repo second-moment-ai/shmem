@@ -106,11 +106,7 @@ func startDedupServer(t *testing.T) (*dedupServer, string) {
 
 func queueLen(t *testing.T) int {
 	t.Helper()
-	dir, err := hostedDir("pending")
-	if err != nil {
-		t.Fatal(err)
-	}
-	q, err := pending.Open(dir)
+	q, err := pending.OpenAt(projects.ActiveLocation())
 	if err != nil {
 		t.Fatal(err)
 	}

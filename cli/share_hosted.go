@@ -355,7 +355,7 @@ func moveShareWorkspaceTo(ctx context.Context, r remotes.Remote, rulesMoved bool
 // retracts whole and its placements in other spaces are still found.
 func moveHistory(ctx context.Context, root string) error {
 	var discards, pending []staging.Item
-	if _, err := os.Stat(staging.Path(root)); err == nil {
+	if staging.Exists(projects.LocationOf(root)) {
 		ib, err := staging.Open(root)
 		if err != nil {
 			return err
@@ -370,7 +370,7 @@ func moveHistory(ctx context.Context, root string) error {
 		}
 	}
 	var standing []shares.Entry
-	if _, err := os.Stat(shares.Path(root)); err == nil {
+	if shares.Exists(projects.LocationOf(root)) {
 		ledger, err := shares.Open(root)
 		if err != nil {
 			return err

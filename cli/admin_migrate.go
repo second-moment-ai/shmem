@@ -1,0 +1,226 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/second-moment-ai/shmem/internal/pending"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/shares"
+	"github.com/second-moment-ai/shmem/internal/staging"
+	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/storeloc"
+)
+
+func newMigrateCmd() *cobra.Command {
+	var quiet, revert bool
+	cmd := &cobra.Command{
+		Use:   "migrate",
+		Short: "Bring this machine's memory up to the layout this version uses, now",
+		Long: `Brings what an older version of shmem left on disk into the database:
+the share log and staged nominations become tables of it, and the queue
+of unsent writes moves to local.db in your shmem directory.
+
+You don't need to run this. Every shmem command does the same when it
+first opens your memory; 'shmem upgrade' runs it so the first command
+after an upgrade doesn't have to. The files this replaces are kept in the
+legacy directory of your shmem directory.
+
+Once migrated, older versions of shmem refuse to open your memory.
+--revert undoes it: it writes those tables back to the files older
+versions read and hands the database back to them. Install the older
+version afterwards; until you do, this version refuses the database
+rather than migrate it again. Running 'shmem admin migrate' without the
+flag, or upgrading again, brings it back.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if revert {
+				return runMigrateRevert(cmd.OutOrStdout(), projects.ActiveLocation())
+			}
+			return runMigrate(cmd.OutOrStdout(), projects.ActiveLocation(), quiet)
+		},
+	}
+	cmd.Flags().BoolVar(&quiet, "quiet", false, "Print nothing when there is nothing to do")
+	cmd.Flags().BoolVar(&revert, "revert", false, "Hand your memory back to the version of shmem before this layout")
+	return cmd
+}
+
+// sideStore is a store an older version kept in a file of its own.
+type sideStore struct {
+	name, legacy string
+	open         func() error
+	revert       func() (bool, error)
+}
+
+func sideStores(loc storeloc.Location) []sideStore {
+	return []sideStore{
+		{"the share log", loc.LedgerPath(), func() error {
+			l, err := shares.OpenAt(loc)
+			if err == nil {
+				l.Close()
+			}
+			return err
+		}, func() (bool, error) { return shares.Revert(loc) }},
+		{"staged nominations", loc.StagingPath(), func() error {
+			d, err := staging.OpenAt(loc)
+			if err == nil {
+				d.Close()
+			}
+			return err
+		}, func() (bool, error) { return staging.Revert(loc) }},
+		{"the queue of unsent writes", filepath.Join(loc.QueueDir(), "queue.db"), func() error {
+			q, err := pending.OpenAt(loc)
+			if err == nil {
+				q.Close()
+			}
+			return err
+		}, func() (bool, error) { return pending.Revert(loc) }},
+	}
+}
+
+func runMigrate(w io.Writer, loc storeloc.Location, quiet bool) error {
+	dir := filepath.Dir(loc.StoreFile())
+	before, ok, err := store.SchemaVersionOf(dir)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		if !quiet {
+			fmt.Fprintf(w, "No memory store at %s yet; nothing to migrate.\n", tildePath(loc.StoreFile()))
+		}
+		return nil
+	}
+
+	// Asking for the migration is what lifts a revert.
+	if err := store.ClearReverted(dir); err != nil {
+		return err
+	}
+	var did []string
+	st, err := store.Open(dir)
+	if err != nil {
+		return err
+	}
+	st.Close()
+	if before < store.CurrentSchemaVersion {
+		did = append(did, "brought the database up to date")
+	}
+
+	// Opening each store brings in the file an older version kept for it.
+	for _, s := range sideStores(loc) {
+		if !isLegacyData(s.legacy) {
+			continue
+		}
+		if err := s.open(); err != nil {
+			return fmt.Errorf("migrate %s: %w", s.name, err)
+		}
+		if !isLegacyData(s.legacy) {
+			did = append(did, "imported "+s.name)
+		}
+	}
+
+	if len(did) == 0 {
+		if !quiet {
+			fmt.Fprintln(w, "Already up to date; nothing to migrate.")
+		}
+		return nil
+	}
+	fmt.Fprintf(w, "Migrated: %s.\n", strings.Join(did, "; "))
+	if len(did) > 1 || before >= store.CurrentSchemaVersion {
+		fmt.Fprintf(w, "The files this replaced are in %s.\n", tildePath(filepath.Join(loc.Root, "legacy")))
+	}
+	return nil
+}
+
+// runMigrateRevert hands the account at loc back to the version before
+// the single-database layout: every imported table goes back to the file
+// that version reads, then the database is stamped with that version's
+// schema and marked, so this build leaves it alone.
+func runMigrateRevert(w io.Writer, loc storeloc.Location) error {
+	dir := filepath.Dir(loc.StoreFile())
+	v, ok, err := store.SchemaVersionOf(dir)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		fmt.Fprintf(w, "No memory store at %s; nothing to revert.\n", tildePath(loc.StoreFile()))
+		return nil
+	}
+	if v > store.CurrentSchemaVersion {
+		return fmt.Errorf("the database at %s was written by a newer version of shmem (schema v%d); revert it with that version", tildePath(loc.StoreFile()), v)
+	}
+	if already, err := store.Reverted(dir); err != nil {
+		return err
+	} else if already {
+		fmt.Fprintln(w, "This memory store is already reverted; nothing to revert.")
+		fmt.Fprintln(w, "Install the older version of shmem, or run 'shmem admin migrate' to come back to this one.")
+		return nil
+	}
+	var did []string
+	for _, s := range sideStores(loc) {
+		wrote, err := s.revert()
+		if err != nil {
+			return fmt.Errorf("revert %s: %w", s.name, err)
+		}
+		if wrote {
+			did = append(did, s.name)
+		}
+	}
+	if v < store.CurrentSchemaVersion && len(did) == 0 {
+		fmt.Fprintln(w, "This memory store is already in the older layout; nothing to revert.")
+		return nil
+	}
+	if err := store.MarkReverted(dir); err != nil {
+		return err
+	}
+	if len(did) > 0 {
+		fmt.Fprintf(w, "Reverted: wrote %s back to the files older versions read.\n", joinAnd(did))
+	} else {
+		fmt.Fprintln(w, "Reverted.")
+	}
+	fmt.Fprintln(w, "The database is handed back to the older version of shmem. Install it now:")
+	fmt.Fprintln(w, "until you do, this version refuses the database rather than migrate it again.")
+	fmt.Fprintln(w, "To come back to this version instead, run 'shmem admin migrate'.")
+	return nil
+}
+
+func joinAnd(items []string) string {
+	switch len(items) {
+	case 0:
+		return ""
+	case 1:
+		return items[0]
+	}
+	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
+}
+
+// isLegacyData reports whether path is a side database an older version
+// wrote and this one has not imported: present, and not the tombstone an
+// import leaves (a few kilobytes, stamped newer than any version reads).
+func isLegacyData(path string) bool {
+	if _, err := os.Stat(path); err != nil {
+		return false
+	}
+	return !store.IsTombstone(path)
+}
+
+// postUpgradeMigrate runs the new binary's migration once an upgrade has
+// installed it, so the first command afterwards does not pay for it. A
+// binary without the command is skipped; a failure is reported and left
+// to the next open, which does the same work.
+var postUpgradeMigrate = func(bin string) {
+	out, err := exec.Command(bin, "admin", "migrate", "--help").Output()
+	if err != nil || !strings.Contains(string(out), "admin migrate [flags]") {
+		return
+	}
+	c := exec.Command(bin, "admin", "migrate", "--quiet")
+	c.Stdout, c.Stderr = os.Stdout, os.Stderr
+	if err := c.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: migrating your memory to the new layout didn't finish (%v); shmem retries when it next opens it.\n", err)
+	}
+}

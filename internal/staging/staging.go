@@ -17,6 +17,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/second-moment-ai/shmem/internal/accountdb"
 	"os"
 	"path/filepath"
 	"sort"
@@ -25,7 +26,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/second-moment-ai/shmem/internal/projects"
-	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
 	"github.com/second-moment-ai/shmem/internal/storeloc"
 )
 
@@ -210,36 +210,32 @@ type DB struct {
 	db *sql.DB
 }
 
-// Path returns the staging store file path under root.
+// Path returns the path of staging.db under root: the file staging had
+// to itself in older releases.
 func Path(root string) string { return storeloc.Location{Root: root}.StagingPath() }
 
-// CurrentSchemaVersion is the on-disk schema this binary writes to
-// staging.db, stamped via PRAGMA user_version. Open refuses a store
-// stamped higher — it was migrated by a newer shmem, so running our own
-// schema against a shape we don't understand could corrupt it.
-//
-// Bump this ONLY when a release changes the schema in a way an older
-// binary cannot safely operate on (a dropped/renamed column, a new table
-// older code's migrations would fight). A plain IF-NOT-EXISTS addition an
-// older binary ignores does not warrant a bump. A bump is a one-way gate:
-// once a store is stamped vN, no shmem older than vN opens it. Stamped
-// from the first release (mirroring the fact store and the shares ledger)
-// so the gate exists before the first non-additive migration needs it.
-//
-// v2: span uniqueness is per target — the same span may be staged once
-// per target (see idx_items_span_target). An older binary's DDL would
-// recreate the span-only unique index, which fails on such a store.
-//
-// v3: ship_ids, form, hide and siblings. A redacted or narrated
-// nomination ships the facts it lists, not its span; an older binary
-// would ignore the column and share the span unredacted, so it must not
-// open the store. hide and siblings are what a merge re-mints the item
-// with.
-//
-// v4: target_override, the target the user chose for a nomination. An
-// older binary would ignore it and share the nomination to the target
-// it was nominated for, not the one the user chose.
-const CurrentSchemaVersion = 4
+// Exists reports whether the account at loc can have staged nominations:
+// it has a database, or a staging.db an older release wrote. Callers use
+// it to skip work for an account that has stored nothing, without
+// creating a database for it.
+func Exists(loc storeloc.Location) bool {
+	if loc.Root == "" {
+		return false
+	}
+	if _, err := os.Stat(loc.StoreFile()); err == nil {
+		return true
+	}
+	_, err := os.Stat(loc.StagingPath())
+	return err == nil
+}
+
+// legacySchemaVersion is the newest schema of staging.db, the file
+// staging had to itself before it became a table of the account
+// database. Its versions differ only in columns added along the way (v2
+// made span uniqueness per target; v3 added ship_ids, form, hide and
+// siblings; v4 added target_override), so any of them imports: a column
+// an older file lacks takes its default.
+const legacySchemaVersion = 4
 
 // Open opens (creating if needed) the staging store under a shmem root.
 func Open(root string) (*DB, error) {
@@ -247,101 +243,98 @@ func Open(root string) (*DB, error) {
 }
 
 // OpenAt opens (creating if needed) the staging store of the account at
-// loc.
+// loc: the staging_items table of its database. Nominations an older
+// release kept in staging.db are brought in on the first open.
 func OpenAt(loc storeloc.Location) (*DB, error) {
-	path := loc.StagingPath()
-	if err := os.MkdirAll(loc.Root, 0700); err != nil {
-		return nil, err
+	if loc.Root == "" {
+		return nil, fmt.Errorf("open staging store: no shmem root")
 	}
-	d, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	d, err := accountdb.Open(loc)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open staging store: %w", err)
 	}
-
-	// Schema-version guard, mirroring the fact store and the shares
-	// ledger. A store stamped by a newer shmem may have a shape our DDL
-	// would fight, so refuse it rather than migrate it into an
-	// inconsistent state. A fresh store reads 0, which is never newer, and
-	// stamps up below.
-	var onDisk int
-	if err := d.QueryRow("PRAGMA user_version").Scan(&onDisk); err != nil {
-		d.Close()
-		return nil, fmt.Errorf("read staging schema version: %w", err)
-	}
-	// The first query opened the database in WAL mode, creating its
-	// files under the umask; it holds memory content, so keep it private.
-	sqlitedrv.RestrictFileModes(path)
-	if onDisk > CurrentSchemaVersion {
-		d.Close()
-		return nil, fmt.Errorf(
-			"staging store at %s was created by a newer version of shmem "+
-				"(on-disk schema v%d, this binary understands v%d) — "+
-				"upgrade shmem to open it: shmem upgrade",
-			path, onDisk, CurrentSchemaVersion)
-	}
-
 	if _, err := d.Exec(schema); err != nil {
 		d.Close()
 		return nil, fmt.Errorf("init staging schema: %w", err)
 	}
-
-	// v2: drop the span-only unique index the schema above replaced with
-	// a (span, target) one. Existing rows are unique on span alone, so
-	// they are already unique per target; no row changes.
-	if onDisk < 2 {
-		if _, err := d.Exec(`DROP INDEX IF EXISTS idx_items_span`); err != nil {
-			d.Close()
-			return nil, fmt.Errorf("migrate staging span index: %w", err)
-		}
-	}
-
-	// placed_id: an added column, which older binaries ignore. The
-	// schema above has it only on a fresh store.
-	var hasPlaced int
-	if err := d.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('items') WHERE name = 'placed_id'`).Scan(&hasPlaced); err != nil {
+	if err := accountdb.Import(d, loc, accountdb.Legacy{
+		Name:       "staging.db",
+		Path:       loc.StagingPath(),
+		MaxVersion: legacySchemaVersion,
+		Copy:       copyLegacyItems,
+	}); err != nil {
 		d.Close()
-		return nil, fmt.Errorf("read staging columns: %w", err)
+		return nil, err
 	}
-	if hasPlaced == 0 {
-		if _, err := d.Exec(`ALTER TABLE items ADD COLUMN placed_id TEXT NOT NULL DEFAULT ''`); err != nil {
-			d.Close()
-			return nil, fmt.Errorf("migrate staging placed_id: %w", err)
-		}
-	}
-
-	// v3 and v4: the columns added since v2, each added where it's
-	// missing.
-	for _, col := range []string{"ship_ids", "form", "hide", "siblings", "narrated_why", "target_override"} {
-		var has int
-		if err := d.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('items') WHERE name = ?`, col).Scan(&has); err != nil {
-			d.Close()
-			return nil, fmt.Errorf("read staging columns: %w", err)
-		}
-		if has > 0 {
-			continue
-		}
-		if _, err := d.Exec(`ALTER TABLE items ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
-			d.Close()
-			return nil, fmt.Errorf("migrate staging %s: %w", col, err)
-		}
-	}
-
-	// Stamp only when it changed: PRAGMA user_version = N is a real write
-	// (it bumps data_version), so a store already at the current version
-	// is left untouched. A fresh store reads 0 and gets stamped here.
-	if onDisk != CurrentSchemaVersion {
-		if _, err := d.Exec(fmt.Sprintf("PRAGMA user_version = %d", CurrentSchemaVersion)); err != nil {
-			d.Close()
-			return nil, fmt.Errorf("stamp staging schema version: %w", err)
-		}
-	}
-
-	os.Chmod(path, 0600)
 	return &DB{db: d}, nil
 }
 
+// Revert writes the nominations of the account at loc back to
+// staging.db, the file releases before the single-database layout read,
+// and drops the table. It reports whether there was a table to write.
+func Revert(loc storeloc.Location) (bool, error) {
+	d, err := accountdb.OpenAsIs(loc)
+	if err != nil || d == nil {
+		return false, err
+	}
+	defer d.Close()
+	list := strings.Join(itemColumns, ", ")
+	return accountdb.Revert(d, accountdb.Export{
+		Name:    "staging.db",
+		Path:    loc.StagingPath(),
+		Version: legacySchemaVersion,
+		// The older file's table is the same one under its older name.
+		Schema: strings.ReplaceAll(schema, "staging_items", "items"),
+		Table:  "staging_items",
+		Copy: func(ctx context.Context, c *sql.Conn) error {
+			_, err := c.ExecContext(ctx, `INSERT INTO legacy.items (`+list+`) SELECT `+list+` FROM main.staging_items`)
+			return err
+		},
+	})
+}
+
+// itemColumns are staging_items' columns, in schema order.
+var itemColumns = []string{
+	"id", "created", "modified", "title", "summary", "rule", "project", "source_ids",
+	"span_hash", "status", "memory_id", "note", "target", "placed_id", "ship_ids",
+	"form", "hide", "siblings", "narrated_why", "target_override",
+}
+
+// copyLegacyItems copies staging.db's items, taking the columns that
+// file has.
+func copyLegacyItems(ctx context.Context, c *sql.Conn, _ int) error {
+	rows, err := c.QueryContext(ctx, `SELECT name FROM pragma_table_info('items', 'legacy')`)
+	if err != nil {
+		return err
+	}
+	has := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return err
+		}
+		has[name] = true
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if len(has) == 0 {
+		return nil // a staging.db that never got its table
+	}
+	var cols []string
+	for _, col := range itemColumns {
+		if has[col] {
+			cols = append(cols, col)
+		}
+	}
+	list := strings.Join(cols, ", ")
+	_, err = c.ExecContext(ctx, `INSERT OR IGNORE INTO main.staging_items (`+list+`) SELECT `+list+` FROM legacy.items`)
+	return err
+}
+
 const schema = `
-CREATE TABLE IF NOT EXISTS items (
+CREATE TABLE IF NOT EXISTS staging_items (
 	id         TEXT PRIMARY KEY,
 	created    TEXT NOT NULL,           -- RFC3339Nano UTC
 	modified   TEXT NOT NULL DEFAULT '', -- RFC3339Nano UTC; bumped on span/status change
@@ -363,8 +356,8 @@ CREATE TABLE IF NOT EXISTS items (
 	narrated_why TEXT NOT NULL DEFAULT '', -- why a narrated nomination is narrated (see Item.NarratedWhy)
 	target_override TEXT NOT NULL DEFAULT '' -- the target the user chose instead of target (see Item.TargetOverride)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_items_span_target ON items(span_hash, target);
-CREATE INDEX IF NOT EXISTS idx_items_status ON items(status, created);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_staging_items_span_target ON staging_items(span_hash, target);
+CREATE INDEX IF NOT EXISTS idx_staging_items_status ON staging_items(status, created);
 `
 
 // Close closes the staging.
@@ -418,7 +411,7 @@ func (d *DB) Add(it Item) (bool, error) {
 	}
 	created := it.Created.UTC().Format(time.RFC3339Nano)
 	_, err = d.db.Exec(
-		`INSERT INTO items (id, created, modified, title, summary, rule, project, source_ids, span_hash, status, memory_id, note, target, ship_ids, form, hide, siblings, narrated_why, target_override)
+		`INSERT INTO staging_items (id, created, modified, title, summary, rule, project, source_ids, span_hash, status, memory_id, note, target, ship_ids, form, hide, siblings, narrated_why, target_override)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		it.ID, created, created, it.Title, it.Summary, it.Rule,
 		it.Project, string(src), spanHash(it.SourceIDs), it.Status, it.DistilledID, it.Note, it.Target, jsonList(it.ShipIDs), it.Form, jsonList(it.Hide), jsonList(it.Siblings), it.NarratedWhy, it.TargetOverride,
@@ -444,7 +437,7 @@ type querier interface {
 }
 
 func listItems(ctx context.Context, db querier, status string) ([]Item, error) {
-	q := `SELECT id, created, modified, title, summary, rule, project, source_ids, status, memory_id, note, target, placed_id, ship_ids, form, hide, siblings, narrated_why, target_override FROM items`
+	q := `SELECT id, created, modified, title, summary, rule, project, source_ids, status, memory_id, note, target, placed_id, ship_ids, form, hide, siblings, narrated_why, target_override FROM staging_items`
 	var args []any
 	if status != "" {
 		q += ` WHERE status = ?`
@@ -506,7 +499,7 @@ func (d *DB) Get(id string) (Item, error) {
 // SetNote annotates an item (e.g. "blocked by rule" on a failed
 // auto-publish) without touching its status.
 func (d *DB) SetNote(id, note string) error {
-	res, err := d.db.Exec(`UPDATE items SET note = ? WHERE id = ?`, note, id)
+	res, err := d.db.Exec(`UPDATE staging_items SET note = ? WHERE id = ?`, note, id)
 	if err != nil {
 		return err
 	}
@@ -523,7 +516,7 @@ func (d *DB) UpdateSpan(id string, sourceIDs []string) error {
 	if err != nil {
 		return err
 	}
-	_, err = d.db.Exec(`UPDATE items SET source_ids = ?, span_hash = ?, modified = ? WHERE id = ?`,
+	_, err = d.db.Exec(`UPDATE staging_items SET source_ids = ?, span_hash = ?, modified = ? WHERE id = ?`,
 		string(src), spanHash(sourceIDs), nowStamp(), id)
 	return err
 }
@@ -542,7 +535,7 @@ func (d *DB) UpdateSpanDistilled(it Item) error {
 	if err != nil {
 		return err
 	}
-	res, err := d.db.Exec(`UPDATE items SET source_ids = ?, span_hash = ?, memory_id = ?, ship_ids = ?, form = ?, hide = ?, siblings = ?, narrated_why = ?, title = ?, modified = ? WHERE id = ?`,
+	res, err := d.db.Exec(`UPDATE staging_items SET source_ids = ?, span_hash = ?, memory_id = ?, ship_ids = ?, form = ?, hide = ?, siblings = ?, narrated_why = ?, title = ?, modified = ? WHERE id = ?`,
 		string(src), spanHash(it.SourceIDs), it.DistilledID, jsonList(it.ShipIDs), it.Form, jsonList(it.Hide), jsonList(it.Siblings), narratedWhy(it, it.NarratedWhy), it.Title, nowStamp(), it.ID)
 	if err != nil {
 		return err
@@ -564,7 +557,7 @@ func jsonList[T any](list []T) string {
 
 // SetStatus updates an item's status (and its distilled fact, if any).
 func (d *DB) SetStatus(id, status, distilledID string) error {
-	res, err := d.db.Exec(`UPDATE items SET status = ?, memory_id = ?, modified = ? WHERE id = ?`, status, distilledID, nowStamp(), id)
+	res, err := d.db.Exec(`UPDATE staging_items SET status = ?, memory_id = ?, modified = ? WHERE id = ?`, status, distilledID, nowStamp(), id)
 	if err != nil {
 		return err
 	}
@@ -577,14 +570,14 @@ func (d *DB) SetStatus(id, status, distilledID string) error {
 
 // SetPlaced records the fact a share of the item placed.
 func (d *DB) SetPlaced(id, factID string) error {
-	_, err := d.db.Exec(`UPDATE items SET placed_id = ? WHERE id = ?`, factID, id)
+	_, err := d.db.Exec(`UPDATE staging_items SET placed_id = ? WHERE id = ?`, factID, id)
 	return err
 }
 
 // discardSpan marks the staged item for a span and target discarded,
 // reporting whether there was one.
 func (d *DB) discardSpan(sourceIDs []string, target string) (bool, error) {
-	res, err := d.db.Exec(`UPDATE items SET status = ?, modified = ? WHERE span_hash = ? AND target = ? AND status = ?`,
+	res, err := d.db.Exec(`UPDATE staging_items SET status = ?, modified = ? WHERE span_hash = ? AND target = ? AND status = ?`,
 		StatusDiscarded, nowStamp(), spanHash(sourceIDs), target, StatusStaged)
 	if err != nil {
 		return false, err
@@ -598,7 +591,7 @@ func (d *DB) discardSpan(sourceIDs []string, target string) (bool, error) {
 // the placed fact, and reports whether there was one. An item's aim is
 // the target the user chose for it when there is one (see Item.Aim).
 func (d *DB) shareSpan(sourceIDs []string, target, defaultTarget, distilledID, placedID string) (bool, error) {
-	res, err := d.db.Exec(`UPDATE items SET status = ?, memory_id = ?, placed_id = ?, modified = ? WHERE span_hash = ? AND (
+	res, err := d.db.Exec(`UPDATE staging_items SET status = ?, memory_id = ?, placed_id = ?, modified = ? WHERE span_hash = ? AND (
 		(target_override <> '' AND target_override = ?) OR
 		(target_override = '' AND (target = ? OR (target = '' AND ? = ?)))) AND status = ?`,
 		StatusShared, distilledID, placedID, nowStamp(), spanHash(sourceIDs), target, target, target, defaultTarget, StatusStaged)
@@ -620,7 +613,7 @@ func (d *DB) Remove(ids []string) error {
 	}
 	defer tx.Rollback()
 	for _, id := range ids {
-		res, err := tx.Exec(`DELETE FROM items WHERE id = ? AND status IN (?, ?)`, id, StatusStaged, StatusDiscarded)
+		res, err := tx.Exec(`DELETE FROM staging_items WHERE id = ? AND status IN (?, ?)`, id, StatusStaged, StatusDiscarded)
 		if err != nil {
 			return err
 		}
@@ -634,7 +627,7 @@ func (d *DB) Remove(ids []string) error {
 // StagedCount is a cheap badge count for surfaces (dashboard, nudges).
 func (d *DB) StagedCount() (int, error) {
 	var n int
-	err := d.db.QueryRow(`SELECT COUNT(*) FROM items WHERE status = 'staged'`).Scan(&n)
+	err := d.db.QueryRow(`SELECT COUNT(*) FROM staging_items WHERE status = 'staged'`).Scan(&n)
 	return n, err
 }
 

@@ -4,6 +4,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/second-moment-ai/shmem/internal/store"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -158,8 +161,11 @@ func TestStagingSchemaVersionGuard(t *testing.T) {
 	}
 	d.Close()
 
+	// Staging is a table of the account database, whose schema version
+	// is the fact store's.
+	dbFile := filepath.Join(root, "db", "facts", "shmem.db")
 	setUV := func(v int) {
-		conn, err := sql.Open("sqlite", Path(root))
+		conn, err := sql.Open("sqlite", dbFile)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -168,30 +174,21 @@ func TestStagingSchemaVersionGuard(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	readUV := func() int {
-		conn, err := sql.Open("sqlite", Path(root))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
-		var v int
-		if err := conn.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
-			t.Fatal(err)
-		}
-		return v
+	if _, err := os.Stat(Path(root)); err == nil {
+		t.Error("a new staging store should not create staging.db")
 	}
 
-	if got := readUV(); got != CurrentSchemaVersion {
-		t.Fatalf("fresh store user_version = %d, want %d", got, CurrentSchemaVersion)
-	}
-
-	setUV(CurrentSchemaVersion + 1)
+	setUV(store.CurrentSchemaVersion + 1)
 	if _, err := Open(root); err == nil {
 		t.Fatal("expected Open to refuse a newer-stamped store")
 	} else if !contains(err.Error(), "newer version of shmem") {
 		t.Fatalf("wrong refusal: %v", err)
 	}
 }
+
+// legacySchema is staging.db's schema as releases before the account
+// database wrote it: the same columns, in a table named items.
+var legacySchema = strings.ReplaceAll(schema, "staging_items", "items")
 
 func contains(s, sub string) bool {
 	for i := 0; i+len(sub) <= len(s); i++ {
@@ -212,7 +209,7 @@ func TestStagingShipIDs(t *testing.T) {
 	}
 	// The v2 schema: the current one without the v3 columns.
 	var lines []string
-	for _, line := range strings.Split(schema, "\n") {
+	for _, line := range strings.Split(legacySchema, "\n") {
 		if strings.Contains(line, "ship_ids") || strings.Contains(line, "form ") || strings.Contains(line, "hide ") || strings.Contains(line, "siblings ") || strings.Contains(line, "narrated_why") || strings.Contains(line, "target_override") {
 			continue
 		}

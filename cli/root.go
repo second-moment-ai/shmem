@@ -98,6 +98,7 @@ func Execute(version, commit string) {
 	// `shmem upgrade` can read it without re-threading through every
 	// constructor.
 	binaryVersion = version
+	store.SetBinaryVersion(version)
 
 	// Fire deprecation warning eagerly at startup, BEFORE any command
 	// runs. This guarantees the warning lands on stderr cleanly without

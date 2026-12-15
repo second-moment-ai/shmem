@@ -2,6 +2,8 @@ package staging
 
 import (
 	"database/sql"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -141,7 +143,7 @@ func TestRetargetWaitsForAConcurrentWriter(t *testing.T) {
 	ib.Add(Item{ID: "n-1", Title: "a moment", SourceIDs: []string{"a"}, Target: "eng"})
 	ib.Close()
 
-	scan, err := sql.Open("sqlite", Path(root)+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	scan, err := sql.Open("sqlite", filepath.Join(root, "db", "facts", "shmem.db")+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +152,7 @@ func TestRetargetWaitsForAConcurrentWriter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(`INSERT INTO items (id, created, span_hash, source_ids, target) VALUES ('n-2', '2026-01-01T00:00:00Z', ?, '["a"]', 'notes')`, spanHash([]string{"a"})); err != nil {
+	if _, err := tx.Exec(`INSERT INTO staging_items (id, created, span_hash, source_ids, target) VALUES ('n-2', '2026-01-01T00:00:00Z', ?, '["a"]', 'notes')`, spanHash([]string{"a"})); err != nil {
 		t.Fatal(err)
 	}
 
@@ -226,7 +228,7 @@ func TestStagingTargetOverrideMigrates(t *testing.T) {
 		t.Fatal(err)
 	}
 	var lines []string
-	for _, line := range strings.Split(schema, "\n") {
+	for _, line := range strings.Split(legacySchema, "\n") {
 		if strings.Contains(line, "target_override") {
 			continue
 		}
@@ -253,12 +255,8 @@ func TestStagingTargetOverrideMigrates(t *testing.T) {
 	if _, err := Retarget(root, "n-old", "notes", "", nil, "alice", ""); err != nil {
 		t.Fatalf("retarget on a migrated store: %v", err)
 	}
-	conn, _ = sql.Open("sqlite", Path(root))
-	defer conn.Close()
-	var v int
-	conn.QueryRow("PRAGMA user_version").Scan(&v)
-	if v != 4 {
-		t.Errorf("user_version = %d; want 4", v)
+	if _, err := os.Stat(filepath.Join(root, "legacy", "staging.db")); err != nil {
+		t.Errorf("the imported staging.db should be kept in legacy/: %v", err)
 	}
 }
 

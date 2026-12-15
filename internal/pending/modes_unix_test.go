@@ -21,7 +21,7 @@ func TestOpen_DataFilesAre0600UnderUmask(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		path := filepath.Join(root, "queue.db")
+		path := filepath.Join(root, "local.db")
 		for _, p := range []string{path, path + "-wal", path + "-shm"} {
 			info, err := os.Stat(p)
 			if err != nil {

@@ -280,7 +280,7 @@ func TestDrain_DropsOversizedRows(t *testing.T) {
 	// Insert an oversized row directly — simulates a legacy queue file.
 	big := strings.Repeat("x", types.MaxFactSize+1)
 	if _, err := q.db.Exec(
-		`INSERT INTO queue (dedup_key, content, source, timestamp) VALUES (?, ?, ?, ?)`,
+		`INSERT INTO push_queue (dedup_key, content, source, timestamp) VALUES (?, ?, ?, ?)`,
 		"big", big, "tool", time.Now().Format(time.RFC3339Nano),
 	); err != nil {
 		t.Fatalf("insert oversized row: %v", err)

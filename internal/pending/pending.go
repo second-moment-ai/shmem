@@ -1,8 +1,9 @@
 // Package pending is the offline write buffer for hosted-mode shmem.
 // Facts get queued on every local write and drained to the remote on
 // success. Failed drains keep the entry with retry_count + last_error;
-// the next drain pass retries. SQLite-backed at ~/.shmem/pending/queue.db
-// so a user can inspect / clear it without touching facts.db.
+// the next drain pass retries. It is the push_queue table of the
+// machine's local database, ~/.shmem/local.db (older releases kept it in
+// ~/.shmem/pending/queue.db; see OpenAt).
 // Issue #113.
 package pending
 
@@ -17,7 +18,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/accountdb"
 	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
+	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/storeloc"
 
 	"github.com/second-moment-ai/shmem/internal/projects"
@@ -33,54 +36,95 @@ type Queue struct {
 	mu   sync.Mutex
 }
 
+// LocalDBFile is the machine's own database: state that belongs to this
+// machine and never syncs. The push queue is its first table.
+const LocalDBFile = "local.db"
+
 // CurrentSchemaVersion is the on-disk schema this binary writes to
-// queue.db, stamped via PRAGMA user_version. Open refuses a queue stamped
-// higher — it was written by a newer shmem, so running our own schema
-// against a shape we don't understand could corrupt it.
+// local.db, stamped via PRAGMA user_version. Open refuses a database
+// stamped higher — it was written by a newer shmem, so running our own
+// schema against a shape we don't understand could corrupt it.
 //
-// Bump this ONLY when a release changes the queue schema in a way an older
+// Bump this ONLY when a release changes the schema in a way an older
 // binary cannot safely operate on (a dropped/renamed column, a new table
 // older code's DDL would fight). A plain IF-NOT-EXISTS addition an older
 // binary ignores does not warrant a bump. A bump is a one-way gate: once a
-// queue is stamped vN, no shmem older than vN opens it.
+// database is stamped vN, no shmem older than vN opens it.
 //
-// This queue is the last of shmem's four SQLite stores to get a guard — the
-// fact store (internal/store), the shares ledger (internal/shares), and the
-// staging store (internal/staging) all had one. It matters more here than
-// "internal scratch state" suggests: the queue holds local writes that have
-// NOT yet reached the remote, so an older binary silently misreading a newer
-// queue drops pushes rather than costing a re-sync.
+// It matters more here than "internal scratch state" suggests: the queue
+// holds local writes that have NOT yet reached the remote, so an older
+// binary silently misreading a newer queue drops pushes rather than
+// costing a re-sync.
 const CurrentSchemaVersion = 1
 
-// OpenAt creates or attaches to the push queue of the account at loc.
+// legacySchemaVersion is the newest schema of pending/queue.db, the file
+// the queue had to itself before local.db.
+const legacySchemaVersion = 1
+
+// OpenAt creates or attaches to the push queue of the account at loc: the
+// push_queue table of <root>/local.db. Writes an older release left in
+// pending/queue.db are brought in on the first open, in the order they
+// were queued.
 func OpenAt(loc storeloc.Location) (*Queue, error) {
-	return Open(loc.QueueDir())
+	if loc.Root == "" {
+		return nil, fmt.Errorf("pending: no shmem root")
+	}
+	// A reverted account's queue is pending/queue.db again, the older
+	// release's; refuse before creating a local.db beside it.
+	if err := store.RefuseReverted(filepath.Dir(loc.StoreFile())); err != nil {
+		return nil, fmt.Errorf("pending: %w", err)
+	}
+	q, err := Open(loc.Root)
+	if err != nil {
+		return nil, err
+	}
+	if err := accountdb.Import(q.db, loc, accountdb.Legacy{
+		Name:       "pending/queue.db",
+		Path:       filepath.Join(loc.QueueDir(), "queue.db"),
+		MaxVersion: legacySchemaVersion,
+		Copy: func(ctx context.Context, c *sql.Conn, _ int) error {
+			_, err := c.ExecContext(ctx, `INSERT OR IGNORE INTO main.push_queue
+				(dedup_key, content, source, timestamp, metadata, project, retry_count, last_error, queued_at)
+				SELECT dedup_key, content, source, timestamp, metadata, project, retry_count, last_error, queued_at
+				FROM legacy.queue ORDER BY id`)
+			return err
+		},
+	}); err != nil {
+		_ = q.Close()
+		return nil, fmt.Errorf("pending: %w", err)
+	}
+	return q, nil
 }
 
-// Exists reports whether the account at loc has a queue directory, so a
-// read-only caller can skip opening (and so creating) one.
+// Exists reports whether the account at loc has a queue (or one an older
+// release left), so a read-only caller can skip opening, and so creating,
+// one.
 func Exists(loc storeloc.Location) bool {
-	_, err := os.Stat(loc.QueueDir())
+	if _, err := os.Stat(filepath.Join(loc.Root, LocalDBFile)); err == nil {
+		return true
+	}
+	_, err := os.Stat(filepath.Join(loc.QueueDir(), "queue.db"))
 	return err == nil
 }
 
-// Open creates or attaches to a queue at dir/queue.db (0700 perms).
+// Open creates or attaches to the queue in dir/local.db (0700 perms). It
+// imports nothing; OpenAt is the one that knows an account's older files.
 func Open(dir string) (*Queue, error) {
 	if err := mkdirIfNeeded(dir); err != nil {
 		return nil, fmt.Errorf("pending: create dir: %w", err)
 	}
-	path := filepath.Join(dir, "queue.db")
+	path := filepath.Join(dir, LocalDBFile)
 	// WAL plus a busy timeout, as the other stores open: several
 	// processes (hooks, the CLI, a local shmem-mcp's background drain)
 	// open this queue at once, and without a timeout an overlapping
 	// open fails immediately with SQLITE_BUSY. Set per connection in
 	// the DSN because database/sql pools connections.
-	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)")
 	if err != nil {
 		return nil, fmt.Errorf("pending: open sqlite: %w", err)
 	}
 
-	// Schema-version guard, mirroring the other three stores. A fresh queue
+	// Schema-version guard, mirroring the other stores. A fresh database
 	// reads 0, which is never newer, and stamps up below.
 	var onDisk int
 	if err := db.QueryRow("PRAGMA user_version").Scan(&onDisk); err != nil {
@@ -93,33 +137,19 @@ func Open(dir string) (*Queue, error) {
 	if onDisk > CurrentSchemaVersion {
 		_ = db.Close()
 		return nil, fmt.Errorf(
-			"pending queue at %s was created by a newer version of shmem "+
+			"local database at %s was created by a newer version of shmem "+
 				"(on-disk schema v%d, this binary understands v%d) — "+
 				"upgrade shmem to open it: shmem upgrade",
 			path, onDisk, CurrentSchemaVersion)
 	}
 
-	if _, err := db.Exec(`
-		CREATE TABLE IF NOT EXISTS queue (
-			id          INTEGER PRIMARY KEY AUTOINCREMENT,
-			dedup_key   TEXT NOT NULL UNIQUE,
-			content     TEXT NOT NULL,
-			source      TEXT NOT NULL,
-			timestamp   TEXT NOT NULL,
-			metadata    TEXT NOT NULL DEFAULT '',
-			project     TEXT NOT NULL DEFAULT '',
-			retry_count INTEGER NOT NULL DEFAULT 0,
-			last_error  TEXT NOT NULL DEFAULT '',
-			queued_at   TEXT NOT NULL DEFAULT (datetime('now'))
-		);
-		CREATE INDEX IF NOT EXISTS idx_queue_queued_at ON queue(queued_at);
-	`); err != nil {
+	if _, err := db.Exec(queueSchema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("pending: create schema: %w", err)
 	}
 
 	// Stamp only when it changed: PRAGMA user_version = N is a real write, so
-	// a queue already at the current version is left untouched.
+	// a database already at the current version is left untouched.
 	if onDisk != CurrentSchemaVersion {
 		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", CurrentSchemaVersion)); err != nil {
 			_ = db.Close()
@@ -127,6 +157,63 @@ func Open(dir string) (*Queue, error) {
 		}
 	}
 	return &Queue{db: db, path: path}, nil
+}
+
+const queueSchema = `
+	CREATE TABLE IF NOT EXISTS push_queue (
+		id          INTEGER PRIMARY KEY AUTOINCREMENT,
+		dedup_key   TEXT NOT NULL UNIQUE,
+		content     TEXT NOT NULL,
+		source      TEXT NOT NULL,
+		timestamp   TEXT NOT NULL,
+		metadata    TEXT NOT NULL DEFAULT '',
+		project     TEXT NOT NULL DEFAULT '',
+		retry_count INTEGER NOT NULL DEFAULT 0,
+		last_error  TEXT NOT NULL DEFAULT '',
+		queued_at   TEXT NOT NULL DEFAULT (datetime('now'))
+	);
+	CREATE INDEX IF NOT EXISTS idx_push_queue_queued_at ON push_queue(queued_at);
+`
+
+// Revert writes the queue of the account at loc back to
+// pending/queue.db, the file releases before local.db read, and removes
+// local.db, which holds nothing else. It reports whether there was a
+// queue to write.
+func Revert(loc storeloc.Location) (bool, error) {
+	path := filepath.Join(loc.Root, LocalDBFile)
+	if _, err := os.Stat(path); err != nil {
+		return false, nil
+	}
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		return false, fmt.Errorf("pending: %w", err)
+	}
+	const cols = "dedup_key, content, source, timestamp, metadata, project, retry_count, last_error, queued_at"
+	did, err := accountdb.Revert(db, accountdb.Export{
+		Name:    "pending/queue.db",
+		Path:    filepath.Join(loc.QueueDir(), "queue.db"),
+		Version: legacySchemaVersion,
+		// The older file's table is the same one under its older name.
+		Schema: strings.ReplaceAll(queueSchema, "push_queue", "queue"),
+		Table:  "push_queue",
+		Copy: func(ctx context.Context, c *sql.Conn) error {
+			_, err := c.ExecContext(ctx, `INSERT INTO legacy.queue (`+cols+`) SELECT `+cols+` FROM main.push_queue ORDER BY id`)
+			return err
+		},
+	})
+	if err == nil {
+		// Fold the write-ahead log in so removing the file leaves no
+		// stray -wal behind.
+		_, _ = db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	}
+	_ = db.Close()
+	if err != nil || !did {
+		return did, err
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(path + suffix)
+	}
+	return true, nil
 }
 
 // Close releases the SQLite handle. Safe to call on nil.
@@ -169,7 +256,7 @@ func (q *Queue) Append(fact types.Fact) (int64, error) {
 	}
 
 	res, err := q.db.Exec(`
-		INSERT OR IGNORE INTO queue
+		INSERT OR IGNORE INTO push_queue
 			(dedup_key, content, source, timestamp, metadata, project)
 			VALUES (?, ?, ?, ?, ?, ?)
 	`,
@@ -199,7 +286,7 @@ func (q *Queue) Keys() (map[string]bool, error) {
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	rows, err := q.db.Query(`SELECT dedup_key FROM queue`)
+	rows, err := q.db.Query(`SELECT dedup_key FROM push_queue`)
 	if err != nil {
 		return nil, fmt.Errorf("pending: keys: %w", err)
 	}
@@ -252,7 +339,7 @@ func (q *Queue) Remove(ids []types.FactID, dedupKeys []string) ([]types.Fact, er
 		if !want[r.fact.Metadata["id"]] && !keys[r.fact.DedupKey] {
 			continue
 		}
-		res, err := q.db.Exec(`DELETE FROM queue WHERE id = ?`, r.id)
+		res, err := q.db.Exec(`DELETE FROM push_queue WHERE id = ?`, r.id)
 		if err != nil {
 			return removed, fmt.Errorf("pending: remove: %w", err)
 		}
@@ -381,7 +468,7 @@ func (q *Queue) Drain(ctx context.Context, send SendFunc, opts ...DrainOptions) 
 		// these, but rows queued by older builds are already on disk.)
 		if err := types.CheckFactSize(r.fact.Content); err != nil {
 			q.mu.Lock()
-			_, _ = q.db.Exec(`DELETE FROM queue WHERE id = ?`, r.id)
+			_, _ = q.db.Exec(`DELETE FROM push_queue WHERE id = ?`, r.id)
 			q.mu.Unlock()
 			warn.Warnf("sync", "dropped unsyncable fact from pending queue (kept in local DB): %v", err)
 			result.Dropped++
@@ -394,7 +481,7 @@ func (q *Queue) Drain(ctx context.Context, send SendFunc, opts ...DrainOptions) 
 		}
 		if sendErr := send(ctx, r.fact); sendErr != nil {
 			q.mu.Lock()
-			_, _ = q.db.Exec(`UPDATE queue SET retry_count = retry_count + 1, last_error = ? WHERE id = ?`,
+			_, _ = q.db.Exec(`UPDATE push_queue SET retry_count = retry_count + 1, last_error = ? WHERE id = ?`,
 				truncateErr(sendErr.Error()), r.id)
 			q.mu.Unlock()
 			result.Failed++
@@ -404,7 +491,7 @@ func (q *Queue) Drain(ctx context.Context, send SendFunc, opts ...DrainOptions) 
 			continue
 		}
 		q.mu.Lock()
-		res, derr := q.db.Exec(`DELETE FROM queue WHERE id = ?`, r.id)
+		res, derr := q.db.Exec(`DELETE FROM push_queue WHERE id = ?`, r.id)
 		q.mu.Unlock()
 		if derr == nil && rowsAffected(res) == 0 {
 			// Withdrawn mid-send: under the drain lock only Remove
@@ -441,20 +528,20 @@ func (q *Queue) Stats() (Stats, error) {
 	defer q.mu.Unlock()
 
 	var s Stats
-	if err := q.db.QueryRow(`SELECT COUNT(*) FROM queue`).Scan(&s.Pending); err != nil {
+	if err := q.db.QueryRow(`SELECT COUNT(*) FROM push_queue`).Scan(&s.Pending); err != nil {
 		return s, fmt.Errorf("pending: count: %w", err)
 	}
-	if err := q.db.QueryRow(`SELECT COUNT(*) FROM queue WHERE retry_count > 0`).Scan(&s.Retried); err != nil {
+	if err := q.db.QueryRow(`SELECT COUNT(*) FROM push_queue WHERE retry_count > 0`).Scan(&s.Retried); err != nil {
 		return s, fmt.Errorf("pending: retried count: %w", err)
 	}
 	if s.Pending > 0 {
 		var oldest string
-		if err := q.db.QueryRow(`SELECT queued_at FROM queue ORDER BY id ASC LIMIT 1`).Scan(&oldest); err == nil {
+		if err := q.db.QueryRow(`SELECT queued_at FROM push_queue ORDER BY id ASC LIMIT 1`).Scan(&oldest); err == nil {
 			if t, perr := time.Parse("2006-01-02 15:04:05", oldest); perr == nil {
 				s.OldestQueue = t
 			}
 		}
-		_ = q.db.QueryRow(`SELECT last_error FROM queue WHERE last_error != '' ORDER BY id DESC LIMIT 1`).Scan(&s.LastError)
+		_ = q.db.QueryRow(`SELECT last_error FROM push_queue WHERE last_error != '' ORDER BY id DESC LIMIT 1`).Scan(&s.LastError)
 	}
 	return s, nil
 }
@@ -474,7 +561,7 @@ func (q *Queue) Clear() (int, error) {
 	defer release()
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	res, err := q.db.Exec(`DELETE FROM queue`)
+	res, err := q.db.Exec(`DELETE FROM push_queue`)
 	if err != nil {
 		return 0, err
 	}
@@ -502,7 +589,7 @@ func (q *Queue) RemoveProject(project string) (int, error) {
 	if projects.IsDefault(project) {
 		names = []any{"", projects.DefaultProject}
 	}
-	res, err := q.db.Exec(`DELETE FROM queue WHERE project IN (?`+strings.Repeat(", ?", len(names)-1)+`)`, names...)
+	res, err := q.db.Exec(`DELETE FROM push_queue WHERE project IN (?`+strings.Repeat(", ?", len(names)-1)+`)`, names...)
 	if err != nil {
 		return 0, fmt.Errorf("pending: remove project: %w", err)
 	}
@@ -521,7 +608,7 @@ type queuedRow struct {
 
 // snapshot reads every queued row in FIFO order. Caller holds q.mu.
 func (q *Queue) snapshot() ([]queuedRow, error) {
-	rows, err := q.db.Query(`SELECT id, dedup_key, content, source, timestamp, metadata, project FROM queue ORDER BY id ASC`)
+	rows, err := q.db.Query(`SELECT id, dedup_key, content, source, timestamp, metadata, project FROM push_queue ORDER BY id ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("pending: snapshot: %w", err)
 	}
@@ -559,7 +646,7 @@ func (q *Queue) queued(id int64) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	var one int
-	err := q.db.QueryRow(`SELECT 1 FROM queue WHERE id = ?`, id).Scan(&one)
+	err := q.db.QueryRow(`SELECT 1 FROM push_queue WHERE id = ?`, id).Scan(&one)
 	return err != sql.ErrNoRows
 }
 

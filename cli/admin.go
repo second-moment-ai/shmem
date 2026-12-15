@@ -24,6 +24,7 @@ func newAdminCmd() *cobra.Command {
 		newProjectCmd(),
 		newGroupCmd(),
 		newMigrateOwnerIdentityCmd(),
+		newMigrateCmd(),
 		newQueueCmd(),
 		newSyncStatusCmd(),
 		newTelemetryCmd(),

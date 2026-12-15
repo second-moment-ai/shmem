@@ -25,10 +25,18 @@ func (l Location) FactDBPath() string {
 	return filepath.Join(l.Root, "db")
 }
 
-// LedgerPath returns the share ledger's database file.
+// StoreFile returns the account's database file: the fact store, which
+// also holds the tables of the share ledger and staging.
+func (l Location) StoreFile() string {
+	return filepath.Join(l.FactDBPath(), "facts", "shmem.db")
+}
+
+// LedgerPath returns the database file the share ledger had to itself
+// in older releases.
 func (l Location) LedgerPath() string { return filepath.Join(l.Root, "shares.db") }
 
-// StagingPath returns the staging database file.
+// StagingPath returns the database file staging had to itself in older
+// releases.
 func (l Location) StagingPath() string { return filepath.Join(l.Root, "staging.db") }
 
 // QueueDir returns the directory holding the push queue and its drain

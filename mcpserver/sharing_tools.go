@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"os"
 	"strings"
 	"sync"
@@ -515,7 +516,7 @@ func draftNotice(scope RequestScope, deliver bool) string {
 	if root == "" || !staging.AccountSharingEnabled(root) {
 		return ""
 	}
-	if _, err := os.Stat(staging.Path(root)); err != nil {
+	if !staging.Exists(projects.LocationOf(root)) {
 		return "" // no staging store yet: nothing pending by definition
 	}
 	// The server's sweeps run unseen, so what they produced since the

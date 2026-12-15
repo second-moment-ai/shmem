@@ -180,6 +180,9 @@ After that, 'shmem upgrade' handles all future updates automatically.
 	// may need, in the background. After an upgrade run by a binary older
 	// than this call, the first write starts it instead.
 	if newShmem != "" {
+		// First, so the index build finds the store where the new
+		// binary keeps it.
+		postUpgradeMigrate(newShmem)
 		postUpgradeIndexBuild(newShmem)
 	}
 	// OpenCode's plugin comes from npm, not this binary: repin it so OpenCode

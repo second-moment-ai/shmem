@@ -307,25 +307,16 @@ func (p promptLLM) Generate(prompt string) (string, error) {
 	return p.out, nil
 }
 
-// A v1 store (span-only unique index) migrates to per-target span
+// A v1 staging.db (span-only unique index) imports into per-target span
 // uniqueness, keeping its rows.
 func TestStagingMigratesSpanIndexPerTarget(t *testing.T) {
 	root := t.TempDir()
-	d, err := Open(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := d.Add(Item{Title: "old", SourceIDs: []string{"f1", "f2"}, Target: "team-notes"}); !ok || err != nil {
-		t.Fatalf("seed add: %v %v", ok, err)
-	}
-	d.Close()
-
-	// Rewind to the v1 shape.
 	conn, err := sql.Open("sqlite", Path(root))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
+		legacySchema,
 		`DROP INDEX idx_items_span_target`,
 		`CREATE UNIQUE INDEX idx_items_span ON items(span_hash)`,
 		`PRAGMA user_version = 1`,
@@ -334,9 +325,13 @@ func TestStagingMigratesSpanIndexPerTarget(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := conn.Exec(`INSERT INTO items (id, created, title, source_ids, span_hash, target) VALUES ('n-old', '2026-01-01T00:00:00Z', 'old', '["f1","f2"]', ?, 'team-notes')`,
+		spanHash([]string{"f1", "f2"})); err != nil {
+		t.Fatal(err)
+	}
 	conn.Close()
 
-	d, err = Open(root)
+	d, err := Open(root)
 	if err != nil {
 		t.Fatalf("migrating open: %v", err)
 	}
