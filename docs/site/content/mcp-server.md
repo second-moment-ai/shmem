@@ -2,6 +2,18 @@
 
 `shmem-mcp` exposes the same memory system to MCP clients. Sixteen tools split into core operations, project management, and multi-user group/sharing primitives.
 
+## Calling tools from a shell
+
+An agent that runs commands but can't attach an MCP server (Muse, a sandboxed harness) reaches the same tools through `shmem-mcp` itself:
+
+```bash
+shmem-mcp tools                                                        # every tool, one line each
+shmem-mcp call ask_memory '{"question":"what was I working on last week?"}'
+echo '{"query":"billing retries","since":"7d"}' | shmem-mcp call recall_memory -
+```
+
+`call` runs one tool in-process, as the stdio server would serve it to this machine's own agents, prints its text result, and exits: 0 on success, 1 when the tool reports an error, 2 for bad usage. Reads pull from the signed-in account first, and a write waits (up to 30 seconds) for its push.
+
 ## recall_memory
 
 Use when you need raw facts from past conversations — e.g. scanning recent entries, finding specific decisions, or building context for a task. Returns timestamped facts ranked by relevance.

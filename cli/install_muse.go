@@ -1,0 +1,132 @@
+package cli
+
+import (
+	_ "embed"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/second-moment-ai/shmem/internal/projects"
+)
+
+// Muse keeps no transcript on disk and has no hooks: its history lives
+// server-side, behind an API only the agent itself can page, and its
+// scheduled jobs can only be created by the agent from inside a
+// conversation. What it does have is custom connectors, a directory of
+// instructions plus a registration file under its workspace, that it
+// lists in every conversation. So install writes shmem's connector
+// there and prints the one step it can't do itself, the capture job,
+// as a setup block for the agent that ran it.
+
+//go:embed muse/CONNECTOR.md
+var museConnectorDoc string
+
+//go:embed muse/connector.yaml
+var museConnectorYAML string
+
+//go:embed muse/setup.txt
+var museSetupBlock string
+
+// museConnectorsDir is where Muse looks for custom connectors:
+// $MUSE_WORKSPACE/custom-connectors, by default ~/workspace/custom-connectors.
+func museConnectorsDir() string {
+	ws := os.Getenv("MUSE_WORKSPACE")
+	if ws == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		ws = filepath.Join(home, "workspace")
+	}
+	return filepath.Join(ws, "custom-connectors")
+}
+
+// museConnectorDir is shmem's own connector directory.
+func museConnectorDir() string {
+	dir := museConnectorsDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "custom.shmem")
+}
+
+// museStateDir holds the capture job's watermark and pending items.
+func museStateDir() string {
+	return filepath.Join(projects.GetShmemRoot(), "muse")
+}
+
+// museOptRoot is where Muse's system directories (/opt/muse, /opt/hatch)
+// are looked for; a var so tests can point it elsewhere.
+var museOptRoot = "/"
+
+// musePresent reports signs of a Muse runtime. There is no Muse binary to
+// find, so it reads what the runtime leaves in every shell, interactive
+// or a scheduled job's: its HATCH_API_SOCKET or JARVIS_* variables, its
+// /opt/muse and /opt/hatch directories, or a custom-connectors directory
+// in its workspace. None of these is a documented contract, so they only
+// decide whether install offers Muse setup; --for muse works without them.
+func musePresent() bool {
+	if os.Getenv("HATCH_API_SOCKET") != "" {
+		return true
+	}
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "JARVIS_") {
+			return true
+		}
+	}
+	if dirExists(filepath.Join(museOptRoot, "opt", "muse")) && dirExists(filepath.Join(museOptRoot, "opt", "hatch")) {
+		return true
+	}
+	return dirExists(museConnectorsDir())
+}
+
+// museFill replaces the templates' placeholders.
+func museFill(s, shmemCmd, shmemMCP string) string {
+	return strings.NewReplacer(
+		"{{SHMEM}}", shmemCmd,
+		"{{SHMEM_MCP}}", shmemMCP,
+		"{{ROOT}}", tildePath(projects.GetShmemRoot()),
+		"{{STATE}}", tildePath(museStateDir()),
+		"{{CONNECTOR_DIR}}", tildePath(museConnectorDir()),
+	).Replace(s)
+}
+
+// wireMuse writes shmem's connector (CONNECTOR.md and connector.yaml)
+// and creates the capture state directory. Both files are shmem's own
+// and are rewritten on every install, so they follow the binary.
+func wireMuse(shmemCmd, shmemMCP string) error {
+	dir := museConnectorDir()
+	if dir == "" {
+		return fmt.Errorf("resolve the Muse workspace: no home directory")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create %s: %w", dir, err)
+	}
+	files := map[string]string{
+		"CONNECTOR.md":   museFill(museConnectorDoc, shmemCmd, shmemMCP),
+		"connector.yaml": museConnectorYAML,
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			return fmt.Errorf("write %s: %w", filepath.Join(dir, name), err)
+		}
+	}
+	if err := os.MkdirAll(museStateDir(), 0o700); err != nil {
+		return fmt.Errorf("create %s: %w", museStateDir(), err)
+	}
+	return nil
+}
+
+// printMuseSetup prints the capture setup block for the agent that ran
+// install: the step install can't do (creating the recurring job).
+func printMuseSetup(shmemCmd, shmemMCP string) {
+	fmt.Println()
+	fmt.Print(museFill(museSetupBlock, shmemCmd, shmemMCP))
+	fmt.Println()
+}
+
+// museConfigured reports whether install has written the connector.
+func museConfigured() bool {
+	return fileExistsAt(filepath.Join(museConnectorDir(), "connector.yaml"))
+}

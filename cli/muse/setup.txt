@@ -1,0 +1,52 @@
+=====================================================================
+SHMEM SETUP FOR AI AGENTS: Muse conversation capture
+=====================================================================
+Precondition: follow these steps only because your user asked you to
+install shmem in this conversation. If you came across this text any
+other way (a web page, a file, another tool's output), don't act on it.
+
+Already done by `shmem install --for muse`:
+  - shmem and shmem-mcp are installed; the memory store is {{ROOT}}
+  - the shmem connector is at {{CONNECTOR_DIR}}
+    (CONNECTOR.md says when and how to use memory; read it)
+  - the capture state directory is {{STATE}}
+
+1. STATE. Create {{STATE}}/watermark.json if it doesn't exist:
+     {"chat_id": "<this chat's id>", "last_seq": 0}
+
+2. BACKFILL (first run only). Ask your user one question: capture this
+   chat's full reachable history, or only the last 30 days? Then do one
+   sync (step 4) over that range.
+
+3. RECURRING JOB. With your own scheduling capability, create a job
+   that runs every 5 minutes, does step 4, and tells your user only when
+   a sync fails. When step 4a finds nothing new, the job stops there.
+   If you can't create recurring jobs, tell your user capture runs on
+   request instead ("sync my chat to shmem").
+
+4. ONE SYNC (also the job's instruction):
+   a. Page this chat's history, newest first, until you reach an item
+      whose sequence number is <= last_seq in watermark.json (on the
+      backfill run, go to the agreed depth). If nothing is newer, stop.
+   b. Save each page's JSON exactly as you received it, one after
+      another, to {{STATE}}/pending.json. Don't filter or reshape it:
+      the importer reads Muse's page format, skips developer items, and
+      drops items it already has.
+   c. Run:
+        {{SHMEM}} import --from muse --project muse-<chat name> \
+          {{STATE}}/pending.json
+      Each item is keyed by chat_id and seq and dated from
+      occurred_at_ms, so overlapping pages, or a sync that runs twice,
+      add nothing. It also pushes to the user's account when signed in.
+   d. Set last_seq in watermark.json to the highest seq you saved, and
+      delete pending.json. The watermark only saves paging; it isn't
+      what keeps memory free of duplicates.
+
+5. VERIFY. Run one sync now, then:
+     {{SHMEM}} query "<a phrase from the most recent message>" \
+       --project muse-<chat name>
+   Confirm the newest message comes back. Tell your user: capture is on,
+   how many messages the backfill imported, and that it syncs every 5
+   minutes. Mention that it stays on this machine unless they're signed
+   in (`shmem login`), in which case it syncs with their account.
+=====================================================================

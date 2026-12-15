@@ -191,3 +191,22 @@ func askerIdentities(scope RequestScope) []string {
 	}
 	return []string{os.Getenv("SHMEM_CALLER_USER"), cmp.Or(sync.CachedAccount(""), sync.LastAccount())}
 }
+
+// WaitLocalWrites waits up to timeout for the pushes that writes in this
+// process kicked off (drainSoon) to finish. A long-running server never
+// needs it; a one-shot process (shmem-mcp call) does, or it would exit
+// with its write still queued until the next sync from somewhere else.
+// It reports whether the drains finished in time.
+func WaitLocalWrites(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		drains.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}

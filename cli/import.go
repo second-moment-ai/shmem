@@ -37,6 +37,7 @@ func newImportCmd() *cobra.Command {
 	var agwDB string
 	var agwLimit int
 	var agwIncludeSystem bool
+	var museChat string
 
 	cmd := &cobra.Command{
 		Use:   "import",
@@ -57,6 +58,9 @@ Sources:
                  comments on them, via the gh CLI (not reviews on others' PRs)
   agentgateway   Import LLM conversations from an agentgateway request-log database
                  (--db); recovers conversations, not tool calls
+  muse           Import Muse chat history: the pages the Muse agent gets from its
+                 history API, saved as-is, or items one per line. Each item is dated
+                 from itself and keyed by chat and seq, so re-importing is a no-op
 
 Examples:
   # One-shot: probe everything on disk and run every importer that needs
@@ -106,6 +110,9 @@ Examples:
 
   # Explicit ChatGPT export path
   shmem import --from chatgpt ~/Downloads/chat-data-2026-06.zip --project mywork
+
+  # Muse chat items written by the Muse capture job
+  shmem import --from muse --project muse-main ~/.shmem/muse/pending.json
 
   # Files / dirs into the current project
   shmem import --from files ~/notes ~/docs
@@ -236,12 +243,14 @@ Examples:
 				return runImportFiles(args, includeExts, targetProject, dryRun)
 			case "snapshot":
 				return runImportSnapshot(args, targetProject, dryRun)
+			case "muse":
+				return runImportMuse(museImportOpts{paths: args, chatID: museChat, includeDeveloper: agwIncludeSystem, dryRun: dryRun, targetProject: targetProject})
 			case "github":
 				return runImportGithub(ghRepos, ghOrg, sinceStr, dryRun, targetProject, ghPerRepo)
 			case "":
-				return fmt.Errorf("--from is required (supported: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, snapshot, github, agentgateway)")
+				return fmt.Errorf("--from is required (supported: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, snapshot, github, agentgateway, muse)")
 			default:
-				return fmt.Errorf("unsupported source %q (supported: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, snapshot, github, agentgateway)", from)
+				return fmt.Errorf("unsupported source %q (supported: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, snapshot, github, agentgateway, muse)", from)
 			}
 		},
 	}
@@ -261,7 +270,8 @@ Examples:
 	// --from github flags
 	cmd.Flags().StringVar(&agwDB, "db", "", "agentgateway request-log database path (--from agentgateway)")
 	cmd.Flags().IntVar(&agwLimit, "limit", 0, "Stop after this many request-log rows, 0 for all (--from agentgateway)")
-	cmd.Flags().BoolVar(&agwIncludeSystem, "include-system", false, "Import system-role prompt messages too; off by default since system prompts repeat on every call (--from agentgateway)")
+	cmd.Flags().BoolVar(&agwIncludeSystem, "include-system", false, "Import system-role messages too: agentgateway system prompts, which repeat on every call, or Muse developer items (job deliveries, handoffs, runtime notices). Off by default (--from agentgateway, muse)")
+	cmd.Flags().StringVar(&museChat, "muse-chat", "", "Chat id for Muse items that carry no chat_id (--from muse)")
 
 	cmd.Flags().StringArrayVar(&ghRepos, "repo", nil, "Restrict import to repo(s) in OWNER/REPO form; can be repeated (--from github)")
 	cmd.Flags().StringVar(&ghOrg, "org", "", "Restrict import to all repos in this organization (--from github)")

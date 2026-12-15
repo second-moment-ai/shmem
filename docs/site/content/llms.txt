@@ -41,6 +41,7 @@ Each page is short and covers one topic. Everything in one file: https://shmem.s
 
 - [Hosted](https://shmem.secondmoment.ai/docs/latest/hosted/): A shmem account on our server: machines sign in with `shmem login` and stay in sync, with full history on new machines; isolated per user, shared per project.
 - [The Claude app](https://shmem.secondmoment.ai/docs/latest/claude-app/): The shmem connector for claude.ai, Claude Desktop and mobile, for one person or a whole organization; same account as `shmem login`, and turned off in Claude Code where local shmem is signed in.
+- [Muse](https://shmem.secondmoment.ai/docs/latest/muse/): The shmem connector for Muse agents: `shmem install --for muse`, a capture job the agent creates (`shmem import --from muse`), and the MCP tools through `shmem-mcp call`.
 - [Signing in](https://shmem.secondmoment.ai/docs/latest/hosted-setup/): `shmem login` on a first machine, a new machine, over SSH, and to other servers; signing out; which clients reach the account and how.
 - [Team setup (self-hosted)](https://shmem.secondmoment.ai/docs/latest/team-setup/): Deploy the server, create API keys, configure each developer's client, query across the team.
 - [Embedding shmem](https://shmem.secondmoment.ai/docs/latest/embedded/): For apps with their own agents — provision a private shmem account per end user, mint short-lived per-user session keys, and run shmem as remote MCP or bundled local.

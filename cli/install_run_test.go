@@ -34,10 +34,19 @@ func installSandbox(t *testing.T) (root, claudeDir, binDir string) {
 	}
 	t.Setenv("PATH", binDir+":/usr/bin:/bin")
 	for _, k := range []string{"CLAUDECODE", "CODEX_SANDBOX_NETWORK_DISABLED", "SHMEM_LLM_PROVIDER", "SHMEM_PROVIDER",
-		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"} {
+		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "MUSE_WORKSPACE", "HATCH_API_SOCKET"} {
 		t.Setenv(k, "")
 		_ = os.Unsetenv(k)
 	}
+	for _, kv := range os.Environ() {
+		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "JARVIS_") {
+			t.Setenv(k, "")
+			_ = os.Unsetenv(k)
+		}
+	}
+	prevOpt := museOptRoot
+	museOptRoot = base
+	t.Cleanup(func() { museOptRoot = prevOpt })
 	t.Setenv("SHMEM_OLLAMA_URL", "http://127.0.0.1:1")
 	return root, claudeDir, binDir
 }
@@ -318,5 +327,95 @@ func TestInstall_ForAbsentAgentDoesNotSayFound(t *testing.T) {
 	out := runInstallCaptured(t, installOpts{host: "gemini-cli", noImport: true})
 	if strings.Contains(out, "Gemini CLI found") || !strings.Contains(out, "Gemini CLI: installed") {
 		t.Errorf("want the wiring reported without \"found\":\n%s", out)
+	}
+}
+
+// Muse has no binary and no hooks: install finds its workspace, writes
+// shmem's connector there, and hands the capture job to the agent as a
+// setup block.
+func TestInstall_ForMuseWritesConnectorAndPrintsSetup(t *testing.T) {
+	root, _, _ := installSandbox(t)
+	ws := filepath.Join(t.TempDir(), "workspace")
+	t.Setenv("MUSE_WORKSPACE", ws)
+
+	out := runInstallCaptured(t, installOpts{host: "muse", noImport: true})
+
+	conn := filepath.Join(ws, "custom-connectors", "custom.shmem")
+	doc, err := os.ReadFile(filepath.Join(conn, "CONNECTOR.md"))
+	if err != nil {
+		t.Fatalf("CONNECTOR.md not written: %v", err)
+	}
+	if strings.Contains(string(doc), "{{") {
+		t.Errorf("CONNECTOR.md has unfilled placeholders:\n%s", doc)
+	}
+	for _, want := range []string{"ask_memory", "call recall_memory", "SHMEM_CALLER_AGENT=muse"} {
+		if !strings.Contains(string(doc), want) {
+			t.Errorf("CONNECTOR.md missing %q", want)
+		}
+	}
+	yaml, err := os.ReadFile(filepath.Join(conn, "connector.yaml"))
+	if err != nil || !strings.Contains(string(yaml), "include_in_prompt: true") {
+		t.Errorf("connector.yaml: %v\n%s", err, yaml)
+	}
+	if st, err := os.Stat(filepath.Join(root, "muse")); err != nil || !st.IsDir() {
+		t.Errorf("capture state dir not created: %v", err)
+	}
+	for _, want := range []string{
+		"Muse: installed the shmem connector",
+		"once its agent creates the capture job",
+		"SHMEM SETUP FOR AI AGENTS",
+		"only because your user asked you",
+		"import --from muse",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("install output missing %q:\n%s", want, out)
+		}
+	}
+	if !strings.Contains(strings.Join(detectConfiguredHosts(), ","), "muse") {
+		t.Error("status should report muse as configured")
+	}
+}
+
+// A plain install, as a Muse agent runs it, detects the Muse runtime by
+// any of its markers.
+func TestInstall_DetectsMuse(t *testing.T) {
+	for name, mark := range map[string]func(t *testing.T){
+		"api socket":  func(t *testing.T) { t.Setenv("HATCH_API_SOCKET", "/run/hatch.sock") },
+		"JARVIS_ var": func(t *testing.T) { t.Setenv("JARVIS_USER_TIMEZONE", "America/New_York") },
+		"opt dirs": func(t *testing.T) {
+			for _, d := range []string{"muse", "hatch"} {
+				if err := os.MkdirAll(filepath.Join(museOptRoot, "opt", d), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
+		"connectors dir": func(t *testing.T) {
+			if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), "workspace", "custom-connectors"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			installSandbox(t)
+			if musePresent() {
+				t.Fatal("Muse detected before any marker was set")
+			}
+			mark(t)
+			out := runInstallCaptured(t, installOpts{noImport: true})
+			if !strings.Contains(out, "Muse found") || !strings.Contains(out, "SHMEM SETUP FOR AI AGENTS") {
+				t.Errorf("Muse not detected:\n%s", out)
+			}
+		})
+	}
+}
+
+// /opt/muse alone, without /opt/hatch, isn't Muse.
+func TestInstall_OneOptDirIsNotMuse(t *testing.T) {
+	installSandbox(t)
+	if err := os.MkdirAll(filepath.Join(museOptRoot, "opt", "muse"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if musePresent() {
+		t.Error("/opt/muse alone should not count as Muse")
 	}
 }
