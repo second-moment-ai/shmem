@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/second-moment-ai/shmem/internal/migrate"
 	"io"
 	"os"
 	"os/exec"
@@ -79,7 +80,7 @@ var agentConnectImports = map[string]string{
 
 // agentsSeenStateName names the record of which agents have connected
 // (see projects.ReadLocalState).
-const agentsSeenStateName = "agents.json"
+const agentsSeenStateName = migrate.AgentsState
 
 // agentsSeenPath is where older releases kept the record. The lock that
 // serializes connecting is still the file beside that path.

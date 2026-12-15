@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/second-moment-ai/shmem/internal/migrate"
 	"io/fs"
 	"log"
 	"net"
@@ -94,6 +95,33 @@ func Main(o Options) {
 
 	if len(os.Args) > 1 && os.Args[1] == "accounts" {
 		if err := runAccounts(os.Stdout, shmemRoot(), os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	// migrate [--revert]: bring every account under the root, and the
+	// root itself, up to the layout this build uses (or hand them back).
+	// Accounts also migrate when first used; this finishes the rest and
+	// reports the ones that fail.
+	if len(os.Args) > 1 && os.Args[1] == "migrate" {
+		revert := false
+		args := os.Args[2:]
+		for i := 0; i < len(args); i++ {
+			switch a := strings.TrimPrefix(args[i], "-"); {
+			case a == "-revert" || a == "revert":
+				revert = true
+			case a == "-all" || a == "all":
+			case a == "-root" || a == "root":
+				i++ // its value; ApplyRootFlag has read it
+			case strings.HasPrefix(a, "-root=") || strings.HasPrefix(a, "root="):
+			default:
+				fmt.Fprintln(os.Stderr, "usage: shmem-mcp migrate [--revert] [--root DIR]")
+				os.Exit(2)
+			}
+		}
+		if err := migrate.All(os.Stdout, shmemRoot(), revert); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

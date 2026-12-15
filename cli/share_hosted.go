@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/second-moment-ai/shmem/internal/migrate"
 	"io"
 	"os"
 	"strings"
@@ -204,7 +205,7 @@ func shareWorkspaceMoved() bool {
 
 // shareMoveStateName names the record of which servers this machine's
 // sharing workspace has moved to (see projects.ReadLocalState).
-const shareMoveStateName = "share-workspace.json"
+const shareMoveStateName = migrate.ShareWorkspaceState
 
 func loadShareMoveState() shareMoveState {
 	var st shareMoveState
