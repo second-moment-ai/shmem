@@ -1,0 +1,56 @@
+# Label issues and pull requests opened by people outside the maintainer team
+# `community`, so contributions from the community are easy to find, filter,
+# and follow (a notification subscription can require the label).
+#
+# "Outside the team" means the author has less than write access to this
+# repository. That is checked through the API rather than read from the
+# event's author_association, which shows a maintainer whose organization
+# membership is private as a plain CONTRIBUTOR. Bots (Dependabot and the like)
+# are skipped.
+#
+# Pull requests need pull_request_target: a pull_request run from a fork gets
+# a read-only token and could not add the label. This job never checks out or
+# runs the pull request's code, and the only event values it reads (number,
+# author login and type) reach the shell through env, not template expansion.
+name: Community label
+
+on:
+  issues:
+    types: [opened]
+  pull_request_target:  # zizmor: ignore[dangerous-triggers] no checkout; reads only number and author
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Label if the author is outside the team
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.issue.user.login || github.event.pull_request.user.login }}
+          AUTHOR_TYPE: ${{ github.event.issue.user.type || github.event.pull_request.user.type }}
+        run: |
+          set -euo pipefail
+          if [ "$AUTHOR_TYPE" = "Bot" ]; then
+            echo "$AUTHOR is a bot; not labeling."
+            exit 0
+          fi
+          # admin and maintain report as admin and write here; a
+          # non-collaborator reports read (public repo) or none.
+          perm=$(gh api "repos/$REPO/collaborators/$AUTHOR/permission" --jq .permission 2>/dev/null || echo none)
+          case "$perm" in
+            admin|write)
+              echo "$AUTHOR has $perm access; not labeling."
+              ;;
+            *)
+              echo "$AUTHOR has $perm access; labeling #$NUMBER community."
+              gh api "repos/$REPO/issues/$NUMBER/labels" -f 'labels[]=community' >/dev/null
+              ;;
+          esac
