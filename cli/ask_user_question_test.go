@@ -105,7 +105,8 @@ func TestParseClaudeSession_AskUserQuestionAnswers(t *testing.T) {
 	if f.Content != askAnswersText {
 		t.Errorf("content =\n%s\nwant\n%s", f.Content, askAnswersText)
 	}
-	if f.Metadata["session_id"] != "test-session" || f.Metadata["imported_from"] != "claude" || f.CallerAgent != "claude-code" {
+	if f.Metadata["session_id"] != "test-session" || f.Metadata["imported_from"] != "claude" || f.CallerAgent != "claude-code" ||
+		f.Metadata["capture"] != askUserQuestionCapture {
 		t.Errorf("fact = %+v", f)
 	}
 	if f.Timestamp.Format("15:04:05") != "10:00:30" {
@@ -135,38 +136,57 @@ func TestParseClaudeSession_AskUserQuestionShmemignore(t *testing.T) {
 	}
 }
 
-// The tool-use hook stores an AskUserQuestion answer as the user's words,
-// with the same text the importer produces, so importing the session
-// afterwards finds it already stored.
-func TestHookToolUse_AskUserQuestionIsUserFact(t *testing.T) {
+// askHookEnv points hook captures at a fresh store and returns its path.
+func askHookEnv(t *testing.T) string {
+	t.Helper()
 	storePath := filepath.Join(t.TempDir(), "store")
 	t.Setenv("SHMEM_TREE_PATH", storePath)
 	t.Setenv("SHMEM_ROOT", t.TempDir())
 	t.Setenv("SHMEM_INCOGNITO", "")
 	t.Setenv(hookDedupDisableEnv, "off")
 	recordSpawns(t)
+	return storePath
+}
 
+func runAskHook(t *testing.T, toolUseID string, result any) {
+	t.Helper()
 	err := runHookCmd(t, newHookToolUseCmd(), map[string]any{
 		"tool_name":     "AskUserQuestion",
 		"tool_input":    map[string]any{"questions": askResult()["questions"]},
-		"tool_response": askResult(),
-		"tool_use_id":   "toolu_ask",
+		"tool_response": result,
+		"tool_use_id":   toolUseID,
 		"session_id":    "sess-ask",
 		"cwd":           t.TempDir(),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+}
 
+func askStoredFacts(t *testing.T, storePath string) (*db.MemoryDB, []types.Fact) {
+	t.Helper()
 	memDB, err := db.Open(storePath, llm.NewMockLLM(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer memDB.Close()
+	t.Cleanup(func() { memDB.Close() })
 	facts, err := memDB.Store.All()
 	if err != nil {
 		t.Fatal(err)
 	}
+	return memDB, facts
+}
+
+// The tool-use hook stores an AskUserQuestion answer as the user's words,
+// marked as not typed, with the same text the importer produces, so
+// importing the session afterwards finds it already stored. A replayed
+// delivery of the same call stores nothing new.
+func TestHookToolUse_AskUserQuestionIsUserFact(t *testing.T) {
+	storePath := askHookEnv(t)
+	runAskHook(t, "toolu_ask", askResult())
+	runAskHook(t, "toolu_ask", askResult()) // replayed hook, no transcript to find the entry in
+
+	memDB, facts := askStoredFacts(t, storePath)
 	if len(facts) != 1 {
 		t.Fatalf("got %d facts, want 1", len(facts))
 	}
@@ -174,15 +194,31 @@ func TestHookToolUse_AskUserQuestionIsUserFact(t *testing.T) {
 	if f.Source != types.SourceUser || f.Content != askAnswersText {
 		t.Errorf("fact = %s %q, want user %q", f.Source, f.Content, askAnswersText)
 	}
+	if f.Metadata["capture"] != askUserQuestionCapture {
+		t.Errorf("capture = %q, want %q", f.Metadata["capture"], askUserQuestionCapture)
+	}
 
 	d, err := loadImportDedup(memDB)
 	if err != nil {
 		t.Fatal(err)
 	}
 	imported := types.Fact{Content: askAnswersText, Source: types.SourceUser, Timestamp: f.Timestamp,
-		Metadata: map[string]string{"imported_from": "claude", "session_id": "sess-ask"}}
+		Metadata: map[string]string{"imported_from": "claude", "session_id": "sess-ask", "capture": askUserQuestionCapture}}
 	if !d.seen(imported) {
 		t.Error("importing the session would store the answer twice")
+	}
+}
+
+// A short answer is kept: the hook's minimum length is for tool facts.
+func TestHookToolUse_AskUserQuestionShortAnswerKept(t *testing.T) {
+	storePath := askHookEnv(t)
+	runAskHook(t, "toolu_short", map[string]any{
+		"questions": []any{map[string]any{"question": "Merge?"}},
+		"answers":   map[string]any{"Merge?": "Yes"},
+	})
+	_, facts := askStoredFacts(t, storePath)
+	if len(facts) != 1 || facts[0].Content != "Q: Merge?\nA: Yes" || facts[0].Source != types.SourceUser {
+		t.Errorf("facts = %+v, want the short answer as a user fact", facts)
 	}
 }
 

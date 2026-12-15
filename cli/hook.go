@@ -264,21 +264,25 @@ func newHookToolUseCmd() *cobra.Command {
 			// it as their words, the way the importer does, not as tool
 			// output. A result with no answer falls through to the usual
 			// tool fact.
+			// An answer is always kept, however short: the minimum
+			// length is for tool summaries.
 			source := types.SourceTool
+			var extra map[string]string
 			content := ""
 			if payload.ToolName == askUserQuestionTool {
 				if content = formatAskUserQuestionAnswers(payload.ToolResponse); content != "" {
 					source = types.SourceUser
+					extra = map[string]string{"capture": askUserQuestionCapture}
 				}
 			}
 			if content == "" {
 				content = formatToolUseFact(payload)
-			}
-			if content == "" {
-				return run.skip(skipEmpty)
-			}
-			if len(content) < 20 {
-				return run.skip(skipShort)
+				if content == "" {
+					return run.skip(skipEmpty)
+				}
+				if len(content) < 20 {
+					return run.skip(skipShort)
+				}
 			}
 
 			seed := payload.SessionID + "\x00" + payload.ToolUseID
@@ -291,7 +295,7 @@ func newHookToolUseCmd() *cobra.Command {
 
 			agent := resolveCallerAgent(cmd)
 			return saveToMemoryMeta(content, source, payload.Cwd, agent, payload.SessionID,
-				messageFields(msgHookTool, agent, input, sessionFields(input, nil)))
+				messageFields(msgHookTool, agent, input, sessionFields(input, extra)))
 		},
 	}
 }

@@ -16,6 +16,12 @@ import (
 // hook store it as a user fact.
 const askUserQuestionTool = "AskUserQuestion"
 
+// askUserQuestionCapture is the "capture" metadata on an answer fact. It
+// is the user's, but not a message they typed: staging looks for the
+// typed request that began a moment and passes over user facts marked
+// this way, as it does add_memory notes.
+const askUserQuestionCapture = "ask_user_question"
+
 // askUserQuestionResult is the result of an AskUserQuestion call: the
 // record's toolUseResult in a transcript, and tool_response in a
 // PostToolUse hook payload. answers maps each question's text to the
@@ -144,6 +150,6 @@ func askUserQuestionFact(rec claudeRecord, askIDs map[string]bool, sessionID str
 		Timestamp:   ts,
 		CallerUser:  callerUser,
 		CallerAgent: "claude-code",
-		Metadata:    map[string]string{"imported_from": "claude", "session_id": sessionID},
+		Metadata:    map[string]string{"imported_from": "claude", "session_id": sessionID, "capture": askUserQuestionCapture},
 	}, true
 }
