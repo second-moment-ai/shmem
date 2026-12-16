@@ -272,7 +272,8 @@ func newHookToolUseCmd() *cobra.Command {
 			if payload.ToolName == askUserQuestionTool {
 				if content = formatAskUserQuestionAnswers(payload.ToolResponse); content != "" {
 					source = types.SourceUser
-					extra = map[string]string{"capture": askUserQuestionCapture}
+					extra = map[string]string{}
+					types.SetCapture(extra, askUserQuestionCapture)
 				}
 			}
 			if content == "" {

@@ -45,11 +45,11 @@ func TestDerivationOf(t *testing.T) {
 
 	// A revision of one fact is its edited copy; an edited distillation
 	// is still written from its sources.
-	edited := types.Fact{ID: "e1", Metadata: map[string]string{"distilled_from": "orig", MetaEditedFrom: "orig"}}
+	edited := types.Fact{ID: "e1", Metadata: map[string]string{"distilled_from": "orig", types.MetaEditedFrom: "orig"}}
 	if got := p.DerivationOf(edited); got.Kind != DerivedEdited || !reflect.DeepEqual(got.SourceIDs, []string{"orig"}) {
 		t.Errorf("edited: %+v", got)
 	}
-	editedDraft := types.Fact{ID: "e2", Metadata: map[string]string{"distilled_from": "s1,s2", MetaEditedFrom: "d1"}}
+	editedDraft := types.Fact{ID: "e2", Metadata: map[string]string{"distilled_from": "s1,s2", types.MetaEditedFrom: "d1"}}
 	if got := p.DerivationOf(editedDraft); got.Kind != DerivedDistilled || !reflect.DeepEqual(got.SourceIDs, []string{"s1", "s2"}) {
 		t.Errorf("edited distillation: %+v", got)
 	}
@@ -62,7 +62,7 @@ func TestShippedAsEdited(t *testing.T) {
 	p, ids := newTestPublisher(t)
 	src := string(ids[0])
 	copyID, err := p.MintFact("Root cause: the burst clamp used the wrong field", "",
-		map[string]string{"distilled_from": src, MetaEditedFrom: src})
+		map[string]string{"distilled_from": src, types.MetaEditedFrom: src})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestRedactedEditsKeepTheirOriginal(t *testing.T) {
 	p, ids := newTestPublisher(t)
 	src := string(ids[0])
 	writeProjectIgnore(t, p.Root, "team-memories", "s/tok-[0-9]+/[TOKEN]/g\n")
-	edited, err := p.MintFact("the clamp needs tok-1234", "", map[string]string{"distilled_from": src, MetaEditedFrom: src})
+	edited, err := p.MintFact("the clamp needs tok-1234", "", map[string]string{"distilled_from": src, types.MetaEditedFrom: src})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,5 +273,31 @@ func TestShippedAsPartlyNarrated(t *testing.T) {
 	}
 	if got, want := p.ShippedAs(string(ids[1])), []Shipped{{"team-memories", string(l1), ShippedNarrated}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("the narrated fact: got %+v, want %+v (its own first line, not the share's first fact)", got, want)
+	}
+}
+
+// An edited copy names its original under both names of the key (phase 1
+// of its move to shmem_edited_from), and is read by either: a copy
+// written by an older release (edited_from) or a later one
+// (shmem_edited_from alone) is still an edited copy.
+func TestEditedFromByEitherName(t *testing.T) {
+	p, _ := newTestPublisher(t)
+	for _, key := range []string{types.LegacyMetaEditedFrom, types.MetaEditedFrom} {
+		f := types.Fact{ID: "e1", Metadata: map[string]string{"distilled_from": "orig", key: "orig"}}
+		if got := p.DerivationOf(f); got.Kind != DerivedEdited {
+			t.Errorf("%s: %+v, want edited", key, got)
+		}
+		if got := p.EditedFrom(f); got != "orig" {
+			t.Errorf("%s: EditedFrom = %q, want orig", key, got)
+		}
+	}
+}
+
+// A share event carries its kind under both names, so a release that
+// reads only the legacy name still knows it.
+func TestEventFactWritesBothKindNames(t *testing.T) {
+	ev := EventFact("share", "alice", []string{"f1"})
+	if ev.Metadata[types.MetaKind] != types.KindShareEvent || ev.Metadata[types.LegacyMetaKind] != types.KindShareEvent {
+		t.Errorf("event metadata = %v, want the kind under both names", ev.Metadata)
 	}
 }

@@ -554,9 +554,15 @@ func createTables(db *sql.DB) error {
 		-- memories, and the counts that leave them out subtract them from
 		-- index-only totals. This partial index holds only them, so
 		-- finding them never reads a fact row: its WHERE must match
-		-- isShareEvent exactly for SQLite to use it.
+		-- isShareEvent exactly for SQLite to use it. It knows a share
+		-- event by either name of its kind (types.IsShareEvent). The
+		-- index before it (idx_facts_share_events, the legacy name alone)
+		-- stays for binaries up to v0.3.52 that open the same store; the
+		-- release that stops writing the legacy name can drop it.
 		CREATE INDEX IF NOT EXISTS idx_facts_share_events ON facts(source, timestamp, id)
 			WHERE json_valid(metadata) AND json_extract(metadata, '$.kind') = 'share-event';
+		CREATE INDEX IF NOT EXISTS idx_facts_share_events_v2 ON facts(source, timestamp, id)
+			WHERE json_valid(metadata) AND (json_extract(metadata, '$.shmem_kind') = 'share-event' OR json_extract(metadata, '$.kind') = 'share-event');
 		-- The "shmem_kind" metadata key, as types.MetaFilter.SQL writes it
 		-- (the text must match for SQLite to use the index). Recall leaves
 		-- out read facts (shmem_kind=read) by default, so every recall
@@ -1862,7 +1868,7 @@ func (s *FactStore) RenameProject(from, to string) (int, error) {
 // but with zero facts) are not in the returned map; callers can union with
 // the registry to show those.
 //
-// Share events (kind=share-event: share, unshare and delete bookkeeping)
+// Share events (types.IsShareEvent: share, unshare and delete bookkeeping)
 // are not counted. Each share places one in its target, so counting them
 // reported a one-fact share as two facts.
 func (s *FactStore) FactCountsByProject() (map[string]int, error) {
@@ -1909,14 +1915,25 @@ func (s *FactStore) FactCountsByProject() (map[string]int, error) {
 }
 
 // isShareEvent is a WHERE condition on facts that holds for share events
-// (kind=share-event: share, unshare and delete bookkeeping), which are not
-// memories. It matches idx_facts_share_events' WHERE exactly, so queries
-// that use it read only that index. Use it on the unaliased facts table.
-const isShareEvent = `json_valid(metadata) AND json_extract(metadata, '$.kind') = 'share-event'`
+// (types.IsShareEvent: share, unshare and delete bookkeeping), which are
+// not memories. It matches idx_facts_share_events_v2's WHERE exactly, so
+// queries that use it read only that index. Use it on the unaliased
+// facts table.
+const isShareEvent = `json_valid(metadata) AND (json_extract(metadata, '$.shmem_kind') = 'share-event' OR json_extract(metadata, '$.kind') = 'share-event')`
+
+// shareEventKind is an SQL expression over the metadata column m: the
+// text share-event for a share event, by either name of its kind, and
+// the empty string for anything else, including metadata that is NULL
+// or not JSON.
+func shareEventKind(m string) string {
+	return `CASE WHEN NOT json_valid(` + m + `) THEN ''
+		WHEN json_extract(` + m + `, '$.shmem_kind') = 'share-event' OR json_extract(` + m + `, '$.kind') = 'share-event' THEN 'share-event'
+		ELSE '' END`
+}
 
 // notShareEvent leaves share events out, for queries that read fact rows
-// anyway. Metadata that is NULL or not JSON is not a share event.
-const notShareEvent = `IFNULL(CASE WHEN json_valid(facts.metadata) THEN json_extract(facts.metadata, '$.kind') END, '') != 'share-event'`
+// anyway.
+var notShareEvent = shareEventKind("facts.metadata") + ` = ''`
 
 // Delete removes a fact by ID. Returns true if the fact existed.
 func (s *FactStore) Delete(id types.FactID) (bool, error) {
@@ -2769,6 +2786,7 @@ func (s *FactStore) OwnSpan(account, stamp string) (n int, first, last time.Time
 			WHEN EXISTS (SELECT 1 FROM json_each(facts.metadata) WHERE type NOT IN ('text', 'null')) THEN 0
 			WHEN json_type(metadata, '$.`+ViaKey+`') = 'text' AND json_extract(metadata, '$.`+ViaKey+`') != '' THEN 1
 			WHEN json_type(metadata, '$.kind') = 'text' AND json_extract(metadata, '$.kind') = 'share-event' THEN 1
+			WHEN json_type(metadata, '$.shmem_kind') = 'text' AND json_extract(metadata, '$.shmem_kind') = 'share-event' THEN 1
 			ELSE 0 END = 0
 		AND owner_user IN ('', ?, ?)`, account, stamp)
 	if err != nil {

@@ -27,6 +27,7 @@ func TestOwnSpanUndecodableMetadata(t *testing.T) {
 		`{"via":"team/proj","note":null}`:  false, // null decodes; the marker stands
 		`{"via":"team/proj"}`:              false, // a plain replica
 		`{"kind":"share-event"}`:           false, // a share event
+		`{"shmem_kind":"share-event"}`:     false, // a share event, by its new name
 		`{"kind":"share-event","n":3}`:     true,  // undecodable: no kind either
 	}
 	want := 0
@@ -42,7 +43,7 @@ func TestOwnSpanUndecodableMetadata(t *testing.T) {
 		if err != nil {
 			t.Fatalf("get: %v", err)
 		}
-		if skipped := f.Metadata[ViaKey] != "" || f.Metadata["kind"] == "share-event"; skipped == own {
+		if skipped := f.Metadata[ViaKey] != "" || types.IsShareEvent(f.Metadata); skipped == own {
 			t.Fatalf("%s: scanFact metadata=%v, test expects own=%v", meta, f.Metadata, own)
 		}
 		if own {

@@ -698,3 +698,22 @@ func TestRankIndex_GoneWithoutKeysClears(t *testing.T) {
 		t.Errorf("%d deletes still queued", n)
 	}
 }
+
+// A share event is bookkeeping and never ranked, by either name of its
+// kind.
+func TestRankIndex_SkipsShareEventsByEitherName(t *testing.T) {
+	s, err := Open(tempDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rawWrite(t, s.db, "legacy", "an event about fact_idents", `{"kind":"share-event"}`)
+	rawWrite(t, s.db, "renamed", "an event about fact_idents", `{"shmem_kind":"share-event"}`)
+	rawWrite(t, s.db, "note", "a note about fact_idents", "")
+	if _, err := s.IndexRanking(0); err != nil {
+		t.Fatal(err)
+	}
+	if got := identIDs(t, s, "fact idents"); !slices.Equal(got, []string{"note"}) {
+		t.Errorf("ranked facts = %v, want only the note", got)
+	}
+}

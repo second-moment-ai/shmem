@@ -17,11 +17,12 @@ const (
 	DerivedEdited    = "edited"    // a revision of one source, edited by hand when it was shared
 )
 
-// MetaEditedFrom names the one fact an edited share stands in for: a
-// share given edited text ships a new fact, which carries this beside
-// its distilled_from. It is the sharer's own bookkeeping and never
-// travels with the fact (the wire metadata allowlist leaves it out).
-const MetaEditedFrom = "edited_from"
+// An edited share names the one fact it stands in for under
+// types.MetaEditedFrom (read with types.EditedFrom, which also accepts
+// the legacy edited_from): a share given edited text ships a new fact,
+// which carries it beside its distilled_from. It is the sharer's own
+// bookkeeping and never travels with the fact (the wire metadata
+// allowlist leaves it out).
 
 // Derivation is what a fact was made from. It is the sharer's private
 // provenance: the ids name facts only the sharer can open, so it is
@@ -67,7 +68,7 @@ func (p Publisher) DerivationOf(f types.Fact) Derivation {
 		d := Derivation{Kind: DerivedDistilled, SourceIDs: splitFactIDs(df)}
 		// A revision of one fact is an edited copy of it; an edited
 		// distillation is still written from its sources.
-		if from := f.Metadata[MetaEditedFrom]; from != "" && slices.Equal(d.SourceIDs, []string{from}) {
+		if from := types.EditedFrom(f.Metadata); from != "" && slices.Equal(d.SourceIDs, []string{from}) {
 			d.Kind = DerivedEdited
 		}
 		return d
@@ -104,12 +105,12 @@ func (p Publisher) redactedSource(id types.FactID) string {
 
 // EditedFrom is the fact an edit of f stands in for: f itself, unless f
 // is a copy that shipped in another fact's place, whose edit is a
-// revision of that original: an edited copy (its edited_from), a copy
+// revision of that original: an edited copy (types.EditedFrom), a copy
 // the share filters redacted (the ledger's redacted_source), or a
 // redacted nomination's stand-in. So amending a copy keeps the original
 // linked to what its target holds.
 func (p Publisher) EditedFrom(f types.Fact) string {
-	if from := f.Metadata[MetaEditedFrom]; from != "" {
+	if from := types.EditedFrom(f.Metadata); from != "" {
 		return from
 	}
 	if from := standInSource(f); from != "" {
@@ -205,7 +206,7 @@ func (p Publisher) ShippedAs(factID string) []Shipped {
 				if err != nil || f == nil {
 					continue
 				}
-				if f.Metadata[MetaEditedFrom] == factID {
+				if types.EditedFrom(f.Metadata) == factID {
 					// A revision shared in its place, by the share that
 					// minted it or by a later one sharing the copy itself.
 					out = append(out, Shipped{Target: e.Target, FactID: e.Selector, Form: ShippedEdited})

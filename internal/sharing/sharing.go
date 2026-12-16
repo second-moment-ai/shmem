@@ -20,7 +20,7 @@
 // (`shmem project share`), managed separately from the act of sharing.
 //
 // Space-log events ride the data plane: each share / unshare also
-// shares a `kind=share-event` fact into the target, so the
+// shares a share-event fact (types.IsShareEvent) into the target, so the
 // audience-visible history replicates with the memberships — and an
 // unshare event doubles as the tombstone that tells pulling clients to
 // drop their local membership (see sync.ApplyShareEvents). Events carry
@@ -977,7 +977,9 @@ func (p Publisher) mintFiltered(srcFacts []types.Fact, filtered []string) ([]typ
 		redacted := p.standIn(f, filtered[i], "share-filter")
 		// Provenance carries over: a redacted revision is still the
 		// edited copy of its original (see ShippedAs).
-		for _, k := range []string{"distilled_from", MetaEditedFrom} {
+		// Each key is copied as it is: a legacy edited_from alone may be
+		// the user's own, and stays under its own name.
+		for _, k := range []string{"distilled_from", types.MetaEditedFrom, types.LegacyMetaEditedFrom} {
 			if v := f.Metadata[k]; v != "" {
 				redacted.Metadata[k] = v
 			}
@@ -1152,12 +1154,12 @@ func (p Publisher) buildEventFact(event string, factIDs []string) types.Fact {
 func EventFact(event, actor string, factIDs []string) types.Fact {
 	content := fmt.Sprintf("[share-event] %s %d fact(s) by %s", event, len(factIDs), actor)
 	meta := map[string]string{
-		"kind":     "share-event",
 		"event":    event,
 		"fact_ids": strings.Join(factIDs, ","),
 		"count":    strconv.Itoa(len(factIDs)),
 		"actor":    actor,
 	}
+	types.MarkShareEvent(meta)
 	return types.Fact{
 		ID:         types.NewFactID(),
 		Content:    content,
@@ -1691,7 +1693,7 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 	for _, f := range facts {
 		// A delete or unsync event is bookkeeping for the account's own
 		// machines, not sharing history, and names facts never shared.
-		if f.Metadata["kind"] != "share-event" || sync.IsOwnRootEvent(f) {
+		if !types.IsShareEvent(f.Metadata) || sync.IsOwnRootEvent(f) {
 			continue
 		}
 		if project != "" && f.Project != project {

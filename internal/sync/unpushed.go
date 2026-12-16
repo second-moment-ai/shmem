@@ -30,7 +30,7 @@ func OwnFact(f types.Fact, account, stamp string) bool {
 // what the push queue sends and what login counts; share events are
 // bookkeeping, not memories.
 func UploadableFact(f types.Fact, account, stamp string) bool {
-	return f.Metadata["kind"] != "share-event" && OwnFact(f, account, stamp)
+	return !types.IsShareEvent(f.Metadata) && OwnFact(f, account, stamp)
 }
 
 // FullUploadFact reports whether a full upload (push --all, a first

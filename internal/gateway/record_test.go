@@ -281,7 +281,7 @@ func TestParseCompletionEmpty(t *testing.T) {
 // Storing a write would file every deliberate memory twice; the admin
 // tools carry nothing to remember.
 func TestSelfObservationIsNotStored(t *testing.T) {
-	for _, tool := range []string{"add_memory", "shmem_add_memory", "add_memory_batch", "get_stats", "shmem_list_projects"} {
+	for _, tool := range []string{"add_memory", "shmem_add_memory", "add_memory_batch", "replicate_memory", "replicate_memory_batch", "get_stats", "shmem_list_projects"} {
 		r := Record{ToolName: tool, ToolArgs: `{"query":"x"}`, ToolResult: `{"found":4}`, Attrs: map[string]string{}}
 		if got := len(r.ToFacts(NewDeduper(), Options{})); got != 0 {
 			t.Errorf("%s stored %d facts; shmem's own write and admin tools must not be ingested", tool, got)

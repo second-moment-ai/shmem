@@ -45,7 +45,7 @@ import (
 // Key is the metadata key the label lives under; Kind is its value on a
 // read fact.
 const (
-	Key  = types.ReservedMetaPrefix + "kind"
+	Key  = types.MetaKind
 	Kind = "read"
 )
 

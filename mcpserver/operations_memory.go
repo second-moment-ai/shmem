@@ -27,6 +27,7 @@ func init() {
 	}
 	for tool, names := range map[string][]string{
 		"add_memory":    {"memories.add"},
+		replicateTool:   {"memories.add"},
 		"ask_memory":    {"memories.ask"},
 		"recall_memory": {"memories.recall"},
 		"delete_memory": {"memories.delete"},
@@ -61,6 +62,9 @@ type mcpCall struct {
 	// ask or recall it made records (nil when the usage log is off).
 	mcp  bool
 	read *usage.Read
+	// replicated marks a write that replicates a fact already stored
+	// (addReplicateTools), whose metadata may carry shmem_ keys.
+	replicated bool
 }
 
 type mcpCallKey struct{}
@@ -160,10 +164,10 @@ var opMemoriesAdd = &ops.Op[AddInput, MemoryResult]{
 			return MemoryResult{}, err
 		}
 		// Keys under shmem_ are shmem's own (see types.ReservedMetaPrefix):
-		// an agent may not write them. A replicated insert (sync pushing
-		// a fact already stored, which carries its dedup_key) brings them
-		// with the fact.
-		if in.DedupKey == "" {
+		// an agent may not write them. Only replication (replicate_memory,
+		// and older clients' sync pushes; see legacySyncPush) brings them
+		// with the fact it copies.
+		if !mcpCallOf(ctx).replicated {
 			if err := types.CheckClientMetaKeys(in.Metadata); err != nil {
 				return MemoryResult{}, classifyMemory(err)
 			}
@@ -178,9 +182,7 @@ var opMemoriesAdd = &ops.Op[AddInput, MemoryResult]{
 			if meta == nil {
 				meta = map[string]string{}
 			}
-			if meta["capture"] == "" {
-				meta["capture"] = "add_memory"
-			}
+			types.SetCapture(meta, "add_memory")
 		}
 		// A bad timestamp falls back to server-now rather than rejecting
 		// the write: pending-queue replay should never fail on a

@@ -1766,7 +1766,7 @@ func noProjectHits(facts []types.Fact, sets projectSets, project string) bool {
 // through joinedSpaceMembers. Share-event records are the spaces'
 // ledger, not memory, and stay out.
 func inJoinedSpace(spaces map[types.FactID]bool, f types.Fact) bool {
-	return spaces[f.ID] && f.Metadata["kind"] != "share-event"
+	return spaces[f.ID] && !types.IsShareEvent(f.Metadata)
 }
 
 // temporalIndexStatus renders the temporal index size, distinguishing the

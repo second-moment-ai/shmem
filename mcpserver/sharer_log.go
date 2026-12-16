@@ -28,7 +28,7 @@ import (
 // isSharerLogEvent reports whether fact metadata is a share or unshare
 // event, the events a sharer's log shows.
 func isSharerLogEvent(meta map[string]string) bool {
-	if meta["kind"] != "share-event" {
+	if !types.IsShareEvent(meta) {
 		return false
 	}
 	ev := meta["event"]

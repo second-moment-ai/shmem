@@ -38,10 +38,12 @@ type SessionDigestInput struct {
 func sessionDigestBatch(input SessionDigestInput) []BatchAddFact {
 	out := make([]BatchAddFact, 0, len(input.Facts))
 	for _, content := range input.Facts {
+		meta := map[string]string{}
+		types.SetCapture(meta, "session_digest")
 		out = append(out, BatchAddFact{
 			Content:  content,
 			Source:   "llm",
-			Metadata: writeStamps(mcpClient{}, map[string]string{"capture": "session_digest"}, input.AppProject, ""),
+			Metadata: writeStamps(mcpClient{}, meta, input.AppProject, ""),
 		})
 	}
 	return out

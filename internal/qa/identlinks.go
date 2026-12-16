@@ -235,7 +235,7 @@ func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[
 // isBookkeeping reports whether f records sharing activity rather than a
 // memory (recall never returns those either).
 func isBookkeeping(f types.Fact) bool {
-	return f.Metadata["kind"] == "share-event"
+	return types.IsShareEvent(f.Metadata)
 }
 
 // cutTo returns the first n facts (all of them when n <= 0).

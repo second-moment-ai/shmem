@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -696,5 +697,74 @@ func TestWithAuthorStamp(t *testing.T) {
 		if got := withAuthorStamp(c.meta, c.callerUser)[store.AuthorStampKey]; got != c.want {
 			t.Errorf("withAuthorStamp(%v, %q) stamp = %q, want %q", c.meta, c.callerUser, got, c.want)
 		}
+	}
+}
+
+// Pushes go through the replication tools when the server has them, and
+// through add_memory and add_memory_batch on a server that predates
+// them, which costs one unknown-tool answer per session, not one per
+// push.
+func TestPushUsesReplicationTools(t *testing.T) {
+	for _, newServer := range []bool{true, false} {
+		srv := mcp.NewServer(&mcp.Implementation{Name: "stub-shmem", Version: "test"}, nil)
+		var mu sync.Mutex
+		var called []string
+		record := func(name string) {
+			mu.Lock()
+			called = append(called, name)
+			mu.Unlock()
+		}
+		var calls int
+		srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+				if method == "tools/call" {
+					mu.Lock()
+					calls++
+					mu.Unlock()
+				}
+				return next(ctx, method, req)
+			}
+		})
+		tools := []string{"add_memory", "add_memory_batch"}
+		if newServer {
+			tools = append(tools, replicateTool, replicateBatchTool)
+		}
+		for _, name := range tools {
+			mcp.AddTool(srv, &mcp.Tool{Name: name}, func(_ context.Context, _ *mcp.CallToolRequest, _ map[string]any) (*mcp.CallToolResult, any, error) {
+				record(name)
+				return &mcp.CallToolResult{
+					StructuredContent: map[string]any{"stored": 1},
+					Content:           []mcp.Content{&mcp.TextContent{Text: "Memory stored (id=a1b2c3d4-1234-5678-9abc-def012345678, facts=1)"}},
+				}, nil, nil
+			})
+		}
+		ts := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil))
+		r, err := New(context.Background(), Config{URL: ts.URL, Token: "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fact := types.Fact{Content: "a fact", Source: types.SourceUser, DedupKey: "k1"}
+		for range 2 {
+			if _, err := r.InsertFact(fact); err != nil {
+				t.Fatalf("new server %v: insert: %v", newServer, err)
+			}
+			if _, err := r.BatchInsert(context.Background(), []types.Fact{fact}); err != nil {
+				t.Fatalf("new server %v: batch insert: %v", newServer, err)
+			}
+		}
+		want := []string{replicateTool, replicateBatchTool, replicateTool, replicateBatchTool}
+		if !newServer {
+			want = []string{"add_memory", "add_memory_batch", "add_memory", "add_memory_batch"}
+		}
+		if !slices.Equal(called, want) {
+			t.Errorf("new server %v: tools called %v, want %v", newServer, called, want)
+		}
+		// An older server answers the first replicate_memory call with
+		// "unknown tool"; the session remembers it.
+		if wantCalls := len(want) + map[bool]int{true: 0, false: 1}[newServer]; calls != wantCalls {
+			t.Errorf("new server %v: %d tool calls, want %d", newServer, calls, wantCalls)
+		}
+		r.Close()
+		ts.Close()
 	}
 }

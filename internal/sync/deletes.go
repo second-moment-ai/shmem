@@ -20,8 +20,8 @@ import (
 // and the own-root pull only ever adds: a fact that simply vanishes
 // from the root is never noticed. So the server, when it deletes facts
 // from a root, also writes an id-only delete event into that root's
-// fact stream (kind=share-event, event=delete, fact_ids a comma-joined
-// id list, no content). Every machine of the account pulls the event
+// fact stream (a share event, types.IsShareEvent, with event=delete,
+// fact_ids a comma-joined id list, no content). Every machine of the account pulls the event
 // with the rest of the stream and applies it here.
 //
 // Which local copies an event deletes: every local fact whose id it
@@ -44,7 +44,7 @@ const DeleteEvent = "delete"
 
 // IsDeleteEvent reports whether f is an own-root delete event.
 func IsDeleteEvent(f types.Fact) bool {
-	return f.Metadata["kind"] == "share-event" && f.Metadata["event"] == DeleteEvent
+	return types.IsShareEvent(f.Metadata) && f.Metadata["event"] == DeleteEvent
 }
 
 // UnsyncEvent is the share-event name of an own-root unsync event: a
@@ -61,7 +61,7 @@ const UnsyncedProjectKey = "unsynced_project"
 
 // IsUnsyncEvent reports whether f is an own-root unsync event.
 func IsUnsyncEvent(f types.Fact) bool {
-	return f.Metadata["kind"] == "share-event" && f.Metadata["event"] == UnsyncEvent
+	return types.IsShareEvent(f.Metadata) && f.Metadata["event"] == UnsyncEvent
 }
 
 // IsOwnRootEvent reports whether f is bookkeeping for the account's own

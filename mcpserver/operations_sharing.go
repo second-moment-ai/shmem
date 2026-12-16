@@ -685,7 +685,7 @@ var opSharesCreate = &ops.Op[sharesCreateIn, ShareResult]{
 			if len(facts) > 1 || strings.TrimSpace(in.EditedContent) != strings.TrimSpace(facts[0].Content) {
 				// The edit ships as one new fact, the facts it was
 				// written from its provenance (distilled_from). An edit
-				// of one fact also names that fact (sharing.MetaEditedFrom),
+				// of one fact also names that fact (types.MetaEditedFrom),
 				// so the fact links to the copy that shipped in its place.
 				from := editProvenance(facts)
 				var original string
@@ -699,7 +699,7 @@ var opSharesCreate = &ops.Op[sharesCreateIn, ShareResult]{
 				}
 				meta := map[string]string{"distilled_from": strings.Join(from, ",")}
 				if original != "" {
-					meta[sharing.MetaEditedFrom] = original
+					types.SetEditedFrom(meta, original)
 				}
 				newID, err := p.MintFact(in.EditedContent, revisionProject(p, facts[0]), meta)
 				if err != nil {

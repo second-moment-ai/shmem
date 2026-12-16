@@ -1056,7 +1056,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 // an own-root delete) names fact ids and counts, never content, so it
 // can only crowd real memories out of a recall.
 func isBookkeeping(f types.Fact) bool {
-	return f.Metadata["kind"] == "share-event"
+	return types.IsShareEvent(f.Metadata)
 }
 
 // memoryFacts returns up to n facts from list, best first, with their

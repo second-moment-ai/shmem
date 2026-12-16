@@ -406,15 +406,15 @@ func TestFactCountsByProject(t *testing.T) {
 
 	// Share events are bookkeeping, not facts: one in a project and one
 	// in none count toward neither, and a project holding only share
-	// events stays listed with 0.
-	for _, p := range []string{"alpha", "", "emptied"} {
+	// events stays listed with 0. Their kind is under either name.
+	for p, kind := range map[string]string{"alpha": "kind", "": "shmem_kind", "emptied": "shmem_kind"} {
 		s.Add(types.Fact{
 			ID:        types.NewFactID(),
 			Content:   "[share-event] share 1 fact(s) by alice",
 			Source:    types.SourceTool,
 			Timestamp: time.Now(),
 			Project:   p,
-			Metadata:  map[string]string{"kind": "share-event", "event": "share"},
+			Metadata:  map[string]string{kind: "share-event", "event": "share"},
 		})
 	}
 	s.Add(types.Fact{ID: types.NewFactID(), Content: "in no project", Source: types.SourceUser, Timestamp: time.Now()})
@@ -450,7 +450,7 @@ func TestShareEventQueriesUseTheirIndex(t *testing.T) {
 		}
 		plan += detail + "\n"
 	}
-	if !strings.Contains(plan, "idx_facts_share_events") {
+	if !strings.Contains(plan, "idx_facts_share_events_v2") {
 		t.Errorf("share events aren't read from their index:\n%s", plan)
 	}
 }
@@ -503,9 +503,16 @@ func TestOverviewQueriesSkipShareEvents(t *testing.T) {
 	defer s.Close()
 	now := time.Now()
 	s.Add(types.Fact{ID: types.NewFactID(), Content: "a memory", Source: types.SourceUser, Timestamp: now.Add(-time.Minute), Project: "team"})
-	for _, ev := range []string{"share", "unshare", "delete"} {
+	// Under either name of the kind (types.IsShareEvent): the legacy
+	// name alone (written up to v0.3.52), both (written now), and the new
+	// name alone (written once the legacy name is dropped).
+	for ev, kinds := range map[string][]string{"share": {"kind"}, "unshare": {"kind", "shmem_kind"}, "delete": {"shmem_kind"}} {
+		meta := map[string]string{"event": ev}
+		for _, k := range kinds {
+			meta[k] = "share-event"
+		}
 		s.Add(types.Fact{ID: types.NewFactID(), Content: "[share-event] " + ev, Source: types.SourceTool, Timestamp: now,
-			Project: "team", Metadata: map[string]string{"kind": "share-event", "event": ev}})
+			Project: "team", Metadata: meta})
 	}
 	for _, project := range []string{"", "team"} {
 		stats, err := s.Stats(project)

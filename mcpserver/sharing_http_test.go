@@ -159,6 +159,11 @@ func TestEditedDistillationKeepsItsProvenance(t *testing.T) {
 	if err != nil || got == nil || got.Metadata["distilled_from"] != "s1,s2" {
 		t.Fatalf("revision = %+v, %v; want the draft's distilled_from", got, err)
 	}
+	// It names the draft it stands in for under both names of the key,
+	// so a release that reads only edited_from still links them.
+	if got.Metadata[types.MetaEditedFrom] != id || got.Metadata[types.LegacyMetaEditedFrom] != id {
+		t.Errorf("revision metadata = %v, want the draft %s under both edited_from keys", got.Metadata, id)
+	}
 }
 
 // An edited redacted nomination records the span's own facts as its

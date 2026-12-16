@@ -182,7 +182,7 @@ func parseSnapshot(r io.Reader, now time.Time) ([]types.Fact, snapshotStats, err
 			continue
 		}
 		meta := snapshotMetadata(rec.Metadata)
-		if meta["kind"] == "share-event" {
+		if types.IsShareEvent(meta) {
 			stats.bookkeeping++
 			continue
 		}

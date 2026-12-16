@@ -381,7 +381,7 @@ func AccountWide(f types.Fact, me ...string) bool {
 	if !projectname.IsDefault(f.Project) {
 		return false
 	}
-	if f.Metadata["kind"] == "share-event" {
+	if types.IsShareEvent(f.Metadata) {
 		return false
 	}
 	// With no via marker, an owner-less fact is this root's own; one

@@ -461,7 +461,7 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 			localOnlyLeft++
 			continue
 		}
-		if f.Metadata["kind"] == "share-event" {
+		if types.IsShareEvent(f.Metadata) {
 			events = append(events, f)
 		} else {
 			own = append(own, f)

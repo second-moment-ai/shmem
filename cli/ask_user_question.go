@@ -16,10 +16,11 @@ import (
 // hook store it as a user fact.
 const askUserQuestionTool = "AskUserQuestion"
 
-// askUserQuestionCapture is the "capture" metadata on an answer fact. It
-// is the user's, but not a message they typed: staging looks for the
-// typed request that began a moment and passes over user facts marked
-// this way, as it does add_memory notes.
+// askUserQuestionCapture is the capture metadata on an answer fact
+// (types.SetCapture: shmem_capture, and the legacy capture until phase 2
+// of that move). It is the user's, but not a message they typed: staging
+// looks for the typed request that began a moment and passes over user
+// facts marked this way, as it does add_memory notes.
 const askUserQuestionCapture = "ask_user_question"
 
 // askUserQuestionResult is the result of an AskUserQuestion call: the
@@ -143,6 +144,8 @@ func askUserQuestionFact(rec claudeRecord, askIDs map[string]bool, sessionID str
 		}
 		content = strings.TrimSpace(filtered)
 	}
+	meta := map[string]string{"imported_from": "claude", "session_id": sessionID}
+	types.SetCapture(meta, askUserQuestionCapture)
 	return types.Fact{
 		ID:          types.NewFactID(),
 		Content:     content,
@@ -150,6 +153,6 @@ func askUserQuestionFact(rec claudeRecord, askIDs map[string]bool, sessionID str
 		Timestamp:   ts,
 		CallerUser:  callerUser,
 		CallerAgent: "claude-code",
-		Metadata:    map[string]string{"imported_from": "claude", "session_id": sessionID, "capture": askUserQuestionCapture},
+		Metadata:    meta,
 	}, true
 }

@@ -1,6 +1,10 @@
 package store
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/second-moment-ai/shmem/internal/types"
+)
 
 // Metadata that crosses accounts. A fact's metadata mixes three kinds of
 // keys: what the fact is (a share event's ids, an imported record's url),
@@ -14,7 +18,9 @@ import "strings"
 // audienceKeys are the metadata keys a reader in another account may see.
 var audienceKeys = map[string]bool{
 	// Share bookkeeping: the space log's events and a shared fact's title.
-	"kind": true, "event": true, "fact_ids": true, "count": true, "actor": true, "title": true,
+	// A share event's kind travels under both its names (see
+	// types.MetaKind), so a reader's sweep knows it by either.
+	"kind": true, types.MetaKind: true, "event": true, "fact_ids": true, "count": true, "actor": true, "title": true,
 
 	// A narrated share's lines (types.MetaNarrated). The mark is what
 	// tells a reader a line is shmem's paraphrase rather than the

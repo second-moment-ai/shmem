@@ -75,6 +75,14 @@ func TestStartAtAsk(t *testing.T) {
 			t.Errorf("span %v: extended to %v, want the typed ask", n, got[0].SourceIDs)
 		}
 	}
+	// The same for a note marked under the new name of the key alone, as
+	// a release after the legacy name is dropped writes it.
+	withNote[3].Metadata = map[string]string{"session_id": "s1", types.MetaCapture: "add_memory"}
+	for _, n := range [][]string{{"run", "done"}, {"note", "run"}} {
+		if got := startAtAsk([]Nomination{nom(n...)}, withNote, nil, nil); got[0].SourceIDs[0] != "ask" {
+			t.Errorf("span %v, shmem_capture: extended to %v, want the typed ask", n, got[0].SourceIDs)
+		}
+	}
 
 	// A span already part of a nomination or share is left alone, so the
 	// scan's duplicate checks still recognize it.

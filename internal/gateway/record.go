@@ -94,6 +94,7 @@ type Options struct {
 // (shmem_add_memory), so matching tolerates a prefix.
 var SelfTools = map[string]bool{
 	"add_memory": true, "add_memory_batch": true, "delete_memory": true,
+	"replicate_memory": true, "replicate_memory_batch": true,
 	"recall_memory": true, "ask_memory": true, "list_facts_since": true,
 	"list_sources": true, "get_stats": true, "current_project": true,
 	"project_info": true, "list_projects": true, "list_shared_projects": true,

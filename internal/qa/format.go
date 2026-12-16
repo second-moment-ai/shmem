@@ -68,10 +68,11 @@ var structuralMeta = map[string]bool{
 	// Share pipeline bookkeeping. A narrated line says so in its own
 	// label (see the session formatter), and its provenance would repeat
 	// the whole span's fact ids on every line.
-	types.MetaNarrated: true,
-	"redacted_by":      true,
-	"distilled_from":   true,
-	"edited_from":      true,
+	types.MetaNarrated:   true,
+	"redacted_by":        true,
+	"distilled_from":     true,
+	"edited_from":        true,
+	types.MetaEditedFrom: true,
 
 	// Capture provenance. It reaches the model only as an own fact's
 	// stamp line (see stampLine), never as attribution: as attribution it
@@ -84,6 +85,11 @@ var structuralMeta = map[string]bool{
 	types.StampCloud:         true,
 	types.StampProjectSource: true,
 	types.StampAppProject:    true,
+
+	// How a user fact was captured, under its new name (types.MetaCapture).
+	// The legacy capture key it is written beside is not on this list,
+	// and shows as before; the new one would only repeat it.
+	types.MetaCapture: true,
 
 	// Who wrote a captured user-role turn ("agent"). Capture bookkeeping
 	// like the stamps: as attribution it would flip plain conversation to

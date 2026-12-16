@@ -35,7 +35,7 @@ type Config struct {
 	ClientVersion string       // reported in initialize handshake
 	// ClientName is the client name reported in the handshake, which a
 	// server labels the caller's writes with when its token names no
-	// agent. Default "shmem-remotedb"; a relay passes on its caller's.
+	// agent. Default DefaultClientName; a relay passes on its caller's.
 	ClientName string
 
 	// AuthorStamp is this machine's local author identity
@@ -44,6 +44,40 @@ type Config struct {
 	// send author fields verbatim and let the server arbitrate; that is
 	// the safe default for every caller that isn't sharing.
 	AuthorStamp string
+}
+
+// DefaultClientName is the client name a session reports when
+// Config.ClientName is empty, as every sync session does. A server reads
+// it to keep accepting pushes from clients that predate the
+// replicate_memory tools (see mcpserver's legacySyncPush).
+const DefaultClientName = "shmem-remotedb"
+
+// Replication tools: the server's write path for facts already stored
+// on some machine (a queued push, a first upload, shmem push --all). They
+// carry a fact's metadata as stored, keys under types.ReservedMetaPrefix
+// included, which the agent-facing add_memory and add_memory_batch
+// refuse. Servers from before them replicate through those two tools
+// instead (callReplicate falls back).
+const (
+	replicateTool      = "replicate_memory"
+	replicateBatchTool = "replicate_memory_batch"
+)
+
+// callReplicate calls tool, a replication tool, or legacy, the
+// agent-facing tool it replaces, on a server that predates tool. The
+// first unknown-tool answer is remembered for the session, so an older
+// server costs one extra round trip, not one per push.
+func (r *RemoteMemoryDB) callReplicate(ctx context.Context, tool, legacy string, args any) (*mcp.CallToolResult, error) {
+	name := tool
+	if r.noReplicateTools.Load() {
+		name = legacy
+	}
+	result, err := r.session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil && name == tool && isUnknownTool(err) {
+		r.noReplicateTools.Store(true)
+		result, err = r.session.CallTool(ctx, &mcp.CallToolParams{Name: legacy, Arguments: args})
+	}
+	return result, err
 }
 
 // ErrUnauthorized marks a failure the remote answered with 401
@@ -90,6 +124,11 @@ type RemoteMemoryDB struct {
 	// noArrivalCursor records that the server rejected after_seq on
 	// list_facts_since: it predates paging by arrival.
 	noArrivalCursor atomic.Bool
+
+	// noReplicateTools records that the server has no replicate_memory
+	// tools: it predates them, so pushes go through add_memory and
+	// add_memory_batch as they used to (see callReplicate).
+	noReplicateTools atomic.Bool
 }
 
 // New opens an MCP session (full initialize handshake; 100–500ms WAN).
@@ -140,7 +179,7 @@ func New(ctx context.Context, cfg Config) (*RemoteMemoryDB, error) {
 
 	name := cfg.ClientName
 	if name == "" {
-		name = "shmem-remotedb"
+		name = DefaultClientName
 	}
 	client := mcp.NewClient(&mcp.Implementation{
 		Name:    name,
@@ -172,7 +211,8 @@ func (r *RemoteMemoryDB) Close() error {
 	return err
 }
 
-// Insert writes a fact via the `add_memory` MCP tool. Mirrors
+// Insert writes a fact via the replicate_memory MCP tool (add_memory on
+// an older server; see callReplicate). Mirrors
 // db.MemoryDB.Insert's signature. metadata fields propagate as:
 //   - dedup_key → server-side idempotency check
 //   - project → top-level project tag
@@ -214,15 +254,12 @@ func (r *RemoteMemoryDB) Insert(content string, source types.Source, ts time.Tim
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	result, err := r.session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "add_memory",
-		Arguments: args,
-	})
+	result, err := r.callReplicate(ctx, replicateTool, "add_memory", args)
 	if err != nil {
-		return "", fmt.Errorf("remotedb: add_memory: %w", err)
+		return "", fmt.Errorf("remotedb: %s: %w", replicateTool, err)
 	}
 	if result.IsError {
-		return "", fmt.Errorf("remotedb: add_memory returned error: %s", extractText(result))
+		return "", fmt.Errorf("remotedb: %s returned error: %s", replicateTool, extractText(result))
 	}
 
 	return parseFactIDFromAddResult(result), nil
@@ -414,7 +451,9 @@ type BatchInsertResult struct {
 	Failed  int `json:"failed"`
 }
 
-// BatchInsert pushes many facts under one server-side transaction.
+// BatchInsert pushes many facts under one server-side transaction,
+// through the replicate_memory_batch tool (add_memory_batch on an older
+// server; see callReplicate).
 // Per-fact behavior matches Insert (id, dedup_key, timestamp, project
 // and the rest of the metadata propagate; caller_user / caller_agent
 // stripped — server stamps from auth). Use for bulk paths (migration, replay-large-queue); the
@@ -438,20 +477,17 @@ func (r *RemoteMemoryDB) BatchInsert(ctx context.Context, facts []types.Fact) (B
 	if r.transport != nil {
 		refusedBefore = r.transport.tooLarge.Load()
 	}
-	result, err := r.session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "add_memory_batch",
-		Arguments: map[string]any{"facts": payload},
-	})
+	result, err := r.callReplicate(ctx, replicateBatchTool, "add_memory_batch", map[string]any{"facts": payload})
 	if err != nil {
 		// The MCP client reports a 413 only as status text, so the
 		// transport's count of them is what classifies the failure.
 		if r.transport != nil && r.transport.tooLarge.Load() != refusedBefore {
-			return res, fmt.Errorf("remotedb: add_memory_batch: %w: %w", ErrRequestTooLarge, err)
+			return res, fmt.Errorf("remotedb: %s: %w: %w", replicateBatchTool, ErrRequestTooLarge, err)
 		}
-		return res, fmt.Errorf("remotedb: add_memory_batch: %w", err)
+		return res, fmt.Errorf("remotedb: %s: %w", replicateBatchTool, err)
 	}
 	if result.IsError {
-		return res, fmt.Errorf("remotedb: add_memory_batch returned error: %s", extractText(result))
+		return res, fmt.Errorf("remotedb: %s returned error: %s", replicateBatchTool, extractText(result))
 	}
 	if err := decodeStructured(result.StructuredContent, &res); err != nil {
 		return res, fmt.Errorf("remotedb: decode batch response: %w", err)

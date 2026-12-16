@@ -77,7 +77,8 @@ from the act of sharing into it.
 ## Events carry no content
 
 Every share and unshare also places a small **event fact**
-(`kind=share-event`) into the space. Events carry **ids, counts, and the
+(`shmem_kind=share-event`, and `kind=share-event` for older shmem
+releases) into the space. Events carry **ids, counts, and the
 actor only — never content snippets**. The log renders titles by joining
 each event to the *live* fact; when the fact has been retracted, the log
 shows `(retracted)`. That closes the redaction hole: pulling a fact back
@@ -144,7 +145,7 @@ never syncs from anywhere.
 What a share was made from is the sharer's alone. A distilled share
 records its source facts (`distilled_from`), an edited copy (`--edit`,
 `--amend`, or `share_facts` with `edited_content`) names the fact it
-revises (`edited_from`), and a copy that share filters redacted is tied
+revises (`shmem_edited_from`, and `edited_from` for older releases), and a copy that share filters redacted is tied
 to its original in the ledger; none of it travels with the share, so
 readers see the shared fact and who shared it, never its sources.
 

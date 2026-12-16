@@ -9,10 +9,10 @@ import (
 )
 
 // ApplyShareEvents processes just-pulled facts for retractions: an
-// unshare event (kind=share-event, event=unshare) removes the local
-// membership of the facts it names (fact_ids is a comma-joined id
-// list) from the space it was shared into, then applies the refcount
-// rule — a replica (ViaKey-marked fact) with no memberships left is
+// unshare event (a share event, types.IsShareEvent, with event=unshare)
+// removes the local membership of the facts it names (fact_ids is a
+// comma-joined id list) from the space it was shared into, then applies
+// the refcount rule — a replica (ViaKey-marked fact) with no memberships left is
 // deleted. Locally-authored facts are never deleted by membership
 // changes, and the event fact itself is kept: it IS the audience-
 // visible record of the retraction (it carries only ids/counts/actors,
@@ -31,7 +31,7 @@ import (
 func ApplyShareEvents(memDB *db.MemoryDB, ref string, pulled []types.Fact) int {
 	removed := 0
 	for _, f := range pulled {
-		if f.Metadata["kind"] != "share-event" {
+		if !types.IsShareEvent(f.Metadata) {
 			continue
 		}
 		if f.Metadata["event"] != "unshare" {

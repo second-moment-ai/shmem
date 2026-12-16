@@ -135,7 +135,7 @@ func askBefore(facts []types.Fact, first int) int {
 // isPrompt reports whether f is a message the person typed: a user fact
 // that no tool wrote (see the package note above).
 func isPrompt(f types.Fact) bool {
-	return f.Source == types.SourceUser && f.Metadata["capture"] == ""
+	return f.Source == types.SourceUser && types.Capture(f.Metadata) == ""
 }
 
 func anyClaimed(ids []string, claimed map[string]bool) bool {

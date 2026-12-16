@@ -1007,7 +1007,8 @@
       $('#fact-page').appendChild(box);
       // Through the server when there is one, which knows which sources
       // were deleted since; else from this machine alone.
-      const kind = f.metadata.edited_from === from ? 'edited' : 'distilled';
+      // shmem_edited_from, or edited_from on a fact from before it.
+      const kind = (f.metadata.shmem_edited_from || f.metadata.edited_from) === from ? 'edited' : 'distilled';
       loadShareSources(box, `shared=${encodeURIComponent(f.id)}`, kind, `sources=${encodeURIComponent(from)}&of=${encodeURIComponent(f.id)}`);
     }
   }

@@ -8,14 +8,15 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/permissions"
-	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // addMemoryTools registers the core memory surface: the tools that read,
 // write, and describe facts. These are the tools every shmem client uses,
-// and three of them — add_memory, list_facts_since, delete_memory — also
-// carry hosted sync, which is built on the MCP tool surface rather than a
-// separate protocol. They are the strictest compatibility case in the server.
+// and some also carry hosted sync, which is built on the MCP tool surface
+// rather than a separate protocol: the replicate tools (pushes),
+// list_facts_since and delete_memory, and add_memory and add_memory_batch
+// for clients that predate the replicate tools. They are the strictest
+// compatibility case in the server.
 func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) {
 	memoryLLM.Store(&l)
 	// add_memory's lead sentence is hosted-aware: a local stdio server's
@@ -59,6 +60,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 		},
 		func(ctx context.Context, request *mcp.CallToolRequest, input AddInput) (*mcp.CallToolResult, any, error) {
 			ctx, call := withMCPCall(ctx, request)
+			call.replicated = legacySyncPush(request, input.DedupKey)
 			res, err := opMemoriesAdd.Run(ctx, callerOf(request), input)
 			if err != nil {
 				return nil, nil, err
@@ -129,52 +131,23 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 		},
 	)
 
-	// add_memory_batch — bulk-write tool used by hosted-mode bulk
-	// migration (and any future bulk path). One flock + LoadDB +
-	// Save covers the whole batch, vs. the per-call cost on the
-	// single-add path. See AddMemoryBatch. Issue #113.
+	// add_memory_batch — bulk write (a harness saving each turn, say).
+	// One flock + LoadDB + Save covers the whole batch, vs. the per-call
+	// cost on the single-add path. See AddMemoryBatch. Issue #113. Sync
+	// pushes through replicate_memory_batch instead (tools_replicate.go),
+	// except from clients that predate it (legacySyncPush).
 	mcp.AddTool(server,
 		&mcp.Tool{
 			Name:        "add_memory_batch",
 			Annotations: annAdditive,
 			Description: "Internal bulk-write endpoint. Inserts an array of facts under one transaction; structured response counts stored / deduped / skipped / failed. Each entry must be one atomic fact (a single self-contained statement) — do not pack multiple facts into one entry. Not for agent use — use add_memory for one-off writes.",
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input BatchAddInput) (*mcp.CallToolResult, any, error) {
-			scope := scopeFromRequest(request)
-			if err := checkPermission(&scope, permissions.PermWrite); err != nil {
-				return nil, nil, err
-			}
-			// Keys under shmem_ are shmem's own (see types.ReservedMetaPrefix),
-			// as on add_memory: an entry without a dedup_key is a new write
-			// and may not set one, while a replicated entry (login's first
-			// upload, shmem push --all) brings them with the fact. One bad
-			// entry refuses the whole call, before anything is written.
-			for i, f := range input.Facts {
-				if f.DedupKey == "" {
-					if err := types.CheckClientMetaKeys(f.Metadata); err != nil {
-						return nil, nil, fmt.Errorf("facts[%d]: %w", i, err)
-					}
-				}
-			}
-			client := clientOf(request)
-			for i := range input.Facts {
-				input.Facts[i].Metadata = writeStamps(client, input.Facts[i].Metadata, "", input.Facts[i].Project)
-			}
-			out, err := AddMemoryBatch(l, scope, input.Facts, callerFromRequest(request))
-			if err != nil {
-				return nil, nil, err
-			}
-			if out.Stored > 0 {
-				noteWrite(scope)
-			}
-			return &mcp.CallToolResult{
-				StructuredContent: out,
-				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf(
-					"Batch: stored=%d deduped=%d skipped=%d failed=%d",
-					out.Stored, out.Deduped, out.Skipped, out.Failed)}},
-			}, nil, nil
-		},
+		batchAdd(l, func(request *mcp.CallToolRequest, f BatchAddFact) bool {
+			return legacySyncPush(request, f.DedupKey)
+		}),
 	)
+
+	addReplicateTools(server, l)
 
 	// list_facts_since — hosted-mode sync pull endpoint. Not for
 	// agent use; structured response is shaped for client-code

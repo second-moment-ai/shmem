@@ -186,7 +186,7 @@ func unsyncProjectSrv(scope RequestScope, name string, dryRun bool, alsoMine ...
 		var toDelete, toUnplace []types.FactID
 		for _, id := range candidates {
 			f, err := memDB.Store.Get(id)
-			if err != nil || f == nil || f.Metadata["kind"] == "share-event" || f.Metadata[store.ViaKey] != "" {
+			if err != nil || f == nil || types.IsShareEvent(f.Metadata) || f.Metadata[store.ViaKey] != "" {
 				continue
 			}
 			if f.OwnerUser != "" && f.OwnerUser != scope.User && !slices.Contains(alsoMine, f.OwnerUser) {

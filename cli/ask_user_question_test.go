@@ -107,7 +107,7 @@ func TestParseClaudeSession_AskUserQuestionAnswers(t *testing.T) {
 		t.Errorf("content =\n%s\nwant\n%s", f.Content, askAnswersText)
 	}
 	if f.Metadata["session_id"] != "test-session" || f.Metadata["imported_from"] != "claude" || f.CallerAgent != "claude-code" ||
-		f.Metadata["capture"] != askUserQuestionCapture {
+		f.Metadata["capture"] != askUserQuestionCapture || f.Metadata["shmem_capture"] != askUserQuestionCapture {
 		t.Errorf("fact = %+v", f)
 	}
 	if f.Timestamp.Format("15:04:05") != "10:00:30" {
@@ -199,8 +199,10 @@ func TestHookToolUse_AskUserQuestionIsUserFact(t *testing.T) {
 	if f.Source != types.SourceUser || f.Content != askAnswersText {
 		t.Errorf("fact = %s %q, want user %q", f.Source, f.Content, askAnswersText)
 	}
-	if f.Metadata["capture"] != askUserQuestionCapture {
-		t.Errorf("capture = %q, want %q", f.Metadata["capture"], askUserQuestionCapture)
+	// Under both names of the key (phase 1 of capture's move to
+	// shmem_capture).
+	if f.Metadata["capture"] != askUserQuestionCapture || f.Metadata["shmem_capture"] != askUserQuestionCapture {
+		t.Errorf("capture, shmem_capture = %q, %q, want %q", f.Metadata["capture"], f.Metadata["shmem_capture"], askUserQuestionCapture)
 	}
 
 	d, err := loadImportDedup(memDB)

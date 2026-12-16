@@ -46,7 +46,7 @@ func ownActivity(facts []types.Fact, selfUser string) []types.Fact {
 
 // isOwnActivity reports whether f is selfUser's own session activity.
 func isOwnActivity(f types.Fact, selfUser string) bool {
-	if f.Metadata["kind"] == "share-event" {
+	if types.IsShareEvent(f.Metadata) {
 		return false
 	}
 	if !readfact.Shareable(f.Metadata) {

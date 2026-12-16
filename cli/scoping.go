@@ -134,7 +134,7 @@ func (s *scopingFlags) inProject(f types.Fact, project string) bool {
 // inProjectProper is inProject without account-wide memory: the
 // project's own facts and, under the auto-default, its joined spaces.
 func (s *scopingFlags) inProjectProper(f types.Fact, project string) bool {
-	if s.spaceSet[f.ID] && project == s.defaultProject() && f.Metadata["kind"] != "share-event" {
+	if s.spaceSet[f.ID] && project == s.defaultProject() && !types.IsShareEvent(f.Metadata) {
 		return true
 	}
 	return store.InProject(f, project, s.memberSet)

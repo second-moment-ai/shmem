@@ -486,13 +486,13 @@ func (s *FactStore) indexRankBatch(newer bool, limit int, failFast bool) (int, e
 		}
 		cursor := "low"
 		q := `SELECT a.seq, a.rid, f.content,
-				IFNULL(CASE WHEN json_valid(f.metadata) THEN json_extract(f.metadata, '$.kind') END, '')
+				` + shareEventKind("f.metadata") + `
 			FROM fact_arrivals a JOIN facts f ON f.rowid = a.rid
 			WHERE a.seq <= ? ORDER BY a.seq DESC LIMIT ?`
 		if newer {
 			cursor = "high"
 			q = `SELECT a.seq, a.rid, f.content,
-				IFNULL(CASE WHEN json_valid(f.metadata) THEN json_extract(f.metadata, '$.kind') END, '')
+				` + shareEventKind("f.metadata") + `
 			FROM fact_arrivals a JOIN facts f ON f.rowid = a.rid
 			WHERE a.seq > ? ORDER BY a.seq LIMIT ?`
 		}
@@ -557,7 +557,7 @@ func (s *FactStore) indexRankBatch(newer bool, limit int, failFast bool) (int, e
 			if err := clearFactIdents(ctx, c, r.rid); err != nil {
 				return err
 			}
-			if r.kind == "share-event" {
+			if r.kind != "" {
 				continue // bookkeeping, not a memory: never ranked
 			}
 			keys := rankterms.IndexKeys(r.content)

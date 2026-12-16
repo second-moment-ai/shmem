@@ -10,7 +10,7 @@ import (
 func TestCrossUserMetadataAllowlists(t *testing.T) {
 	meta := map[string]string{
 		// what the fact is
-		"kind": "share-event", "fact_ids": "a,b", "title": "t", "url": "https://example.com/pr/1", "labels": "bug",
+		"kind": "share-event", types.MetaKind: "share-event", "fact_ids": "a,b", "title": "t", "url": "https://example.com/pr/1", "labels": "bug",
 		types.MetaNarrated: "true", "narration_title": "h",
 		// the writer's own keys: marked to travel, or not
 		"shared.branch": "dev", "branch": "dev", "shared.": "empty name",
@@ -18,11 +18,11 @@ func TestCrossUserMetadataAllowlists(t *testing.T) {
 		"session_id": "s", "turn_idx": "3", "conversation_id": "c", "composer_name": "n", "imported_from": "claude",
 		"source_file": "/home/user/notes.md", "stamp_repo": "github.com/acme/x", "stamp_host": "laptop",
 		// the author's private trail
-		"distilled_from": "x,y", "distilled_count": "2", "redacted_by": "share-filter", ViaKey: ViaPull, "dedup_key": "k",
+		"distilled_from": "x,y", "distilled_count": "2", types.MetaEditedFrom: "x", types.LegacyMetaEditedFrom: "x", "redacted_by": "share-filter", ViaKey: ViaPull, "dedup_key": "k",
 		// placement keys the receiving server reads
 		AuthorStampKey: "alice@laptop", ReplicaClaimKey: "true",
 	}
-	wantAudience := map[string]string{"kind": "share-event", "fact_ids": "a,b", "title": "t", "url": "https://example.com/pr/1", "labels": "bug", types.MetaNarrated: "true", "shared.branch": "dev"}
+	wantAudience := map[string]string{"kind": "share-event", types.MetaKind: "share-event", "fact_ids": "a,b", "title": "t", "url": "https://example.com/pr/1", "labels": "bug", types.MetaNarrated: "true", "shared.branch": "dev"}
 	if got := AudienceMetadata(meta); !reflect.DeepEqual(got, wantAudience) {
 		t.Errorf("AudienceMetadata = %v\nwant %v", got, wantAudience)
 	}
