@@ -51,16 +51,18 @@ jobs:
         run: |
           set -euo pipefail
           announce() {  # kind number url title login
+            case "$2" in ''|*[!0-9]*) echo "::warning::bad item number '$2'; not announcing."; return ;; esac
+            case "$3" in "https://github.com/$REPO/"*) ;; *) echo "::warning::#$2: unexpected URL; not announcing."; return ;; esac
             if [ -z "$SLACK_WEBHOOK_URL" ]; then
               echo "::warning::COMMUNITY_SLACK_WEBHOOK_URL secret not set; not announcing #$2."
               return
             fi
             # The title and login are untrusted. Each goes in a code span,
-            # with backticks dropped so it can't close the span, which keeps
+            # with backticks and line breaks blanked so it can't close the span, which keeps
             # Slack from linking a bare URL or email address in it; &, < and
             # > are escaped as Slack's message format requires.
             jq -n --arg kind "$1" --arg num "$2" --arg url "$3" --arg title "$4" --arg author "$5" '
-              def code: gsub("`"; "") | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;") | "`\(.)`";
+              def code: gsub("[`\r\n\t]"; " ") | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;") | "`\(.)`";
               {text: "New community \($kind) <\($url)|#\($num)>: \($title | code) by \($author | code)",
                unfurl_links: false}' > "$RUNNER_TEMP/payload.json"
             # Best effort: the label is what matters.
@@ -106,8 +108,10 @@ jobs:
           # already removed is left alone.
           since=$(date -u -d '6 hours ago' +%Y-%m-%dT%H:%M:%SZ)
           gh api --paginate "repos/$REPO/pulls?state=open&sort=created&direction=desc&per_page=100" \
-            --jq ".[] | select(.created_at >= \"$since\") | select(all(.labels[]; .name != \"community\")) | \"\\(.number) \\(.user.login) \\(.user.type) \\(.html_url) \\(.title)\"" |
-          while read -r num login type url title; do
+            --jq ".[] | select(.created_at >= \"$since\") | select(all(.labels[]; .name != \"community\")) | [.number, .user.login, .user.type, .html_url, .title] | @tsv" |
+          while IFS=$'\t' read -r num login type url title; do
+            # One tab-separated record per PR: @tsv escapes any tab or
+            # newline inside the title, so the PR's author can't forge one.
             if ! removed=$(gh api --paginate "repos/$REPO/issues/$num/events" \
                  --jq '.[] | select(.event == "unlabeled" and .label.name == "community") | .id'); then
               echo "::warning::#$num: could not read its events; skipping."
