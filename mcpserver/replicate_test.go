@@ -10,18 +10,30 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/readfact"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
+	"github.com/second-moment-ai/shmem/serverauth/keysfile"
 )
 
 // Sync carries the read label end to end over HTTP, now that the
 // agent-facing tools refuse shmem_ keys: a read queued on one machine
 // (the queue drain, one fact per call) and one uploaded in bulk (a first
 // upload or shmem push --all) both reach the account's server labelled,
-// and another machine pulls them back labelled.
+// and another machine pulls them back labelled. The client names itself
+// as no older client did, so only the replication tools can take these
+// pushes: add_memory and add_memory_batch would refuse them.
 func TestSyncCarriesReadLabel(t *testing.T) {
-	alice, _, _ := accountClients(t)
+	isolateProjectEnv(t)
+	srv, _ := authHTTPServer(t, nil, map[string]keysfile.Entry{
+		"alice-token": {User: "alice", Root: filepath.Join(t.TempDir(), "alice")},
+	})
 	ctx := context.Background()
+	alice, err := remotedb.New(ctx, remotedb.Config{URL: srv.URL + "/mcp", Token: "alice-token", ClientName: "sync-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer alice.Close()
 	tmp := t.TempDir()
 
 	local, err := db.Open(filepath.Join(tmp, "local"), llm.NewMockLLM(), nil)

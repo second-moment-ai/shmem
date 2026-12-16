@@ -147,7 +147,11 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 		}),
 	)
 
-	addReplicateTools(server, l)
+	// Sync reaches a server only over HTTP, so a local stdio server's
+	// agents never see the replication tools.
+	if hosted {
+		addReplicateTools(server, l)
+	}
 
 	// list_facts_since — hosted-mode sync pull endpoint. Not for
 	// agent use; structured response is shaped for client-code

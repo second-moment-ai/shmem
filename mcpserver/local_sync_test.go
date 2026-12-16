@@ -103,9 +103,21 @@ func localSession(t *testing.T) *mcp.ClientSession {
 // the handshake.
 func localSessionAs(t *testing.T, name string) *mcp.ClientSession {
 	t.Helper()
+	return sessionAs(t, name, false)
+}
+
+// hostedSessionAs is localSessionAs on a server built as a hosted one
+// (NewServer's hosted), with no token: it serves the same local store.
+func hostedSessionAs(t *testing.T, name string) *mcp.ClientSession {
+	t.Helper()
+	return sessionAs(t, name, true)
+}
+
+func sessionAs(t *testing.T, name string, hosted bool) *mcp.ClientSession {
+	t.Helper()
 	ctx := context.Background()
 	serverT, clientT := mcp.NewInMemoryTransports()
-	if _, err := NewServer(newTestLLM(), "test", false).Connect(ctx, serverT, nil); err != nil {
+	if _, err := NewServer(newTestLLM(), "test", hosted).Connect(ctx, serverT, nil); err != nil {
 		t.Fatal(err)
 	}
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: name, Version: "test"}, nil).Connect(ctx, clientT, nil)

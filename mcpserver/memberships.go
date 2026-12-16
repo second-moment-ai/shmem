@@ -189,7 +189,7 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 			own := ownFactPayload(scope, payload)
 			meta := make(map[string]string, len(payload.Metadata)+1)
 			for k, v := range payload.Metadata {
-				if k == store.ViaKey || k == store.ReplicaClaimKey || (!own && !store.Travels(k)) {
+				if k == store.ViaKey || k == store.ReplicaClaimKey || (!own && !store.TravelsEntry(k, v)) {
 					continue
 				}
 				meta[k] = v

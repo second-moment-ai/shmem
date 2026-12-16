@@ -67,7 +67,9 @@ const (
 // agent-facing tool it replaces, on a server that predates tool. The
 // first unknown-tool answer is remembered for the session, so an older
 // server costs one extra round trip, not one per push.
-func (r *RemoteMemoryDB) callReplicate(ctx context.Context, tool, legacy string, args any) (*mcp.CallToolResult, error) {
+//
+// It returns the name of the tool that answered, for error messages.
+func (r *RemoteMemoryDB) callReplicate(ctx context.Context, tool, legacy string, args any) (*mcp.CallToolResult, string, error) {
 	name := tool
 	if r.noReplicateTools.Load() {
 		name = legacy
@@ -75,9 +77,10 @@ func (r *RemoteMemoryDB) callReplicate(ctx context.Context, tool, legacy string,
 	result, err := r.session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil && name == tool && isUnknownTool(err) {
 		r.noReplicateTools.Store(true)
-		result, err = r.session.CallTool(ctx, &mcp.CallToolParams{Name: legacy, Arguments: args})
+		name = legacy
+		result, err = r.session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	}
-	return result, err
+	return result, name, err
 }
 
 // ErrUnauthorized marks a failure the remote answered with 401
@@ -254,12 +257,12 @@ func (r *RemoteMemoryDB) Insert(content string, source types.Source, ts time.Tim
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	result, err := r.callReplicate(ctx, replicateTool, "add_memory", args)
+	result, tool, err := r.callReplicate(ctx, replicateTool, "add_memory", args)
 	if err != nil {
-		return "", fmt.Errorf("remotedb: %s: %w", replicateTool, err)
+		return "", fmt.Errorf("remotedb: %s: %w", tool, err)
 	}
 	if result.IsError {
-		return "", fmt.Errorf("remotedb: %s returned error: %s", replicateTool, extractText(result))
+		return "", fmt.Errorf("remotedb: %s returned error: %s", tool, extractText(result))
 	}
 
 	return parseFactIDFromAddResult(result), nil
@@ -477,17 +480,17 @@ func (r *RemoteMemoryDB) BatchInsert(ctx context.Context, facts []types.Fact) (B
 	if r.transport != nil {
 		refusedBefore = r.transport.tooLarge.Load()
 	}
-	result, err := r.callReplicate(ctx, replicateBatchTool, "add_memory_batch", map[string]any{"facts": payload})
+	result, tool, err := r.callReplicate(ctx, replicateBatchTool, "add_memory_batch", map[string]any{"facts": payload})
 	if err != nil {
 		// The MCP client reports a 413 only as status text, so the
 		// transport's count of them is what classifies the failure.
 		if r.transport != nil && r.transport.tooLarge.Load() != refusedBefore {
-			return res, fmt.Errorf("remotedb: %s: %w: %w", replicateBatchTool, ErrRequestTooLarge, err)
+			return res, fmt.Errorf("remotedb: %s: %w: %w", tool, ErrRequestTooLarge, err)
 		}
-		return res, fmt.Errorf("remotedb: %s: %w", replicateBatchTool, err)
+		return res, fmt.Errorf("remotedb: %s: %w", tool, err)
 	}
 	if result.IsError {
-		return res, fmt.Errorf("remotedb: %s returned error: %s", replicateBatchTool, extractText(result))
+		return res, fmt.Errorf("remotedb: %s returned error: %s", tool, extractText(result))
 	}
 	if err := decodeStructured(result.StructuredContent, &res); err != nil {
 		return res, fmt.Errorf("remotedb: decode batch response: %w", err)

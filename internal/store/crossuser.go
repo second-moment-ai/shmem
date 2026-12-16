@@ -18,9 +18,9 @@ import (
 // audienceKeys are the metadata keys a reader in another account may see.
 var audienceKeys = map[string]bool{
 	// Share bookkeeping: the space log's events and a shared fact's title.
-	// A share event's kind travels under both its names (see
-	// types.MetaKind), so a reader's sweep knows it by either.
-	"kind": true, types.MetaKind: true, "event": true, "fact_ids": true, "count": true, "actor": true, "title": true,
+	// The new name of a share event's kind travels too, for that value
+	// alone (see isShareEventKind).
+	"kind": true, "event": true, "fact_ids": true, "count": true, "actor": true, "title": true,
 
 	// A narrated share's lines (types.MetaNarrated). The mark is what
 	// tells a reader a line is shmem's paraphrase rather than the
@@ -53,10 +53,28 @@ func Visible(k string) bool {
 	return audienceKeys[k] || (strings.HasPrefix(k, SharedKeyPrefix) && len(k) > len(SharedKeyPrefix))
 }
 
+// isShareEventKind reports whether k=v is a share event's kind under its
+// new name (types.MetaKind). It crosses accounts as the legacy kind
+// does, so a reader's sweep knows a share event by either name; the key's
+// other values (a read's label) stay with their owner, and a writer in
+// another account cannot set them in its root.
+func isShareEventKind(k, v string) bool {
+	return k == types.MetaKind && v == types.KindShareEvent
+}
+
+// VisibleEntry reports whether a reader in another account may see
+// metadata key k with value v: a Visible key, or a share event's kind.
+func VisibleEntry(k, v string) bool { return Visible(k) || isShareEventKind(k, v) }
+
+// TravelsEntry reports whether metadata key k with value v may travel
+// into another account's root: a key that Travels, or a share event's
+// kind.
+func TravelsEntry(k, v string) bool { return Travels(k) || isShareEventKind(k, v) }
+
 // AudienceMetadata returns the part of meta a reader in another account
 // may see (nil when none is).
 func AudienceMetadata(meta map[string]string) map[string]string {
-	return keep(meta, Visible)
+	return keep(meta, VisibleEntry)
 }
 
 // WireMetadata returns the part of meta that may travel with a fact into
@@ -68,7 +86,7 @@ func AudienceMetadata(meta map[string]string) map[string]string {
 // (stamp_*), distilled_from and its count, the share filters' redacted_by,
 // and local markers (via, dedup_key).
 func WireMetadata(meta map[string]string) map[string]string {
-	return keep(meta, Travels)
+	return keep(meta, TravelsEntry)
 }
 
 // Travels reports whether a metadata key may travel into another
@@ -77,10 +95,10 @@ func Travels(k string) bool {
 	return Visible(k) || k == AuthorStampKey || k == ReplicaClaimKey
 }
 
-func keep(meta map[string]string, ok func(string) bool) map[string]string {
+func keep(meta map[string]string, ok func(k, v string) bool) map[string]string {
 	var out map[string]string
 	for k, v := range meta {
-		if !ok(k) {
+		if !ok(k, v) {
 			continue
 		}
 		if out == nil {

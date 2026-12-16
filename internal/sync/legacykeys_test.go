@@ -41,8 +41,8 @@ func TestShareEventsByEitherKindName(t *testing.T) {
 		}
 
 		memDB := openTestDB(t)
-		const space = "dan/team-memories"
-		replica := insertWithMembership(t, memDB, "dan's shared note", "dan", space, store.ViaSweep)
+		const space = "sam/team"
+		replica := insertWithMembership(t, memDB, "sam's shared note", "sam", space, store.ViaSweep)
 		event := withKindNamed(unshareEvent([]types.FactID{replica}, time.Now().Add(time.Minute)), names...)
 		if removed := ApplyShareEvents(memDB, space, []types.Fact{event}); removed != 1 {
 			t.Errorf("%v: unshare removed %d, want 1", names, removed)

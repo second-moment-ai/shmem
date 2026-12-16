@@ -27,7 +27,6 @@ func init() {
 	}
 	for tool, names := range map[string][]string{
 		"add_memory":    {"memories.add"},
-		replicateTool:   {"memories.add"},
 		"ask_memory":    {"memories.ask"},
 		"recall_memory": {"memories.recall"},
 		"delete_memory": {"memories.delete"},
@@ -182,7 +181,11 @@ var opMemoriesAdd = &ops.Op[AddInput, MemoryResult]{
 			if meta == nil {
 				meta = map[string]string{}
 			}
-			types.SetCapture(meta, "add_memory")
+			// Unless the fact already says how it was captured (a
+			// replicated fact keeps what it was written with).
+			if types.Capture(meta) == "" {
+				types.SetCapture(meta, "add_memory")
+			}
 		}
 		// A bad timestamp falls back to server-now rather than rejecting
 		// the write: pending-queue replay should never fail on a

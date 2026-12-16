@@ -37,3 +37,24 @@ func TestCrossUserMetadataAllowlists(t *testing.T) {
 		t.Error("nothing allowed should be nil")
 	}
 }
+
+// shmem_kind crosses accounts for a share event alone: a read's label,
+// or any other value, stays with its owner, and a writer in another
+// account cannot set it in the owner's root.
+func TestCrossUserShmemKindTravelsForShareEventsOnly(t *testing.T) {
+	for v, want := range map[string]bool{types.KindShareEvent: true, "read": false, "anything": false} {
+		meta := map[string]string{types.MetaKind: v}
+		if _, got := AudienceMetadata(meta)[types.MetaKind]; got != want {
+			t.Errorf("AudienceMetadata keeps shmem_kind=%s = %v, want %v", v, got, want)
+		}
+		if _, got := WireMetadata(meta)[types.MetaKind]; got != want {
+			t.Errorf("WireMetadata keeps shmem_kind=%s = %v, want %v", v, got, want)
+		}
+		if got := TravelsEntry(types.MetaKind, v); got != want {
+			t.Errorf("TravelsEntry(shmem_kind, %s) = %v, want %v", v, got, want)
+		}
+	}
+	if Visible(types.MetaKind) {
+		t.Error("shmem_kind is visible as a key, so a filter on it would read other values across accounts")
+	}
+}

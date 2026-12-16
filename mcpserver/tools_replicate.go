@@ -20,21 +20,30 @@ import (
 // those keys; sync writes through the two tools here, which carry them.
 // Clients reach them through remotedb (a queued push, the first upload
 // at sign-in, shmem push --all).
+//
+// They are registered on a hosted (HTTP) server only, as session_digest
+// is, since sync never reaches a local stdio server; so they are not in
+// toolOperations or mcpOnlyTools, which TestOperationParity checks
+// against the stdio server's tools. On a hosted server any caller whose
+// token may write can call them, as it can add_memory_batch.
+//
+// Replication copies a caller's own facts into its own root. A write
+// into another account's project (scope.CrossUser) keeps only metadata
+// that may cross accounts (store.TravelsEntry), as every write there
+// does: of shmem's own keys, only a share event's kind, so a writer in
+// another account can never set a read label or other shmem_ key in the
+// owner's root.
 
 const (
 	replicateTool      = "replicate_memory"
 	replicateBatchTool = "replicate_memory_batch"
 )
 
-func init() {
-	mcpOnlyTools[replicateBatchTool] = "sync: a replica pushes facts it already stores in bulk"
-}
-
 // legacySyncPush reports whether an add_memory or add_memory_batch write
 // is a sync push from a client that predates the replication tools
 // (v0.3.52 and earlier): it carries a dedup_key and comes from a session
 // that names itself as remotedb's default client, as those clients'
-// sync sessions do. Such a write keeps the old exemption from the
+// sync sessions do, on a hosted server (sync never reaches a stdio one). Such a write keeps the old exemption from the
 // reserved-key check, so an older client still pushes a fact that a
 // newer binary on the same store labelled (a read, say) instead of
 // leaving it queued for good. An agent's harness names itself, so an
@@ -45,7 +54,7 @@ func init() {
 // go in the release after the first one with the replication tools,
 // once clients from before them are no longer supported.
 func legacySyncPush(request *mcp.CallToolRequest, dedupKey string) bool {
-	return dedupKey != "" && clientName(request) == remotedb.DefaultClientName
+	return !stdioTransport.Load() && dedupKey != "" && clientName(request) == remotedb.DefaultClientName
 }
 
 // addReplicateTools registers the replication tools.

@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -56,6 +57,7 @@ func TestAddMemoryMarksDefaultedSource(t *testing.T) {
 	for _, args := range []map[string]any{
 		{"content": "an agent's note"},
 		{"content": "a typed prompt", "source": "user"},
+		{"content": "a note its writer marked", "metadata": map[string]any{"capture": "voice memo"}},
 	} {
 		if res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_memory", Arguments: args}); err != nil || res.IsError {
 			t.Fatalf("add_memory: %v %+v", err, res)
@@ -71,6 +73,11 @@ func TestAddMemoryMarksDefaultedSource(t *testing.T) {
 	// still knows the note.
 	if got["an agent's note"] != [2]string{"add_memory", "add_memory"} || got["a typed prompt"] != [2]string{} {
 		t.Errorf("capture marks (shmem_capture, capture) = %v, want only the agent's note marked add_memory", got)
+	}
+	// A note that already says how it was captured is left as it was, as
+	// before the key's move (phase 1 changes no reader's answer).
+	if got["a note its writer marked"] != [2]string{"", "voice memo"} {
+		t.Errorf("a note marked capture=voice memo: (shmem_capture, capture) = %v, want it left alone", got["a note its writer marked"])
 	}
 }
 
@@ -101,7 +108,7 @@ func storedKinds(t *testing.T) map[string]string {
 // replicate_memory still goes through (legacySyncPush).
 func TestAddMemoryRejectsReservedMetaKey(t *testing.T) {
 	localInstall(t)
-	agent := localSession(t)
+	agent := hostedSessionAs(t, "agent")
 	for _, args := range []map[string]any{
 		{"content": "spoofed read", "metadata": map[string]any{"shmem_kind": "read"}},
 		{"content": "spoofed read with a key", "dedup_key": "k0", "metadata": map[string]any{"shmem_kind": "read"}},
@@ -116,7 +123,7 @@ func TestAddMemoryRejectsReservedMetaKey(t *testing.T) {
 		tool, client string
 	}{
 		{agent, "replicate_memory", "agent"},
-		{localSessionAs(t, remotedb.DefaultClientName), "add_memory", remotedb.DefaultClientName},
+		{hostedSessionAs(t, remotedb.DefaultClientName), "add_memory", remotedb.DefaultClientName},
 	} {
 		content := "a read pushed by " + c.tool + " from " + c.client
 		res, err := c.cs.CallTool(context.Background(), &mcp.CallToolParams{Name: c.tool, Arguments: map[string]any{
@@ -146,7 +153,7 @@ func TestAddMemoryRejectsReservedMetaKey(t *testing.T) {
 // sync push.
 func TestAddMemoryBatchRejectsReservedMetaKey(t *testing.T) {
 	localInstall(t)
-	agent := localSession(t)
+	agent := hostedSessionAs(t, "agent")
 	for _, entry := range []map[string]any{
 		{"content": "spoofed read", "metadata": map[string]any{"shmem_kind": "read"}},
 		{"content": "spoofed read with a key", "dedup_key": "k0", "metadata": map[string]any{"shmem_kind": "read"}},
@@ -166,7 +173,7 @@ func TestAddMemoryBatchRejectsReservedMetaKey(t *testing.T) {
 		tool, client string
 	}{
 		{agent, "replicate_memory_batch", "agent"},
-		{localSessionAs(t, remotedb.DefaultClientName), "add_memory_batch", remotedb.DefaultClientName},
+		{hostedSessionAs(t, remotedb.DefaultClientName), "add_memory_batch", remotedb.DefaultClientName},
 	} {
 		content := "a read pushed by " + c.tool + " from " + c.client
 		res, err := c.cs.CallTool(context.Background(), &mcp.CallToolParams{Name: c.tool, Arguments: map[string]any{
@@ -186,5 +193,29 @@ func TestAddMemoryBatchRejectsReservedMetaKey(t *testing.T) {
 		if got[c] != "read" {
 			t.Errorf("%q: shmem_kind = %q, want read", c, got[c])
 		}
+	}
+}
+
+// Sync reaches a server only over HTTP: a local stdio server's agents
+// don't see the replication tools, and its add_memory refuses shmem_
+// keys even from a session named as an older client's sync session.
+func TestReplicationToolsAreHostedOnly(t *testing.T) {
+	localInstall(t)
+	for hosted, want := range map[bool]bool{false: false, true: true} {
+		res, err := sessionAs(t, "agent", hosted).ListTools(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"replicate_memory", "replicate_memory_batch"} {
+			if got := slices.ContainsFunc(res.Tools, func(tl *mcp.Tool) bool { return tl.Name == name }); got != want {
+				t.Errorf("hosted=%v: %s listed = %v, want %v", hosted, name, got, want)
+			}
+		}
+	}
+	res, err := localSessionAs(t, remotedb.DefaultClientName).CallTool(context.Background(), &mcp.CallToolParams{Name: "add_memory", Arguments: map[string]any{
+		"content": "a push to a stdio server", "dedup_key": "k1", "metadata": map[string]any{"shmem_kind": "read"},
+	}})
+	if err == nil && !res.IsError || !strings.Contains(toolError(res, err), "reserved for shmem") {
+		t.Errorf("stdio add_memory from %s: %+v %v, want a reserved-key error", remotedb.DefaultClientName, res, err)
 	}
 }
