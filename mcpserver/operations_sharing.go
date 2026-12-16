@@ -1025,6 +1025,12 @@ var opShareHistoryImport = &ops.Op[shareHistoryImportIn, ShareHistoryImport]{
 		if out.Pending, err = staging.ImportPending(ws.Root(), pending); err != nil {
 			return ShareHistoryImport{}, classifySharing(err)
 		}
+		if out.Pending > 0 {
+			// The import reopened the reads pass: take the reads out of
+			// what it brought now, or on a later call if a scan is running.
+			readNominationsFixed.Delete(ws.Root())
+			fixReadNominations(ws)
+		}
 		if out.Shares, err = importShares(ws.Root(), in.Shares); err != nil {
 			return ShareHistoryImport{}, classifySharing(err)
 		}

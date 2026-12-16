@@ -246,7 +246,12 @@ func Path(root string) string { return filepath.Join(root, "staging.db") }
 // v4: target_override, the target the user chose for a nomination. An
 // older binary would ignore it and share the nomination to the target
 // it was nominated for, not the one the user chose.
-const CurrentSchemaVersion = 4
+//
+// v5: a redacted or narrated nomination waiting to be rewritten
+// (Item.NeedsRewrite: a form, and nothing minted yet), which ships
+// nothing. An older binary would read it as a span to share as is, and
+// share it unredacted.
+const CurrentSchemaVersion = 5
 
 // Open opens (creating if needed) the staging store under a shmem root.
 func Open(root string) (*DB, error) {

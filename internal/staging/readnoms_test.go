@@ -347,3 +347,31 @@ func TestFixReadNominationsWaitsForAScan(t *testing.T) {
 		t.Fatalf("fix after the scan: %+v %v", fix, err)
 	}
 }
+
+// Nominations imported from another workspace after the pass ran can
+// hold reads: the import reopens the pass, sharing refuses one built from
+// reads until it runs, and it then takes the reads out of them.
+func TestImportPendingReopensTheReadsPass(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	w1 := insertReadTest(t, dbPath, "Fixed the burst clamp", nil, 50*time.Minute)
+	r1 := insertReadTest(t, dbPath, "[Bash] shmem query clamp", nil, 49*time.Minute)
+	m1 := insertReadTest(t, dbPath, "Narrated from the read", map[string]string{"distilled_from": w1}, 20*time.Minute)
+	pub := testPub(root, dbPath)
+	if fix, err := FixReadNominations(pub); err != nil || !fix.Done {
+		t.Fatalf("first pass: %+v %v", fix, err)
+	}
+	n, err := ImportPending(root, []Item{{ID: "n-moved", Title: "moved", SourceIDs: []string{w1, r1}, ShipIDs: []string{m1}, Form: FormNarrate}})
+	if err != nil || n != 1 {
+		t.Fatalf("import: %d %v", n, err)
+	}
+	if err := RefuseReadNomination(pub, "n-moved"); !errors.Is(err, ErrNotStaged) {
+		t.Errorf("sharing the imported nomination before the pass: %v, want refused", err)
+	}
+	fix, err := FixReadNominations(pub)
+	if err != nil || !fix.Done || !slices.Equal(fix.Rewrite, []string{"n-moved"}) {
+		t.Fatalf("pass after the import: %+v %v", fix, err)
+	}
+	if it := itemsByID(t, root)["n-moved"]; !it.NeedsRewrite() || !slices.Equal(it.SourceIDs, []string{w1}) {
+		t.Errorf("n-moved = %+v, want it waiting for a rewrite without the read", it)
+	}
+}
