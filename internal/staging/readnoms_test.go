@@ -1,6 +1,8 @@
 package staging
 
 import (
+	"database/sql"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -29,6 +31,24 @@ func insertReadTest(t *testing.T, dbPath, content string, meta map[string]string
 	}
 	memDB.Save()
 	return string(id)
+}
+
+// unlabel takes the read label off the fact with this id, as a read
+// written before reads were labelled, and the backfill missed, would be.
+func unlabel(t *testing.T, dbPath, id string) {
+	t.Helper()
+	conn, err := sql.Open("sqlite", filepath.Join(dbPath, "facts", "shmem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	res, err := conn.Exec(`UPDATE facts SET metadata = NULL WHERE id = ?`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		t.Fatalf("unlabel %s: %d rows", id, n)
+	}
 }
 
 func addItems(t *testing.T, root string, items ...Item) {
@@ -74,7 +94,8 @@ func itemsByID(t *testing.T, root string) map[string]Item {
 func TestFixReadNominations(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	w1 := insertReadTest(t, dbPath, "Fixed the burst clamp", nil, 50*time.Minute)
-	r2 := insertReadTest(t, dbPath, "[Bash] shmem ask \"why the clamp?\"\nBecause Burst.", nil, 49*time.Minute) // unlabelled
+	r2 := insertReadTest(t, dbPath, "[Bash] shmem ask \"why the clamp?\"\nBecause Burst.", nil, 49*time.Minute)
+	unlabel(t, dbPath, r2) // known by its content alone
 	w2 := insertReadTest(t, dbPath, "Clamp now holds under load", nil, 48*time.Minute)
 	r1 := insertReadTest(t, dbPath, "[mcp__shmem__recall_memory] {\"query\":\"clamp\"}", readfact.Label(nil), 47*time.Minute)
 	w3 := insertReadTest(t, dbPath, "Wrote up the clamp", nil, 30*time.Minute)
@@ -225,6 +246,57 @@ func TestFixReadNominationsJoinsARunningReplay(t *testing.T) {
 	}
 	if !r.AutoShare || r.Segments[0].NominateOnly || !r.Segments[1].NominateOnly {
 		t.Errorf("replay = %+v, want it still sharing, with only the added segment nominate-only", r)
+	}
+}
+
+// A segment of a sharing replay that spans the moment does not cover it:
+// it would share what the pass withdrew from review, so the moment gets
+// a nominate-only segment of its own. A nominate-only replay's segment
+// covers it.
+func TestFixReadNominationsCoveredOnlyByReview(t *testing.T) {
+	for _, share := range []bool{true, false} {
+		root, dbPath := scanEnv(t)
+		insertReadTest(t, dbPath, "Old work", nil, 72*time.Hour)
+		w1 := insertReadTest(t, dbPath, "Fixed the burst clamp", nil, 50*time.Minute)
+		r1 := insertReadTest(t, dbPath, "[Bash] shmem query clamp", nil, 49*time.Minute)
+		m1 := insertReadTest(t, dbPath, "Narrated", map[string]string{"distilled_from": w1}, 20*time.Minute)
+		running, err := StartReplay(root, dbPath, time.Now().Add(-100*time.Hour), 1, share)
+		if err != nil || len(running.Segments) != 1 {
+			t.Fatalf("replay = %+v, %v", running, err)
+		}
+		addItems(t, root, Item{ID: "n-narr", Title: "narr", SourceIDs: []string{w1, r1}, ShipIDs: []string{m1}, Form: FormNarrate})
+
+		want := 1 // segments
+		if share {
+			want = 2
+		}
+		if fix, err := FixReadNominations(testPub(root, dbPath)); err != nil || len(fix.Withdrawn) != 1 || fix.Renominate != want-1 {
+			t.Fatalf("share=%v: fix: %+v %v", share, fix, err)
+		}
+		r := Replay(root)
+		if r == nil || len(r.Segments) != want || (share && !r.Segments[1].NominateOnly) {
+			t.Errorf("share=%v: replay = %+v, want %d segments, an added one nominate-only", share, r, want)
+		}
+	}
+}
+
+// Until the store has labelled its earlier reads the pass waits: nothing
+// changes, and it is not done.
+func TestFixReadNominationsWaitsForLabels(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	r1 := insertReadTest(t, dbPath, "[Bash] shmem ask why", nil, time.Hour)
+	addItems(t, root, Item{ID: "n-reads", Title: "reads", SourceIDs: []string{r1}})
+	labelsPending = func(string) (bool, error) { return true, nil }
+	fix, err := FixReadNominations(testPub(root, dbPath))
+	labelsPending = readLabelsPending
+	if err != nil || fix.Done || fix.Changed() {
+		t.Fatalf("fix with labels pending: %+v %v", fix, err)
+	}
+	if it := itemsByID(t, root)["n-reads"]; it.Status != StatusStaged {
+		t.Fatalf("changed with labels pending: %+v", it)
+	}
+	if fix, err = FixReadNominations(testPub(root, dbPath)); err != nil || !fix.Done || len(fix.Discarded) != 1 {
+		t.Fatalf("fix once labelled: %+v %v", fix, err)
 	}
 }
 

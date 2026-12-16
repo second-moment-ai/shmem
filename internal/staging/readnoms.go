@@ -108,7 +108,7 @@ func FixReadNominations(pub sharing.Publisher) (ReadNominationFix, error) {
 	// The replay this pass queues re-nominates the spans it withdraws,
 	// and the scan knows a read by its label alone: until the store has
 	// labelled every earlier read, a replay could nominate one again.
-	if pending, err := readLabelsPending(pub.DBPath); err != nil || pending {
+	if pending, err := labelsPending(pub.DBPath); err != nil || pending {
 		return fix, err
 	}
 	release := tryScanLock(root)
@@ -201,6 +201,10 @@ func FixReadNominations(pub sharing.Publisher) (ReadNominationFix, error) {
 	fix.Done = true
 	return fix, nil
 }
+
+// labelsPending is readLabelsPending; a test replaces it to stand in for
+// a backfill that an open could not finish.
+var labelsPending = readLabelsPending
 
 // readLabelsPending reports whether the store at dbPath has yet to label
 // every earlier read (store.ReadLabelsPending). Opening it runs the
@@ -314,8 +318,12 @@ func queueRenomination(root, dbPath string, spans []timeSpan) (int, error) {
 	}
 	added := 0
 	for _, seg := range segs {
+		// A segment still to scan covers the span only if it, too, keeps
+		// what it finds in review: one of a sharing replay would share the
+		// moment this pass withdrew from review.
 		covered := slices.ContainsFunc(cur.Segments, func(s ReplaySegment) bool {
-			return !s.Done && !s.Cursor.After(seg.From) && !s.Until.Before(seg.Until)
+			return !s.Done && (s.NominateOnly || !cur.AutoShare) &&
+				!s.Cursor.After(seg.From) && !s.Until.Before(seg.Until)
 		})
 		if !covered {
 			cur.Segments = append(cur.Segments, seg)
