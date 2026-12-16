@@ -219,7 +219,7 @@ func ImportPending(root string, items []Item) (int, error) {
 		}
 	}
 	if n > 0 {
-		if _, err := ib.db.Exec(`DELETE FROM passes WHERE name = ?`, readNominationsPass); err != nil {
+		if err := ib.reopenReadsPass(); err != nil {
 			return n, err
 		}
 	}

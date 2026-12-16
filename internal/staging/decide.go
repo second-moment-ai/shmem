@@ -250,7 +250,14 @@ func Restage(root, id string) error {
 	if err := ib.SetStatus(id, StatusStaged, it.DistilledID); err != nil {
 		return err
 	}
-	return ib.SetPlaced(id, "")
+	if err := ib.SetPlaced(id, ""); err != nil {
+		return err
+	}
+	// Shared before reads were left out of nominations, it can hold them
+	// and ship text written from them: back in review, the reads pass
+	// (FixReadNominations), which reads only nominations in review, has
+	// to see it.
+	return ib.reopenReadsPass()
 }
 
 // Placement is what a share of a nomination placed, for the private

@@ -822,6 +822,7 @@ var opSharesDelete = &ops.Op[sharesDeleteIn, Unshare]{
 				if err := staging.Restage(p.Root, nomID); err != nil {
 					return Unshare{}, classifySharing(err)
 				}
+				refixReadNominations(ws)
 				return Unshare{UnshareResult: UnshareResult{Restaged: true},
 					Message: fmt.Sprintf("Nothing of %s is shared anywhere; it is back in review.", nomID)}, nil
 			}
@@ -897,6 +898,7 @@ var opSharesDelete = &ops.Op[sharesDeleteIn, Unshare]{
 				note += " Could not return the nomination to review: " + err.Error() + "."
 			} else {
 				restaged = true
+				refixReadNominations(ws)
 				note += " " + nomID + " is back in review."
 			}
 		}
@@ -1026,10 +1028,7 @@ var opShareHistoryImport = &ops.Op[shareHistoryImportIn, ShareHistoryImport]{
 			return ShareHistoryImport{}, classifySharing(err)
 		}
 		if out.Pending > 0 {
-			// The import reopened the reads pass: take the reads out of
-			// what it brought now, or on a later call if a scan is running.
-			readNominationsFixed.Delete(ws.Root())
-			fixReadNominations(ws)
+			refixReadNominations(ws) // the import reopened the reads pass
 		}
 		if out.Shares, err = importShares(ws.Root(), in.Shares); err != nil {
 			return ShareHistoryImport{}, classifySharing(err)

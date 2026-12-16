@@ -13,7 +13,6 @@ import (
 
 // Reads are never nominated: the scan's and distillation's window leaves
 // them out, as it does share events, so no rule can propose sharing one.
-// An older read is left out before the store labels it, by its content.
 func TestGatherLeavesOutReads(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "db")
 	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)

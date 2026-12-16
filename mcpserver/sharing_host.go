@@ -144,6 +144,14 @@ func accountWorkspace(scope RequestScope, agent string) (sharingWorkspace, error
 	return ws, nil
 }
 
+// refixReadNominations runs the reads pass again for ws, which an import
+// or a return to review reopened (staging.ImportPending, staging.Restage):
+// now, or on a later call if a scan is running.
+func refixReadNominations(ws sharingWorkspace) {
+	readNominationsFixed.Delete(ws.Root())
+	fixReadNominations(ws)
+}
+
 // readNominationsFixed holds the roots whose staging this process has
 // seen through staging.FixReadNominations.
 var readNominationsFixed sync.Map

@@ -281,18 +281,16 @@ func sameReplayState(a, b *ReplayState) bool {
 
 // RefuseReadNomination refuses sharing nomination id while its span holds
 // a read and it ships text written from that span: the text may quote
-// the read and carries no read label, so sharing would not refuse it. It
-// holds only until FixReadNominations has run here, which takes reads
-// out of every such nomination.
+// the read and carries no read label, so sharing would not refuse it.
+// FixReadNominations takes the reads out of such a nomination and has
+// its text written again; this holds whatever has not been through it
+// yet (one imported, or returned to review after an unshare).
 func RefuseReadNomination(pub sharing.Publisher, id string) error {
 	ib, err := Open(pub.Root)
 	if err != nil {
 		return err
 	}
 	defer ib.Close()
-	if done, err := ib.passDone(readNominationsPass); err != nil || done {
-		return err
-	}
 	it, err := ib.Get(id)
 	if err != nil || !it.Minted() {
 		return err
@@ -303,7 +301,7 @@ func RefuseReadNomination(pub sharing.Publisher, id string) error {
 	}
 	for _, f := range facts {
 		if readfact.IsRead(f.Metadata) || readfact.IsReadCapture(f.Content) {
-			return mark(ErrNotStaged, "%s was written in part from reads (an agent asking shmem for memory), which are never shared; it is rewritten without them shortly, then it can be shared", id)
+			return mark(ErrNotStaged, "%s was written in part from reads (an agent asking shmem for memory), which are never shared; it can be shared once it is rewritten without them", id)
 		}
 	}
 	return nil
@@ -349,6 +347,13 @@ func (d *DB) passDone(name string) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// reopenReadsPass has FixReadNominations run again: nominations came into
+// review that it has not seen.
+func (d *DB) reopenReadsPass() error {
+	_, err := d.db.Exec(`DELETE FROM passes WHERE name = ?`, readNominationsPass)
+	return err
 }
 
 // markPassDone records the one-time pass name as finished.

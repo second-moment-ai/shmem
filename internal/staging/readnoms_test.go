@@ -375,3 +375,31 @@ func TestImportPendingReopensTheReadsPass(t *testing.T) {
 		t.Errorf("n-moved = %+v, want it waiting for a rewrite without the read", it)
 	}
 }
+
+// A nomination shared before reads were left out, and returned to review
+// after the pass ran, is held like one the pass never saw: sharing
+// refuses it, and the reopened pass takes the reads out of it.
+func TestRestageReopensTheReadsPass(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	w1 := insertReadTest(t, dbPath, "Fixed the burst clamp", nil, 50*time.Minute)
+	r1 := insertReadTest(t, dbPath, "[Bash] shmem query clamp", nil, 49*time.Minute)
+	m1 := insertReadTest(t, dbPath, "Narrated from the read", map[string]string{"distilled_from": w1}, 20*time.Minute)
+	addItems(t, root, Item{ID: "n-shared", Title: "shared", SourceIDs: []string{w1, r1}, ShipIDs: []string{m1}, Form: FormNarrate, Status: StatusShared})
+	pub := testPub(root, dbPath)
+	if fix, err := FixReadNominations(pub); err != nil || !fix.Done || fix.Changed() {
+		t.Fatalf("first pass: %+v %v", fix, err)
+	}
+	if err := Restage(root, "n-shared"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RefuseReadNomination(pub, "n-shared"); !errors.Is(err, ErrNotStaged) {
+		t.Errorf("sharing it again: %v, want refused", err)
+	}
+	fix, err := FixReadNominations(pub)
+	if err != nil || !fix.Done || !slices.Equal(fix.Rewrite, []string{"n-shared"}) {
+		t.Fatalf("pass after the restage: %+v %v", fix, err)
+	}
+	if it := itemsByID(t, root)["n-shared"]; !it.NeedsRewrite() || !slices.Equal(it.SourceIDs, []string{w1}) {
+		t.Errorf("n-shared = %+v, want it waiting for a rewrite without the read", it)
+	}
+}
