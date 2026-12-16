@@ -44,6 +44,11 @@ type importDedup struct {
 	keys     map[string]types.FactID
 	hashes   map[uint64]types.FactID
 	sessions map[string][]*storedTurn
+	// ids holds every stored fact's id, and snapIDs maps a stored
+	// snapshot fact's snapshot_id (full UUIDs only) to its id, so a
+	// snapshot's parent link can name a fact loaded before this run.
+	ids     map[types.FactID]bool
+	snapIDs map[string]types.FactID
 }
 
 // storedTurn is a stored fact that an imported fact may duplicate.
@@ -56,7 +61,8 @@ type storedTurn struct {
 }
 
 func newImportDedup() *importDedup {
-	return &importDedup{keys: map[string]types.FactID{}, hashes: map[uint64]types.FactID{}, sessions: map[string][]*storedTurn{}}
+	return &importDedup{keys: map[string]types.FactID{}, hashes: map[uint64]types.FactID{}, sessions: map[string][]*storedTurn{},
+		ids: map[types.FactID]bool{}, snapIDs: map[string]types.FactID{}}
 }
 
 // loadImportDedup seeds an importDedup from every fact in memDB.
@@ -67,6 +73,12 @@ func loadImportDedup(memDB *db.MemoryDB) (*importDedup, error) {
 	}
 	d := newImportDedup()
 	for _, f := range existing {
+		d.ids[f.ID] = true
+		if old := f.Metadata["snapshot_id"]; types.ValidFactID(old) {
+			if _, dup := d.snapIDs[old]; !dup {
+				d.snapIDs[old] = f.ID
+			}
+		}
 		if k := f.Metadata[importKeyMeta]; k != "" {
 			d.keys[k] = f.ID
 		}
@@ -86,6 +98,24 @@ func loadImportDedup(memDB *db.MemoryDB) (*importDedup, error) {
 func (d *importDedup) seen(f types.Fact) bool {
 	_, dup := d.match(f)
 	return dup
+}
+
+// storedParent resolves a snapshot parent link that names no fact in the
+// file being imported: a stored fact an earlier snapshot import loaded
+// from that id, or a stored fact with that id (a snapshot loaded back into
+// the store that exported it). Short ids are never matched, since they
+// repeat across stores.
+func (d *importDedup) storedParent(old string) (types.FactID, bool) {
+	if !types.ValidFactID(old) {
+		return "", false
+	}
+	if id, ok := d.snapIDs[old]; ok {
+		return id, true
+	}
+	if d.ids[types.FactID(old)] {
+		return types.FactID(old), true
+	}
+	return "", false
 }
 
 // match is seen that also returns the id of the fact f duplicates: the

@@ -283,3 +283,74 @@ func TestImportSnapshot_ParentAlreadyStored(t *testing.T) {
 		t.Errorf("Parent(child) = %q, %v; want the stored parent %q", got, err, parent.ID)
 	}
 }
+
+// A link to a parent outside the file resolves against the store: a parent
+// loaded by an earlier snapshot import (paged list_facts_since output), or
+// a stored fact with that id (a snapshot loaded back into its own store).
+func TestImportSnapshot_ParentInEarlierImport(t *testing.T) {
+	_ = scratchRoot(t)
+	const (
+		parentOld = "77777777-7777-4777-8777-777777777777"
+		childOld  = "88888888-8888-4888-8888-888888888888"
+		nativeOld = "99999999-9999-4999-8999-999999999999"
+	)
+	page1 := `{"id":"` + parentOld + `","content":"Rename the tally service.","source":"user","timestamp":"2026-05-01T10:00:00Z","metadata":{"session_id":"s1"}}`
+	page2 := `{"id":"` + childOld + `","content":"Edited tally/main.go to rename the service.","source":"tool","timestamp":"2026-05-01T10:00:05Z","metadata":{"session_id":"s1","tool_use_id":"toolu_1","parent_fact_id":"` + parentOld + `"}}`
+	withSilencedStderr(t, func() {
+		if err := runImportSnapshot([]string{writeSnapshot(t, page1)}, "snap-paged", false); err != nil {
+			t.Fatal(err)
+		}
+		if err := runImportSnapshot([]string{writeSnapshot(t, page2)}, "snap-paged", false); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	memDB, err := db.Open(projects.GetUnifiedDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, err := memDB.Store.AllByProject("snap-paged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byOld := map[string]types.Fact{}
+	for _, f := range facts {
+		byOld[f.Metadata["snapshot_id"]] = f
+	}
+	parent, child := byOld[parentOld], byOld[childOld]
+	if got, err := memDB.Store.Parent(child.ID); err != nil || got != parent.ID {
+		t.Errorf("paged: Parent(child) = %q, %v; want the earlier import's %q", got, err, parent.ID)
+	}
+
+	// A fact the store holds under its own id, and a snapshot of its
+	// child that names that id.
+	native := types.Fact{ID: types.FactID(nativeOld), Content: "Why does the clamp fail?", Source: types.SourceUser,
+		Timestamp: time.Date(2026, 5, 2, 9, 0, 0, 0, time.UTC), Project: "snap-paged", Metadata: map[string]string{"session_id": "s2"}}
+	if _, err := memDB.InsertBatch([]types.Fact{native}); err != nil {
+		t.Fatal(err)
+	}
+	memDB.Close()
+	own := `{"id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","content":"Read limiter.go.","source":"tool","timestamp":"2026-05-02T09:00:04Z","metadata":{"session_id":"s2","tool_use_id":"toolu_2","parent_fact_id":"` + nativeOld + `"}}`
+	withSilencedStderr(t, func() {
+		if err := runImportSnapshot([]string{writeSnapshot(t, own)}, "snap-paged", false); err != nil {
+			t.Fatal(err)
+		}
+	})
+	memDB, err = db.Open(projects.GetUnifiedDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	facts, err = memDB.Store.AllByProject("snap-paged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range facts {
+		if f.Metadata["snapshot_id"] != "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" {
+			continue
+		}
+		if got, err := memDB.Store.Parent(f.ID); err != nil || got != native.ID {
+			t.Errorf("own store: Parent(child) = %q, %v; want %q", got, err, native.ID)
+		}
+	}
+}
