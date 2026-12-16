@@ -104,6 +104,12 @@ func FixReadNominations(pub sharing.Publisher) (ReadNominationFix, error) {
 		fix.Done = done
 		return fix, err
 	}
+	// The replay this pass queues re-nominates the spans it withdraws,
+	// and the scan knows a read by its label alone: until the store has
+	// labelled every earlier read, a replay could nominate one again.
+	if pending, err := readLabelsPending(pub.DBPath); err != nil || pending {
+		return fix, err
+	}
 	release := tryScanLock(root)
 	if release == nil {
 		return fix, nil // a scan is running: try again after it
@@ -197,6 +203,18 @@ func FixReadNominations(pub sharing.Publisher) (ReadNominationFix, error) {
 
 // factsByID loads the source facts of items from the store at dbPath,
 // by id; an id the store doesn't hold is absent.
+// readLabelsPending reports whether the store at dbPath has yet to label
+// every earlier read (store.ReadLabelsPending). Opening it runs the
+// backfill, so this is false unless that open could not finish it.
+func readLabelsPending(dbPath string) (bool, error) {
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		return false, err
+	}
+	defer memDB.Close()
+	return memDB.Store.ReadLabelsPending()
+}
+
 func factsByID(dbPath string, items []Item) (map[string]types.Fact, error) {
 	var ids []types.FactID
 	seen := map[string]bool{}
@@ -267,13 +285,21 @@ func queueRenomination(root, dbPath string, spans []timeSpan) (int, error) {
 	if len(spans) == 0 {
 		return 0, nil
 	}
+	// One read of the store covers every span (they are merged and in
+	// order), rather than one read from each span's start.
+	stamps, err := factTimes(dbPath, spans[0].From, spans[len(spans)-1].Until)
+	if err != nil {
+		return 0, err
+	}
 	segs := make([]ReplaySegment, 0, len(spans))
 	for _, s := range spans {
-		stamps, err := factTimes(dbPath, s.From, s.Until)
-		if err != nil {
-			return 0, err
+		n := 0
+		for _, t := range stamps {
+			if t.After(s.From) && !t.After(s.Until) {
+				n++
+			}
 		}
-		segs = append(segs, ReplaySegment{From: s.From, Until: s.Until, Cursor: s.From, Total: len(stamps)})
+		segs = append(segs, ReplaySegment{From: s.From, Until: s.Until, Cursor: s.From, Total: n})
 	}
 
 	replayMu.Lock()

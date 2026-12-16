@@ -32,11 +32,11 @@ var readKindSQL = `json_extract(CASE WHEN json_valid(%[1]s.metadata) THEN %[1]s.
 	readfact.Key + `"') = '` + readfact.Kind + `'`
 
 // migrateReadKind schedules the read-label backfill on a store that has
-// not had it, then runs it within the open's budget (p), as
-// migrateFactSession does for fact_session. Like that backfill it never
-// fails an open: an error other than a read-only one is reported and
-// left for the next open, which resumes from the last committed batch.
-func migrateReadKind(db *sql.DB, p *openPace) error {
+// not had it, then runs it to the end (see backfillReadKind). Like the
+// other backfills it never fails an open: an error other than a
+// read-only one is reported and left for the next open, which resumes
+// from the last committed batch.
+func migrateReadKind(db *sql.DB, _ *openPace) error {
 	var existed int
 	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`,
 		readKindResumeTable).Scan(&existed); err != nil {
@@ -72,7 +72,7 @@ func migrateReadKind(db *sql.DB, p *openPace) error {
 	if err != nil || !pending {
 		return readKindBestEffort(err)
 	}
-	return readKindBestEffort(backfillReadKind(db, p))
+	return readKindBestEffort(backfillReadKind(db))
 }
 
 // readKindBestEffort drops a backfill error, except a read-only one, which
@@ -91,13 +91,34 @@ func readKindBestEffort(err error) error {
 	return nil
 }
 
+// readKindBatch is how many rowids one backfill transaction covers.
+const readKindBatch = 5000
+
 // backfillReadKind labels the facts that were in the store before reads
-// were labelled, batch by batch from the resume point, within the open's
-// budget (p), paced as the fact_session backfill is (see
-// factSessionBatch). What an open leaves undone, the next one resumes,
-// and the idle drain (metaBackfillStep) finishes.
-func backfillReadKind(db *sql.DB, p *openPace) error {
-	return pacedBackfill(db, p, "read kind", readKindResumeTable, fillReadKind)
+// were labelled, batch by batch from the resume point, each batch its
+// own short transaction so other writers interleave. Unlike the other
+// backfills it is not held to the open's budget: sharing and the
+// cross-user reads trust the label alone (readfact.Shareable), so an
+// unlabelled read left for a later open could be shared meanwhile. It
+// runs once, on the first writable open after the upgrade, and reads
+// content only where it may name shmem or a read tool
+// (readKindCandidates). What a busy store or a crash leaves undone, the
+// next open resumes.
+func backfillReadKind(db *sql.DB) error {
+	for {
+		done, err := backfillBatchStep(db, nil, "read kind", readKindResumeTable, fillReadKind, readKindBatch)
+		if err != nil || done {
+			return err
+		}
+	}
+}
+
+// ReadLabelsPending reports whether the read-label backfill has yet to
+// finish on this store, so some earlier read may still lack its label.
+func (s *FactStore) ReadLabelsPending() (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return backfillPending(s.db, readKindResumeTable)
 }
 
 // readKindCandidates selects, in a rowid range, the facts not labelled
@@ -233,7 +254,11 @@ func (s *FactStore) SharedMembershipCount(project string) (int, error) {
 		return 0, fmt.Errorf("shared membership count: %w", err)
 	}
 	n := key.total - reads
-	s.sharedCounts.put(project, key, n)
+	// While the backfill is unfinished, labels change without the
+	// memberships changing, so the count is not kept.
+	if pending, err := backfillPending(s.db, readKindResumeTable); err == nil && !pending {
+		s.sharedCounts.put(project, key, n)
+	}
 	return n, nil
 }
 

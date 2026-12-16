@@ -38,9 +38,18 @@ var readKindFacts = []struct {
 }
 
 // rescheduleReadKind closes s and makes the next open of dir run the
-// read-label backfill again, as on a store from before it existed.
+// read-label backfill again, as on a store from before it existed: it
+// takes off the labels the writes put on, then forgets the backfill.
 func rescheduleReadKind(t *testing.T, s *FactStore) {
 	t.Helper()
+	if _, err := s.db.Exec(`UPDATE facts SET metadata = NULLIF(json_remove(metadata, '$."` + readfact.Key + `"'), '{}')
+		WHERE json_valid(metadata) AND json_extract(metadata, '$."` + readfact.Key + `"') IS NOT NULL`); err != nil {
+		t.Fatal(err)
+	}
+	var labelled int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM facts WHERE ` + fmt.Sprintf(readKindSQL, "facts")).Scan(&labelled); err != nil || labelled != 0 {
+		t.Fatalf("%d facts still labelled after stripping (%v)", labelled, err)
+	}
 	if _, err := s.db.Exec(`DROP TABLE ` + readKindResumeTable); err != nil {
 		t.Fatal(err)
 	}
@@ -155,58 +164,72 @@ func TestReadKindBackfill_RunsOnce(t *testing.T) {
 	}
 }
 
-// One open does at most its budget and the next resumes from the last
-// committed batch, labelling each read once.
-func TestReadKindBackfill_Resumes(t *testing.T) {
-	pace(t, 2, 0, 0) // one batch of two rowids per open
-	dir := storeWithUnlabelledReads(t)
-	opens := 0
-	for ; opens < 2*len(readKindFacts); opens++ {
-		s, err := Open(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pending := readKindPending(t, s)
-		s.Close()
-		if !pending {
-			break
-		}
-	}
-	if want := (len(readKindFacts) + 1) / 2; opens+1 < want {
-		t.Errorf("finished after %d opens, want about %d (one batch each)", opens+1, want)
-	}
-	s, err := Open(dir)
-	if err != nil {
+// interruptReadKind makes s look like a store whose read-label backfill
+// stopped after the fact with id mid (a busy store, a crash): every label
+// is off and the resume point is mid's rowid.
+func interruptReadKind(t *testing.T, s *FactStore, mid string) {
+	t.Helper()
+	if _, err := s.db.Exec(`UPDATE facts SET metadata = NULLIF(json_remove(metadata, '$."` + readfact.Key + `"'), '{}')
+		WHERE json_valid(metadata) AND json_extract(metadata, '$."` + readfact.Key + `"') IS NOT NULL`); err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
-	ids := make([]types.FactID, len(readKindFacts))
-	for i, f := range readKindFacts {
-		ids[i] = types.FactID(f.id)
-	}
-	reads, err := s.ReadFactIDs(ids)
-	if err != nil {
+	if _, err := s.db.Exec(`INSERT INTO `+readKindResumeTable+`(done_rid) SELECT rowid FROM facts WHERE id = ?`, mid); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// checkLabelledAfter checks that the reads after the fact with id mid
+// are labelled and nothing up to it is.
+func checkLabelledAfter(t *testing.T, s *FactStore, mid string) {
+	t.Helper()
+	after := false
 	for _, f := range readKindFacts {
-		if reads[types.FactID(f.id)] != f.read {
-			t.Errorf("%s: read = %v, want %v", f.id, reads[types.FactID(f.id)], f.read)
+		got, err := s.Get(types.FactID(f.id))
+		if err != nil || got == nil {
+			t.Fatalf("get %s: %v", f.id, err)
+		}
+		if want := after && f.read; readfact.IsRead(got.Metadata) != want {
+			t.Errorf("%s: labelled = %v, want %v", f.id, !want, want)
+		}
+		if f.id == mid {
+			after = true
 		}
 	}
 }
 
+// An open resumes an interrupted backfill from its resume point and
+// runs it to the end.
+func TestReadKindBackfill_ResumesToTheEnd(t *testing.T) {
+	dir := storeWithUnlabelledReads(t)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	interruptReadKind(t, s, "gateway")
+	s.Close()
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if readKindPending(t, s) {
+		t.Fatal("an open left the read-label backfill unfinished")
+	}
+	checkLabelledAfter(t, s, "gateway")
+}
+
 // The idle drain (metaBackfillStep, run by the ranking build and
-// FinishSessionBackfill) finishes the read-label backfill too.
+// FinishSessionBackfill) finishes an interrupted read-label backfill too.
 func TestReadKindBackfill_FinishedByDrain(t *testing.T) {
-	pace(t, 1, 0, 0)
 	dir := storeWithUnlabelledReads(t)
 	s, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if !readKindPending(t, s) {
-		t.Fatal("want the backfill unfinished after one one-rowid batch")
+	interruptReadKind(t, s, "gateway")
+	if pending, err := s.ReadLabelsPending(); err != nil || !pending {
+		t.Fatalf("ReadLabelsPending = %v, %v; want pending", pending, err)
 	}
 	done, err := s.FinishSessionBackfill(t.Context(), time.Second, nil)
 	if err != nil || !done {
@@ -215,10 +238,7 @@ func TestReadKindBackfill_FinishedByDrain(t *testing.T) {
 	if readKindPending(t, s) {
 		t.Error("read-label backfill still pending after the drain")
 	}
-	f, _ := s.Get("bash-query")
-	if f == nil || !readfact.IsRead(f.Metadata) {
-		t.Errorf("bash-query not labelled by the drain: %v", f)
-	}
+	checkLabelledAfter(t, s, "gateway")
 }
 
 // A reader in another account is told a project's size without its reads.
