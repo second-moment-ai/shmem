@@ -29,7 +29,11 @@ func Open(loc storeloc.Location) (*sql.DB, error) {
 	if loc.Root == "" && loc.DBPath == "" {
 		return nil, fmt.Errorf("open account database: no shmem root")
 	}
-	path := loc.StoreFile()
+	return openAt(loc.StoreFile())
+}
+
+// openAt is Open for the store file at path.
+func openAt(path string) (*sql.DB, error) {
 	dir := filepath.Dir(path)
 	// A store an older shmem wrote (or none yet) is brought up to date
 	// by opening the fact store, which owns the file's schema and its
@@ -66,6 +70,13 @@ func Open(loc storeloc.Location) (*sql.DB, error) {
 				path, onDisk, store.CurrentSchemaVersion)
 		}
 		if onDisk == store.CurrentSchemaVersion || migrated {
+			// A revert under way has marked the store and not yet
+			// lowered its version; its tables are on their way back
+			// to files.
+			if err := store.RefuseRevertedDB(db); err != nil {
+				db.Close()
+				return nil, fmt.Errorf("open account database: %w", err)
+			}
 			return db, nil
 		}
 		db.Close()
@@ -150,6 +161,10 @@ func Import(db *sql.DB, loc storeloc.Location, l Legacy) error {
 	if _, err := c.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
 		return fmt.Errorf("import %s: %w", l.Name, err)
 	}
+	// Whether this call did the import. Another process may have done it
+	// while this one waited for the write lock; the file at l.Path is
+	// then that process's tombstone, and not this call's to set aside.
+	copied := false
 	err = func() error {
 		if _, err := c.ExecContext(ctx, importsTable); err != nil {
 			return err
@@ -161,6 +176,7 @@ func Import(db *sql.DB, loc storeloc.Location, l Legacy) error {
 		if n > 0 {
 			return nil
 		}
+		copied = true
 		if err := l.Copy(ctx, c, legacyVersion); err != nil {
 			return err
 		}
@@ -175,6 +191,9 @@ func Import(db *sql.DB, loc storeloc.Location, l Legacy) error {
 	if _, err := c.ExecContext(ctx, `COMMIT`); err != nil {
 		_, _ = c.ExecContext(ctx, `ROLLBACK`)
 		return fmt.Errorf("import %s: %w", l.Name, err)
+	}
+	if !copied {
+		return nil
 	}
 
 	// Put the older file's write-ahead log into the file before it is

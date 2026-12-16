@@ -24,6 +24,8 @@ import (
 	"github.com/second-moment-ai/shmem/internal/staging"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/storeloc"
+	authdb "github.com/second-moment-ai/shmem/serverauth/accountdb"
+	"github.com/second-moment-ai/shmem/serverauth/keysfile"
 )
 
 // Names of machine state the CLI keeps (see projects.ReadLocalState):
@@ -48,49 +50,116 @@ func tildePath(p string) string {
 	return p
 }
 
-// Accounts returns the roots of the accounts a server keeps under root
-// (<root>/users/<account>), sorted. Empty for a machine's root.
-func Accounts(root string) []string {
-	entries, err := os.ReadDir(filepath.Join(root, "users"))
-	if err != nil {
-		return nil
-	}
+// Accounts returns the data roots of the accounts a server keeps, other
+// than root itself, sorted: the directories under <root>/users, every
+// root a keys.json entry names, and every root in the sign-in database.
+// The server takes an account's root from those as written, so one can
+// be anywhere. Empty for a machine's root.
+func Accounts(root string) ([]string, error) {
+	seen := map[string]bool{filepath.Clean(root): true}
 	var roots []string
-	for _, e := range entries {
-		if e.IsDir() {
-			roots = append(roots, filepath.Join(root, "users", e.Name()))
+	add := func(r string) {
+		if r == "" {
+			return
+		}
+		if abs, err := filepath.Abs(r); err == nil {
+			r = abs
+		}
+		if r = filepath.Clean(r); !seen[r] {
+			seen[r] = true
+			roots = append(roots, r)
+		}
+	}
+	if entries, err := os.ReadDir(filepath.Join(root, "users")); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				add(filepath.Join(root, "users", e.Name()))
+			}
+		}
+	}
+	keys, err := keysfile.Load(filepath.Join(root, "keys.json"))
+	if err != nil {
+		return nil, err
+	}
+	if keys != nil {
+		for _, e := range keys.Keys {
+			add(e.Root)
+		}
+	}
+	// Opening the sign-in database creates it, so only one that exists.
+	if auth := filepath.Join(root, "auth.db"); fileExists(auth) {
+		db, err := authdb.Open(auth, filepath.Join(root, "users"))
+		if err != nil {
+			return nil, err
+		}
+		all, err := db.All()
+		db.Close()
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range all {
+			add(a.Root)
 		}
 	}
 	sort.Strings(roots)
-	return roots
+	return roots, nil
+}
+
+func fileExists(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && !fi.IsDir()
 }
 
 // All runs op (Run or Revert) on the server root and on every account
-// under it, going on past an account that fails. It reports one line an
+// of it, going on past an account that fails. It reports one line an
 // account that changed or failed, and returns an error naming how many
 // failed. Run it for a revert with the server stopped: the server root
 // has no store to carry the mark that keeps a running server from
 // bringing its files in again.
+//
+// It refuses to run as anyone but the owner of root: the databases and
+// files it creates would belong to that user, and the server could no
+// longer open them.
 func All(w io.Writer, root string, revert bool) error {
+	if err := sameOwner(root); err != nil {
+		return err
+	}
 	op := func(w io.Writer, loc storeloc.Location) error { return Run(w, loc, true) }
 	if revert {
 		op = Revert
 	}
-	roots := append([]string{root}, Accounts(root)...)
+	accounts, err := Accounts(root)
+	if err != nil {
+		return fmt.Errorf("list accounts: %w", err)
+	}
+	roots := append([]string{root}, accounts...)
+	users := filepath.Join(filepath.Clean(root), "users")
 	changed, failed := 0, 0
 	for _, r := range roots {
 		label := "server root"
-		if r != root {
+		switch {
+		case r == root:
+		case filepath.Dir(r) == users:
 			label = filepath.Base(r)
+		default:
+			label = r
 		}
 		var out strings.Builder
-		if err := op(&out, storeloc.Location{Root: r}); err != nil {
+		// LocationOf, so SHMEM_DB_PATH applies to this process's own
+		// root as it does everywhere else.
+		if err := op(&out, projects.LocationOf(r)); err != nil {
 			failed++
 			fmt.Fprintf(w, "%s: FAILED: %v\n", label, err)
 			continue
 		}
-		first, _, _ := strings.Cut(out.String(), "\n")
-		if strings.HasPrefix(first, "Migrated") || strings.HasPrefix(first, "Reverted") {
+		var first string
+		for _, line := range strings.Split(out.String(), "\n") {
+			if strings.HasPrefix(line, "Migrated") || strings.HasPrefix(line, "Reverted") {
+				first = line
+				break
+			}
+		}
+		if first != "" {
 			changed++
 			fmt.Fprintf(w, "%s: %s\n", label, first)
 		}
@@ -99,11 +168,11 @@ func All(w io.Writer, root string, revert bool) error {
 	if revert {
 		verb = "reverted"
 	}
-	accounts := fmt.Sprintf("%d accounts", len(roots)-1)
+	count := fmt.Sprintf("%d accounts", len(roots)-1)
 	if len(roots) == 2 {
-		accounts = "1 account"
+		count = "1 account"
 	}
-	fmt.Fprintf(w, "%s and the server root checked: %d %s, %d failed.\n", accounts, changed, verb, failed)
+	fmt.Fprintf(w, "%s and the server root checked: %d %s, %d failed.\n", count, changed, verb, failed)
 	if failed > 0 {
 		return fmt.Errorf("%d of %d failed", failed, len(roots))
 	}
@@ -168,10 +237,39 @@ func localStateNames() []string {
 	}
 }
 
+// factsElsewhere returns the directory of the fact store SHMEM_DB_PATH
+// names, when that is not the account's own database (see
+// storeloc.Location.StoreFile), and the schema version it has. The
+// account's tables never go there; only its version, and the fact
+// store's own state, are this package's business.
+func factsElsewhere(loc storeloc.Location) (dir string, version int, ok bool, err error) {
+	if !loc.FactsElsewhere() {
+		return "", 0, false, nil
+	}
+	dir = filepath.Join(loc.FactDBPath(), "facts")
+	version, ok, err = store.SchemaVersionOf(dir)
+	return dir, version, ok, err
+}
+
 // Run brings the account at loc up to the layout this version uses,
 // reporting what it did to w. quiet prints nothing when there was
 // nothing to do.
 func Run(w io.Writer, loc storeloc.Location, quiet bool) error {
+	if dir, v, ok, err := factsElsewhere(loc); err != nil {
+		return err
+	} else if ok && v <= store.CurrentSchemaVersion {
+		if err := store.ClearReverted(dir); err != nil {
+			return err
+		}
+		st, err := store.Open(dir)
+		if err != nil {
+			return err
+		}
+		st.Close()
+		if v < store.CurrentSchemaVersion {
+			fmt.Fprintf(w, "Migrated: brought the database at %s up to date.\n", tildePath(dir))
+		}
+	}
 	dir := filepath.Dir(loc.StoreFile())
 	before, ok, err := store.SchemaVersionOf(dir)
 	if err != nil {
@@ -253,6 +351,14 @@ func Run(w io.Writer, loc storeloc.Location, quiet bool) error {
 // that version reads, then the database is stamped with that version's
 // schema and marked, so this build leaves it alone.
 func Revert(w io.Writer, loc storeloc.Location) error {
+	if dir, v, ok, err := factsElsewhere(loc); err != nil {
+		return err
+	} else if ok && v == store.CurrentSchemaVersion {
+		if err := store.MarkReverted(dir); err != nil {
+			return fmt.Errorf("revert the database at %s: %w", tildePath(dir), err)
+		}
+		fmt.Fprintf(w, "Reverted: handed the database at %s back to the older version.\n", tildePath(dir))
+	}
 	dir := filepath.Dir(loc.StoreFile())
 	v, ok, err := store.SchemaVersionOf(dir)
 	if err != nil {
@@ -280,18 +386,29 @@ func Revert(w io.Writer, loc storeloc.Location) error {
 	if v > store.CurrentSchemaVersion {
 		return fmt.Errorf("the database at %s was written by a newer version of shmem (schema v%d); revert it with that version", tildePath(loc.StoreFile()), v)
 	}
+	// A mark on a store that still has the current version is a revert
+	// that stopped part-way; this run finishes it.
 	if already, err := store.Reverted(dir); err != nil {
 		return err
-	} else if already {
+	} else if already && v < store.CurrentSchemaVersion {
 		fmt.Fprintln(w, "This memory store is already reverted; nothing to revert.")
 		fmt.Fprintln(w, "Install the older version of shmem, or run 'shmem admin migrate' to come back to this one.")
 		return nil
 	}
+	// Mark first: a hook or an MCP server that opens a side store while
+	// the tables go back to files is refused, where it would otherwise
+	// bring a file just written back in again.
+	if v == store.CurrentSchemaVersion {
+		if err := store.BeginRevert(dir); err != nil {
+			return err
+		}
+	}
+	const again = "run the revert again to finish it, or 'shmem admin migrate' to undo it"
 	var did []string
 	for _, s := range sideStores(loc) {
 		wrote, err := s.revert()
 		if err != nil {
-			return fmt.Errorf("revert %s: %w", s.name, err)
+			return fmt.Errorf("revert %s: %w (%s)", s.name, err, again)
 		}
 		if wrote {
 			did = append(did, s.name)
@@ -301,7 +418,7 @@ func Revert(w io.Writer, loc storeloc.Location) error {
 	for _, scope := range []accountdb.Scope{accountdb.Account, accountdb.Local} {
 		wrote, err := accountdb.RevertState(loc, scope)
 		if err != nil {
-			return fmt.Errorf("revert settings and state: %w", err)
+			return fmt.Errorf("revert settings and state: %w (%s)", err, again)
 		}
 		files += len(wrote)
 	}

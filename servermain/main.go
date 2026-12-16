@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"github.com/second-moment-ai/shmem/internal/migrate"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -106,22 +107,19 @@ func Main(o Options) {
 	// Accounts also migrate when first used; this finishes the rest and
 	// reports the ones that fail.
 	if len(os.Args) > 1 && os.Args[1] == "migrate" {
-		revert := false
-		args := os.Args[2:]
-		for i := 0; i < len(args); i++ {
-			switch a := strings.TrimPrefix(args[i], "-"); {
-			case a == "-revert" || a == "revert":
-				revert = true
-			case a == "-all" || a == "all":
-			case a == "-root" || a == "root":
-				i++ // its value; ApplyRootFlag has read it
-			case strings.HasPrefix(a, "-root=") || strings.HasPrefix(a, "root="):
-			default:
-				fmt.Fprintln(os.Stderr, "usage: shmem-mcp migrate [--revert] [--root DIR]")
-				os.Exit(2)
-			}
+		// --root is read by ApplyRootFlag before this; the flag set
+		// is here to accept exactly the forms that honours, and to
+		// refuse anything else rather than sweep a root nobody named.
+		fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		revert := fs.Bool("revert", false, "")
+		fs.Bool("all", false, "")
+		fs.String("root", "", "")
+		if err := fs.Parse(os.Args[2:]); err != nil || fs.NArg() > 0 {
+			fmt.Fprintln(os.Stderr, "usage: shmem-mcp migrate [--revert] [--root DIR]")
+			os.Exit(2)
 		}
-		if err := migrate.All(os.Stdout, shmemRoot(), revert); err != nil {
+		if err := migrate.All(os.Stdout, shmemRoot(), *revert); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

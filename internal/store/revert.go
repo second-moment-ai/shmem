@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -18,11 +19,15 @@ import (
 // imported tables out to the files that release reads, then stamps the
 // store with that release's schema version and marks it (MarkReverted).
 //
-// The mark keeps the build that did the revert from migrating the store
-// again the moment a hook or an agent's MCP server opens it: that build
-// refuses the store until `shmem admin migrate` is run. Any other build
-// that knows the mark is an upgrade made after the revert, so it clears
-// the mark and migrates as usual.
+// The mark keeps the build that did the revert, and any older one, from
+// migrating the store again the moment a hook or an agent's MCP server
+// opens it: they refuse the store until `shmem admin migrate` is run. A
+// newer release that finds the mark is an upgrade made after the revert,
+// so it clears the mark and migrates as usual.
+//
+// The mark goes on before the first table is written back (BeginRevert),
+// while the store still has the current schema version, so nothing
+// brings a file in again while the revert is under way.
 
 // revertSchemaVersion is the schema version of the release a revert
 // hands the store back to.
@@ -75,19 +80,59 @@ func revertedBy(q interface {
 }
 
 // admitReverted decides what an open does with a store whose schema
-// version is older than this build's. A store this build reverted is
-// refused with ErrReverted. One reverted by another build is an upgrade
-// since: the mark is dropped and the open goes on to migrate it.
+// version is older than this build's. A store reverted by this release
+// or a newer one is refused with ErrReverted. One reverted by an older
+// release means this build is an upgrade since: the mark is dropped and
+// the open goes on to migrate it.
 func admitReverted(db *sql.DB) error {
 	by, marked, err := revertedBy(db)
 	if err != nil || !marked {
 		return err
 	}
-	if running := runningVersion(); running == "" || by == "" || by == running {
+	if !newerRelease(runningVersion(), by) {
 		return ErrReverted
 	}
 	_, err = db.Exec(`DROP TABLE IF EXISTS shmem_reverted`)
 	return err
+}
+
+// newerRelease reports whether version a is a later release than b. A
+// version that is not a release number (a development build, or none)
+// is never newer, so such a build leaves every reverted store alone.
+func newerRelease(a, b string) bool {
+	pa, oka := releaseNumber(a)
+	pb, okb := releaseNumber(b)
+	if !oka || !okb {
+		return false
+	}
+	for i := range pa {
+		if pa[i] != pb[i] {
+			return pa[i] > pb[i]
+		}
+	}
+	return false
+}
+
+// releaseNumber reads the major.minor.patch that starts a version such
+// as "v1.2.3", "1.2.3-rc1" or "v1.2.3 (abc1234)".
+func releaseNumber(v string) ([3]int, bool) {
+	var out [3]int
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	part := 0
+	digits := 0
+	for _, r := range v {
+		if r >= '0' && r <= '9' {
+			out[part] = out[part]*10 + int(r-'0')
+			digits++
+			continue
+		}
+		if r != '.' || digits == 0 || part == 2 {
+			break
+		}
+		part++
+		digits = 0
+	}
+	return out, part == 2 && digits > 0
 }
 
 // Reverted reports whether the store in dir carries the mark of a
@@ -108,7 +153,9 @@ func Reverted(dir string) (bool, error) {
 
 // RefuseReverted returns ErrReverted when the store in dir is one this
 // build must leave alone (see admitReverted), for the stores that keep
-// files of their own beside it.
+// files of their own beside it. Unlike an open of the fact store, it
+// does not wait for the older schema version: a revert under way has
+// the mark and the current version.
 func RefuseReverted(dir string) error {
 	path := filepath.Join(dir, "shmem.db")
 	if fi, err := os.Stat(path); err != nil || fi.Size() == 0 {
@@ -119,12 +166,55 @@ func RefuseReverted(dir string) error {
 		return err
 	}
 	defer db.Close()
+	return RefuseRevertedDB(db)
+}
+
+// RefuseRevertedDB is RefuseReverted for a store that is already open.
+func RefuseRevertedDB(db *sql.DB) error {
 	by, marked, err := revertedBy(db)
 	if err != nil || !marked {
 		return err
 	}
-	if running := runningVersion(); running == "" || by == "" || by == running {
+	if !newerRelease(runningVersion(), by) {
 		return ErrReverted
+	}
+	return nil
+}
+
+// BeginRevert marks the store in dir reverted by this build and leaves
+// its schema version alone. It is the first step of a revert: from here
+// on this build's other processes refuse the store's side files (see
+// RefuseReverted) while the tables are written back out. MarkReverted
+// finishes the revert.
+func BeginRevert(dir string) error {
+	db, err := openPlain(filepath.Join(dir, "shmem.db"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	ctx := context.Background()
+	c, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if _, err := c.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return fmt.Errorf("mark reverted: %w", err)
+	}
+	for _, stmt := range []string{revertedTable, `DELETE FROM shmem_reverted`} {
+		if _, err := c.ExecContext(ctx, stmt); err != nil {
+			_, _ = c.ExecContext(ctx, `ROLLBACK`)
+			return fmt.Errorf("mark reverted: %w", err)
+		}
+	}
+	if _, err := c.ExecContext(ctx, `INSERT INTO shmem_reverted (by_version, reverted_at) VALUES (?, ?)`,
+		runningVersion(), time.Now().UTC().Format(time.RFC3339)); err != nil {
+		_, _ = c.ExecContext(ctx, `ROLLBACK`)
+		return fmt.Errorf("mark reverted: %w", err)
+	}
+	if _, err := c.ExecContext(ctx, `COMMIT`); err != nil {
+		_, _ = c.ExecContext(ctx, `ROLLBACK`)
+		return fmt.Errorf("mark reverted: %w", err)
 	}
 	return nil
 }

@@ -236,12 +236,19 @@ version refuses the database rather than migrate it again; running
 `shmem admin migrate`, or upgrading to a newer version, brings it
 forward again. Nothing written since the migration is lost either way.
 
-**Servers.** `--all` does every account under a server's root
-(`users/<account>`) and the root itself, which holds the groups, and
-lists any account that failed. `shmem-mcp migrate` is the same sweep in
-the server binary. Accounts also migrate when they are first used, so
-the sweep only finishes the rest. Stop the server before
+**Servers.** `--all` does every account of a server (those under
+`users/`, and any whose `keys.json` entry or sign-in names a root of its
+own) and the root itself, which holds the groups, and lists any account
+that failed. `shmem-mcp migrate` is the same sweep in the server binary.
+Run it as the user the server runs as; it refuses anyone else, whose
+files the server could not open. Accounts also migrate when they are
+first used, so the sweep only finishes the rest. Stop the server before
 `--revert --all`.
+
+**`SHMEM_DB_PATH`.** The variable moves the facts only. The share log,
+staging, and your settings stay in the database of your shmem directory
+(`db/facts/shmem.db`), so they are not written into the database the
+variable names.
 
 ## shmem admin migrate-owner-identity
 

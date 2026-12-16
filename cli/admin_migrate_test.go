@@ -174,7 +174,7 @@ func TestRunMigrate(t *testing.T) {
 // everything, including what was written since the migration, and the
 // build that reverted leaves the store alone until asked to migrate.
 func TestRunMigrateRevert(t *testing.T) {
-	store.SetBinaryVersion("v-test")
+	store.SetBinaryVersion("v1.2.3")
 	t.Cleanup(func() { store.SetBinaryVersion("") })
 	root := olderRoot(t)
 	loc := projects.ActiveLocation()
@@ -299,10 +299,10 @@ func TestRunMigrateRevert(t *testing.T) {
 	st.Close()
 }
 
-// An upgrade made after a revert is a different build: it migrates
-// without being asked.
+// An upgrade made after a revert is a newer release: it migrates without
+// being asked.
 func TestRevertedStoreMigratesOnANewerBuild(t *testing.T) {
-	store.SetBinaryVersion("v-old")
+	store.SetBinaryVersion("v1.2.3")
 	t.Cleanup(func() { store.SetBinaryVersion("") })
 	root := olderRoot(t)
 	loc := projects.ActiveLocation()
@@ -313,12 +313,101 @@ func TestRevertedStoreMigratesOnANewerBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store.SetBinaryVersion("v-new")
+	store.SetBinaryVersion("v1.2.4")
 	if got := shareLogIDs(t); len(got) != 1 {
 		t.Errorf("share log on the newer build = %v, want the one entry", got)
 	}
 	if got := schemaVersion(t, filepath.Join(root, "db", "facts", "shmem.db")); got != store.CurrentSchemaVersion {
 		t.Errorf("store schema version = %d, want %d", got, store.CurrentSchemaVersion)
+	}
+}
+
+// A build older than the one that reverted is not an upgrade: a process
+// of it that is still running leaves the store to the older layout.
+func TestRevertedStoreIsRefusedByAnOlderBuild(t *testing.T) {
+	store.SetBinaryVersion("v1.2.4")
+	t.Cleanup(func() { store.SetBinaryVersion("") })
+	root := olderRoot(t)
+	loc := projects.ActiveLocation()
+	if err := migrate.Run(io.Discard, loc, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate.Revert(io.Discard, loc); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, v := range []string{"v1.2.3", "dev", ""} {
+		store.SetBinaryVersion(v)
+		if _, err := shares.OpenAt(loc); !errors.Is(err, store.ErrReverted) {
+			t.Errorf("build %q opening the share log: err = %v, want ErrReverted", v, err)
+		}
+	}
+	if got := schemaVersion(t, filepath.Join(root, "db", "facts", "shmem.db")); got != 4 {
+		t.Errorf("store schema version = %d, want 4", got)
+	}
+	if store.IsTombstone(filepath.Join(root, "shares.db")) {
+		t.Error("shares.db is no longer the older version's file")
+	}
+}
+
+// The mark goes on before the first table is written back, so a process
+// that opens a side store during the revert cannot bring a file just
+// written back in again.
+func TestRevertRefusesSideStoresWhileItRuns(t *testing.T) {
+	store.SetBinaryVersion("v1.2.3")
+	t.Cleanup(func() { store.SetBinaryVersion("") })
+	root := olderRoot(t)
+	loc := projects.ActiveLocation()
+	if err := migrate.Run(io.Discard, loc, false); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "db", "facts")
+	if err := store.BeginRevert(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shares.OpenAt(loc); !errors.Is(err, store.ErrReverted) {
+		t.Errorf("share log during a revert: err = %v, want ErrReverted", err)
+	}
+	if _, err := pending.OpenAt(loc); !errors.Is(err, store.ErrReverted) {
+		t.Errorf("queue during a revert: err = %v, want ErrReverted", err)
+	}
+	// The revert, run again, finishes from the mark.
+	var out bytes.Buffer
+	if err := migrate.Revert(&out, loc); err != nil {
+		t.Fatal(err)
+	}
+	if got := schemaVersion(t, filepath.Join(dir, "shmem.db")); got != 4 {
+		t.Errorf("store schema version = %d, want 4; output: %s", got, out.String())
+	}
+	if got := countRows(t, filepath.Join(root, "shares.db"), "share_log"); got != 1 {
+		t.Errorf("shares.db rows = %d, want 1", got)
+	}
+}
+
+// SHMEM_DB_PATH moves the facts, not the account's own tables: the share
+// log stays in the root's database, and the root's shares.db is not
+// brought into whatever database the variable names.
+func TestShareLogStaysInTheRootUnderDBPathOverride(t *testing.T) {
+	root := olderRoot(t)
+	elsewhere := filepath.Join(t.TempDir(), "corpus")
+	st, err := store.Open(filepath.Join(elsewhere, "facts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	t.Setenv("SHMEM_DB_PATH", elsewhere)
+	loc := projects.ActiveLocation()
+	if !loc.FactsElsewhere() {
+		t.Fatalf("location %+v does not have its facts elsewhere", loc)
+	}
+	if err := migrate.Run(io.Discard, loc, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := countRows(t, filepath.Join(root, "db", "facts", "shmem.db"), "share_log"); got != 1 {
+		t.Errorf("share log rows in the root's database = %d, want 1", got)
+	}
+	if got := countRows(t, filepath.Join(elsewhere, "facts", "shmem.db"), "sqlite_master WHERE name = 'share_log'"); got != 0 {
+		t.Error("the share log was created in the SHMEM_DB_PATH database")
 	}
 }
 

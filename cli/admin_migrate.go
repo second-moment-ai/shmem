@@ -33,7 +33,7 @@ Once migrated, older versions of shmem refuse to open your memory.
 versions read and hands the database back to them. Install the older
 version afterwards; until you do, this version refuses the database
 rather than migrate it again. Running 'shmem admin migrate' without the
-flag, or upgrading again, brings it back.
+flag, or upgrading to a newer version, brings it back.
 
 On a server, --all does every account under the root (users/<account>)
 and the root itself, which holds the groups, and reports the accounts

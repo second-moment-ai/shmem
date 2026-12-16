@@ -126,7 +126,50 @@ func TestAllSweepsEveryAccount(t *testing.T) {
 }
 
 func TestAccountsOfAMachineRootIsEmpty(t *testing.T) {
-	if got := Accounts(t.TempDir()); len(got) != 0 {
-		t.Errorf("Accounts = %v, want none", got)
+	if got, err := Accounts(t.TempDir()); err != nil || len(got) != 0 {
+		t.Errorf("Accounts = %v, %v; want none", got, err)
+	}
+}
+
+// An account whose keys.json entry names a root outside <root>/users is
+// swept with the rest, and one whose entry names none is the server
+// root, counted once.
+func TestAllSweepsAccountsWithRootsOfTheirOwn(t *testing.T) {
+	t.Setenv("SHMEM_DB_PATH", "")
+	t.Setenv("SHMEM_TREE_PATH", "")
+	store.SetBinaryVersion("v1.2.3")
+	t.Cleanup(func() { store.SetBinaryVersion("") })
+	root := t.TempDir()
+	inside := filepath.Join(root, "users", "alice")
+	outside := filepath.Join(t.TempDir(), "carol")
+	olderAccount(t, inside, "# alice\nrules: []\n")
+	olderAccount(t, outside, "# carol\nrules: []\n")
+	keys := fmt.Sprintf(`{"keys":{"t1":{"user":"carol","root":%q},"t2":{"user":"alice","root":%q},"t3":{"user":"solo"}}}`, outside, inside)
+	if err := os.WriteFile(filepath.Join(root, "keys.json"), []byte(keys), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Accounts(root)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("Accounts = %v, %v; want the two account roots", got, err)
+	}
+
+	var out bytes.Buffer
+	if err := All(&out, root, false); err != nil {
+		t.Fatalf("All: %v\n%s", err, out.String())
+	}
+	for _, want := range []string{"alice: Migrated", outside + ": Migrated", "2 accounts and the server root checked"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+	if got := version(t, outside); got != store.CurrentSchemaVersion {
+		t.Errorf("the account outside users/ is at schema v%d, want v%d", got, store.CurrentSchemaVersion)
+	}
+	out.Reset()
+	if err := All(&out, root, true); err != nil {
+		t.Fatalf("All --revert: %v\n%s", err, out.String())
+	}
+	if got := version(t, outside); got != 4 {
+		t.Errorf("the account outside users/ is at schema v%d after revert, want v4", got)
 	}
 }
