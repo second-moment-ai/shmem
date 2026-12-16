@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"os"
 	"strings"
 
@@ -27,14 +28,29 @@ last 30 minutes, and a hollow ○ while incognito (SHMEM_INCOGNITO) is on.
 It never fails: on any error it prints "shmem". NO_COLOR or
 SHMEM_STATUSLINE_COLOR=off turns colour off.
 
-shmem install sets it as Claude Code's statusLine when that slot is free;
-shmem install --no-statusline removes it.`,
-		Args: cobra.ArbitraryArgs,
-		Run: func(cmd *cobra.Command, args []string) {
+shmem statusline on sets it as Claude Code's statusLine when that slot
+is free (shmem install --statusline does the same); shmem statusline off
+removes it.
+
+  shmem statusline on    # show it in Claude Code
+  shmem statusline off   # remove it`,
+		Args:      cobra.MaximumNArgs(1),
+		ValidArgs: []string{"on", "off"},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 {
+				switch args[0] {
+				case "on", "off":
+					shmemCmd, _ := resolveBinaryPaths()
+					installStatusLine(shmemCmd, args[0])
+					return nil
+				}
+				return fmt.Errorf("shmem statusline takes on or off, not %q", args[0])
+			}
 			if root, _ := cmd.Flags().GetString("root"); root != "" && os.Getenv("SHMEM_ROOT") == "" {
 				os.Setenv("SHMEM_ROOT", root)
 			}
 			statusline.Main()
+			return nil
 		},
 	}
 	c.Flags().String("root", "", "shmem data root to read (install sets it for a custom SHMEM_ROOT)")

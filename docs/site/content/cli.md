@@ -15,13 +15,13 @@ shmem install
 | `--for <host>` | Wire only this agent: `claude-code`, `codex-cli`, `antigravity`, or `opencode`. Cursor, Cowork, nanoclaw and OpenClaw need manual wiring; the error links to the steps. |
 | `--provider <name>` | Skip LLM detection and use this provider (`anthropic`, `openai`, `gemini`, `openrouter`, `ollama`, `claude-cli`, `codex-cli`, `mock`). |
 | `--no-import` | Skip importing past sessions. |
-| `--no-statusline` | Remove shmem's Claude Code status line and keep later installs from adding it back (records `SHMEM_STATUSLINE=off` in `~/.shmem/.env`). |
+| `--statusline` | Show this session's memory in Claude Code's status line, with [`shmem statusline`](#shmem-statusline). Off unless you pass it. |
 
 LLM detection order: an existing `SHMEM_QA_PROVIDER`; an API key in the environment (Anthropic, OpenAI, Gemini, OpenRouter); Claude Code's Bedrock or Vertex settings (`CLAUDE_CODE_USE_BEDROCK` / `CLAUDE_CODE_USE_VERTEX`); a signed-in Claude Code or Codex CLI, used headlessly (`claude-cli` / `codex-cli`); and only when none of those exists and no hosted remote is configured, a running Ollama with a model pulled, with a warning that local answers are slower and weaker. The choice is written to `~/.shmem/.env`. With none, install prints how to add one and exits 0 — capture works without an LLM.
 
 Agent-CLI providers inherit the parent command's network restrictions. When `CODEX_SANDBOX_NETWORK_DISABLED=1`, install warns that they may not answer in that Codex command sandbox. Calls still run, because Codex also sets the marker for allowlisted sandboxes that do reach the network, and a failure that looks like a cut-off network gets this explanation. Run `shmem ask` from a regular terminal outside the session, or configure an API provider in an environment with network access; adding a key does not bypass the sandbox. Merely running inside an agent session does not imply that networking is disabled.
 
-When it wires Claude Code, install also sets Claude Code's status line to [`shmem statusline`](#shmem-statusline) if no other status line is configured. If you have your own, it leaves yours alone and prints the setting to add instead.
+Claude Code's status line is opt-in. `shmem install --statusline` sets it to [`shmem statusline`](#shmem-statusline) if no other status line is configured; if you have your own, it leaves yours alone and prints the setting to add instead. Later installs keep the status line shmem set, updating its path if the binary moved, and never add one you didn't ask for. [`shmem statusline off`](#shmem-statusline) removes it.
 
 Agent config locations honor `CLAUDE_CONFIG_DIR` (Claude Code), `CODEX_HOME` (Codex), and `XDG_CONFIG_HOME` (OpenCode); the data root honors `SHMEM_ROOT`.
 
@@ -321,7 +321,9 @@ The log lives in the store's own database and never syncs. The summary shows cou
 
 ## shmem statusline
 
-Print one line about the current session's memory, for an agent harness's status bar. Claude Code runs it as its `statusLine` command after each message, passing the session on stdin; [`shmem install`](#shmem-install) sets that up.
+Print one line about the current session's memory, for an agent harness's status bar. Claude Code runs it as its `statusLine` command after each message, passing the session on stdin.
+
+`shmem statusline on` sets it as Claude Code's status line if no other status line is configured (as [`shmem install --statusline`](#shmem-install) does); with your own, it leaves yours alone and prints the setting to add instead. `shmem statusline off` removes shmem's, and later installs don't add it back.
 
 ```
 shmem ● 42 saved · 3 asks (2 used)

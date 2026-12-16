@@ -1,19 +1,12 @@
 package cli
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/second-moment-ai/shmem/internal/config"
 )
-
-// statusLineOffEnv records `shmem install --no-statusline`, so a later
-// install leaves Claude Code's status line alone.
-const statusLineOffEnv = "SHMEM_STATUSLINE"
 
 // statusLineCommand is the statusLine command install writes. A custom
 // data root is passed as --root, as for the hooks: Claude Code runs the
@@ -48,32 +41,14 @@ func isShmemStatusLine(v any) bool {
 	return base == "shmem" || base == "shmem.exe"
 }
 
-// statusLineOff reports whether the user turned the status line off at
-// install, in the environment or in the env file.
-func statusLineOff() bool {
-	if v, ok := os.LookupEnv(statusLineOffEnv); ok {
-		return strings.EqualFold(v, "off")
-	}
-	f, err := os.Open(config.EnvFilePath())
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimPrefix(strings.TrimSpace(sc.Text()), "export ")
-		if k, v, ok := strings.Cut(line, "="); ok && strings.TrimSpace(k) == statusLineOffEnv {
-			return strings.EqualFold(strings.Trim(strings.TrimSpace(v), `"'`), "off")
-		}
-	}
-	return false
-}
-
-// installStatusLine sets Claude Code's statusLine to `shmem statusline`
-// when the slot is empty or already shmem's, and only suggests it when
-// the user has their own. With off (--no-statusline) it removes shmem's
-// and records SHMEM_STATUSLINE=off so later installs leave it alone.
-func installStatusLine(shmemCmd string, off bool) {
+// installStatusLine applies `shmem statusline on` or install --statusline
+// (on), or `shmem statusline off` (off), to Claude Code's statusLine. The status line is opt-in: on sets it to
+// `shmem statusline` when the slot is empty or already shmem's, and only
+// suggests it when the user has their own; off removes shmem's. With
+// neither (""), install refreshes a status line shmem set earlier, so a
+// moved binary or data root keeps it working, and otherwise leaves the
+// slot alone.
+func installStatusLine(shmemCmd, mode string) {
 	dir := claudeConfigDir()
 	if dir == "" {
 		return
@@ -88,28 +63,29 @@ func installStatusLine(shmemCmd string, off bool) {
 		settings = map[string]any{}
 	}
 	cur, has := settings["statusLine"]
+	ours := has && isShmemStatusLine(cur)
 
-	if off {
-		if err := config.SetEnvFileValue(statusLineOffEnv, "off"); err != nil {
-			fmt.Printf("  %s %s status line: %v\n", markFail(), bold("Claude Code"), err)
-			return
-		}
-		if has && isShmemStatusLine(cur) {
+	switch mode {
+	case "off":
+		if ours {
 			delete(settings, "statusLine")
 			if err := writeClaudeSettings(path, settings); err != nil {
 				fmt.Printf("  %s %s status line: %v\n", markFail(), bold("Claude Code"), err)
 				return
 			}
 			fmt.Printf("  %s %s: removed shmem's status line\n", markOK(), bold("Claude Code"))
+		} else {
+			fmt.Printf("  %s %s: no shmem status line to remove\n", markNote(), bold("Claude Code"))
 		}
 		return
-	}
-	if statusLineOff() {
-		return
+	case "":
+		if !ours {
+			return
+		}
 	}
 	want := map[string]any{"type": "command", "command": statusLineCommand(shmemCmd)}
 	switch {
-	case has && !isShmemStatusLine(cur):
+	case has && !ours:
 		snippet, _ := json.Marshal(map[string]any{"statusLine": want})
 		fmt.Printf("  %s %s has its own status line; to show shmem's instead, set in settings.json: %s\n",
 			markNote(), bold("Claude Code"), cyan(string(snippet)))
@@ -130,11 +106,15 @@ func installStatusLine(shmemCmd string, off bool) {
 	}
 	if !has {
 		fmt.Printf("  %s %s: status line shows this session's memory (%s to remove)\n",
-			markOK(), bold("Claude Code"), cyan("shmem install --no-statusline"))
+			markOK(), bold("Claude Code"), cyan("shmem statusline off"))
 	}
 }
 
 func writeClaudeSettings(path string, settings map[string]any) error {
+	// Claude Code may not have run yet; its config dir is then missing.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return err
@@ -146,7 +126,6 @@ func writeClaudeSettings(path string, settings map[string]any) error {
 // status line.
 func statusLineStatus() string {
 	dir := claudeConfigDir()
-	off := statusLineOff()
 	if dir == "" {
 		return "no Claude Code config"
 	}
@@ -160,9 +139,7 @@ func statusLineStatus() string {
 		return "shmem (Claude Code)"
 	case has:
 		return "Claude Code shows its own status line, not shmem's"
-	case off:
-		return "off (" + statusLineOffEnv + "=off)"
 	default:
-		return "not set; run shmem install to add it"
+		return "off; shmem statusline on to show it in Claude Code"
 	}
 }
