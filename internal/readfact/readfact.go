@@ -153,8 +153,8 @@ func IsReadTool(name string) bool { return ToolName(name) != "" }
 // tool capture ("[Bash] …"; see shellTools) whose command line runs
 // `shmem ask` or `shmem query`. Only these tool-capture shapes count:
 // prose that starts with `shmem ask` is a note about shmem, which may be
-// shared like any other (the hook's own skip, IsShellReadCapture, still
-// covers a typed command).
+// shared like any other (the capture hook still counts a typed command:
+// IsTypedRead).
 func IsReadCapture(content string) bool {
 	s := strings.TrimSpace(content)
 	if rest, ok := strings.CutPrefix(s, "["); ok {
@@ -175,6 +175,13 @@ func IsReadCapture(content string) bool {
 	}
 	return false
 }
+
+// IsTypedRead reports whether a prompt or reply the capture hook is
+// storing starts with a `shmem ask` or `shmem query` command, or is a
+// shell capture of one. The hook labels these as reads where they are
+// typed or run; stored prose that merely starts with the command is a
+// note about shmem, which IsReadCapture does not count.
+func IsTypedRead(content string) bool { return isShmemQueryInvocation(content) }
 
 // isShmemQueryInvocation reports whether content is a capture of a
 // `shmem ask` or `shmem query` command.

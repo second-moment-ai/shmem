@@ -1143,8 +1143,11 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 	// A read (an MCP ask or recall, a `shmem ask` or `shmem query` run
 	// in a shell, a prompt that is one) is stored labelled; the rule is
 	// readfact's package comment. Decided on the content as captured,
-	// before .shmemignore rewrites it.
-	read := readfact.IsReadCapture(content) || readfact.IsRead(extra)
+	// before .shmemignore rewrites it. A prompt or reply that starts
+	// with the command counts here (IsTypedRead), where it is being
+	// typed or run; stored prose about shmem does not count elsewhere
+	// (IsReadCapture).
+	read := readfact.IsReadCapture(content) || readfact.IsTypedRead(content) || readfact.IsRead(extra)
 
 	dbPath := projects.DBPathOverride()
 	if dbPath == "" {

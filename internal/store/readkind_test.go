@@ -25,7 +25,9 @@ var readKindFacts = []struct {
 	{"gateway", "[shmem_ask_memory] {\"question\":\"q\"}\nanswer", map[string]string{}, true},
 	{"bash-query", "[Bash] cd sub && shmem query deploy\n[1] a fact about deploys", map[string]string{"session_id": "S"}, true},
 	{"bash-exe", "[Bash] C:\\tools\\SHMEM.EXE ask \"why\"\nbecause", nil, true},
-	{"prose", "shmem ask what is the plan", nil, true},
+	// Stored prose that starts with the command is a note about shmem:
+	// the hook skipped typed commands before reads were labelled.
+	{"prose", "shmem ask what is the plan", nil, false},
 	// A user's own kind is theirs: the label goes beside it.
 	{"user-kind", "[mcp__shmem__ask_memory] {\"question\":\"q\"}\na", map[string]string{"kind": "note"}, true},
 	// Not reads.
