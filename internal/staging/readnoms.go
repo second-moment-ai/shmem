@@ -108,7 +108,8 @@ func FixReadNominations(pub sharing.Publisher) (ReadNominationFix, error) {
 		return fix, nil // a scan is running: try again after it
 	}
 	defer release()
-	releaseSegs := lockReplaySegments(root)
+	replay := Replay(root)
+	releaseSegs := lockReplaySegments(root, replay)
 	if releaseSegs == nil {
 		return fix, nil // a replay segment is being scanned: likewise
 	}
@@ -197,6 +198,11 @@ func FixReadNominations(pub sharing.Publisher) (ReadNominationFix, error) {
 	if len(stale) > 0 {
 		fix.Warning = deleteStale(pub, ib, stale)
 	}
+	// A replay started meanwhile was not locked out: one of its segments
+	// may have merged into a nomination from before the pass. Run again.
+	if !sameReplayState(replay, Replay(root)) {
+		return fix, nil
+	}
 	if err := ib.markPassDone(readNominationsPass); err != nil {
 		return fix, err
 	}
@@ -237,17 +243,16 @@ func deleteStale(pub sharing.Publisher, ib *DB, stale []string) string {
 	return ""
 }
 
-// lockReplaySegments takes the lock of every unfinished segment of the
-// replay under way, so no segment is scanned meanwhile, and returns what
-// releases them; nil, holding none, when one is taken already.
-func lockReplaySegments(root string) func() {
+// lockReplaySegments takes the lock of every unfinished segment of r,
+// the replay under way, so no segment is scanned meanwhile, and returns
+// what releases them; nil, holding none, when one is taken already.
+func lockReplaySegments(root string, r *ReplayState) func() {
 	var held []func()
 	release := func() {
 		for _, f := range held {
 			f()
 		}
 	}
-	r := Replay(root)
 	if r == nil {
 		return release
 	}
@@ -263,6 +268,45 @@ func lockReplaySegments(root string) func() {
 		held = append(held, f)
 	}
 	return release
+}
+
+// sameReplayState reports whether a and b are the same replay, or both
+// none: StartReplay replaces one with another of a new range.
+func sameReplayState(a, b *ReplayState) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return sameReplay(*a, *b) && len(a.Segments) == len(b.Segments)
+}
+
+// RefuseReadNomination refuses sharing nomination id while its span holds
+// a read and it ships text written from that span: the text may quote
+// the read and carries no read label, so sharing would not refuse it. It
+// holds only until FixReadNominations has run here, which takes reads
+// out of every such nomination.
+func RefuseReadNomination(pub sharing.Publisher, id string) error {
+	ib, err := Open(pub.Root)
+	if err != nil {
+		return err
+	}
+	defer ib.Close()
+	if done, err := ib.passDone(readNominationsPass); err != nil || done {
+		return err
+	}
+	it, err := ib.Get(id)
+	if err != nil || !it.Minted() {
+		return err
+	}
+	facts, err := factsByID(pub.DBPath, []Item{it})
+	if err != nil {
+		return err
+	}
+	for _, f := range facts {
+		if readfact.IsRead(f.Metadata) || readfact.IsReadCapture(f.Content) {
+			return mark(ErrNotStaged, "%s was written in part from reads (an agent asking shmem for memory), which are never shared; it is rewritten without them shortly, then it can be shared", id)
+		}
+	}
+	return nil
 }
 
 // factsByID loads the source facts of items from the store at dbPath,

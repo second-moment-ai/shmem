@@ -647,6 +647,9 @@ var opSharesCreate = &ops.Op[sharesCreateIn, ShareResult]{
 			if err != nil {
 				return ShareResult{}, classifySharing(err)
 			}
+			if err := staging.RefuseReadNomination(p, in.NominationID); err != nil {
+				return ShareResult{}, classifySharing(err)
+			}
 			ids, preAimed = resolved, target
 			// A nominated span ships its tool calls as its rule says;
 			// fact ids shared directly ship as written.

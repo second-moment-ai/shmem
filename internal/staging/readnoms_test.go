@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -221,6 +222,83 @@ func TestFixReadNominationsRewrites(t *testing.T) {
 	ids, _, err := ResolveNominationID(root, "n-narr")
 	if err != nil || !slices.Equal(ids, it.ShipIDs) {
 		t.Fatalf("sharing it after the rewrite: %v %v", ids, err)
+	}
+}
+
+// A redaction the pass took reads out of is redacted again by the next
+// scan, leaving out what its hide list names, and the redacted draft is
+// read by the share check as a merged one is.
+func TestFixReadNominationsRewritesARedaction(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	writeRules(t, root, clientRules)
+	ids := seedContents(t, dbPath, "proj", clientSpan, "Next step: send the invoice.")
+	r1 := insertReadTest(t, dbPath, "[Bash] shmem ask \"who was the client?\"\nAcme Corp.", nil, 30*time.Minute)
+	stand := insertReadTest(t, dbPath, "Closed the pilot with [client], who shmem said was Acme.", map[string]string{"redacted_by": "share-redaction"}, 20*time.Minute)
+	addItems(t, root, Item{ID: "n-red", Title: "Pilot closed", Rule: "wins", Project: "proj",
+		SourceIDs: []string{string(ids[0]), r1, string(ids[1])}, ShipIDs: []string{stand, string(ids[1])},
+		Form: FormRedact, Hide: []string{"the client's name"}})
+	skipArrived(root, dbPath)
+
+	if fix, err := FixReadNominations(testPub(root, dbPath)); err != nil || !slices.Equal(fix.Rewrite, []string{"n-red"}) {
+		t.Fatalf("fix: %+v %v", fix, err)
+	}
+	l := newFormLLM("[]", hideAcme)
+	if _, err := Scan(root, dbPath, l, time.Time{}, "", "dan", "test"); err != nil {
+		t.Fatal(err)
+	}
+	it := itemsByID(t, root)["n-red"]
+	if it.NeedsRewrite() || it.Form != FormRedact || it.Note != "" || len(it.ShipIDs) != 2 || it.ShipIDs[1] != string(ids[1]) {
+		t.Fatalf("after the scan: %+v, want it redacted again, the second fact as itself", it)
+	}
+	if got := getFact(t, dbPath, it.ShipIDs[0]).Content; got != "Closed the pilot with [client] today." {
+		t.Errorf("stand-in = %q", got)
+	}
+	calls := l.called()
+	if len(calls) != 2 || calls[0] != "redact" || !strings.HasPrefix(calls[1], "check:") || strings.Contains(calls[1], "Acme") {
+		t.Errorf("calls = %q, want one redaction, then the draft checked", calls)
+	}
+}
+
+// A replay segment's scan leaves a nomination waiting to be rewritten
+// alone: only a scan that holds the scan lock rewrites it.
+func TestFixReadNominationsNotRewrittenByAReplay(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
+	w1 := insertReadTest(t, dbPath, "Fixed the burst clamp", nil, 50*time.Minute)
+	r1 := insertReadTest(t, dbPath, "[Bash] shmem query clamp", nil, 49*time.Minute)
+	m1 := insertReadTest(t, dbPath, "Narrated", map[string]string{"distilled_from": w1}, 20*time.Minute)
+	addItems(t, root, Item{ID: "n-narr", Title: "narr", Rule: "gotchas", SourceIDs: []string{w1, r1}, ShipIDs: []string{m1}, Form: FormNarrate})
+	if _, err := FixReadNominations(testPub(root, dbPath)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StartReplay(root, dbPath, time.Now().Add(-time.Hour), 1, false); err != nil {
+		t.Fatal(err)
+	}
+	runReplay(t, root, dbPath, scanLLM{nomination: "[]"})
+	if it := itemsByID(t, root)["n-narr"]; !it.NeedsRewrite() {
+		t.Fatalf("a replay segment rewrote it: %+v", it)
+	}
+}
+
+// Until the pass has run, a nomination shipping text written from a
+// span that holds a read cannot be shared; one without reads can.
+func TestRefuseReadNomination(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	w1 := insertReadTest(t, dbPath, "Fixed the burst clamp", nil, 50*time.Minute)
+	r1 := insertReadTest(t, dbPath, "[Bash] shmem query clamp", nil, 49*time.Minute)
+	unlabel(t, dbPath, r1)
+	w2 := insertReadTest(t, dbPath, "Clamp holds", nil, 48*time.Minute)
+	m1 := insertReadTest(t, dbPath, "Narrated from the read", map[string]string{"distilled_from": w1}, 20*time.Minute)
+	m2 := insertReadTest(t, dbPath, "Narrated", map[string]string{"distilled_from": w2}, 20*time.Minute)
+	addItems(t, root,
+		Item{ID: "n-reads", Title: "reads", SourceIDs: []string{w1, r1}, ShipIDs: []string{m1}, Form: FormNarrate},
+		Item{ID: "n-clean", Title: "clean", SourceIDs: []string{w2}, ShipIDs: []string{m2}, Form: FormNarrate})
+	pub := testPub(root, dbPath)
+	if err := RefuseReadNomination(pub, "n-reads"); !errors.Is(err, ErrNotStaged) {
+		t.Errorf("n-reads before the pass: %v, want refused", err)
+	}
+	if err := RefuseReadNomination(pub, "n-clean"); err != nil {
+		t.Errorf("n-clean: %v, want allowed", err)
 	}
 }
 
