@@ -66,9 +66,10 @@ const discardedReadsNote = "discarded: it held only reads (an agent asking shmem
 // review in pub's staging, once: the pass is recorded as done in
 // staging.db and does nothing after that. A fact is a read when its
 // metadata says so or its content records one
-// (readfact.IsReadCapture), so the pass need not wait for the store to
-// label older reads. A source fact missing from the store is left
-// where it is.
+// (readfact.IsReadCapture). It runs only once the store has labelled
+// older reads (store.ReadLabelsPending), so that sharing, which trusts
+// the label alone, agrees with it. A source fact missing from the store
+// is left where it is.
 //
 //   - A nomination shipping its span as is loses the reads from its
 //     span; one that held only reads is discarded with a note, and one
