@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -91,13 +92,20 @@ func readKindBestEffort(err error) error {
 	return nil
 }
 
-// readKindBatch is how many rowids one backfill transaction covers.
-const readKindBatch = 5000
+// readKindTarget is how long one backfill batch aims to take, and
+// readKindYieldAfter how long a batch must take for the backfill to
+// pause (factSessionYield) before the next, so a process waiting for
+// the write lock gets it instead of timing out.
+var (
+	readKindTarget     = 250 * time.Millisecond
+	readKindYieldAfter = 50 * time.Millisecond
+)
 
 // backfillReadKind labels the facts that were in the store before reads
 // were labelled, batch by batch from the resume point, each batch its
-// own short transaction so other writers interleave. Unlike the other
-// backfills it is not held to the open's budget: sharing and the
+// own short transaction sized by time (factSessionPacer), with a pause
+// after each that did real work, so other writers interleave. Unlike the
+// other backfills it is not held to the open's budget: sharing and the
 // cross-user reads trust the label alone (readfact.Shareable), so an
 // unlabelled read left for a later open could be shared meanwhile. It
 // runs once, on the first writable open after the upgrade, and reads
@@ -105,10 +113,18 @@ const readKindBatch = 5000
 // (readKindCandidates). What a busy store or a crash leaves undone, the
 // next open resumes.
 func backfillReadKind(db *sql.DB) error {
+	var sz factSessionPacer
 	for {
-		done, err := backfillBatchStep(db, nil, "read kind", readKindResumeTable, fillReadKind, readKindBatch)
+		n := sz.size(readKindTarget)
+		start := time.Now()
+		done, err := backfillBatchStep(db, nil, "read kind", readKindResumeTable, fillReadKind, n)
 		if err != nil || done {
 			return err
+		}
+		took := time.Since(start)
+		sz.record(n, took)
+		if took >= readKindYieldAfter {
+			time.Sleep(factSessionYield)
 		}
 	}
 }
@@ -228,14 +244,15 @@ func (s *FactStore) ReadFactIDs(ids []types.FactID) (map[types.FactID]bool, erro
 //
 // Every teammate's sweep asks for it, so it is cached per project and
 // computed again only when the project's memberships change (their
-// number or latest time, both read from the project's index). A label
-// that changes while the memberships don't (the one-time backfill) leaves
-// the count high until the next change; a count that is high only delays
-// the reader's removal of strays, and never removes a row the project
-// still holds.
+// number or latest time, both read from the project's index). Labels
+// change without memberships changing only during the one-time backfill,
+// so no count is cached until it has finished.
 func (s *FactStore) SharedMembershipCount(project string) (int, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	// Read before counting: a count taken while the backfill was
+	// unfinished is not kept, even if it finishes meanwhile.
+	pending, perr := backfillPending(s.db, readKindResumeTable)
 	var (
 		key    sharedCountKey
 		latest sql.NullString
@@ -256,7 +273,7 @@ func (s *FactStore) SharedMembershipCount(project string) (int, error) {
 	n := key.total - reads
 	// While the backfill is unfinished, labels change without the
 	// memberships changing, so the count is not kept.
-	if pending, err := backfillPending(s.db, readKindResumeTable); err == nil && !pending {
+	if perr == nil && !pending {
 		s.sharedCounts.put(project, key, n)
 	}
 	return n, nil

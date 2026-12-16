@@ -394,3 +394,29 @@ func TestWritesLabelReadCaptures(t *testing.T) {
 		}
 	}
 }
+
+// Over many small batches, one open still labels every earlier read.
+func TestReadKindBackfill_ManyBatches(t *testing.T) {
+	dir := storeWithUnlabelledReads(t)
+	pace(t, 2, 0, time.Second) // batches of at most two rowids, no pauses
+	batches := 0
+	factSessionBatchHook = func(int64) error { batches++; return nil }
+	t.Cleanup(func() { factSessionBatchHook = nil })
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if readKindPending(t, s) {
+		t.Fatal("one open left the backfill unfinished")
+	}
+	if want := len(readKindFacts) / 2; batches < want {
+		t.Errorf("%d batches, want at least %d", batches, want)
+	}
+	for _, want := range readKindFacts {
+		f, _ := s.Get(types.FactID(want.id))
+		if f == nil || readfact.IsRead(f.Metadata) != want.read {
+			t.Errorf("%s: labelled = %v, want %v", want.id, f != nil && readfact.IsRead(f.Metadata), want.read)
+		}
+	}
+}

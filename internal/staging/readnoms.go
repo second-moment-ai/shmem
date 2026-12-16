@@ -201,8 +201,6 @@ func FixReadNominations(pub sharing.Publisher) (ReadNominationFix, error) {
 	return fix, nil
 }
 
-// factsByID loads the source facts of items from the store at dbPath,
-// by id; an id the store doesn't hold is absent.
 // readLabelsPending reports whether the store at dbPath has yet to label
 // every earlier read (store.ReadLabelsPending). Opening it runs the
 // backfill, so this is false unless that open could not finish it.
@@ -215,6 +213,8 @@ func readLabelsPending(dbPath string) (bool, error) {
 	return memDB.Store.ReadLabelsPending()
 }
 
+// factsByID loads the source facts of items from the store at dbPath,
+// by id; an id the store doesn't hold is absent.
 func factsByID(dbPath string, items []Item) (map[string]types.Fact, error) {
 	var ids []types.FactID
 	seen := map[string]bool{}
