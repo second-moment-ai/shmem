@@ -2,7 +2,9 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -172,4 +174,81 @@ func TestRunAddBatch_EmptyContentDropped(t *testing.T) {
 	if n != 1 {
 		t.Errorf("expected 1 fact (empty content dropped), got %d", n)
 	}
+}
+
+// TestRunAddBatch_BadLineAfterFlushStoresNothing covers #491: a bad line
+// past the first 5000-record chunk used to leave the earlier chunks
+// stored, so a fixed re-run stored them twice. Now a bad line anywhere
+// stores nothing, and the fixed re-run stores each fact once.
+func TestRunAddBatch_BadLineAfterFlushStoresNothing(t *testing.T) {
+	const total, badAt = 6000, 5500 // bad line past the first flush
+	good := func(i int) string {
+		return fmt.Sprintf(`{"content": "fact %d", "timestamp": "2024-01-01T10:00:00"}`, i)
+	}
+	cases := []struct {
+		name, bad, wantErr string
+		ignoreRules        string
+	}{
+		{name: "bad JSON", bad: `{"content": `, wantErr: "parse JSON"},
+		{name: "reserved metadata key", bad: `{"content": "x", "metadata": {"shmem_kind": "read"}}`, wantErr: "shmem_"},
+		{name: "bad timestamp", bad: `{"content": "x", "timestamp": "yesterday"}`, wantErr: "cannot parse timestamp"},
+		{name: ".shmemignore rejection", bad: `{"content": "FORBIDDEN thing"}`,
+			wantErr: "rejected by .shmemignore", ignoreRules: "d/FORBIDDEN/\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("SHMEM_ROOT", root)
+			if tc.ignoreRules != "" {
+				if err := os.WriteFile(filepath.Join(root, ".shmemignore"), []byte(tc.ignoreRules), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dbPath := t.TempDir()
+
+			lines := make([]string, total)
+			for i := range lines {
+				lines[i] = good(i)
+			}
+			lines[badAt] = tc.bad
+
+			cleanup := withStdin(t, strings.Join(lines, "\n")+"\n")
+			err := runAddBatch(dbPath, "user")
+			cleanup()
+			if err == nil {
+				t.Fatal("expected an error for the bad line, got nil")
+			}
+			if want := fmt.Sprintf("line %d", badAt+1); !strings.Contains(err.Error(), want) {
+				t.Errorf("error should name %s, got: %v", want, err)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("error should mention %q, got: %v", tc.wantErr, err)
+			}
+			if n := factCount(t, dbPath); n != 0 {
+				t.Fatalf("failed import stored %d facts, want 0", n)
+			}
+
+			lines[badAt] = good(badAt)
+			cleanup = withStdin(t, strings.Join(lines, "\n")+"\n")
+			err = runAddBatch(dbPath, "user")
+			cleanup()
+			if err != nil {
+				t.Fatalf("fixed re-run: %v", err)
+			}
+			if n := factCount(t, dbPath); n != total {
+				t.Fatalf("after fixed re-run got %d facts, want %d", n, total)
+			}
+		})
+	}
+}
+
+func factCount(t *testing.T, dbPath string) int {
+	t.Helper()
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer memDB.Close()
+	n, _ := memDB.Len()
+	return n
 }

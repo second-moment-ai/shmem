@@ -185,14 +185,23 @@ agent running the command (Claude Code, Codex, Gemini CLI, Pi) or "cli". This is
 	cmd.Flags().StringVarP(&treePath, "tree", "t", "", "Path to MemoryDB directory")
 	cmd.Flags().StringVarP(&source, "source", "s", "user", "Source: user, llm, or tool")
 	cmd.Flags().StringVar(&timestamp, "timestamp", "", "Fact timestamp (default: now). Formats: RFC3339, YYYY/MM/DD HH:MM, YYYY/MM/DD")
-	cmd.Flags().BoolVar(&batch, "batch", false, "Read NDJSON from stdin (one fact per line) and bulk-insert in a single transaction")
+	cmd.Flags().BoolVar(&batch, "batch", false, "Read NDJSON from stdin (one fact per line) and bulk-insert; a bad line anywhere imports nothing")
 
 	return cmd
 }
 
-// runAddBatch streams NDJSON facts from stdin and inserts them in a single
-// transaction (chunked at 5000 to keep memory bounded). The fixed cost of
-// loading the DB and saving is paid once, regardless of fact count.
+// runAddBatch reads NDJSON facts from stdin and inserts them in chunks of
+// 5000 to keep memory bounded. The fixed cost of loading the DB and saving
+// is paid once, regardless of fact count.
+//
+// It reads stdin twice over: the first pass checks every line and spools
+// the ones that pass to a temporary file, and only once the whole input
+// has passed does the second pass insert from the spool. A bad line
+// anywhere (unparseable JSON, a reserved shmem_ metadata key, a
+// .shmemignore rejection, a bad timestamp)
+// therefore stores nothing, so fixing the line and re-running cannot
+// store the earlier lines twice (#491). Stdin can't be re-read, and lines
+// may be up to 4MB, hence a spool file rather than memory.
 func runAddBatch(treePath, defaultSource string) error {
 	// Unified-memory model: writes target the unified DB. The project tag
 	// to stamp on each fact is resolved from cwd; per-record metadata can
@@ -222,60 +231,25 @@ func runAddBatch(treePath, defaultSource string) error {
 		return fmt.Errorf("load .shmemignore: %w", err)
 	}
 
-	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
-	if err != nil {
-		return fmt.Errorf("open MemoryDB: %w", err)
-	}
-	defer memDB.Close()
-
-	// Hosted mode: each chunk lands locally and queues for push, as a
-	// single add does.
-	insertBatch := memDB.InsertBatch
-	if synced, closer := openHostedSync(memDB); synced != nil {
-		defer closer()
-		insertBatch = synced.InsertBatch
-	}
-
-	const flushAt = 5000
-	pending := make([]types.Fact, 0, flushAt)
-	flush := func() error {
-		if len(pending) == 0 {
-			return nil
-		}
-		if _, err := insertBatch(pending); err != nil {
-			return fmt.Errorf("insert batch: %w", err)
-		}
-		pending = pending[:0]
-		return nil
-	}
-
-	scanner := bufio.NewScanner(os.Stdin)
-	// Long BEAM-style turns can be tens of KB; allow up to 4MB per line.
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-
-	var imported, dropped, lineNum int
-	for scanner.Scan() {
-		lineNum++
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-
+	// buildFact turns one non-blank line into a fact. ok is false for a
+	// line whose content is empty once filtered: it is dropped, not an
+	// error. Both passes call it, so the second builds exactly what the
+	// first checked.
+	buildFact := func(line string) (f types.Fact, ok bool, err error) {
 		var rec batchRecord
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
-			return fmt.Errorf("line %d: parse JSON: %w", lineNum, err)
+			return f, false, fmt.Errorf("parse JSON: %w", err)
 		}
 		if err := types.CheckClientMetaKeys(rec.Metadata); err != nil {
-			return fmt.Errorf("line %d: %w", lineNum, err)
+			return f, false, err
 		}
 
 		content, err := matcher.Apply(rec.Content)
 		if err != nil {
-			return fmt.Errorf("line %d: rejected by .shmemignore: %w", lineNum, err)
+			return f, false, fmt.Errorf("rejected by .shmemignore: %w", err)
 		}
 		if strings.TrimSpace(content) == "" {
-			dropped++
-			continue
+			return f, false, nil
 		}
 
 		src := rec.Source
@@ -287,7 +261,7 @@ func runAddBatch(treePath, defaultSource string) error {
 		if rec.Timestamp != "" {
 			parsed, perr := parseBatchTimestamp(rec.Timestamp)
 			if perr != nil {
-				return fmt.Errorf("line %d: %w", lineNum, perr)
+				return f, false, perr
 			}
 			ts = parsed
 		} else {
@@ -320,7 +294,7 @@ func runAddBatch(treePath, defaultSource string) error {
 		if p, ok := rec.Metadata["project"]; ok && p != "" {
 			factProject = p
 		}
-		pending = append(pending, types.Fact{
+		return types.Fact{
 			ID:          types.NewFactID(),
 			Content:     content,
 			Source:      types.ParseSource(src),
@@ -329,17 +303,98 @@ func runAddBatch(treePath, defaultSource string) error {
 			CallerAgent: meta["caller_agent"],
 			Metadata:    meta,
 			Project:     factProject,
-		})
-		imported++
+		}, true, nil
+	}
 
+	// Pass 1: check every line, spooling those that pass.
+	spool, err := os.CreateTemp("", "shmem-add-batch-*.ndjson")
+	if err != nil {
+		return fmt.Errorf("create spool file: %w", err)
+	}
+	defer os.Remove(spool.Name())
+	defer spool.Close()
+	spoolW := bufio.NewWriter(spool)
+
+	var spooled, dropped, lineNum int
+	scanner := newBatchScanner(os.Stdin)
+	for scanner.Scan() {
+		lineNum++
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		_, ok, err := buildFact(line)
+		if err != nil {
+			return fmt.Errorf("line %d: %w (nothing imported)", lineNum, err)
+		}
+		if !ok {
+			dropped++
+			continue
+		}
+		if _, err := spoolW.WriteString(line + "\n"); err != nil {
+			return fmt.Errorf("write spool file: %w", err)
+		}
+		spooled++
+	}
+	if err := scanner.Err(); err != nil && err != io.EOF {
+		return fmt.Errorf("read stdin: %w (nothing imported)", err)
+	}
+	if err := spoolW.Flush(); err != nil {
+		return fmt.Errorf("write spool file: %w", err)
+	}
+	if _, err := spool.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("rewind spool file: %w", err)
+	}
+
+	// Pass 2: insert from the spool. Every line in it has passed, so the
+	// only failures left are the store's own.
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		return fmt.Errorf("open MemoryDB: %w", err)
+	}
+	defer memDB.Close()
+
+	// Hosted mode: each chunk lands locally and queues for push, as a
+	// single add does.
+	insertBatch := memDB.InsertBatch
+	if synced, closer := openHostedSync(memDB); synced != nil {
+		defer closer()
+		insertBatch = synced.InsertBatch
+	}
+
+	const flushAt = 5000
+	pending := make([]types.Fact, 0, flushAt)
+	var imported int
+	flush := func() error {
+		if len(pending) == 0 {
+			return nil
+		}
+		if _, err := insertBatch(pending); err != nil {
+			return fmt.Errorf("insert batch: %w (%d of %d memories stored before the failure)",
+				err, imported, spooled)
+		}
+		imported += len(pending)
+		pending = pending[:0]
+		return nil
+	}
+
+	scanner = newBatchScanner(spool)
+	for scanner.Scan() {
+		f, ok, err := buildFact(scanner.Text())
+		if err != nil || !ok {
+			// Unreachable unless the spool changed under us.
+			return fmt.Errorf("spooled line no longer valid: %v (%d of %d memories stored)",
+				err, imported, spooled)
+		}
+		pending = append(pending, f)
 		if len(pending) >= flushAt {
 			if err := flush(); err != nil {
 				return err
 			}
 		}
 	}
-	if err := scanner.Err(); err != nil && err != io.EOF {
-		return fmt.Errorf("read stdin: %w", err)
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("read spool file: %w (%d of %d memories stored)", err, imported, spooled)
 	}
 	if err := flush(); err != nil {
 		return err
@@ -356,6 +411,14 @@ func runAddBatch(treePath, defaultSource string) error {
 		fmt.Printf("Imported %d memories (total facts=%d)\n", imported, dbLen)
 	}
 	return nil
+}
+
+// newBatchScanner reads NDJSON lines. Long BEAM-style turns can be tens
+// of KB; it allows up to 4MB per line.
+func newBatchScanner(r io.Reader) *bufio.Scanner {
+	s := bufio.NewScanner(r)
+	s.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	return s
 }
 
 func parseBatchTimestamp(s string) (time.Time, error) {
