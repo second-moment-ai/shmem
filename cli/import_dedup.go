@@ -41,13 +41,14 @@ const sameTurnWindow = 10 * time.Minute
 // and transcript content the hooks never stored (an assistant message
 // between tool calls, a turn whose capture failed) still comes in.
 type importDedup struct {
-	keys     map[string]bool
-	hashes   map[uint64]bool
+	keys     map[string]types.FactID
+	hashes   map[uint64]types.FactID
 	sessions map[string][]*storedTurn
 }
 
 // storedTurn is a stored fact that an imported fact may duplicate.
 type storedTurn struct {
+	id      types.FactID
 	content string
 	source  types.Source
 	ts      time.Time
@@ -55,7 +56,7 @@ type storedTurn struct {
 }
 
 func newImportDedup() *importDedup {
-	return &importDedup{keys: map[string]bool{}, hashes: map[uint64]bool{}, sessions: map[string][]*storedTurn{}}
+	return &importDedup{keys: map[string]types.FactID{}, hashes: map[uint64]types.FactID{}, sessions: map[string][]*storedTurn{}}
 }
 
 // loadImportDedup seeds an importDedup from every fact in memDB.
@@ -67,14 +68,14 @@ func loadImportDedup(memDB *db.MemoryDB) (*importDedup, error) {
 	d := newImportDedup()
 	for _, f := range existing {
 		if k := f.Metadata[importKeyMeta]; k != "" {
-			d.keys[k] = true
+			d.keys[k] = f.ID
 		}
-		d.hashes[dedupHash(f.Content, f.Timestamp)] = true
+		d.hashes[dedupHash(f.Content, f.Timestamp)] = f.ID
 		// Only live captures stand for turns. An earlier import's fact is
 		// already caught by its hash; as a stored turn it would also absorb
 		// a real repeat of itself in a later stretch of the session.
 		if sid := f.Metadata["session_id"]; sid != "" && f.Metadata["imported_from"] == "" {
-			d.sessions[sid] = append(d.sessions[sid], &storedTurn{content: f.Content, source: f.Source, ts: f.Timestamp})
+			d.sessions[sid] = append(d.sessions[sid], &storedTurn{id: f.ID, content: f.Content, source: f.Source, ts: f.Timestamp})
 		}
 	}
 	return d, nil
@@ -83,22 +84,29 @@ func loadImportDedup(memDB *db.MemoryDB) (*importDedup, error) {
 // seen reports whether f is already in the store, or earlier in this
 // import run, and records it as seen otherwise.
 func (d *importDedup) seen(f types.Fact) bool {
+	_, dup := d.match(f)
+	return dup
+}
+
+// match is seen that also returns the id of the fact f duplicates: the
+// stored fact, or the earlier fact of this run that will be inserted.
+func (d *importDedup) match(f types.Fact) (types.FactID, bool) {
 	if k := f.Metadata[importKeyMeta]; k != "" {
-		if d.keys[k] {
-			return true
+		if id, ok := d.keys[k]; ok {
+			return id, true
 		}
-		d.keys[k] = true
+		d.keys[k] = f.ID
 	}
 	key := dedupHash(f.Content, f.Timestamp)
-	if d.hashes[key] {
-		return true
+	if id, ok := d.hashes[key]; ok {
+		return id, true
 	}
-	d.hashes[key] = true
+	d.hashes[key] = f.ID
 	if t := d.sameTurn(f); t != nil {
 		t.used = true
-		return true
+		return t.id, true
 	}
-	return false
+	return "", false
 }
 
 // sameTurn returns the unused stored fact that records the same turn as f,

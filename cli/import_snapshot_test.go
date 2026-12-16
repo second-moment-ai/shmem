@@ -242,3 +242,44 @@ func TestImportSnapshot_RemapsParentFactID(t *testing.T) {
 		t.Errorf("a link to a parent outside the snapshot was kept: %q", got)
 	}
 }
+
+// A child imported alongside a parent the store already holds links to the
+// stored parent, not to the fresh id the skipped duplicate was given.
+func TestImportSnapshot_ParentAlreadyStored(t *testing.T) {
+	_ = scratchRoot(t)
+	const (
+		parentOld = "55555555-5555-4555-8555-555555555555"
+		childOld  = "66666666-6666-4666-8666-666666666666"
+	)
+	parentLine := `{"id":"` + parentOld + `","content":"Rename the tally service.","source":"user","timestamp":"2026-05-01T10:00:00Z","metadata":{"session_id":"s1","prompt_hash":"aaaa"}}`
+	childLine := `{"id":"` + childOld + `","content":"Edited tally/main.go to rename the service.","source":"tool","timestamp":"2026-05-01T10:00:05Z","metadata":{"session_id":"s1","tool_use_id":"toolu_1","parent_fact_id":"` + parentOld + `"}}`
+	withSilencedStderr(t, func() {
+		if err := runImportSnapshot([]string{writeSnapshot(t, parentLine)}, "snap-grow", false); err != nil {
+			t.Fatal(err)
+		}
+		if err := runImportSnapshot([]string{writeSnapshot(t, parentLine, childLine)}, "snap-grow", false); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	memDB, err := db.Open(projects.GetUnifiedDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	facts, err := memDB.Store.AllByProject("snap-grow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts) != 2 {
+		t.Fatalf("got %d facts, want 2 (parent once, child)", len(facts))
+	}
+	byOld := map[string]types.Fact{}
+	for _, f := range facts {
+		byOld[f.Metadata["snapshot_id"]] = f
+	}
+	parent, child := byOld[parentOld], byOld[childOld]
+	if got, err := memDB.Store.Parent(child.ID); err != nil || got != parent.ID {
+		t.Errorf("Parent(child) = %q, %v; want the stored parent %q", got, err, parent.ID)
+	}
+}

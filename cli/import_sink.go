@@ -68,15 +68,32 @@ func openUnifiedImportSink(dryRun bool) (*unifiedImportSink, string, error) {
 func (s *unifiedImportSink) AddBatch(projectTag string, facts []types.Fact, dryRun bool) (int, int, error) {
 	var unique []types.Fact
 	dupes := 0
+	// kept maps a skipped fact's id to the id of the fact it duplicates,
+	// so a child in the same batch that links to the skipped one (a
+	// snapshot's parent_fact_id, remapped to the batch's ids) links to the
+	// fact that is actually stored.
+	kept := map[types.FactID]types.FactID{}
 	for _, f := range facts {
-		if s.dedup.seen(f) {
+		if id, dup := s.dedup.match(f); dup {
 			dupes++
+			if id != "" && f.ID != "" {
+				kept[f.ID] = id
+			}
 			continue
 		}
 		if f.Project == "" {
 			f.Project = projectTag
 		}
 		unique = append(unique, f)
+	}
+	if len(kept) > 0 {
+		for _, f := range unique {
+			if p, ok := f.Metadata[types.MetaParentFactID]; ok {
+				if id, ok := kept[types.FactID(p)]; ok {
+					f.Metadata[types.MetaParentFactID] = string(id)
+				}
+			}
+		}
 	}
 	if dryRun || len(unique) == 0 {
 		return len(unique), dupes, nil
