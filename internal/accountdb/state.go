@@ -107,9 +107,10 @@ func OpenLocal(root string) (*sql.DB, error) {
 	return db, nil
 }
 
-// DBDirPrefix starts the name of state whose file was in the fact
-// database directory, not the root: SHMEM_DB_PATH can put that directory
-// anywhere.
+// DBDirPrefix starts the name of state that belongs to the fact store,
+// not the account: its file was in the fact database directory, and its
+// row is in the database that holds the facts. SHMEM_DB_PATH can put
+// both anywhere.
 const DBDirPrefix = "@db/"
 
 // StoreMetaState is the fact store's settings and counters, db.json in
@@ -124,9 +125,13 @@ func stateFile(loc storeloc.Location, name string) string {
 	return filepath.Join(loc.Root, filepath.FromSlash(name))
 }
 
-func stateDBFile(loc storeloc.Location, scope Scope) string {
-	if scope == Local {
+// stateDBFile is the database that holds the state called name.
+func stateDBFile(loc storeloc.Location, scope Scope, name string) string {
+	switch {
+	case scope == Local:
 		return LocalPath(loc.Root)
+	case strings.HasPrefix(name, DBDirPrefix):
+		return loc.FactStoreFile()
 	}
 	return loc.StoreFile()
 }
@@ -136,15 +141,15 @@ func exists(path string) bool {
 	return err == nil && fi.Size() > 0
 }
 
-// openState opens the database of scope. A machine whose store was
+// openState opens the database that holds name. A machine whose store was
 // handed back to an older release (store.ErrReverted) gets no new
 // local.db: that release's files are the state again.
-func openState(loc storeloc.Location, scope Scope) (*sql.DB, error) {
+func openState(loc storeloc.Location, scope Scope, name string) (*sql.DB, error) {
 	if loc.Root == "" {
 		return nil, fmt.Errorf("no shmem root")
 	}
 	if scope == Account {
-		return Open(loc)
+		return openAt(stateDBFile(loc, scope, name))
 	}
 	if !exists(LocalPath(loc.Root)) {
 		if err := store.RefuseReverted(filepath.Dir(loc.StoreFile())); err != nil {
@@ -166,14 +171,14 @@ func ReadState(loc storeloc.Location, scope Scope, name string) ([]byte, bool, e
 	if loc.Root == "" {
 		return nil, false, nil
 	}
-	if !exists(stateDBFile(loc, scope)) {
+	if !exists(stateDBFile(loc, scope, name)) {
 		data, err := os.ReadFile(stateFile(loc, name))
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, false, nil
 		}
 		return data, err == nil, err
 	}
-	db, err := openState(loc, scope)
+	db, err := openState(loc, scope, name)
 	if err != nil {
 		return nil, false, fmt.Errorf("read %s: %w", name, err)
 	}
@@ -271,7 +276,7 @@ func setAside(loc storeloc.Location, name string) {
 
 // WriteState replaces the state called name.
 func WriteState(loc storeloc.Location, scope Scope, name string, data []byte) error {
-	db, err := openState(loc, scope)
+	db, err := openState(loc, scope, name)
 	if err != nil {
 		return fmt.Errorf("write %s: %w", name, err)
 	}
@@ -302,14 +307,14 @@ func DeleteState(loc storeloc.Location, scope Scope, name string) error {
 	if loc.Root == "" {
 		return nil
 	}
-	if !exists(stateDBFile(loc, scope)) {
+	if !exists(stateDBFile(loc, scope, name)) {
 		err := os.Remove(stateFile(loc, name))
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return err
 	}
-	db, err := openState(loc, scope)
+	db, err := openState(loc, scope, name)
 	if err != nil {
 		return fmt.Errorf("delete %s: %w", name, err)
 	}
@@ -340,22 +345,38 @@ func retire(db *sql.DB, loc storeloc.Location, name string) {
 // ImportState brings in the older files of the given names now, without
 // waiting for each to be read. It returns the names it brought in.
 func ImportState(loc storeloc.Location, scope Scope, names ...string) ([]string, error) {
-	var found []string
+	// Grouped by the database each belongs in (see stateDBFile).
+	var files []string
+	found := map[string][]string{}
 	for _, name := range names {
 		if _, err := os.Stat(stateFile(loc, name)); err == nil {
-			found = append(found, name)
+			file := stateDBFile(loc, scope, name)
+			if found[file] == nil {
+				files = append(files, file)
+			}
+			found[file] = append(found[file], name)
 		}
 	}
-	if len(found) == 0 {
-		return nil, nil
+	var did []string
+	for _, file := range files {
+		in, err := importStates(loc, scope, found[file])
+		did = append(did, in...)
+		if err != nil {
+			return did, err
+		}
 	}
-	db, err := openState(loc, scope)
+	return did, nil
+}
+
+// importStates brings in names, which all belong in one database.
+func importStates(loc storeloc.Location, scope Scope, names []string) ([]string, error) {
+	db, err := openState(loc, scope, names[0])
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
 	var did []string
-	for _, name := range found {
+	for _, name := range names {
 		if _, ok, err := readRow(db, name); err != nil {
 			return did, err
 		} else if ok {
@@ -376,7 +397,16 @@ func ImportState(loc storeloc.Location, scope Scope, names ...string) ([]string,
 // imports. It returns the names it wrote. Files are written before the
 // table is dropped, so a revert that stops can be run again.
 func RevertState(loc storeloc.Location, scope Scope) ([]string, error) {
-	path := stateDBFile(loc, scope)
+	names, err := revertState(loc, stateDBFile(loc, scope, ""))
+	if err != nil || scope != Account || !loc.FactsElsewhere() {
+		return names, err
+	}
+	// The fact store's own state, in the database SHMEM_DB_PATH names.
+	more, err := revertState(loc, loc.FactStoreFile())
+	return append(names, more...), err
+}
+
+func revertState(loc storeloc.Location, path string) ([]string, error) {
 	if !exists(path) {
 		return nil, nil
 	}

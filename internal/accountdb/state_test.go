@@ -1,6 +1,7 @@
 package accountdb
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -178,5 +179,57 @@ func TestRevertStateWritesTheFilesBack(t *testing.T) {
 		if got, ok := read(t, loc, scope, "a.json"); !ok || got != "A" {
 			t.Errorf("scope %d: read after revert = %q, %v; want the file", scope, got, ok)
 		}
+	}
+}
+
+// With the facts in another database (SHMEM_DB_PATH), the account's
+// state stays in the root's own database; only the fact store's own
+// state goes with the facts.
+func TestStateWithFactsElsewhere(t *testing.T) {
+	root := t.TempDir()
+	elsewhere := filepath.Join(t.TempDir(), "corpus")
+	loc := storeloc.Location{Root: root, DBPath: elsewhere}
+	if err := WriteState(loc, Account, "share-rules.yml", []byte("rules")); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteState(loc, Account, StoreMetaState, []byte("meta")); err != nil {
+		t.Fatal(err)
+	}
+	count := func(file, name string) int {
+		t.Helper()
+		db, err := sql.Open("sqlite", file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		var n int
+		if err := db.QueryRow(`SELECT count(*) FROM state WHERE name = ?`, name).Scan(&n); err != nil && !noSuchTable(err) {
+			t.Fatal(err)
+		}
+		return n
+	}
+	own := filepath.Join(root, "db", "facts", "shmem.db")
+	facts := filepath.Join(elsewhere, "facts", "shmem.db")
+	if count(own, "share-rules.yml") != 1 || count(facts, "share-rules.yml") != 0 {
+		t.Error("the account's state is not in the root's own database alone")
+	}
+	if count(facts, StoreMetaState) != 1 || count(own, StoreMetaState) != 0 {
+		t.Error("the fact store's state is not in the database that holds the facts alone")
+	}
+	for name, want := range map[string]string{"share-rules.yml": "rules", StoreMetaState: "meta"} {
+		got, ok, err := ReadState(loc, Account, name)
+		if err != nil || !ok || string(got) != want {
+			t.Errorf("ReadState(%s) = %q, %v, %v; want %q", name, got, ok, err, want)
+		}
+	}
+	wrote, err := RevertState(loc, Account)
+	if err != nil || len(wrote) != 2 {
+		t.Fatalf("RevertState = %v, %v; want both names", wrote, err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(elsewhere, "db.json")); string(data) != "meta" {
+		t.Errorf("db.json beside the facts = %q, want it written back", data)
+	}
+	if data, _ := os.ReadFile(filepath.Join(root, "share-rules.yml")); string(data) != "rules" {
+		t.Errorf("share-rules.yml in the root = %q, want it written back", data)
 	}
 }

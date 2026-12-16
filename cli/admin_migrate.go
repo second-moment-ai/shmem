@@ -45,7 +45,7 @@ Once migrated, older versions of shmem refuse to open your memory.
 versions read and hands the database back to them. Install the older
 version afterwards; until you do, this version refuses the database
 rather than migrate it again. Running 'shmem admin migrate' without the
-flag, or upgrading again, brings it back.`,
+flag, or upgrading to a newer version, brings it back.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if revert {
@@ -117,7 +117,36 @@ func localStateNames() []string {
 	}
 }
 
+// factsElsewhere returns the directory of the fact store SHMEM_DB_PATH
+// names, when that is not the account's own database (see
+// storeloc.Location.StoreFile), and the schema version it has. The
+// account's tables never go there; only its version is this command's
+// business.
+func factsElsewhere(loc storeloc.Location) (dir string, version int, ok bool, err error) {
+	if !loc.FactsElsewhere() {
+		return "", 0, false, nil
+	}
+	dir = filepath.Join(loc.FactDBPath(), "facts")
+	version, ok, err = store.SchemaVersionOf(dir)
+	return dir, version, ok, err
+}
+
 func runMigrate(w io.Writer, loc storeloc.Location, quiet bool) error {
+	if dir, v, ok, err := factsElsewhere(loc); err != nil {
+		return err
+	} else if ok && v <= store.CurrentSchemaVersion {
+		if err := store.ClearReverted(dir); err != nil {
+			return err
+		}
+		st, err := store.Open(dir)
+		if err != nil {
+			return err
+		}
+		st.Close()
+		if v < store.CurrentSchemaVersion {
+			fmt.Fprintf(w, "Migrated: brought the database at %s up to date.\n", tildePath(dir))
+		}
+	}
 	dir := filepath.Dir(loc.StoreFile())
 	before, ok, err := store.SchemaVersionOf(dir)
 	if err != nil {
@@ -199,6 +228,14 @@ func runMigrate(w io.Writer, loc storeloc.Location, quiet bool) error {
 // that version reads, then the database is stamped with that version's
 // schema and marked, so this build leaves it alone.
 func runMigrateRevert(w io.Writer, loc storeloc.Location) error {
+	if dir, v, ok, err := factsElsewhere(loc); err != nil {
+		return err
+	} else if ok && v == store.CurrentSchemaVersion {
+		if err := store.MarkReverted(dir); err != nil {
+			return fmt.Errorf("revert the database at %s: %w", tildePath(dir), err)
+		}
+		fmt.Fprintf(w, "Reverted: handed the database at %s back to the older version.\n", tildePath(dir))
+	}
 	dir := filepath.Dir(loc.StoreFile())
 	v, ok, err := store.SchemaVersionOf(dir)
 	if err != nil {
@@ -226,18 +263,28 @@ func runMigrateRevert(w io.Writer, loc storeloc.Location) error {
 	if v > store.CurrentSchemaVersion {
 		return fmt.Errorf("the database at %s was written by a newer version of shmem (schema v%d); revert it with that version", tildePath(loc.StoreFile()), v)
 	}
+	// A mark on a store that still has the current version is a revert
+	// that stopped part-way; this run finishes it.
 	if already, err := store.Reverted(dir); err != nil {
 		return err
-	} else if already {
+	} else if already && v < store.CurrentSchemaVersion {
 		fmt.Fprintln(w, "This memory store is already reverted; nothing to revert.")
 		fmt.Fprintln(w, "Install the older version of shmem, or run 'shmem admin migrate' to come back to this one.")
 		return nil
+	}
+	// Mark first: a hook or an MCP server that opens a side store while
+	// the tables go back to files is refused, where it would otherwise
+	// bring a file just written back in again.
+	if v == store.CurrentSchemaVersion {
+		if err := store.BeginRevert(dir); err != nil {
+			return err
+		}
 	}
 	var did []string
 	for _, s := range sideStores(loc) {
 		wrote, err := s.revert()
 		if err != nil {
-			return fmt.Errorf("revert %s: %w", s.name, err)
+			return fmt.Errorf("revert %s: %w (run 'shmem admin migrate --revert' again to finish, or 'shmem admin migrate' to undo it)", s.name, err)
 		}
 		if wrote {
 			did = append(did, s.name)
