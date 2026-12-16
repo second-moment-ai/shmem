@@ -85,12 +85,12 @@ func runImportSnapshot(args []string, targetProject string, dryRun bool) error {
 		f.Content = out
 		filtered = append(filtered, f)
 	}
-
 	sink, dbPath, err := openUnifiedImportSink(dryRun)
 	if err != nil {
 		return err
 	}
 	defer sink.Close()
+	remapSnapshotParents(filtered, sink.dedup.storedParent)
 
 	imported, dupes, err := sink.AddBatch(shmemProject, filtered, dryRun)
 	if err != nil {
@@ -120,6 +120,37 @@ func runImportSnapshot(args []string, targetProject string, dryRun bool) error {
 		telemetry.Activation(telemetry.MilestoneImported)
 	}
 	return nil
+}
+
+// remapSnapshotParents points each fact's types.MetaParentFactID, which
+// holds an id from the exporting store, at the id the parent was given on
+// import. A parent not among facts is looked up with stored, which finds
+// one already in the store (loaded by an earlier snapshot, as when paged
+// list_facts_since output is imported page by page). A link resolved by
+// neither (unreadable, emptied by .shmemignore, or never imported) is
+// dropped: kept, it would name a fact that is missing here, or a different
+// one. The fact's parent_message_id still finds a parent captured with a
+// message id.
+func remapSnapshotParents(facts []types.Fact, stored func(old string) (types.FactID, bool)) {
+	newID := make(map[string]types.FactID, len(facts))
+	for _, f := range facts {
+		if old := f.Metadata["snapshot_id"]; old != "" {
+			newID[old] = f.ID
+		}
+	}
+	for _, f := range facts {
+		old, ok := f.Metadata[types.MetaParentFactID]
+		if !ok {
+			continue
+		}
+		if id, found := newID[old]; found && old != "" {
+			f.Metadata[types.MetaParentFactID] = string(id)
+		} else if id, found := stored(old); found {
+			f.Metadata[types.MetaParentFactID] = string(id)
+		} else {
+			delete(f.Metadata, types.MetaParentFactID)
+		}
+	}
 }
 
 // snapshotStats counts the lines parseSnapshot skipped, by reason.
