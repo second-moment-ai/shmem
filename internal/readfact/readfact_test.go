@@ -1,6 +1,8 @@
 package readfact
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -142,17 +144,25 @@ func TestIsReadCapture(t *testing.T) {
 	}
 }
 
-// A fact is a read by its label or by its content: reads stored before
-// capture labelled them carry no label.
-func TestShareable(t *testing.T) {
-	if Shareable(Label(nil), "anything") {
+// Sharing reads the label; LabelCapture puts it on a read capture at the
+// write, without changing the caller's map.
+func TestShareableAndLabelCapture(t *testing.T) {
+	if Shareable(Label(nil)) {
 		t.Error("a labelled read is shareable")
 	}
-	if Shareable(nil, `[mcp__shmem__ask_memory] {"question":"q"}`) {
-		t.Error("an unlabelled read capture is shareable")
+	if !Shareable(map[string]string{"kind": "read"}) {
+		t.Error("a user's kind=read is not shareable")
 	}
-	if !Shareable(map[string]string{"kind": "read"}, "notes on the clamp") {
-		t.Error("an ordinary fact is not shareable")
+	meta := map[string]string{"session_id": "s"}
+	got := LabelCapture(meta, `[mcp__shmem__ask_memory] {"question":"q"}`)
+	if !IsRead(got) || got["session_id"] != "s" {
+		t.Errorf("LabelCapture of a read capture = %v", got)
+	}
+	if IsRead(meta) {
+		t.Error("LabelCapture changed the caller's map")
+	}
+	if got := LabelCapture(meta, "shmem query results are sorted by score"); IsRead(got) {
+		t.Errorf("LabelCapture labelled a note: %v", got)
 	}
 }
 
@@ -197,5 +207,30 @@ func TestToolName(t *testing.T) {
 		if got := ToolName(name); got != want {
 			t.Errorf("ToolName(%q) = %q, want %q", name, got, want)
 		}
+	}
+}
+
+func TestIDsIn(t *testing.T) {
+	const a, b = "0b9f5f3e-1c2d-4e5f-8a9b-0c1d2e3f4a5b", "7A6B5C4D-3E2F-4A1B-9C8D-7E6F5A4B3C2D"
+	text := "Sources\n  [1] x\n      " + a + "\n  [2] y\n      https://app.example/f/" + b + "\n  [3] " + a + " again; not-an-id 0b9f5f3e"
+	if got, want := strings.Join(IDsIn(text), ","), a+","+strings.ToLower(b); got != want {
+		t.Errorf("IDsIn = %q, want %q", got, want)
+	}
+	var many strings.Builder
+	for i := 0; i < MaxReturned+10; i++ {
+		fmt.Fprintf(&many, "%08x-0000-4000-8000-000000000000\n", i)
+	}
+	if n := len(IDsIn(many.String())); n != MaxReturned {
+		t.Errorf("IDsIn kept %d ids, want %d", n, MaxReturned)
+	}
+	if got := JoinIDs(nil); got != "" {
+		t.Errorf("JoinIDs(nil) = %q", got)
+	}
+	ids := make([]string, MaxReturned+5)
+	for i := range ids {
+		ids[i] = "f"
+	}
+	if n := strings.Count(JoinIDs(ids), ",") + 1; n != MaxReturned {
+		t.Errorf("JoinIDs kept %d ids, want %d", n, MaxReturned)
 	}
 }

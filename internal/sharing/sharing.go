@@ -1348,7 +1348,7 @@ var ErrReadNotShareable = errors.New("reads are not shared")
 func RefuseReads(facts []types.Fact) error {
 	var ids []string
 	for _, f := range facts {
-		if !readfact.Shareable(f.Metadata, f.Content) {
+		if !readfact.Shareable(f.Metadata) {
 			ids = append(ids, string(f.ID))
 		}
 	}

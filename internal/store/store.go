@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/projectname"
+	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/usage"
 	"github.com/second-moment-ai/shmem/internal/warn"
@@ -625,6 +626,9 @@ func createTables(db *sql.DB) error {
 		return err
 	}
 	if err := migrateLogTsMs(db, p); err != nil {
+		return err
+	}
+	if err := migrateReadKind(db, p); err != nil {
 		return err
 	}
 	if err := migrateUsageLog(db); err != nil {
@@ -1675,6 +1679,7 @@ func insertFactTx(db *sql.DB, fact types.Fact) error {
 func insertFactRow(x interface {
 	Exec(string, ...any) (sql.Result, error)
 }, fact types.Fact) error {
+	fact.Metadata = readfact.LabelCapture(fact.Metadata, fact.Content)
 	var metaJSON []byte
 	if len(fact.Metadata) > 0 {
 		var err error
@@ -1776,6 +1781,7 @@ func (s *FactStore) AddBatch(facts []types.Fact) error {
 		}
 		defer mstmt.Close()
 		for i, fact := range facts {
+			fact.Metadata = readfact.LabelCapture(fact.Metadata, fact.Content)
 			var metaJSON []byte
 			if len(fact.Metadata) > 0 {
 				if metaJSON, err = json.Marshal(fact.Metadata); err != nil {

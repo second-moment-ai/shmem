@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -277,13 +278,39 @@ func TestParseCompletionEmpty(t *testing.T) {
 }
 
 // shmem behind the same gateway it ingests from observes its own traffic.
-// Storing a read would make the answer to one question a fact that later
-// questions retrieve; storing a write files every deliberate memory twice.
+// Storing a write would file every deliberate memory twice; the admin
+// tools carry nothing to remember.
 func TestSelfObservationIsNotStored(t *testing.T) {
-	for _, tool := range []string{"recall_memory", "ask_memory", "add_memory", "shmem_add_memory", "get_stats"} {
+	for _, tool := range []string{"add_memory", "shmem_add_memory", "add_memory_batch", "get_stats", "shmem_list_projects"} {
 		r := Record{ToolName: tool, ToolArgs: `{"query":"x"}`, ToolResult: `{"found":4}`, Attrs: map[string]string{}}
 		if got := len(r.ToFacts(NewDeduper(), Options{})); got != 0 {
-			t.Errorf("%s stored %d facts; shmem's own tools must not be ingested", tool, got)
+			t.Errorf("%s stored %d facts; shmem's own write and admin tools must not be ingested", tool, got)
+		}
+	}
+}
+
+// A read through the gateway, bare or prefixed by the multiplexing
+// target's name, is stored labelled as a read (see readfact), with the
+// tool and the fact ids its result names.
+func TestGatewayReadIsStoredLabelled(t *testing.T) {
+	const id1, id2 = "0b9f5f3e-1c2d-4e5f-8a9b-0c1d2e3f4a5b", "7a6b5c4d-3e2f-4a1b-9c8d-7e6f5a4b3c2d"
+	for _, c := range []struct{ tool, bare, result, returned string }{
+		{"ask_memory", "ask_memory", "Cursor pagination [1].\n\nSources\n  [1] pagination\n      " + id1 + "\n  [2] x\n      " + id2, id1 + "," + id2},
+		{"shmem_ask_memory", "ask_memory", "Cursor pagination.", ""},
+		{"recall_memory", "recall_memory", "Found 1 memories:\n\n1. [2026-01-01 10:00] (user) cursor pagination", ""},
+		{"shmem_recall_memory", "recall_memory", "Found 0 memories:", ""},
+	} {
+		r := Record{ToolName: c.tool, ToolArgs: `{"question":"pagination?"}`, ToolResult: c.result, Attrs: map[string]string{}}
+		facts := r.ToFacts(NewDeduper(), Options{})
+		if len(facts) != 1 {
+			t.Fatalf("%s stored %d facts, want 1", c.tool, len(facts))
+		}
+		m := facts[0].Metadata
+		if !readfact.IsRead(m) || m[readfact.KeyTool] != c.bare || m[readfact.KeyReturned] != c.returned {
+			t.Errorf("%s metadata = %v", c.tool, m)
+		}
+		if _, ok := m[readfact.KeyQuery]; ok {
+			t.Errorf("%s: shmem_read_query in metadata would bypass .shmemignore", c.tool)
 		}
 	}
 }
@@ -291,8 +318,12 @@ func TestSelfObservationIsNotStored(t *testing.T) {
 func TestForeignToolsStillStored(t *testing.T) {
 	for _, tool := range []string{"jira_create_issue", "github_search", "Bash", "read_file"} {
 		r := Record{ToolName: tool, ToolArgs: `{"a":1}`, Attrs: map[string]string{}}
-		if got := len(r.ToFacts(NewDeduper(), Options{})); got != 1 {
-			t.Errorf("%s stored %d facts, want 1", tool, got)
+		facts := r.ToFacts(NewDeduper(), Options{})
+		if len(facts) != 1 {
+			t.Fatalf("%s stored %d facts, want 1", tool, len(facts))
+		}
+		if readfact.IsRead(facts[0].Metadata) {
+			t.Errorf("%s labelled as a read", tool)
 		}
 	}
 }

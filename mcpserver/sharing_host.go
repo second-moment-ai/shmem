@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -131,14 +132,59 @@ func accountWorkspace(scope RequestScope, agent string) (sharingWorkspace, error
 	if err != nil {
 		return sharingWorkspace{}, err
 	}
-	return sharingWorkspace{Scope: scope, Pub: sharing.Publisher{
+	ws := sharingWorkspace{Scope: scope, Pub: sharing.Publisher{
 		Root:       rootOf(scope),
 		DBPath:     dbPath,
 		ActorUser:  scope.User,
 		ActorAgent: agent,
 		Account:    scope.User,
 		Host:       serverHost{scope: scope},
-	}}, nil
+	}}
+	fixReadNominations(ws)
+	return ws, nil
+}
+
+// refixReadNominations runs the reads pass again for ws, which an import
+// or a return to review reopened (staging.ImportPending, staging.Restage):
+// now, or on a later call if a scan is running.
+func refixReadNominations(ws sharingWorkspace) {
+	readNominationsFixed.Delete(ws.Root())
+	fixReadNominations(ws)
+}
+
+// readNominationsFixed holds the roots whose staging this process has
+// seen through staging.FixReadNominations.
+var readNominationsFixed sync.Map
+
+// fixReadNominations takes reads out of the account's nominations staged
+// before reads were left out of them, once, before anything lists,
+// shares or scans them: every sharing call, sweep and replay gets its
+// workspace here. The pass records itself done in staging.db; this only
+// spares later calls in the process from opening it to check. Best
+// effort: a pass that fails or finds a scan running is tried again on
+// the next call, and sharing refuses a read whatever it missed.
+func fixReadNominations(ws sharingWorkspace) {
+	root := ws.Root()
+	if _, done := readNominationsFixed.Load(root); done {
+		return
+	}
+	pub := ws.Pub
+	pub.ActorAgent = "shmem-upgrade"
+	fix, err := staging.FixReadNominations(pub)
+	if err != nil {
+		log.Printf("shmem: taking reads out of %s's nominations: %v", ws.Scope.User, err)
+		return
+	}
+	if fix.Changed() {
+		log.Printf("shmem: took reads out of %s's nominations: %d trimmed, %d discarded, %d merged, %d to be rewritten by the next scan",
+			ws.Scope.User, len(fix.Trimmed), len(fix.Discarded), len(fix.Merged), len(fix.Rewrite))
+	}
+	if fix.Warning != "" {
+		log.Printf("shmem: taking reads out of %s's nominations: %s", ws.Scope.User, fix.Warning)
+	}
+	if fix.Done {
+		readNominationsFixed.Store(root, true)
+	}
 }
 
 // accountRoot is the caller's own root, which a cross-user request's

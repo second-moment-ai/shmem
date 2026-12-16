@@ -132,7 +132,7 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 		// existing one only after the possession and ownership checks
 		// below, so the refusal tells nobody but the fact's owner that
 		// it is a read.
-		if scope.CrossUser && fact == nil && payload != nil && !readfact.Shareable(payload.Metadata, payload.Content) {
+		if scope.CrossUser && fact == nil && payload != nil && !readfact.Shareable(readfact.LabelCapture(payload.Metadata, payload.Content)) {
 			return errReadNotShared(factID)
 		}
 		if fact != nil && scope.CrossUser {
@@ -166,7 +166,7 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 				}
 				return fmt.Errorf("%w: fact %s isn't yours to share here", permissions.ErrPermissionDenied, factID)
 			}
-			if !readfact.Shareable(fact.Metadata, fact.Content) {
+			if !readfact.Shareable(fact.Metadata) {
 				return errReadNotShared(factID)
 			}
 		}
@@ -467,7 +467,7 @@ func GetFactsSrv(l llm.LLM, scope RequestScope, factIDs []string) (GetFactsOutpu
 		// A read is refused as a fact outside the project is, so the
 		// answer doesn't tell the reader that one is there.
 		for _, f := range facts {
-			if !readfact.Shareable(f.Metadata, f.Content) {
+			if !readfact.Shareable(f.Metadata) {
 				return out, fmt.Errorf("%w: %s is not in project %q", permissions.ErrPermissionDenied, f.ID, scope.Project)
 			}
 		}
@@ -490,7 +490,7 @@ func GetFactsSrv(l llm.LLM, scope RequestScope, factIDs []string) (GetFactsOutpu
 func fenceForAudience(facts []types.Fact, project string) []types.Fact {
 	out := facts[:0]
 	for _, f := range facts {
-		if !readfact.Shareable(f.Metadata, f.Content) {
+		if !readfact.Shareable(f.Metadata) {
 			continue
 		}
 		f.Metadata = audienceMetadata(f.Metadata)
