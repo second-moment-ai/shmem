@@ -453,6 +453,27 @@ func findReply(last string) transcriptFind {
 	}
 }
 
+// findPrompt finds the prompt's entry. When it is not written yet, the
+// prompt's parent is guessed from the transcript's last entry.
+//
+// The guess is right almost always. Claude Code appends a prompt to the
+// end of the file, after the turn it follows, so the last entry belongs to
+// the previous turn (its reply or stop summary), and that is the parent.
+// Most of the time the guess isn't even needed: Claude Code usually writes
+// the prompt's entry before UserPromptSubmit fires, and then the entry's
+// own parentUuid is used. The guess serves only a prompt whose entry
+// trails its hook.
+//
+// It is wrong after a rewind. Claude Code keeps the abandoned turns in the
+// file and writes nothing when the user rewinds; the next prompt's entry
+// names the point rewound to as its parent. If that entry trails the hook,
+// the last entry is the end of the abandoned branch, so the prompt is
+// linked to a turn the user discarded. Nothing in the file before the
+// entry says where the prompt attaches, so this is accepted rather than
+// dropping the link for every unwritten prompt, which would lose a
+// correct parent in the common case. The prompt's own message id is unset
+// in that case, and later facts in the turn resolve from the written
+// entries, so the wrong link stays on that one prompt.
 func findPrompt(prompt string) transcriptFind {
 	prompt = strings.TrimSpace(prompt)
 	return func(entries []tEntry) (int, bool) {
