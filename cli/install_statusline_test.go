@@ -59,13 +59,15 @@ func TestInstall_StatusLineOptIn(t *testing.T) {
 		t.Error("a plain install dropped the status line")
 	}
 
-	// --no-statusline removes it, and a later plain install doesn't add
-	// it back, under this data root or another.
-	off := opts
-	off.statusline = "off"
-	out = runInstallCaptured(t, off)
+	// shmem statusline off removes it, and a later plain install doesn't
+	// add it back, under this data root or another.
+	out = captureStdout(t, func() {
+		if err := runStatuslineCmd("off"); err != nil {
+			t.Fatal(err)
+		}
+	})
 	if statusLineOf(t, claudeDir) != nil {
-		t.Fatal("--no-statusline left it in place")
+		t.Fatal("shmem statusline off left it in place")
 	}
 	if !strings.Contains(out, "removed shmem's status line") {
 		t.Errorf("no confirmation:\n%s", out)
@@ -92,6 +94,14 @@ func TestInstall_StatusLineLeavesTheUsersOwn(t *testing.T) {
 		}
 		if snip := strings.Contains(out, `{"statusLine":{"command":"shmem statusline --root `); snip != (mode == "on") {
 			t.Errorf("mode %q: snippet printed = %v:\n%s", mode, snip, out)
+		}
+	}
+	for _, arg := range []string{"on", "off"} {
+		if err := runStatuslineCmd(arg); err != nil {
+			t.Fatal(err)
+		}
+		if sl, _ := statusLineOf(t, claudeDir).(map[string]any); sl["command"] != "~/bin/my-line.sh" {
+			t.Fatalf("shmem statusline %s changed the user's status line: %v", arg, sl)
 		}
 	}
 	if got := statusLineStatus(); !strings.Contains(got, "its own") {
@@ -144,4 +154,30 @@ func TestStatusLineCommandRoot(t *testing.T) {
 			t.Errorf("StatuslineFastArgs(%q) = %v, want %v", args, got, want)
 		}
 	}
+}
+
+func TestStatuslineCmd_On(t *testing.T) {
+	_, claudeDir, _ := installSandbox(t)
+	out := captureStdout(t, func() {
+		if err := runStatuslineCmd("on"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !isShmemStatusLine(statusLineOf(t, claudeDir)) {
+		t.Fatalf("shmem statusline on didn't set it: %v", statusLineOf(t, claudeDir))
+	}
+	if !strings.Contains(out, "shmem statusline off") {
+		t.Errorf("confirmation doesn't say how to remove it:\n%s", out)
+	}
+	if err := runStatuslineCmd("maybe"); err == nil {
+		t.Error("shmem statusline maybe: want an error")
+	}
+}
+
+// runStatuslineCmd runs `shmem statusline ARG` through the command tree.
+func runStatuslineCmd(arg string) error {
+	c := newStatuslineCmd()
+	c.SetArgs([]string{arg})
+	c.SilenceUsage, c.SilenceErrors = true, true
+	return c.Execute()
 }

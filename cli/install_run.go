@@ -32,7 +32,8 @@ type installOpts struct {
 	allowMemory string
 
 	// statusline is "on" for --statusline (set Claude Code's status
-	// line), "off" for --no-statusline (remove shmem's), "" for neither.
+	// line), "off" to remove shmem's (what shmem statusline off does), ""
+	// for neither.
 	statusline string
 }
 

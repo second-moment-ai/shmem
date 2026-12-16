@@ -41,8 +41,8 @@ func isShmemStatusLine(v any) bool {
 	return base == "shmem" || base == "shmem.exe"
 }
 
-// installStatusLine applies --statusline (on) or --no-statusline (off)
-// to Claude Code's statusLine. The status line is opt-in: on sets it to
+// installStatusLine applies `shmem statusline on` or install --statusline
+// (on), or `shmem statusline off` (off), to Claude Code's statusLine. The status line is opt-in: on sets it to
 // `shmem statusline` when the slot is empty or already shmem's, and only
 // suggests it when the user has their own; off removes shmem's. With
 // neither (""), install refreshes a status line shmem set earlier, so a
@@ -104,7 +104,7 @@ func installStatusLine(shmemCmd, mode string) {
 	}
 	if !has {
 		fmt.Printf("  %s %s: status line shows this session's memory (%s to remove)\n",
-			markOK(), bold("Claude Code"), cyan("shmem install --no-statusline"))
+			markOK(), bold("Claude Code"), cyan("shmem statusline off"))
 	}
 }
 
@@ -134,6 +134,6 @@ func statusLineStatus() string {
 	case has:
 		return "Claude Code shows its own status line, not shmem's"
 	default:
-		return "off; shmem install --statusline to show it in Claude Code"
+		return "off; shmem statusline on to show it in Claude Code"
 	}
 }

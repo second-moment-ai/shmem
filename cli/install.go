@@ -34,7 +34,6 @@ func newInstallCmd() *cobra.Command {
 		noImport bool
 		allowMem string
 		status   bool
-		noStatus bool
 	)
 	cmd := &cobra.Command{
 		Use:   "install",
@@ -70,7 +69,7 @@ without --yes (otherwise it says how):
 --statusline sets Claude Code's status line to "shmem statusline" (this
 session's saves and asks) when no other status line is configured; with
 one, it prints the setting to add instead. It is off unless you ask, and
-later installs keep whichever you chose. --no-statusline removes it.
+later installs keep whichever you chose. shmem statusline off removes it.
 
 On a signed-in machine it turns Claude Code's claude.ai shmem connector
 off, since local shmem covers the same account. Claude Code's config directory honors CLAUDE_CONFIG_DIR,
@@ -91,14 +90,9 @@ Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
 			default:
 				return fmt.Errorf("--allow-memory-tools takes yes or no, not %q", allowMem)
 			}
-			if status && noStatus {
-				return fmt.Errorf("--statusline and --no-statusline contradict each other; pass one")
-			}
 			statusline := ""
 			if status {
 				statusline = "on"
-			} else if noStatus {
-				statusline = "off"
 			}
 			return runInstall(installOpts{host: hostFlag, provider: provider, noImport: noImport, noPrompt: yes, allowMemory: allowMem, statusline: statusline})
 		},
@@ -117,8 +111,6 @@ Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
 	cmd.Flags().Lookup("allow-memory-tools").NoOptDefVal = "yes"
 	cmd.Flags().BoolVar(&status, "statusline", false,
 		"Claude Code: show this session's memory in the status line (off by default)")
-	cmd.Flags().BoolVar(&noStatus, "no-statusline", false,
-		"Claude Code: remove shmem's status line")
 	return cmd
 }
 
