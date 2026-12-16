@@ -24,9 +24,21 @@ func TestSharedMembershipCount_LeavesOutReads(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A read stored before capture labelled them: known by its content.
+	if err := s.Add(types.Fact{ID: "u", Content: "[Bash] shmem ask why\nbecause", Source: types.SourceTool,
+		Timestamp: sessionBase.Add(2 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddMembership("u", "team", "alice", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
 	all, _ := s.MembershipCount("team")
 	shared, err := s.SharedMembershipCount("team")
-	if err != nil || all != 2 || shared != 1 {
-		t.Errorf("counts = %d all, %d shared (%v); want 2 and 1", all, shared, err)
+	if err != nil || all != 3 || shared != 1 {
+		t.Errorf("counts = %d all, %d shared (%v); want 3 and 1", all, shared, err)
+	}
+	reads, err := s.ReadFactIDs([]types.FactID{"r", "m", "u"})
+	if err != nil || len(reads) != 2 || !reads["r"] || !reads["u"] {
+		t.Errorf("ReadFactIDs = %v (%v), want r and u", reads, err)
 	}
 }

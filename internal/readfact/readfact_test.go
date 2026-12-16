@@ -106,10 +106,33 @@ func TestIsReadCapture(t *testing.T) {
 		"[Bash] shmem add x":                                     false,
 		"[Read] notes.md":                                        false,
 		"we talked about ask_memory":                             false,
+		// Imported transcripts name the shell tool their own way.
+		"[run_terminal_cmd] shmem ask why":       true,
+		"[terminal] cd x && shmem query q":       true,
+		"[execute_command] shmem query q":        true,
+		"[shell] bash -lc shmem ask why":         true,
+		"[shell] bash -lc cd x && shmem query q": true,
+		`[Bash] bash -c "cd x && shmem ask why"`: true,
+		"[shell] bash -lc ls":                    false,
+		"[execute_command] shmem add x":          false,
 	} {
 		if got := IsReadCapture(content); got != want {
 			t.Errorf("IsReadCapture(%q) = %v, want %v", content, got, want)
 		}
+	}
+}
+
+// A fact is a read by its label or by its content: reads stored before
+// capture labelled them carry no label.
+func TestShareable(t *testing.T) {
+	if Shareable(Label(nil), "anything") {
+		t.Error("a labelled read is shareable")
+	}
+	if Shareable(nil, `[mcp__shmem__ask_memory] {"question":"q"}`) {
+		t.Error("an unlabelled read capture is shareable")
+	}
+	if !Shareable(map[string]string{"kind": "read"}, "notes on the clamp") {
+		t.Error("an ordinary fact is not shareable")
 	}
 }
 

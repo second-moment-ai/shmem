@@ -1692,7 +1692,7 @@ func loadProjectSets(st *store.FactStore, project string, autoScoped bool) proje
 func inProjectScope(scope RequestScope, sets projectSets) func(f types.Fact, project string) bool {
 	me := askerIdentities(scope)
 	return func(f types.Fact, project string) bool {
-		if scope.CrossUser && !readfact.Shareable(f.Metadata) {
+		if scope.CrossUser && !readfact.Shareable(f.Metadata, f.Content) {
 			return false
 		}
 		if inProjectProper(sets, f, project) {

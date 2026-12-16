@@ -116,7 +116,7 @@ func IsShellReadCapture(content string) bool { return isShmemQueryInvocation(con
 // merely contains "shmem" (shmem-mcp, ~/shmem/bin/tool) does not match.
 func isShmemQueryInvocation(content string) bool {
 	s := strings.TrimSpace(content)
-	cmd, ok := strings.CutPrefix(s, "[Bash] ")
+	cmd, ok := cutShellTool(s)
 	if !ok {
 		// Prose (a prompt, a reply) or a bare command: only one that
 		// starts with the read, so a turn that merely mentions
@@ -128,12 +128,65 @@ func isShmemQueryInvocation(content string) bool {
 	if i := strings.IndexByte(cmd, '\n'); i >= 0 {
 		cmd = cmd[:i]
 	}
-	for _, c := range shellCommands(cmd) {
+	return anyShmemRead(cmd, 2)
+}
+
+// anyShmemRead reports whether any command on line is a shmem read,
+// looking depth levels into scripts handed to a shell (unwrapShell).
+func anyShmemRead(line string, depth int) bool {
+	for _, c := range shellCommands(line) {
 		if startsWithShmemRead(c) {
+			return true
+		}
+		if script := unwrapShell(c); depth > 0 && script != c && anyShmemRead(script, depth-1) {
 			return true
 		}
 	}
 	return false
+}
+
+// shellTools are the bracketed tool names under which captures and
+// imports record a shell command: Claude Code's Bash, Cursor's
+// run_terminal_cmd and terminal, Cline's execute_command, and Codex's
+// shell.
+var shellTools = []string{"Bash", "run_terminal_cmd", "terminal", "execute_command", "shell"}
+
+// cutShellTool returns the command line of a shell capture ("[Bash] cmd"
+// and the like; see shellTools) and true, or false for other content.
+func cutShellTool(s string) (string, bool) {
+	for _, t := range shellTools {
+		if cmd, ok := strings.CutPrefix(s, "["+t+"] "); ok {
+			return cmd, true
+		}
+	}
+	return "", false
+}
+
+// unwrapShell returns the script of a command that hands one to a shell
+// (`bash -lc shmem ask x`, as Codex records its commands, quoted or not),
+// or c unchanged.
+func unwrapShell(c string) string {
+	prog, rest, ok := cutShellWord(c)
+	if !ok {
+		return c
+	}
+	if i := strings.LastIndexAny(prog, "/\\"); i >= 0 {
+		prog = prog[i+1:]
+	}
+	switch prog {
+	case "sh", "bash", "zsh":
+	default:
+		return c
+	}
+	flag, script, ok := cutShellWord(strings.TrimLeft(rest, " \t"))
+	if !ok || !strings.HasPrefix(flag, "-") || !strings.HasSuffix(flag, "c") {
+		return c
+	}
+	script = strings.TrimLeft(script, " \t")
+	if len(script) >= 2 && (script[0] == '"' || script[0] == '\'') && script[len(script)-1] == script[0] {
+		script = script[1 : len(script)-1]
+	}
+	return script
 }
 
 // startsWithShmemRead reports whether s starts with a shmem program word

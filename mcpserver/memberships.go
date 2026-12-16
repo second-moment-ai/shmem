@@ -128,10 +128,12 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 		}
 		// A read never reaches another account (readfact.Shareable).
 		// Sharing clients refuse one before sending it; this holds for
-		// any other caller.
-		if scope.CrossUser && ((payload != nil && !readfact.Shareable(payload.Metadata)) ||
-			(fact != nil && !readfact.Shareable(fact.Metadata))) {
-			return fmt.Errorf("%w: fact %s is a read, and reads are not shared", permissions.ErrPermissionDenied, factID)
+		// any other caller. A new fact is judged by its payload here; an
+		// existing one only after the possession and ownership checks
+		// below, so the refusal tells nobody but the fact's owner that
+		// it is a read.
+		if scope.CrossUser && fact == nil && payload != nil && !readfact.Shareable(payload.Metadata, payload.Content) {
+			return errReadNotShared(factID)
 		}
 		if fact != nil && scope.CrossUser {
 			// Proof of possession: attaching an EXISTING fact by bare
@@ -163,6 +165,9 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 					}
 				}
 				return fmt.Errorf("%w: fact %s isn't yours to share here", permissions.ErrPermissionDenied, factID)
+			}
+			if !readfact.Shareable(fact.Metadata, fact.Content) {
+				return errReadNotShared(factID)
 			}
 		}
 		if fact == nil {
@@ -332,25 +337,39 @@ func ListMembershipsSinceSrv(l llm.LLM, scope RequestScope, since string, limit 
 	// them forever). has_more is conservative — a full page means there
 	// may be more; the worst case is one extra empty pull, never lost
 	// rows.
-	rows, err := memDB.Store.MembershipsSince(cutoff, limit, scope.Project)
-	if err != nil {
-		return out, err
-	}
-	out.HasMore = limit > 0 && len(rows) >= limit
-	if len(rows) > 0 {
-		out.NextSince = rows[len(rows)-1].TS.Format(time.RFC3339Nano)
-	}
-	if scope.CrossUser {
-		// Read facts never reach another account (readfact.Shareable):
-		// their rows are left out, and the total leaves them out too, so
-		// a reader holding rows for reads from before finds its copy
-		// larger than the server's and reconciles them away. The cursor
-		// and has_more above still come from every row read.
-		if rows, err = withoutReads(memDB.Store, rows); err != nil {
+	//
+	// Read facts never reach another account (readfact.Shareable): for a
+	// cross-user caller their rows are left out, and the total leaves
+	// them out too, so a reader holding rows for reads from before finds
+	// its copy larger than the server's and reconciles them away. Clients
+	// advance their cursor from the last row they are given and stop at
+	// an empty page, so a page is never returned empty while has_more is
+	// set: past rows left out, the next page is read, until `limit` rows
+	// remain or the feed ends. NextSince and has_more come from the last
+	// row read, left out or not.
+	var kept []store.Membership
+	from := cutoff
+	for {
+		rows, err := memDB.Store.MembershipsSince(from, limit-len(kept), scope.Project)
+		if err != nil {
 			return out, err
 		}
+		out.HasMore = len(rows) >= limit-len(kept)
+		if len(rows) > 0 {
+			from = rows[len(rows)-1].TS
+			out.NextSince = from.Format(time.RFC3339Nano)
+		}
+		if scope.CrossUser {
+			if rows, err = withoutReads(memDB.Store, rows); err != nil {
+				return out, err
+			}
+		}
+		kept = append(kept, rows...)
+		if !out.HasMore || len(kept) >= limit {
+			break
+		}
 	}
-	out.Memberships = rows
+	out.Memberships = kept
 	if scope.Project != "" {
 		count := memDB.Store.MembershipCount
 		if scope.CrossUser {
@@ -363,6 +382,11 @@ func ListMembershipsSinceSrv(l llm.LLM, scope RequestScope, since string, limit 
 		out.ProjectTotal = &total
 	}
 	return out, nil
+}
+
+// errReadNotShared is add_membership's refusal of a read fact.
+func errReadNotShared(factID string) error {
+	return fmt.Errorf("%w: fact %s is a read, and reads are not shared", permissions.ErrPermissionDenied, factID)
 }
 
 // withoutReads returns rows less those whose fact is a read.
@@ -451,7 +475,7 @@ func GetFactsSrv(l llm.LLM, scope RequestScope, factIDs []string) (GetFactsOutpu
 func fenceForAudience(facts []types.Fact, project string) []types.Fact {
 	out := facts[:0]
 	for _, f := range facts {
-		if !readfact.Shareable(f.Metadata) {
+		if !readfact.Shareable(f.Metadata, f.Content) {
 			continue
 		}
 		f.Metadata = audienceMetadata(f.Metadata)

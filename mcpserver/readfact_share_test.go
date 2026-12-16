@@ -149,3 +149,68 @@ func TestShareOfReadIsInvalid(t *testing.T) {
 		t.Errorf("code = %v, want invalid", ops.CodeOf(err))
 	}
 }
+
+// A page of the memberships feed that would hold only reads is never
+// returned empty with has_more: clients stop at an empty page and move
+// their cursor only from rows they are given, so such a page would stall
+// a teammate's sync for good. Unlabelled reads (stored before capture
+// labelled them) are left out like labelled ones.
+func TestCrossUserMembershipFeedSkipsPastReads(t *testing.T) {
+	isolateProjectEnv(t)
+	l := newTestLLM()
+	owner := RequestScope{Owner: "dan"}
+	reader := RequestScope{Owner: "dan", User: "taylor", CrossUser: true, Project: "team-memories"}
+	add := func(content string, meta map[string]string) types.FactID {
+		id := types.NewFactID()
+		if _, err := AddMemoryFull(l, owner, content, "tool", types.CallerIdentity{User: "dan"}, meta,
+			string(id), "", time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := AddMembershipSrv(l, owner, string(id), "team-memories", nil); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Millisecond) // distinct membership timestamps
+		return id
+	}
+	for i := 0; i < 3; i++ {
+		add("[mcp__shmem__ask_memory] {\"question\":\"q\"}\nanswer", readfact.Label(nil))
+		add("[Bash] shmem query clamp\nresults", nil)
+	}
+	work := add("the burst clamp used Refill instead of Burst", nil)
+
+	since := time.Time{}.Format(time.RFC3339Nano)
+	var got []types.FactID
+	for pass := 0; pass < 10; pass++ {
+		page, err := ListMembershipsSinceSrv(l, reader, since, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.HasMore && len(page.Memberships) == 0 {
+			t.Fatal("an empty page with has_more: a client would stall here")
+		}
+		for _, m := range page.Memberships {
+			got = append(got, m.FactID)
+		}
+		if !page.HasMore || len(page.Memberships) == 0 {
+			break
+		}
+		since = page.Memberships[len(page.Memberships)-1].TS.Format(time.RFC3339Nano)
+	}
+	if len(got) != 1 || got[0] != work {
+		t.Errorf("memberships across users = %v, want only %s", got, work)
+	}
+}
+
+// add_membership's read refusal is seen only by the fact's owner holding
+// its content: anyone else gets the refusal every existing fact gets, so
+// it reveals nothing about a fact they can't read.
+func TestAddMembershipReadRefusalAfterPossession(t *testing.T) {
+	isolateProjectEnv(t)
+	l := newTestLLM()
+	_, read := sharedProjectWithRead(t)
+	writer := RequestScope{Owner: "dan", User: "taylor", CrossUser: true, Project: "team-memories"}
+	_, err := AddMembershipSrv(l, writer, string(read), "team-memories", nil)
+	if err == nil || strings.Contains(err.Error(), "is a read") {
+		t.Fatalf("bare-id attach of another's read = %v, want the possession refusal", err)
+	}
+}

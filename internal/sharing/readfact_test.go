@@ -29,9 +29,20 @@ func TestShareRefusesReadFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A read stored before capture labelled them is refused by content.
+	oldReadID, err := memDB.InsertFact(types.Fact{
+		ID: types.NewFactID(), Content: "[mcp__shmem__recall_memory] {\"query\":\"clamp\"}\n[1] Burst.",
+		Source: types.SourceTool, Timestamp: time.Now(), CallerUser: "dan",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	memDB.Save()
 	memDB.Close()
 
+	if _, err := p.Share([]string{string(oldReadID)}, "team-memories"); !errors.Is(err, ErrReadNotShareable) {
+		t.Fatalf("share of an unlabelled read: err = %v, want ErrReadNotShareable", err)
+	}
 	for _, span := range [][]string{{string(readID)}, {string(ids[0]), string(readID)}} {
 		_, err := p.Share(span, "team-memories")
 		if !errors.Is(err, ErrReadNotShareable) {
