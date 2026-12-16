@@ -95,6 +95,7 @@ func TestParseTimeArgLocal(t *testing.T) {
 		"2026-12-01":           time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC),
 		"2026/12/01 20:00":     time.Date(2026, 12, 2, 4, 0, 0, 0, time.UTC),
 		"2026-12-01T09:00:00Z": time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC),
+		"2026-12-01 09:00Z":    time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC),
 	} {
 		if got, err := parseTimeArg(in); err != nil || !got.Equal(want) {
 			t.Errorf("parseTimeArg(%q) = %v, %v; want %v", in, got, err, want)

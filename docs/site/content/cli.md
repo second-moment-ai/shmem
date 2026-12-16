@@ -250,11 +250,10 @@ shmem query --ids secret | shmem delete --stdin
 
 Every `--since`, `--before`, and `--now` flag takes the same formats:
 
-- a full time with a time zone, such as `2026-12-01T09:00:00Z` (UTC) or `2026-12-01T09:00:00-08:00`;
-- a date, `YYYY-MM-DD` or `YYYY/MM/DD`, optionally with `HH:MM` or `HH:MM:SS`;
+- a date, `YYYY-MM-DD` or `YYYY/MM/DD`, optionally with a time (`HH:MM` or `HH:MM:SS`, after a space or a `T`) and a time zone (`Z` for UTC, or an offset such as `-08:00`);
 - a window back from now: a count of minutes, hours, days, or weeks (`30m`, `48h`, `7d`, `2w`), or a Go duration such as `1h30m`.
 
-Times are in your local time zone, so `2026-12-01` is midnight where you are. To give a UTC time, add `Z` at the end: `2026-12-01T09:00:00Z`. A value in none of these forms is an error.
+Times are in your local time zone, so `2026-12-01` is midnight where you are. To give a UTC time, add `Z` at the end of the time: `2026-12-01 09:30Z`. A bare date takes no time zone. A value in none of these forms is an error.
 
 The [MCP tools](../mcp-server/#time-arguments) read the same forms as UTC instead, since a server cannot know an agent's time zone.
 

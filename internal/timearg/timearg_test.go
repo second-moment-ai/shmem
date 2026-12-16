@@ -23,6 +23,13 @@ func TestParse(t *testing.T) {
 		{"2026-12-01T09:30:15", time.Date(2026, 12, 1, 9, 30, 15, 0, time.UTC)},
 		{"2026/12/01 09:30", time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)},
 		{"2026/12/01 09:30:15", time.Date(2026, 12, 1, 9, 30, 15, 0, time.UTC)},
+		// A zone after any date and time, not only RFC3339's.
+		{"2026-12-01 09:30Z", time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)},
+		{"2026-12-01T09:30Z", time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)},
+		{"2026-12-01 09:30:15Z", time.Date(2026, 12, 1, 9, 30, 15, 0, time.UTC)},
+		{"2026/12/01 09:30Z", time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)},
+		{"2026/12/01T20:00-08:00", time.Date(2026, 12, 2, 4, 0, 0, 0, time.UTC)},
+		{"2026-12-01 20:00:00+05:30", time.Date(2026, 12, 1, 14, 30, 0, 0, time.UTC)},
 		// Windows back from now.
 		{"30m", now.Add(-30 * time.Minute)},
 		{"48h", now.Add(-48 * time.Hour)},
@@ -46,7 +53,7 @@ func TestParse(t *testing.T) {
 
 func TestParseRejects(t *testing.T) {
 	now := time.Now()
-	for _, in := range []string{"", "  ", "yesterday", "-1h", "7x", "2026-13-01", "2026/12/01Z", "12/01/2026", "99999999999999999w"} {
+	for _, in := range []string{"", "  ", "yesterday", "-1h", "7x", "2026-13-01", "2026/12/01Z", "2026-12-01Z", "2026-12-01 09:30 Z", "2026-12-01 09:30-0800", "12/01/2026", "99999999999999999w"} {
 		if got, err := Parse(in, now, time.UTC); err == nil {
 			t.Errorf("Parse(%q) = %v, want an error", in, got)
 		} else if in != "" && strings.TrimSpace(in) != "" && !strings.Contains(err.Error(), Formats) {
@@ -67,6 +74,7 @@ func TestParseLocation(t *testing.T) {
 		{"2026-12-01", time.Date(2026, 11, 30, 15, 0, 0, 0, time.UTC)},
 		{"2026/12/01 09:30", time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC)},
 		{"2026-12-01T09:00:00Z", time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)},
+		{"2026-12-01 09:00Z", time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)},
 		{"7d", now.Add(-7 * 24 * time.Hour)},
 	}
 	for _, c := range cases {

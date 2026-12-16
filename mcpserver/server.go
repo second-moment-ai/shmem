@@ -2113,8 +2113,8 @@ type RecallInput struct {
 	MaxFacts      int            `json:"max_facts,omitempty" jsonschema:"Maximum facts to return (default: all matching)"`
 	TokenBudget   int            `json:"token_budget,omitempty" jsonschema:"Maximum tokens to return; uses greedy packing to maximize relevance per token (default: 8000)"`
 	MaxFactTokens int            `json:"max_fact_tokens,omitempty" jsonschema:"Maximum tokens per fact before truncation (default: 500). Increase to see full content of long entries."`
-	Since         string         `json:"since,omitempty" jsonschema:"Only include facts after this time: an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). Times are UTC: a date or time without an offset is read as UTC, so convert a local time to UTC first (or give an RFC3339 offset)."`
-	Before        string         `json:"before,omitempty" jsonschema:"Only include facts before this time: an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). Times are UTC: a date or time without an offset is read as UTC, so convert a local time to UTC first (or give an RFC3339 offset)."`
+	Since         string         `json:"since,omitempty" jsonschema:"Only include facts after this time: a date (YYYY-MM-DD or YYYY/MM/DD), optionally with a time (HH:MM or HH:MM:SS) and a time zone (Z or -08:00); or a window back from now (30m, 48h, 7d, 2w). Times are UTC: a date or time without an offset is read as UTC, so convert a local time to UTC first (or give an RFC3339 offset)."`
+	Before        string         `json:"before,omitempty" jsonschema:"Only include facts before this time: a date (YYYY-MM-DD or YYYY/MM/DD), optionally with a time (HH:MM or HH:MM:SS) and a time zone (Z or -08:00); or a window back from now (30m, 48h, 7d, 2w). Times are UTC: a date or time without an offset is read as UTC, so convert a local time to UTC first (or give an RFC3339 offset)."`
 	CallerUser    string         `json:"caller_user,omitempty" jsonschema:"Filter results to facts stored by this user"`
 	CallerAgent   string         `json:"caller_agent,omitempty" jsonschema:"Filter results to facts stored by this agent"`
 	Project       string         `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
@@ -2167,7 +2167,7 @@ type DeleteInput struct {
 // AskInput is the input schema for ask_memory.
 type AskInput struct {
 	Question    string         `json:"question" jsonschema:"Natural language question about past conversations"`
-	Now         string         `json:"now,omitempty" jsonschema:"Override current time for temporal reasoning: an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). Give your local time with its offset (2026-12-01T20:00:00-08:00): the answer's \"today\" is the date in that offset, and a time without an offset is read as UTC. Useful for debugging."`
+	Now         string         `json:"now,omitempty" jsonschema:"Override current time for temporal reasoning: a date (YYYY-MM-DD or YYYY/MM/DD), optionally with a time (HH:MM or HH:MM:SS) and a time zone (Z or -08:00); or a window back from now (30m, 48h, 7d, 2w). Give your local time with its offset (2026-12-01T20:00:00-08:00): the answer's \"today\" is the date in that offset, and a time without an offset is read as UTC. Useful for debugging."`
 	CallerUser  string         `json:"caller_user,omitempty" jsonschema:"Filter context to facts stored by this user"`
 	CallerAgent string         `json:"caller_agent,omitempty" jsonschema:"Filter context to facts stored by this agent"`
 	Project     string         `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
