@@ -6,6 +6,156 @@ import (
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
+// A `shmem ask` / `shmem query` in command position on the command's line
+// is the agent reading its own memory, a read; a mention of the words
+// anywhere else is not.
+func TestIsShmemQueryInvocation_CommandPosition(t *testing.T) {
+	for _, tc := range []struct {
+		content string
+		want    bool
+	}{
+		{"[Bash] shmem ask \"what did we decide?\"\nanswer", true},
+		{"[Bash] shmem query pagination\n3 results", true},
+		{"shmem ask what did we decide", true},
+		{"[Bash] cd work && shmem query \"heron logo\"\n20 results", true},
+		{"[Bash] cd sub; shmem ask q", true},
+		{"[Bash] ./bin/shmem ask q", true},
+		{"[Bash] /usr/local/bin/shmem query q", true},
+		{"[Bash] SHMEM_ROOT=/tmp/x shmem query q", true},
+		{"[Bash] (cd sub && shmem ask q)", true},
+		{"[Bash] false || shmem query q", true},
+		{"[Bash] shmem add \"we chose SQLite\"", false},
+		{"[Bash] echo \"run shmem ask to recall\"", false},
+		{"[Bash] grep -rn \"shmem query\" docs/", false},
+		{"[Bash] ls\nthen I ran: cd x && shmem ask q", false},
+		{"[Bash] shmemctl ask q", false},
+		{"[Edit] docs/shmem.md", false},
+		// Separators inside quotes do not start a command.
+		{"[Bash] grep \"a|shmem ask x\" notes.md", false},
+		{"[Bash] echo 'done; shmem query y'", false},
+		{"[Bash] cd \"/tmp/my dir\" && \"/opt/My Tools/shmem\" ask q", true},
+		{"[Bash] cd x && shmem-mcp query q", false},
+		{"[Bash] make & shmem query q", true},
+		// Prose keeps the old start-of-text rule.
+		{"Why does `cd sub && shmem query x` return nothing?\nmore", false},
+		{"| shmem ask | answers |\n|---|---|", false},
+		{"Checking memory first (shmem ask \"retry policy\")", false},
+	} {
+		if got := isShmemQueryInvocation(tc.content); got != tc.want {
+			t.Errorf("isShmemQueryInvocation(%q) = %v, want %v", tc.content, got, tc.want)
+		}
+	}
+}
+
+// A shmem read run by Bash is a read, whether the binary is named bare or
+// by path; other programs, including ones whose path contains "shmem",
+// are not.
+func TestIsShmemQueryInvocation(t *testing.T) {
+	for in, want := range map[string]bool{
+		`[Bash] shmem ask "what did we decide?"`:          true,
+		`shmem query pagination`:                          true,
+		`[Bash] /usr/local/bin/shmem query "burst clamp"`: true,
+		`[Bash] ./bin/shmem ask why`:                      true,
+		`[Bash] ~/go/bin/shmem   ask why`:                 true,
+		`[Bash] "/Applications/My Tools/shmem" query x`:   true,
+		`[Bash] C:\tools\shmem.exe ask why`:               true,
+		`[Bash] C:\tools\SHMEM.EXE query why`:             true,
+		`[Bash] shmem add "remember this"`:                false,
+		`[Bash] shmem ask`:                                false,
+		`[Bash] /usr/local/bin/shmem-mcp query x`:         false,
+		`[Bash] /home/user/shmem/bin/grep ask x`:          false,
+		`[Bash] ~/shmem/run query x`:                      false,
+		`[Bash] myshmem ask x`:                            false,
+		`[Bash] grep -rn "shmem ask" docs/`:               false,
+		`[Bash] echo /usr/bin/shmem query x`:              false,
+		`I ran shmem ask and it answered`:                 false,
+		`[Bash] /usr/local/bin/shmem queryable x`:         false,
+		`[Bash] "/opt/shmem query x`:                      false,
+		`[Bash] /opt/shmem/shmem.d ask x`:                 false,
+	} {
+		if got := isShmemQueryInvocation(in); got != want {
+			t.Errorf("isShmemQueryInvocation(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+func TestIsReadTool(t *testing.T) {
+	for name, want := range map[string]bool{
+		"ask_memory":                   true,
+		"recall_memory":                true,
+		"mcp__shmem__ask_memory":       true,
+		"mcp__2bc18f79__recall_memory": true,
+		"shmem_ask_memory":             true,
+		"add_memory":                   false,
+		"mcp__shmem__add_memory":       false,
+		"mcp__shmem__list_facts_since": false,
+		"Bash":                         false,
+	} {
+		if got := IsReadTool(name); got != want {
+			t.Errorf("IsReadTool(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestIsReadCapture(t *testing.T) {
+	for content, want := range map[string]bool{
+		`[mcp__shmem__ask_memory] {"question":"q"}` + "\nanswer": true,
+		`[mcp__shmem__recall_memory] {"query":"q"}`:              true,
+		`[mcp__shmem__add_memory] {"content":"x"}`:               false,
+		"[Bash] cd x && shmem query q\nresults":                  true,
+		"[Bash] shmem add x":                                     false,
+		"[Read] notes.md":                                        false,
+		"we talked about ask_memory":                             false,
+		// Imported transcripts name the shell tool their own way.
+		"[run_terminal_cmd] shmem ask why":                                  true,
+		"[terminal] cd x && shmem query q":                                  true,
+		"[execute_command] shmem query q":                                   true,
+		"[shell] bash -lc shmem ask why":                                    true,
+		"[shell] bash -lc cd x && shmem query q":                            true,
+		`[Bash] bash -c "cd x && shmem ask why"`:                            true,
+		"[shell] bash -lc ls":                                               false,
+		"[execute_command] shmem add x":                                     false,
+		"[Bash] shmem --root /x ask why":                                    true,
+		"[Bash] shmem --json query q":                                       true,
+		"[Bash] sudo shmem ask why":                                         true,
+		"[Bash] env A=1 B=2 shmem query q":                                  true,
+		"[Bash] time shmem query q":                                         true,
+		"[Bash] shmem --root /x add ask":                                    false,
+		"[Bash] bash -c 'shmem ask x' 2>&1":                                 true,
+		`[Bash] bash -c "shmem query q" | head`:                             true,
+		"[Bash] timeout 10 shmem ask why":                                   true,
+		"[Bash] nice -n 5 shmem query q":                                    true,
+		"[Bash] sudo -u bob shmem ask why":                                  true,
+		"[Bash] timeout 10 ls":                                              false,
+		`[shell] {"command":["bash","-lc","shmem ask why"],"workdir":"/x"}`: true,
+		`[shell] {"command":["ls","-la"]}`:                                  false,
+		"[run_commands] shmem query q (+2 more)":                            true,
+		"[use_mcp_tool] shmem/ask_memory":                                   true,
+		"[use_mcp_tool] github/get_issue":                                   false,
+		// Prose about shmem is a note, not a read.
+		"shmem query results are sorted by score":       false,
+		"shmem ask times out on large stores; we fixed": false,
+	} {
+		if got := IsReadCapture(content); got != want {
+			t.Errorf("IsReadCapture(%q) = %v, want %v", content, got, want)
+		}
+	}
+}
+
+// A fact is a read by its label or by its content: reads stored before
+// capture labelled them carry no label.
+func TestShareable(t *testing.T) {
+	if Shareable(Label(nil), "anything") {
+		t.Error("a labelled read is shareable")
+	}
+	if Shareable(nil, `[mcp__shmem__ask_memory] {"question":"q"}`) {
+		t.Error("an unlabelled read capture is shareable")
+	}
+	if !Shareable(map[string]string{"kind": "read"}, "notes on the clamp") {
+		t.Error("an ordinary fact is not shareable")
+	}
+}
+
 func TestLabel(t *testing.T) {
 	m := Label(nil)
 	if !IsRead(m) || m["shmem_kind"] != "read" {
@@ -34,6 +184,18 @@ func TestExcluded(t *testing.T) {
 		got := Excluded(tc.meta)
 		if off := got.IsZero(); off != tc.off {
 			t.Errorf("Excluded(%v) = %v, want off=%v", tc.meta, got, tc.off)
+		}
+	}
+}
+
+func TestToolName(t *testing.T) {
+	for name, want := range map[string]string{
+		"ask_memory": "ask_memory", "mcp__shmem__recall_memory": "recall_memory",
+		"shmem_ask_memory": "ask_memory", "mcp__plugin_shmem_shmem__ask_memory": "ask_memory",
+		"add_memory": "", "mcp__shmem__add_memory": "", "Bash": "", "ask_memory_v2": "",
+	} {
+		if got := ToolName(name); got != want {
+			t.Errorf("ToolName(%q) = %q, want %q", name, got, want)
 		}
 	}
 }

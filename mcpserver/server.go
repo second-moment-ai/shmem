@@ -32,6 +32,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qa"
 	"github.com/second-moment-ai/shmem/internal/qasetup"
+	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -1125,19 +1126,38 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 	if afterSeq != nil {
 		// A store without an arrival record answers by timestamp, with
 		// no next_seq, which the client takes as "page by timestamp".
-		facts, next, more, err := memDB.Store.FactsArrivedAfter(*afterSeq, cutoff, limit, projectFilter, scope.Meta)
+		// For a reader in another account, the fence leaves out reads;
+		// a page is never returned empty while more follow, so the next
+		// page is read until facts remain or the feed ends (the same
+		// rule as list_memberships_since).
+		var (
+			kept []types.Fact
+			next = *afterSeq
+			more bool
+		)
+		for {
+			var facts []types.Fact
+			facts, next, more, err = memDB.Store.FactsArrivedAfter(next, cutoff, limit, projectFilter, scope.Meta)
+			if err != nil {
+				break
+			}
+			if scope.CrossUser {
+				facts = fenceForAudience(facts, scope.Project)
+			}
+			kept = append(kept, facts...)
+			if !more || len(kept) > 0 {
+				break
+			}
+		}
 		if err == nil {
 			epoch, eerr := memDB.Store.ArrivalEpoch()
 			if eerr != nil {
 				return out, eerr
 			}
-			if facts == nil {
-				facts = []types.Fact{}
+			if kept == nil {
+				kept = []types.Fact{}
 			}
-			if scope.CrossUser {
-				fenceForAudience(facts, scope.Project)
-			}
-			out.Facts, out.HasMore, out.NextSeq, out.SeqEpoch = facts, more, &next, epoch
+			out.Facts, out.HasMore, out.NextSeq, out.SeqEpoch = kept, more, &next, epoch
 			return out, nil
 		}
 		if !errors.Is(err, store.ErrNoArrivals) {
@@ -1151,19 +1171,35 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 	// strict > excludes them forever). has_more is conservative: a full
 	// page means there may be more, and the worst case is one extra
 	// empty call, never a lost fact.
-	facts, err := memDB.Store.FactsSinceMatching(cutoff, limit, projectFilter, scope.Meta)
-	if err != nil {
-		return out, err
+	//
+	// For a reader in another account the same fence get_facts applies
+	// (a feed is no wider a read), and a page is never returned empty
+	// while more follow: the next page is read until facts remain or the
+	// feed ends. NextSince is the last fact returned, so it tells nobody
+	// when a left-out read was written.
+	var kept []types.Fact
+	from := cutoff
+	for {
+		facts, err := memDB.Store.FactsSinceMatching(from, limit, projectFilter, scope.Meta)
+		if err != nil {
+			return out, err
+		}
+		out.HasMore = len(facts) >= limit
+		if len(facts) > 0 {
+			from = facts[len(facts)-1].Timestamp
+		}
+		if scope.CrossUser {
+			facts = fenceForAudience(facts, scope.Project)
+		}
+		kept = append(kept, facts...)
+		if !out.HasMore || len(kept) > 0 {
+			break
+		}
 	}
-	out.HasMore = len(facts) >= limit
-	if scope.CrossUser {
-		// The same fence get_facts applies: a feed is no wider a read.
-		fenceForAudience(facts, scope.Project)
+	if len(kept) > 0 {
+		out.NextSince = kept[len(kept)-1].Timestamp.Format(time.RFC3339Nano)
 	}
-	out.Facts = facts
-	if len(facts) > 0 {
-		out.NextSince = facts[len(facts)-1].Timestamp.Format(time.RFC3339Nano)
-	}
+	out.Facts = kept
 	return out, nil
 }
 
@@ -1684,10 +1720,14 @@ func loadProjectSets(st *store.FactStore, project string, autoScoped bool) proje
 // fact in the project, one the auto-default adds through spaces, or
 // account-wide memory (store.AccountWide), which belongs to no project
 // and so answers in all of them. Reading another user's project never
-// includes that user's account-wide memory.
+// includes that user's account-wide memory, nor their reads, which
+// never reach another account (readfact.Shareable).
 func inProjectScope(scope RequestScope, sets projectSets) func(f types.Fact, project string) bool {
 	me := askerIdentities(scope)
 	return func(f types.Fact, project string) bool {
+		if scope.CrossUser && !readfact.Shareable(f.Metadata, f.Content) {
+			return false
+		}
 		if inProjectProper(sets, f, project) {
 			return true
 		}

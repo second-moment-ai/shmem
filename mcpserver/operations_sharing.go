@@ -78,7 +78,7 @@ func classifySharing(err error) error {
 		return ops.Wrap(ops.Forbidden, err)
 	case errors.Is(err, permissions.ErrGroupNotFound), errors.Is(err, permissions.ErrNoGrant):
 		return ops.Wrap(ops.NotFound, err)
-	case errors.Is(err, permissions.ErrInvalidPermission):
+	case errors.Is(err, permissions.ErrInvalidPermission), errors.Is(err, sharing.ErrReadNotShareable):
 		return ops.Wrap(ops.Invalid, err)
 	}
 	return classify(err)
@@ -670,6 +670,11 @@ var opSharesCreate = &ops.Op[sharesCreateIn, ShareResult]{
 			}
 			facts, err := p.LoadFacts(ids)
 			if err != nil {
+				return ShareResult{}, classifySharing(err)
+			}
+			// Refused before an edit of a read mints a copy that no
+			// longer carries the label.
+			if err := sharing.RefuseReads(facts); err != nil {
 				return ShareResult{}, classifySharing(err)
 			}
 			// An edit that changed nothing ships the fact itself: a copy
