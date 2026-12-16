@@ -202,6 +202,12 @@ agent running the command (Claude Code, Codex, Gemini CLI, Pi) or "cli". This is
 // therefore stores nothing, so fixing the line and re-running cannot
 // store the earlier lines twice (#491). Stdin can't be re-read, and lines
 // may be up to 4MB, hence a spool file rather than memory.
+//
+// The spool holds facts as built, after .shmemignore and the built-in
+// redaction, never the raw input lines: an import interrupted before
+// cleanup must not leave unredacted text in the temp dir. Where the OS
+// allows it the file is also unlinked as soon as it is created, so
+// nothing is left behind at all.
 func runAddBatch(treePath, defaultSource string) error {
 	// Unified-memory model: writes target the unified DB. The project tag
 	// to stamp on each fact is resolved from cwd; per-record metadata can
@@ -233,8 +239,7 @@ func runAddBatch(treePath, defaultSource string) error {
 
 	// buildFact turns one non-blank line into a fact. ok is false for a
 	// line whose content is empty once filtered: it is dropped, not an
-	// error. Both passes call it, so the second builds exactly what the
-	// first checked.
+	// error.
 	buildFact := func(line string) (f types.Fact, ok bool, err error) {
 		var rec batchRecord
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
@@ -311,9 +316,15 @@ func runAddBatch(treePath, defaultSource string) error {
 	if err != nil {
 		return fmt.Errorf("create spool file: %w", err)
 	}
-	defer os.Remove(spool.Name())
 	defer spool.Close()
+	// Unlink now so even a killed process leaves no file; the open handle
+	// keeps it readable. Windows refuses to remove an open file, so there
+	// the deferred remove is the cleanup.
+	if os.Remove(spool.Name()) != nil {
+		defer os.Remove(spool.Name())
+	}
 	spoolW := bufio.NewWriter(spool)
+	spoolEnc := json.NewEncoder(spoolW)
 
 	var spooled, dropped, lineNum int
 	scanner := newBatchScanner(os.Stdin)
@@ -323,7 +334,7 @@ func runAddBatch(treePath, defaultSource string) error {
 		if line == "" {
 			continue
 		}
-		_, ok, err := buildFact(line)
+		f, ok, err := buildFact(line)
 		if err != nil {
 			return fmt.Errorf("line %d: %w (nothing imported)", lineNum, err)
 		}
@@ -331,7 +342,7 @@ func runAddBatch(treePath, defaultSource string) error {
 			dropped++
 			continue
 		}
-		if _, err := spoolW.WriteString(line + "\n"); err != nil {
+		if err := spoolEnc.Encode(spooledFactOf(f)); err != nil {
 			return fmt.Errorf("write spool file: %w", err)
 		}
 		spooled++
@@ -346,7 +357,7 @@ func runAddBatch(treePath, defaultSource string) error {
 		return fmt.Errorf("rewind spool file: %w", err)
 	}
 
-	// Pass 2: insert from the spool. Every line in it has passed, so the
+	// Pass 2: insert from the spool. Every fact in it has passed, so the
 	// only failures left are the store's own.
 	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
 	if err != nil {
@@ -378,23 +389,20 @@ func runAddBatch(treePath, defaultSource string) error {
 		return nil
 	}
 
-	scanner = newBatchScanner(spool)
-	for scanner.Scan() {
-		f, ok, err := buildFact(scanner.Text())
-		if err != nil || !ok {
-			// Unreachable unless the spool changed under us.
-			return fmt.Errorf("spooled line no longer valid: %v (%d of %d memories stored)",
-				err, imported, spooled)
+	dec := json.NewDecoder(bufio.NewReader(spool))
+	for {
+		var sf spooledFact
+		if err := dec.Decode(&sf); err == io.EOF {
+			break
+		} else if err != nil {
+			return fmt.Errorf("read spool file: %w (%d of %d memories stored)", err, imported, spooled)
 		}
-		pending = append(pending, f)
+		pending = append(pending, sf.fact())
 		if len(pending) >= flushAt {
 			if err := flush(); err != nil {
 				return err
 			}
 		}
-	}
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("read spool file: %w (%d of %d memories stored)", err, imported, spooled)
 	}
 	if err := flush(); err != nil {
 		return err
@@ -411,6 +419,40 @@ func runAddBatch(treePath, defaultSource string) error {
 		fmt.Printf("Imported %d memories (total facts=%d)\n", imported, dbLen)
 	}
 	return nil
+}
+
+// spooledFact is a batch fact as runAddBatch spools it between passes:
+// already filtered and stamped, so it carries no unredacted input. The
+// ID is minted on the way back out.
+type spooledFact struct {
+	Content   string            `json:"content"`
+	Source    string            `json:"source"`
+	Timestamp time.Time         `json:"timestamp"`
+	Metadata  map[string]string `json:"metadata,omitempty"`
+	Project   string            `json:"project,omitempty"`
+}
+
+func spooledFactOf(f types.Fact) spooledFact {
+	return spooledFact{
+		Content:   f.Content,
+		Source:    string(f.Source),
+		Timestamp: f.Timestamp,
+		Metadata:  f.Metadata,
+		Project:   f.Project,
+	}
+}
+
+func (sf spooledFact) fact() types.Fact {
+	return types.Fact{
+		ID:          types.NewFactID(),
+		Content:     sf.Content,
+		Source:      types.ParseSource(sf.Source),
+		Timestamp:   sf.Timestamp,
+		CallerUser:  sf.Metadata["caller_user"],
+		CallerAgent: sf.Metadata["caller_agent"],
+		Metadata:    sf.Metadata,
+		Project:     sf.Project,
+	}
 }
 
 // newBatchScanner reads NDJSON lines. Long BEAM-style turns can be tens

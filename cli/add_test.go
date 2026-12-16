@@ -1,12 +1,15 @@
 package cli
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
@@ -251,4 +254,75 @@ func factCount(t *testing.T, dbPath string) int {
 	defer memDB.Close()
 	n, _ := memDB.Len()
 	return n
+}
+
+// Neither a finished nor a failed import leaves a spool file in the temp
+// dir, and what is stored is the redacted text. (That the spool itself
+// holds only filtered facts is by construction: pass 1 writes
+// spooledFactOf(buildFact(line)), never the line.)
+func TestRunAddBatch_SpoolLeavesNoFile(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	if err := os.WriteFile(filepath.Join(root, ".shmemignore"), []byte("SECRET[0-9]+\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	dbPath := t.TempDir()
+
+	for _, input := range []string{
+		`{"content": "token SECRET123 here"}` + "\n" + `{"content": `, // fails on line 2
+		`{"content": "token SECRET123 here"}` + "\n",
+	} {
+		cleanup := withStdin(t, input)
+		_ = runAddBatch(dbPath, "user")
+		cleanup()
+		entries, err := os.ReadDir(tmp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("import left %d file(s) in the temp dir: %v", len(entries), entries[0].Name())
+		}
+	}
+
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	facts, _ := memDB.Store.All()
+	if len(facts) != 1 {
+		t.Fatalf("got %d facts, want 1", len(facts))
+	}
+	if strings.Contains(facts[0].Content, "SECRET123") {
+		t.Errorf("stored content not redacted: %q", facts[0].Content)
+	}
+}
+
+// A spooled fact comes back as the same fact, with a fresh ID.
+func TestSpooledFact_RoundTrip(t *testing.T) {
+	ts := time.Date(2024, 1, 1, 10, 0, 0, 123456789, time.Local)
+	in := types.Fact{
+		ID: types.NewFactID(), Content: "c", Source: types.SourceLLM, Timestamp: ts,
+		CallerUser: "u", CallerAgent: "a", Project: "p",
+		Metadata: map[string]string{"caller_user": "u", "caller_agent": "a", "k": "v"},
+	}
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(spooledFactOf(in)); err != nil {
+		t.Fatal(err)
+	}
+	var sf spooledFact
+	if err := json.NewDecoder(&buf).Decode(&sf); err != nil {
+		t.Fatal(err)
+	}
+	out := sf.fact()
+	if out.ID == in.ID {
+		t.Error("ID was reused, want a fresh one")
+	}
+	if out.Content != in.Content || out.Source != in.Source || !out.Timestamp.Equal(in.Timestamp) ||
+		out.CallerUser != in.CallerUser || out.CallerAgent != in.CallerAgent || out.Project != in.Project ||
+		out.Metadata["k"] != "v" {
+		t.Errorf("round trip changed the fact:\n in=%+v\nout=%+v", in, out)
+	}
 }
