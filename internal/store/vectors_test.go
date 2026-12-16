@@ -25,7 +25,7 @@ func openTestStore(t *testing.T) *FactStore {
 
 func nearestIDs(t *testing.T, s *FactStore, model string, q []float32, k int, since, before time.Time) []types.FactID {
 	t.Helper()
-	hits, err := s.NearestVectors(model, q, k, since, before, nil)
+	hits, err := s.NearestVectors(model, q, k, since, before, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestVectors_NearestRanksByCosine(t *testing.T) {
 	if err := s.SaveVectors("other", map[types.FactID][]float32{"d": {1, 0}}); err != nil {
 		t.Fatal(err)
 	}
-	hits, err := s.NearestVectors("m", []float32{2, 0, 0}, 10, time.Time{}, time.Time{}, nil)
+	hits, err := s.NearestVectors("m", []float32{2, 0, 0}, 10, time.Time{}, time.Time{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,7 +447,7 @@ func TestVectors_AdoptedVectorsAreFoundByWindow(t *testing.T) {
 			t.Errorf("window at %s's own instant found %v", id, got)
 		}
 	}
-	hits, _ := s.NearestVectors("m", []float32{3, 4}, 1, time.Time{}, time.Time{}, nil)
+	hits, _ := s.NearestVectors("m", []float32{3, 4}, 1, time.Time{}, time.Time{}, nil, nil)
 	if len(hits) != 1 || math.Abs(hits[0].Score-1) > 1e-5 {
 		t.Errorf("adopted vector not normalized: %+v", hits)
 	}
