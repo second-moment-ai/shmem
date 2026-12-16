@@ -119,22 +119,34 @@ func (d *importDedup) storedParent(old string) (types.FactID, bool) {
 }
 
 // match is seen that also returns the id of the fact f duplicates: the
-// stored fact, or the earlier fact of this run that will be inserted.
+// stored fact, or the earlier fact of this run that will be inserted. The
+// key and hash are recorded against that id, never against a skipped
+// fact's own id, which is never inserted, so a later duplicate is matched
+// to a fact that exists.
 func (d *importDedup) match(f types.Fact) (types.FactID, bool) {
-	if k := f.Metadata[importKeyMeta]; k != "" {
+	k := f.Metadata[importKeyMeta]
+	if k != "" {
 		if id, ok := d.keys[k]; ok {
 			return id, true
 		}
-		d.keys[k] = f.ID
 	}
 	key := dedupHash(f.Content, f.Timestamp)
-	if id, ok := d.hashes[key]; ok {
-		return id, true
+	id, dup := d.hashes[key]
+	if !dup {
+		if t := d.sameTurn(f); t != nil {
+			t.used = true
+			id, dup = t.id, true
+		}
 	}
-	d.hashes[key] = f.ID
-	if t := d.sameTurn(f); t != nil {
-		t.used = true
-		return t.id, true
+	if !dup {
+		id = f.ID
+	}
+	if k != "" {
+		d.keys[k] = id
+	}
+	d.hashes[key] = id
+	if dup {
+		return id, true
 	}
 	return "", false
 }

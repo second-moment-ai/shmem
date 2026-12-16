@@ -354,3 +354,54 @@ func TestImportSnapshot_ParentInEarlierImport(t *testing.T) {
 		}
 	}
 }
+
+// A parent line repeated in the file (overlapping pages joined), whose
+// fact the store already holds under another key, still links the child
+// to the stored fact, never to a skipped copy's id.
+func TestImportSnapshot_DuplicateParentLineAlreadyStored(t *testing.T) {
+	_ = scratchRoot(t)
+	const (
+		parentOld = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+		childOld  = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+	)
+	ts := time.Date(2026, 5, 3, 10, 0, 0, 0, time.UTC)
+	memDB, err := db.Open(projects.GetUnifiedDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := types.Fact{ID: types.NewFactID(), Content: "Rename the tally service.", Source: types.SourceUser,
+		Timestamp: ts, Project: "snap-dup", Metadata: map[string]string{"session_id": "s3"}}
+	if _, err := memDB.InsertBatch([]types.Fact{stored}); err != nil {
+		t.Fatal(err)
+	}
+	memDB.Close()
+
+	parentLine := `{"id":"` + parentOld + `","content":"Rename the tally service.","source":"user","timestamp":"2026-05-03T10:00:00Z","metadata":{"session_id":"s3"}}`
+	childLine := `{"id":"` + childOld + `","content":"Edited tally/main.go to rename the service.","source":"tool","timestamp":"2026-05-03T10:00:05Z","metadata":{"session_id":"s3","tool_use_id":"toolu_3","parent_fact_id":"` + parentOld + `"}}`
+	withSilencedStderr(t, func() {
+		if err := runImportSnapshot([]string{writeSnapshot(t, parentLine, parentLine, childLine)}, "snap-dup", false); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	memDB, err = db.Open(projects.GetUnifiedDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	facts, err := memDB.Store.AllByProject("snap-dup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts) != 2 {
+		t.Fatalf("got %d facts, want 2 (the stored parent and the child)", len(facts))
+	}
+	for _, f := range facts {
+		if f.Metadata["snapshot_id"] != childOld {
+			continue
+		}
+		if got := f.Metadata[types.MetaParentFactID]; got != string(stored.ID) {
+			t.Errorf("child parent_fact_id = %q, want the stored parent %q", got, stored.ID)
+		}
+	}
+}
