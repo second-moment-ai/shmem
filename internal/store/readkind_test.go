@@ -148,9 +148,10 @@ func TestReadKindBackfill_RunsOnce(t *testing.T) {
 	if after != before {
 		t.Errorf("a second open changed metadata:\nbefore %s\nafter  %s", before, after)
 	}
+	// A read written after the backfill is labelled by the write itself.
 	f, _ := s.Get("late")
-	if f == nil || readfact.IsRead(f.Metadata) {
-		t.Errorf("a fact written after the backfill finished was labelled: %v", f)
+	if f == nil || !readfact.IsRead(f.Metadata) {
+		t.Errorf("a read written after the backfill was not labelled at the write: %v", f)
 	}
 }
 
@@ -347,4 +348,29 @@ func TestReadKindBackfill_Timing(t *testing.T) {
 	}
 	t.Logf("backfill over %d facts: %v (open included) in %d batches after the open's (%d labelled); paced, plus %v of yields",
 		n, took.Round(time.Millisecond), batches, labelled, time.Duration(batches)*yield)
+}
+
+// Every write labels a read capture, single or batched (imports and sync
+// write in batches), and leaves other facts alone.
+func TestWritesLabelReadCaptures(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.AddBatch([]types.Fact{
+		{ID: "cur", Content: "[run_terminal_cmd] shmem ask why", Source: types.SourceTool, Timestamp: sessionBase},
+		{ID: "note", Content: "shmem query results are sorted by score", Source: types.SourceUser, Timestamp: sessionBase},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Add(types.Fact{ID: "mcp", Content: "[mcp__shmem__recall_memory] {\"query\":\"q\"}", Source: types.SourceTool,
+		Timestamp: sessionBase}); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]bool{"cur": true, "note": false, "mcp": true} {
+		f, err := s.Get(types.FactID(id))
+		if err != nil || f == nil {
+			t.Fatalf("get %s: %v", id, err)
+		}
+		if got := readfact.IsRead(f.Metadata); got != want {
+			t.Errorf("%s: labelled read = %v, want %v", id, got, want)
+		}
+	}
 }

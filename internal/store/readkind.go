@@ -25,33 +25,12 @@ import (
 const readKindResumeTable = "read_label_backfill"
 
 // readKindSQL is the condition, over the metadata column of the row
-// aliased %[1]s, that a fact carries the read label. The CASE keeps
-// json_extract off metadata that is not valid JSON, where it would raise
-// an error.
-var readKindSQL = `IFNULL(CASE WHEN json_valid(%[1]s.metadata) THEN json_extract(%[1]s.metadata, '$.` +
-	readfact.Key + `') END, '') = '` + readfact.Kind + `'`
+// aliased %[1]s, that a fact carries the read label. It is the
+// expression of the label's index (readIndex), so a query over it reads
+// the index rather than each fact's metadata.
+var readKindSQL = `json_extract(CASE WHEN json_valid(%[1]s.metadata) THEN %[1]s.metadata END, '$."` +
+	readfact.Key + `"') = '` + readfact.Kind + `'`
 
-// readCandidatesSQL is the condition, over the row aliased %[1]s, that a
-// fact may be a read: it carries the label or its content may record one
-// (readfact.CandidateSQL). isReadRow makes the exact check in Go.
-var readCandidatesSQL = `(` + readKindSQL + ` OR ` + readfact.CandidateSQL + `)`
-
-// isReadRow scans a row of (id, labelled, content) and reports whether
-// the fact is a read (readfact.IsReadFact).
-func isReadRow(rows *sql.Rows) (types.FactID, bool, error) {
-	var (
-		id       string
-		labelled bool
-		content  string
-	)
-	if err := rows.Scan(&id, &labelled, &content); err != nil {
-		return "", false, err
-	}
-	return types.FactID(id), labelled || readfact.IsReadCapture(content), nil
-}
-
-// ReadFactIDs returns which of ids are read facts (readfact.IsReadFact),
-// for callers that hold only ids, such as membership rows.
 // migrateReadKind schedules the read-label backfill on a store that has
 // not had it, then runs it within the open's budget (p), as
 // migrateFactSession does for fact_session. Like that backfill it never
@@ -201,10 +180,22 @@ func (s *FactStore) ReadFactIDs(ids []types.FactID) (map[types.FactID]bool, erro
 		for i, id := range part {
 			args[i] = string(id)
 		}
-		q := `SELECT f.id, ` + fmt.Sprintf(readKindSQL, "f") + `, f.content FROM facts f WHERE f.id IN (?` +
-			strings.Repeat(", ?", len(part)-1) + `) AND ` + fmt.Sprintf(readCandidatesSQL, "f")
-		if err := s.eachRead(q, args, func(id types.FactID) { out[id] = true }); err != nil {
+		rows, err := s.db.Query(`SELECT f.id FROM facts f WHERE f.id IN (?`+strings.Repeat(", ?", len(part)-1)+
+			`) AND `+fmt.Sprintf(readKindSQL, "f"), args...)
+		if err != nil {
 			return nil, fmt.Errorf("read fact ids: %w", err)
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[types.FactID(id)] = true
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
 		}
 	}
 	return out, nil
@@ -214,37 +205,31 @@ func (s *FactStore) ReadFactIDs(ids []types.FactID) (map[types.FactID]bool, erro
 // never reach another account (readfact.Shareable): the count a reader
 // in another account is told the project holds.
 //
-// Leaving out reads means checking the content of the project's facts,
-// and every teammate's sweep asks for this count, so it is cached per
-// project and computed again only when the project's memberships change
-// (their number or latest time, both read from the project's index). A
-// change to a fact that keeps its memberships, such as a read's fact
-// row arriving after its membership, leaves the count high until the
-// next membership change; a count that is high only delays the reader's
-// removal of strays, and never removes a row the project still holds.
+// Every teammate's sweep asks for it, so it is cached per project and
+// computed again only when the project's memberships change (their
+// number or latest time, both read from the project's index). A label
+// that changes while the memberships don't (the one-time backfill) leaves
+// the count high until the next change; a count that is high only delays
+// the reader's removal of strays, and never removes a row the project
+// still holds.
 func (s *FactStore) SharedMembershipCount(project string) (int, error) {
 	s.mu.RLock()
+	defer s.mu.RUnlock()
 	var (
 		key    sharedCountKey
 		latest sql.NullString
 	)
-	err := s.db.QueryRow(`SELECT COUNT(*), MAX(ts) FROM memberships WHERE project = ?`, project).
-		Scan(&key.total, &latest)
-	s.mu.RUnlock()
-	if err != nil {
+	if err := s.db.QueryRow(`SELECT COUNT(*), MAX(ts) FROM memberships WHERE project = ?`, project).
+		Scan(&key.total, &latest); err != nil {
 		return 0, fmt.Errorf("shared membership count: %w", err)
 	}
 	key.latest = latest.String
 	if n, ok := s.sharedCounts.get(project, key); ok {
 		return n, nil
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	reads := 0
-	q := `SELECT f.id, ` + fmt.Sprintf(readKindSQL, "f") + `, f.content FROM memberships m
-		JOIN facts f ON f.id = m.fact_id
-		WHERE m.project = ? AND ` + fmt.Sprintf(readCandidatesSQL, "f")
-	if err := s.eachRead(q, []any{project}, func(types.FactID) { reads++ }); err != nil {
+	var reads int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM memberships m JOIN facts f ON f.id = m.fact_id
+		WHERE m.project = ? AND `+fmt.Sprintf(readKindSQL, "f"), project).Scan(&reads); err != nil {
 		return 0, fmt.Errorf("shared membership count: %w", err)
 	}
 	n := key.total - reads
@@ -283,24 +268,4 @@ func (c *sharedCountCache) put(project string, key sharedCountKey, n int) {
 		c.m = map[string]sharedCountEntry{}
 	}
 	c.m[project] = sharedCountEntry{key, n}
-}
-
-// eachRead runs q, whose rows are (id, labelled, content), and calls fn
-// with the id of each row that is a read.
-func (s *FactStore) eachRead(q string, args []any, fn func(types.FactID)) error {
-	rows, err := s.db.Query(q, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		id, read, err := isReadRow(rows)
-		if err != nil {
-			return err
-		}
-		if read {
-			fn(id)
-		}
-	}
-	return rows.Err()
 }

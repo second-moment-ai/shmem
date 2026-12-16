@@ -144,17 +144,25 @@ func TestIsReadCapture(t *testing.T) {
 	}
 }
 
-// A fact is a read by its label or by its content: reads stored before
-// capture labelled them carry no label.
-func TestShareable(t *testing.T) {
-	if Shareable(Label(nil), "anything") {
+// Sharing reads the label; LabelCapture puts it on a read capture at the
+// write, without changing the caller's map.
+func TestShareableAndLabelCapture(t *testing.T) {
+	if Shareable(Label(nil)) {
 		t.Error("a labelled read is shareable")
 	}
-	if Shareable(nil, `[mcp__shmem__ask_memory] {"question":"q"}`) {
-		t.Error("an unlabelled read capture is shareable")
+	if !Shareable(map[string]string{"kind": "read"}) {
+		t.Error("a user's kind=read is not shareable")
 	}
-	if !Shareable(map[string]string{"kind": "read"}, "notes on the clamp") {
-		t.Error("an ordinary fact is not shareable")
+	meta := map[string]string{"session_id": "s"}
+	got := LabelCapture(meta, `[mcp__shmem__ask_memory] {"question":"q"}`)
+	if !IsRead(got) || got["session_id"] != "s" {
+		t.Errorf("LabelCapture of a read capture = %v", got)
+	}
+	if IsRead(meta) {
+		t.Error("LabelCapture changed the caller's map")
+	}
+	if got := LabelCapture(meta, "shmem query results are sorted by score"); IsRead(got) {
+		t.Errorf("LabelCapture labelled a note: %v", got)
 	}
 }
 
