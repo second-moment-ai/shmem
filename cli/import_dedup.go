@@ -101,8 +101,8 @@ func loadImportKeys(memDB *db.MemoryDB, prefix string) (*importDedup, error) {
 		return nil, err
 	}
 	d := newImportDedup()
-	for _, k := range keys {
-		d.keys[k] = true
+	for k, id := range keys {
+		d.keys[k] = id
 	}
 	return d, nil
 }

@@ -3499,25 +3499,26 @@ func (s *FactStore) LatestTurnInSession(sessionID, project string, lookback int)
 }
 
 // ImportKeys returns the import_key metadata values that start with
-// prefix. A keyed importer that runs often (a capture job) seeds its
-// dedup set from these alone instead of loading every fact's content.
-func (s *FactStore) ImportKeys(prefix string) ([]string, error) {
+// prefix, each with the id of the fact carrying it. A keyed importer that
+// runs often (a capture job) seeds its dedup set from these alone instead
+// of loading every fact's content.
+func (s *FactStore) ImportKeys(prefix string) (map[string]types.FactID, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.db.Query(`SELECT k FROM (
-		SELECT json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.import_key') AS k FROM facts
+	rows, err := s.db.Query(`SELECT k, id FROM (
+		SELECT id, json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.import_key') AS k FROM facts
 	) WHERE k IS NOT NULL AND substr(k, 1, length(?)) = ?`, prefix, prefix)
 	if err != nil {
 		return nil, fmt.Errorf("import keys: %w", err)
 	}
 	defer rows.Close()
-	var keys []string
+	keys := map[string]types.FactID{}
 	for rows.Next() {
-		var k string
-		if err := rows.Scan(&k); err != nil {
+		var k, id string
+		if err := rows.Scan(&k, &id); err != nil {
 			return nil, fmt.Errorf("import keys: %w", err)
 		}
-		keys = append(keys, k)
+		keys[k] = types.FactID(id)
 	}
 	return keys, rows.Err()
 }
