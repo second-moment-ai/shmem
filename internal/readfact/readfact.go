@@ -86,7 +86,11 @@ func IsReadTool(name string) bool { return ToolName(name) != "" }
 
 // IsReadCapture reports whether captured content records a read: an MCP
 // capture of a read tool ("[mcp__shmem__ask_memory] {…}"), or a shell
-// capture whose command line runs `shmem ask` or `shmem query`.
+// tool capture ("[Bash] …"; see shellTools) whose command line runs
+// `shmem ask` or `shmem query`. Only these tool-capture shapes count:
+// prose that starts with `shmem ask` is a note about shmem, which may be
+// shared like any other (the hook's own skip, IsShellReadCapture, still
+// covers a typed command).
 func IsReadCapture(content string) bool {
 	s := strings.TrimSpace(content)
 	if rest, ok := strings.CutPrefix(s, "["); ok {
@@ -96,7 +100,10 @@ func IsReadCapture(content string) bool {
 			}
 		}
 	}
-	return isShmemQueryInvocation(s)
+	if _, ok := cutShellTool(s); ok {
+		return isShmemQueryInvocation(s)
+	}
+	return false
 }
 
 // IsShellReadCapture reports whether content is a capture of a `shmem ask`
@@ -192,19 +199,62 @@ func unwrapShell(c string) string {
 // startsWithShmemRead reports whether s starts with a shmem program word
 // (see isShmemProgram) followed by the ask or query subcommand and an
 // argument.
+//
+// Commands that run another (sudo, env, time, nohup, exec, command,
+// nice), with their flags and env's assignments, are looked through, and
+// so are shmem's own flags before the subcommand (--root /x, --json).
 func startsWithShmemRead(s string) bool {
-	prog, rest, ok := cutShellWord(s)
+	prog, rest, ok := cutShellWord(skipRunners(s))
 	if !ok || !isShmemProgram(prog) {
 		return false
 	}
-	rest = strings.TrimLeft(rest, " \t")
-	for _, sub := range []string{"ask", "query"} {
-		if after, found := strings.CutPrefix(rest, sub); found && after != "" &&
-			(after[0] == ' ' || after[0] == '\t' || after[0] == '\n') {
-			return true
+	for i := 0; i < 8; i++ {
+		rest = strings.TrimLeft(rest, " \t")
+		for _, sub := range []string{"ask", "query"} {
+			if after, found := strings.CutPrefix(rest, sub); found && after != "" &&
+				(after[0] == ' ' || after[0] == '\t' || after[0] == '\n') {
+				return true
+			}
+		}
+		flag, r, ok := cutShellWord(rest)
+		if !ok || !strings.HasPrefix(flag, "-") {
+			return false
+		}
+		rest = r
+		if strings.Contains(flag, "=") {
+			continue
+		}
+		// A flag may take the next word as its value.
+		if v, r, ok := cutShellWord(strings.TrimLeft(rest, " \t")); ok &&
+			!strings.HasPrefix(v, "-") && v != "ask" && v != "query" {
+			rest = r
 		}
 	}
 	return false
+}
+
+// runners are commands that run the command after them.
+var runners = map[string]bool{"sudo": true, "env": true, "time": true, "nohup": true,
+	"exec": true, "command": true, "nice": true}
+
+// skipRunners drops leading runner commands (see runners) from s, with
+// the flags and VAR=value words that follow them.
+func skipRunners(s string) string {
+	for i := 0; i < 4; i++ {
+		w, rest, ok := cutShellWord(s)
+		if !ok || !runners[w] {
+			return s
+		}
+		s = strings.TrimLeft(rest, " \t")
+		for {
+			w, rest, ok := cutShellWord(s)
+			if !ok || !(strings.HasPrefix(w, "-") || strings.Contains(w, "=")) {
+				break
+			}
+			s = strings.TrimLeft(rest, " \t")
+		}
+	}
+	return s
 }
 
 // shellCommands splits a command line into its commands at &&, ||, ;, |

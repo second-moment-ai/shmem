@@ -1126,19 +1126,38 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 	if afterSeq != nil {
 		// A store without an arrival record answers by timestamp, with
 		// no next_seq, which the client takes as "page by timestamp".
-		facts, next, more, err := memDB.Store.FactsArrivedAfter(*afterSeq, cutoff, limit, projectFilter, scope.Meta)
+		// For a reader in another account, the fence leaves out reads;
+		// a page is never returned empty while more follow, so the next
+		// page is read until facts remain or the feed ends (the same
+		// rule as list_memberships_since).
+		var (
+			kept []types.Fact
+			next = *afterSeq
+			more bool
+		)
+		for {
+			var facts []types.Fact
+			facts, next, more, err = memDB.Store.FactsArrivedAfter(next, cutoff, limit, projectFilter, scope.Meta)
+			if err != nil {
+				break
+			}
+			if scope.CrossUser {
+				facts = fenceForAudience(facts, scope.Project)
+			}
+			kept = append(kept, facts...)
+			if !more || len(kept) > 0 {
+				break
+			}
+		}
 		if err == nil {
 			epoch, eerr := memDB.Store.ArrivalEpoch()
 			if eerr != nil {
 				return out, eerr
 			}
-			if facts == nil {
-				facts = []types.Fact{}
+			if kept == nil {
+				kept = []types.Fact{}
 			}
-			if scope.CrossUser {
-				facts = fenceForAudience(facts, scope.Project)
-			}
-			out.Facts, out.HasMore, out.NextSeq, out.SeqEpoch = facts, more, &next, epoch
+			out.Facts, out.HasMore, out.NextSeq, out.SeqEpoch = kept, more, &next, epoch
 			return out, nil
 		}
 		if !errors.Is(err, store.ErrNoArrivals) {
@@ -1152,21 +1171,35 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 	// strict > excludes them forever). has_more is conservative: a full
 	// page means there may be more, and the worst case is one extra
 	// empty call, never a lost fact.
-	facts, err := memDB.Store.FactsSinceMatching(cutoff, limit, projectFilter, scope.Meta)
-	if err != nil {
-		return out, err
+	//
+	// For a reader in another account the same fence get_facts applies
+	// (a feed is no wider a read), and a page is never returned empty
+	// while more follow: the next page is read until facts remain or the
+	// feed ends. NextSince is the last fact returned, so it tells nobody
+	// when a left-out read was written.
+	var kept []types.Fact
+	from := cutoff
+	for {
+		facts, err := memDB.Store.FactsSinceMatching(from, limit, projectFilter, scope.Meta)
+		if err != nil {
+			return out, err
+		}
+		out.HasMore = len(facts) >= limit
+		if len(facts) > 0 {
+			from = facts[len(facts)-1].Timestamp
+		}
+		if scope.CrossUser {
+			facts = fenceForAudience(facts, scope.Project)
+		}
+		kept = append(kept, facts...)
+		if !out.HasMore || len(kept) > 0 {
+			break
+		}
 	}
-	out.HasMore = len(facts) >= limit
-	if len(facts) > 0 {
-		out.NextSince = facts[len(facts)-1].Timestamp.Format(time.RFC3339Nano)
+	if len(kept) > 0 {
+		out.NextSince = kept[len(kept)-1].Timestamp.Format(time.RFC3339Nano)
 	}
-	if scope.CrossUser {
-		// The same fence get_facts applies: a feed is no wider a read.
-		// The cursor above is from the page before the fence, so facts
-		// it leaves out are still stepped past.
-		facts = fenceForAudience(facts, scope.Project)
-	}
-	out.Facts = facts
+	out.Facts = kept
 	return out, nil
 }
 

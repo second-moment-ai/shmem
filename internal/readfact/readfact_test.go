@@ -115,6 +115,15 @@ func TestIsReadCapture(t *testing.T) {
 		`[Bash] bash -c "cd x && shmem ask why"`: true,
 		"[shell] bash -lc ls":                    false,
 		"[execute_command] shmem add x":          false,
+		"[Bash] shmem --root /x ask why":         true,
+		"[Bash] shmem --json query q":            true,
+		"[Bash] sudo shmem ask why":              true,
+		"[Bash] env A=1 B=2 shmem query q":       true,
+		"[Bash] time shmem query q":              true,
+		"[Bash] shmem --root /x add ask":         false,
+		// Prose about shmem is a note, not a read.
+		"shmem query results are sorted by score":       false,
+		"shmem ask times out on large stores; we fixed": false,
 	} {
 		if got := IsReadCapture(content); got != want {
 			t.Errorf("IsReadCapture(%q) = %v, want %v", content, got, want)

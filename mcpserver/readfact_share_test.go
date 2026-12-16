@@ -62,12 +62,17 @@ func TestCrossUserReadsLeaveOutReadFacts(t *testing.T) {
 	owner := RequestScope{Owner: "dan"}
 	reader := RequestScope{Owner: "dan", User: "taylor", CrossUser: true, Project: "team-memories"}
 
-	got, err := GetFactsSrv(l, reader, []string{string(work), string(read)})
+	got, err := GetFactsSrv(l, reader, []string{string(work)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if ids := factIDsOf(got.Facts); len(ids) != 1 || ids[0] != work {
 		t.Errorf("get_facts across users = %v, want only %s", ids, work)
+	}
+	// A read is refused as a fact outside the project is.
+	_, err = GetFactsSrv(l, reader, []string{string(work), string(read)})
+	if !errors.Is(err, permissions.ErrPermissionDenied) || !strings.Contains(err.Error(), "is not in project") {
+		t.Errorf("get_facts of a read across users = %v, want the not-in-project refusal", err)
 	}
 
 	epoch := time.Time{}.Format(time.RFC3339Nano)
@@ -198,6 +203,38 @@ func TestCrossUserMembershipFeedSkipsPastReads(t *testing.T) {
 	}
 	if len(got) != 1 || got[0] != work {
 		t.Errorf("memberships across users = %v, want only %s", got, work)
+	}
+
+	// The facts feed, by time and by arrival, moves past reads the same way.
+	for _, byArrival := range []bool{false, true} {
+		var seq *int64
+		if byArrival {
+			zero := int64(0)
+			seq = &zero
+		}
+		since := time.Time{}.Format(time.RFC3339Nano)
+		var facts []types.FactID
+		for pass := 0; pass < 10; pass++ {
+			page, err := ListFactsSince(l, reader, since, seq, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if page.HasMore && len(page.Facts) == 0 {
+				t.Fatalf("facts feed (by arrival %v): an empty page with has_more", byArrival)
+			}
+			facts = append(facts, factIDsOf(page.Facts)...)
+			if !page.HasMore {
+				break
+			}
+			if byArrival {
+				seq = page.NextSeq
+			} else {
+				since = page.NextSince
+			}
+		}
+		if len(facts) != 1 || facts[0] != work {
+			t.Errorf("facts feed across users (by arrival %v) = %v, want only %s", byArrival, facts, work)
+		}
 	}
 }
 

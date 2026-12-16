@@ -344,20 +344,21 @@ func ListMembershipsSinceSrv(l llm.LLM, scope RequestScope, since string, limit 
 	// its copy larger than the server's and reconciles them away. Clients
 	// advance their cursor from the last row they are given and stop at
 	// an empty page, so a page is never returned empty while has_more is
-	// set: past rows left out, the next page is read, until `limit` rows
-	// remain or the feed ends. NextSince and has_more come from the last
-	// row read, left out or not.
+	// set: past rows left out, the next full page is read, until rows
+	// remain or the feed ends. has_more comes from the last page read;
+	// NextSince from the last row returned, so it tells nobody when a
+	// left-out read was placed (a client resuming there reads past the
+	// left-out rows again, and still moves on).
 	var kept []store.Membership
 	from := cutoff
 	for {
-		rows, err := memDB.Store.MembershipsSince(from, limit-len(kept), scope.Project)
+		rows, err := memDB.Store.MembershipsSince(from, limit, scope.Project)
 		if err != nil {
 			return out, err
 		}
-		out.HasMore = len(rows) >= limit-len(kept)
+		out.HasMore = len(rows) >= limit
 		if len(rows) > 0 {
 			from = rows[len(rows)-1].TS
-			out.NextSince = from.Format(time.RFC3339Nano)
 		}
 		if scope.CrossUser {
 			if rows, err = withoutReads(memDB.Store, rows); err != nil {
@@ -365,12 +366,18 @@ func ListMembershipsSinceSrv(l llm.LLM, scope RequestScope, since string, limit 
 			}
 		}
 		kept = append(kept, rows...)
-		if !out.HasMore || len(kept) >= limit {
+		if !out.HasMore || len(kept) > 0 {
 			break
 		}
 	}
 	out.Memberships = kept
-	if scope.Project != "" {
+	if len(kept) > 0 {
+		out.NextSince = kept[len(kept)-1].TS.Format(time.RFC3339Nano)
+	}
+	// The total is checked against the client's copy once the stream is
+	// read, so a reader in another account is told it on the last page
+	// only: leaving out reads makes it a scan of the whole project.
+	if scope.Project != "" && (!scope.CrossUser || !out.HasMore) {
 		count := memDB.Store.MembershipCount
 		if scope.CrossUser {
 			count = memDB.Store.SharedMembershipCount
@@ -456,6 +463,13 @@ func GetFactsSrv(l llm.LLM, scope RequestScope, factIDs []string) (GetFactsOutpu
 		return out, err
 	}
 	if scope.CrossUser {
+		// A read is refused as a fact outside the project is, so the
+		// answer doesn't tell the reader that one is there.
+		for _, f := range facts {
+			if !readfact.Shareable(f.Metadata, f.Content) {
+				return out, fmt.Errorf("%w: %s is not in project %q", permissions.ErrPermissionDenied, f.ID, scope.Project)
+			}
+		}
 		facts = fenceForAudience(facts, scope.Project)
 	}
 	out.Facts = facts
