@@ -92,7 +92,7 @@ func runImportMuse(o museImportOpts) error {
 		return nil
 	}
 
-	sink, _, err := openUnifiedImportSink(o.dryRun)
+	sink, _, err := openKeyedImportSink(o.dryRun, "muse:")
 	if err != nil {
 		return err
 	}

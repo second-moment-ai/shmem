@@ -3497,3 +3497,27 @@ func (s *FactStore) LatestTurnInSession(sessionID, project string, lookback int)
 	}
 	return &facts[0], nil
 }
+
+// ImportKeys returns the import_key metadata values that start with
+// prefix. A keyed importer that runs often (a capture job) seeds its
+// dedup set from these alone instead of loading every fact's content.
+func (s *FactStore) ImportKeys(prefix string) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.Query(`SELECT k FROM (
+		SELECT json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.import_key') AS k FROM facts
+	) WHERE k IS NOT NULL AND substr(k, 1, length(?)) = ?`, prefix, prefix)
+	if err != nil {
+		return nil, fmt.Errorf("import keys: %w", err)
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return nil, fmt.Errorf("import keys: %w", err)
+		}
+		keys = append(keys, k)
+	}
+	return keys, rows.Err()
+}

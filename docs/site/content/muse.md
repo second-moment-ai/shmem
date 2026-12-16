@@ -8,7 +8,7 @@ Ask your Muse agent:
 
 > Install shmem: run `curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh`, then `shmem install --for muse`, and follow the setup it prints.
 
-The installer puts `shmem` and `shmem-mcp` on the machine Muse runs commands on. `shmem install --for muse` then does the following (a plain `shmem install` does the same when it sees Muse's runtime: its `HATCH_API_SOCKET` or `JARVIS_*` variables, or its `/opt/muse` and `/opt/hatch` directories):
+The installer puts `shmem` and `shmem-mcp` on the machine Muse runs commands on. `shmem install --for muse` then does the following (a plain `shmem install` does the same when it sees Muse's runtime: its `HATCH_API_SOCKET` variable, or its `/opt/muse` and `/opt/hatch` directories together):
 
 - writes shmem's connector to `~/workspace/custom-connectors/custom.shmem/` (`$MUSE_WORKSPACE/custom-connectors/` if set): `CONNECTOR.md`, which tells the agent when to reach for memory and how, and `connector.yaml`, which registers it with `include_in_prompt: true` so shmem appears in every conversation's connector list, as Gmail or Dropbox do
 - creates `~/.shmem/muse/`, where the capture job keeps its state

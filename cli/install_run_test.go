@@ -380,18 +380,18 @@ func TestInstall_ForMuseWritesConnectorAndPrintsSetup(t *testing.T) {
 // any of its markers.
 func TestInstall_DetectsMuse(t *testing.T) {
 	for name, mark := range map[string]func(t *testing.T){
-		"api socket":  func(t *testing.T) { t.Setenv("HATCH_API_SOCKET", "/run/hatch.sock") },
-		"JARVIS_ var": func(t *testing.T) { t.Setenv("JARVIS_USER_TIMEZONE", "America/New_York") },
+		"api socket": func(t *testing.T) { t.Setenv("HATCH_API_SOCKET", "/run/hatch.sock") },
+		"JARVIS_ var and connectors dir": func(t *testing.T) {
+			t.Setenv("JARVIS_USER_TIMEZONE", "America/New_York")
+			if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), "workspace", "custom-connectors"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"opt dirs": func(t *testing.T) {
 			for _, d := range []string{"muse", "hatch"} {
 				if err := os.MkdirAll(filepath.Join(museOptRoot, "opt", d), 0o755); err != nil {
 					t.Fatal(err)
 				}
-			}
-		},
-		"connectors dir": func(t *testing.T) {
-			if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), "workspace", "custom-connectors"), 0o755); err != nil {
-				t.Fatal(err)
 			}
 		},
 	} {
@@ -409,14 +409,38 @@ func TestInstall_DetectsMuse(t *testing.T) {
 	}
 }
 
-// /opt/muse alone, without /opt/hatch, isn't Muse.
-func TestInstall_OneOptDirIsNotMuse(t *testing.T) {
-	installSandbox(t)
-	if err := os.MkdirAll(filepath.Join(museOptRoot, "opt", "muse"), 0o755); err != nil {
-		t.Fatal(err)
+// A sign that could belong to something else isn't Muse on its own.
+func TestInstall_WeakSignAloneIsNotMuse(t *testing.T) {
+	for name, mark := range map[string]func(t *testing.T){
+		"/opt/muse alone": func(t *testing.T) {
+			if err := os.MkdirAll(filepath.Join(museOptRoot, "opt", "muse"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"JARVIS_ var alone": func(t *testing.T) { t.Setenv("JARVIS_MODE", "x") },
+		"connectors dir alone": func(t *testing.T) {
+			if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), "workspace", "custom-connectors"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			installSandbox(t)
+			mark(t)
+			if musePresent() {
+				t.Errorf("%s should not count as Muse", name)
+			}
+		})
 	}
-	if musePresent() {
-		t.Error("/opt/muse alone should not count as Muse")
+}
+
+// After install --for muse, status lists Muse as connected.
+func TestStatus_ListsMuseOnceConfigured(t *testing.T) {
+	installSandbox(t)
+	t.Setenv("MUSE_WORKSPACE", filepath.Join(t.TempDir(), "workspace"))
+	runInstallCaptured(t, installOpts{host: "muse", noImport: true})
+	if got := strings.Join(connectedAgents(false, false), ","); !strings.Contains(got, "Muse") {
+		t.Errorf("connectedAgents = %q, want Muse", got)
 	}
 }
 

@@ -93,6 +93,20 @@ func loadImportDedup(memDB *db.MemoryDB) (*importDedup, error) {
 	return d, nil
 }
 
+// loadImportKeys seeds an importDedup from the stored import keys that
+// start with prefix, and nothing else (see openKeyedImportSink).
+func loadImportKeys(memDB *db.MemoryDB, prefix string) (*importDedup, error) {
+	keys, err := memDB.Store.ImportKeys(prefix)
+	if err != nil {
+		return nil, err
+	}
+	d := newImportDedup()
+	for _, k := range keys {
+		d.keys[k] = true
+	}
+	return d, nil
+}
+
 // seen reports whether f is already in the store, or earlier in this
 // import run, and records it as seen otherwise.
 func (d *importDedup) seen(f types.Fact) bool {

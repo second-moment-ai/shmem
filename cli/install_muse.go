@@ -61,24 +61,28 @@ func museStateDir() string {
 var museOptRoot = "/"
 
 // musePresent reports signs of a Muse runtime. There is no Muse binary to
-// find, so it reads what the runtime leaves in every shell, interactive
-// or a scheduled job's: its HATCH_API_SOCKET or JARVIS_* variables, its
-// /opt/muse and /opt/hatch directories, or a custom-connectors directory
-// in its workspace. None of these is a documented contract, so they only
-// decide whether install offers Muse setup; --for muse works without them.
+// find, so it reads what the runtime leaves in every shell, interactive or
+// a scheduled job's. Only Muse-specific signs count alone: its
+// HATCH_API_SOCKET, or its /opt/muse and /opt/hatch directories together.
+// A JARVIS_* variable or a ~/workspace/custom-connectors directory could
+// belong to something else (and install creates the latter), so they
+// count only together. None of this is a documented contract; --for muse
+// works without any of it.
 func musePresent() bool {
 	if os.Getenv("HATCH_API_SOCKET") != "" {
 		return true
 	}
-	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "JARVIS_") {
-			return true
-		}
-	}
 	if dirExists(filepath.Join(museOptRoot, "opt", "muse")) && dirExists(filepath.Join(museOptRoot, "opt", "hatch")) {
 		return true
 	}
-	return dirExists(museConnectorsDir())
+	jarvis := false
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "JARVIS_") {
+			jarvis = true
+			break
+		}
+	}
+	return jarvis && dirExists(museConnectorsDir())
 }
 
 // museFill replaces the templates' placeholders. Muse runs each command,

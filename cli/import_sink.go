@@ -44,6 +44,19 @@ type unifiedImportSink struct {
 // Returns the resolved DB path so importers can show users where the data
 // is going.
 func openUnifiedImportSink(dryRun bool) (*unifiedImportSink, string, error) {
+	return openImportSink(dryRun, "")
+}
+
+// openKeyedImportSink is openUnifiedImportSink for an importer whose every
+// fact carries an import key starting with keyPrefix, and that dedups by
+// key alone. It seeds dedup from those keys rather than every fact's
+// content, so a capture job that runs every few minutes pays for its
+// keys, not the whole store.
+func openKeyedImportSink(dryRun bool, keyPrefix string) (*unifiedImportSink, string, error) {
+	return openImportSink(dryRun, keyPrefix)
+}
+
+func openImportSink(dryRun bool, keyPrefix string) (*unifiedImportSink, string, error) {
 	dbPath := projects.GetActiveDBPath()
 	if dryRun && !unifiedDBExists(dbPath) {
 		// Fresh root: nothing to seed; don't create the DB as a dry-run side effect.
@@ -53,7 +66,12 @@ func openUnifiedImportSink(dryRun bool) (*unifiedImportSink, string, error) {
 	if err != nil {
 		return nil, dbPath, fmt.Errorf("open unified db at %s: %w", dbPath, err)
 	}
-	dedup, err := loadImportDedup(memDB)
+	var dedup *importDedup
+	if keyPrefix != "" {
+		dedup, err = loadImportKeys(memDB, keyPrefix)
+	} else {
+		dedup, err = loadImportDedup(memDB)
+	}
 	if err != nil {
 		memDB.Close()
 		return nil, dbPath, fmt.Errorf("build dedup set: %w", err)
