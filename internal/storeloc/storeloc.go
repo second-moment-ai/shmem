@@ -25,10 +25,24 @@ func (l Location) FactDBPath() string {
 	return filepath.Join(l.Root, "db")
 }
 
-// StoreFile returns the account's database file: the fact store, which
-// also holds the tables of the share ledger and staging.
+// StoreFile returns the account's database file: the fact store of the
+// root, which also holds the tables of the share ledger and staging.
+//
+// It belongs to the root. When SHMEM_DB_PATH points the facts somewhere
+// else, the account's own tables stay here, so they are not written into
+// whatever database that variable names (a read-only corpus, a shared
+// dataset) and are still there once it is unset.
 func (l Location) StoreFile() string {
-	return filepath.Join(l.FactDBPath(), "facts", "shmem.db")
+	if l.Root == "" {
+		return filepath.Join(l.FactDBPath(), "facts", "shmem.db")
+	}
+	return filepath.Join(l.Root, "db", "facts", "shmem.db")
+}
+
+// FactsElsewhere reports whether the facts are in a database other than
+// the account's own (see StoreFile).
+func (l Location) FactsElsewhere() bool {
+	return l.Root != "" && filepath.Clean(l.FactDBPath()) != filepath.Join(filepath.Clean(l.Root), "db")
 }
 
 // LedgerPath returns the database file the share ledger had to itself
