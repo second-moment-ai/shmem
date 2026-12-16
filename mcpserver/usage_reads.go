@@ -55,12 +55,8 @@ func newMCPRead(client mcpClient, scope RequestScope, kind, tool string) *usage.
 		CrossUser:      scope.CrossUser,
 		ToolUseID:      usage.ToolUseIDFromMeta(client.meta),
 	}
-	// Claude Code's id comes from this process's environment, which only
-	// describes the caller when the server is its own stdio child.
-	if stdioTransport.Load() || client.name != clientClaudeCode {
-		if id := client.sessionID(); id != "" {
-			r.SessionID, r.SessionSource = id, usage.SessionClient
-		}
+	if id := clientSession(client); id != "" {
+		r.SessionID, r.SessionSource = id, usage.SessionClient
 	}
 	if stdioTransport.Load() {
 		if root := client.workspaceRoot(); root != "" {
@@ -112,22 +108,24 @@ func finishMCPRead(r *usage.Read) mcp.Meta {
 	return mcp.Meta{MetaKeyReadID: r.ID}
 }
 
-// sessionUsageBlock is get_stats' "This session" line from the usage log, for
-// a local request whose client names its session (as newMCPRead decides
-// it); "" otherwise, or when nothing was recorded.
-func sessionUsageBlock(request *mcp.CallToolRequest, scope RequestScope) string {
-	if scope.User != "" || scope.CrossUser {
-		return ""
-	}
-	client := clientOf(request)
+// clientSession is the agent session an MCP client names, or "". Claude
+// Code's id comes from this process's environment, which only describes
+// the caller when the server is its own stdio child.
+func clientSession(client mcpClient) string {
 	if !stdioTransport.Load() && client.name == clientClaudeCode {
 		return ""
 	}
-	id := client.sessionID()
-	if id == "" {
+	return client.sessionID()
+}
+
+// sessionUsageBlock is the stats operation's "This session" line from the
+// usage log, for a local caller that names its session (ops.Caller's
+// Session); "" otherwise, or when nothing was recorded.
+func sessionUsageBlock(scope RequestScope, sessionID string) string {
+	if sessionID == "" || scope.User != "" || scope.CrossUser {
 		return ""
 	}
-	return sessionUsageLine(usageDir(scope), id)
+	return sessionUsageLine(usageDir(scope), sessionID)
 }
 
 func sessionUsageLine(dir, sessionID string) string {

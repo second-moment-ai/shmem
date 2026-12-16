@@ -292,7 +292,12 @@ var opMemoriesStats = &ops.Op[memoryProjectIn, MemoryResult]{
 			return MemoryResult{}, err
 		}
 		result, err := GetStats(memLLM(), scope)
-		return MemoryResult{Result: result}, classifyMemory(err)
+		if err != nil {
+			return MemoryResult{}, classifyMemory(err)
+		}
+		// The session line reads the caller's own usage log, whichever
+		// project the stats are for.
+		return MemoryResult{Result: result + sessionUsageBlock(scopeOf(c), c.Session)}, nil
 	},
 }
 
