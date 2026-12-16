@@ -28,7 +28,8 @@ func init() {
 // callerOf is the caller an MCP request authenticated as.
 func callerOf(request *mcp.CallToolRequest) ops.Caller {
 	scope := scopeFromRequest(request)
-	return ops.Caller{User: scope.User, Root: scope.Root, Agent: callerFromRequest(request).Agent}
+	return ops.Caller{User: scope.User, Root: scope.Root, Agent: callerFromRequest(request).Agent,
+		Session: clientSession(clientOf(request))}
 }
 
 // scopeOf is a caller's request scope.

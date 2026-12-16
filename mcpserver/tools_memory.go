@@ -8,6 +8,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // addMemoryTools registers the core memory surface: the tools that read,
@@ -23,7 +24,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 	// claim automatic capture (that would tell the agent nothing needs
 	// saving) — instead session capture points at session_digest and
 	// add_memory stays for single explicit facts.
-	addMemoryAtomicSuffix := "\n\nFacts are atomic: store one self-contained statement per call, with the names and keywords it should be found by. Retrieval is keyword-based, so an entity buried mid-paragraph in a multi-fact blob becomes unfindable. Never concatenate several facts into one write — split them into separate calls, or use add_memory_batch.\n\nArgs:\n    content: One atomic fact — a single self-contained statement\n    source: Origin — one of \"user\", \"llm\", \"tool\" (default: \"user\")\n    app_project: The Claude app project this conversation belongs to, if you are working inside one (omit otherwise)"
+	addMemoryAtomicSuffix := "\n\nFacts are atomic: store one self-contained statement per call, with the names and keywords it should be found by. Retrieval is keyword-based, so an entity buried mid-paragraph in a multi-fact blob becomes unfindable. Never concatenate several facts into one write — split them into separate calls.\n\nArgs:\n    content: One atomic fact — a single self-contained statement\n    source: Origin — one of \"user\", \"llm\", \"tool\" (default: \"user\")\n    app_project: The Claude app project this conversation belongs to, if you are working inside one (omit otherwise)"
 	addMemoryDesc := "Use to preserve information across sessions — decisions, preferences, important context. Usually saved automatically by hooks; call directly only when the user explicitly asks to remember something." + addMemoryAtomicSuffix
 	if hosted {
 		addMemoryDesc = "Use to preserve a single fact across sessions — a decision, preference, or piece of context — when the user explicitly asks to remember something. This session has no automatic hook capture; to record decisions and deliverables as they settle, use session_digest rather than many add_memory calls." + addMemoryAtomicSuffix
@@ -123,7 +124,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: res.Result + sessionUsageBlock(request, scopeFromRequest(request)) + updateNotice(version)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: res.Result + updateNotice(version)}},
 			}, nil, nil
 		},
 	)
@@ -142,6 +143,18 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			scope := scopeFromRequest(request)
 			if err := checkPermission(&scope, permissions.PermWrite); err != nil {
 				return nil, nil, err
+			}
+			// Keys under shmem_ are shmem's own (see types.ReservedMetaPrefix),
+			// as on add_memory: an entry without a dedup_key is a new write
+			// and may not set one, while a replicated entry (login's first
+			// upload, shmem push --all) brings them with the fact. One bad
+			// entry refuses the whole call, before anything is written.
+			for i, f := range input.Facts {
+				if f.DedupKey == "" {
+					if err := types.CheckClientMetaKeys(f.Metadata); err != nil {
+						return nil, nil, fmt.Errorf("facts[%d]: %w", i, err)
+					}
+				}
 			}
 			client := clientOf(request)
 			for i := range input.Facts {
