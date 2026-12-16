@@ -74,6 +74,8 @@ func installStatusLine(shmemCmd, mode string) {
 				return
 			}
 			fmt.Printf("  %s %s: removed shmem's status line\n", markOK(), bold("Claude Code"))
+		} else {
+			fmt.Printf("  %s %s: no shmem status line to remove\n", markNote(), bold("Claude Code"))
 		}
 		return
 	case "":
@@ -109,6 +111,10 @@ func installStatusLine(shmemCmd, mode string) {
 }
 
 func writeClaudeSettings(path string, settings map[string]any) error {
+	// Claude Code may not have run yet; its config dir is then missing.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return err

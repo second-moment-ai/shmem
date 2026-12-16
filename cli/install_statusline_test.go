@@ -169,6 +169,11 @@ func TestStatuslineCmd_On(t *testing.T) {
 	if !strings.Contains(out, "shmem statusline off") {
 		t.Errorf("confirmation doesn't say how to remove it:\n%s", out)
 	}
+	captureStdout(t, func() { _ = runStatuslineCmd("off") }) // removes it
+	out = captureStdout(t, func() { _ = runStatuslineCmd("off") })
+	if !strings.Contains(out, "no shmem status line to remove") {
+		t.Errorf("a second off said nothing useful:\n%s", out)
+	}
 	if err := runStatuslineCmd("maybe"); err == nil {
 		t.Error("shmem statusline maybe: want an error")
 	}
@@ -180,4 +185,19 @@ func runStatuslineCmd(arg string) error {
 	c.SetArgs([]string{arg})
 	c.SilenceUsage, c.SilenceErrors = true, true
 	return c.Execute()
+}
+
+// Claude Code may not have run yet: on creates its config dir.
+func TestStatuslineCmd_OnWithoutClaudeConfigDir(t *testing.T) {
+	installSandbox(t)
+	dir := filepath.Join(t.TempDir(), "not-yet")
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	captureStdout(t, func() {
+		if err := runStatuslineCmd("on"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !isShmemStatusLine(statusLineOf(t, dir)) {
+		t.Fatalf("statusLine not set in a new config dir: %v", statusLineOf(t, dir))
+	}
 }
