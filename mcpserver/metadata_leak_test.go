@@ -252,3 +252,34 @@ func TestCrossUserReplicationKeepsNoShmemKeys(t *testing.T) {
 		}
 	}
 }
+
+// A fact pushed with its membership into another account's project keeps
+// only metadata that may cross accounts: shmem_kind crosses as
+// share-event alone, and no other shmem_ key reaches the owner's root.
+func TestCrossUserMembershipPayloadKeepsNoShmemKeys(t *testing.T) {
+	isolateProjectEnv(t)
+	l := newTestLLM()
+	writer := RequestScope{Owner: "sam", User: "taylor", CrossUser: true, Project: "team"}
+	event, note := types.NewFactID(), types.NewFactID()
+	for id, kind := range map[types.FactID]string{event: types.KindShareEvent, note: "anything"} {
+		if _, err := AddMembershipSrv(l, writer, string(id), "team", &MembershipFactPayload{
+			Content: "taylor's " + kind + " fact", Source: "tool", CallerUser: "taylor",
+			Metadata: map[string]string{types.MetaKind: kind, types.MetaCapture: "add_memory", types.MetaEditedFrom: "x"},
+		}); err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+	}
+	got, err := GetFactsSrv(l, RequestScope{Owner: "sam"}, []string{string(event), string(note)})
+	if err != nil || len(got.Facts) != 2 {
+		t.Fatalf("get: %v %+v", err, got)
+	}
+	for _, f := range got.Facts {
+		want := ""
+		if f.ID == event {
+			want = types.KindShareEvent
+		}
+		if f.Metadata[types.MetaKind] != want || f.Metadata[types.MetaCapture] != "" || f.Metadata[types.MetaEditedFrom] != "" {
+			t.Errorf("%q landed in sam's root with %v; want shmem_kind %q and no other shmem_ key", f.Content, f.Metadata, want)
+		}
+	}
+}
