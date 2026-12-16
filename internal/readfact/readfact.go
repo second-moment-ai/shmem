@@ -25,6 +25,7 @@
 package readfact
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 
@@ -97,6 +98,12 @@ func IsReadCapture(content string) bool {
 		if end := strings.IndexByte(rest, ']'); end > 0 {
 			if tool := rest[:end]; tool != "Bash" && IsReadTool(tool) {
 				return true
+			} else if tool == "use_mcp_tool" {
+				// Cline records an MCP call as "[use_mcp_tool] server/tool".
+				call, _, _ := strings.Cut(strings.TrimSpace(rest[end+1:]), " ")
+				if i := strings.LastIndexByte(call, '/'); i >= 0 && IsReadTool(call[i+1:]) {
+					return true
+				}
 			}
 		}
 	}
@@ -154,15 +161,33 @@ func anyShmemRead(line string, depth int) bool {
 
 // shellTools are the bracketed tool names under which captures and
 // imports record a shell command: Claude Code's Bash, Cursor's
-// run_terminal_cmd and terminal, Cline's execute_command, and Codex's
-// shell.
-var shellTools = []string{"Bash", "run_terminal_cmd", "terminal", "execute_command", "shell"}
+// run_terminal_cmd and terminal, Cline's execute_command and
+// run_commands, and Codex's shell.
+var shellTools = []string{"Bash", "run_terminal_cmd", "terminal", "execute_command", "run_commands", "shell"}
 
 // cutShellTool returns the command line of a shell capture ("[Bash] cmd"
 // and the like; see shellTools) and true, or false for other content.
+// Codex's shell function call records its JSON arguments
+// (`[shell] {"command":["bash","-lc","shmem ask x"]}`): the command is
+// taken from them, its words joined by spaces.
 func cutShellTool(s string) (string, bool) {
 	for _, t := range shellTools {
 		if cmd, ok := strings.CutPrefix(s, "["+t+"] "); ok {
+			if strings.HasPrefix(cmd, "{") {
+				line, _, _ := strings.Cut(cmd, "\n")
+				var args struct {
+					Command json.RawMessage `json:"command"`
+				}
+				if json.Unmarshal([]byte(line), &args) == nil {
+					var words []string
+					var one string
+					if json.Unmarshal(args.Command, &words) == nil {
+						return strings.Join(words, " "), true
+					} else if json.Unmarshal(args.Command, &one) == nil {
+						return one, true
+					}
+				}
+			}
 			return cmd, true
 		}
 	}
@@ -190,8 +215,12 @@ func unwrapShell(c string) string {
 		return c
 	}
 	script = strings.TrimLeft(script, " \t")
-	if len(script) >= 2 && (script[0] == '"' || script[0] == '\'') && script[len(script)-1] == script[0] {
-		script = script[1 : len(script)-1]
+	// A quoted script is the quoted word, whatever follows it
+	// (`bash -c 'shmem ask x' 2>&1`); an unquoted one is the rest.
+	if q := script; len(q) >= 2 && (q[0] == '"' || q[0] == '\'') {
+		if end := strings.IndexByte(q[1:], q[0]); end >= 0 {
+			return q[1 : 1+end]
+		}
 	}
 	return script
 }
@@ -235,24 +264,27 @@ func startsWithShmemRead(s string) bool {
 
 // runners are commands that run the command after them.
 var runners = map[string]bool{"sudo": true, "env": true, "time": true, "nohup": true,
-	"exec": true, "command": true, "nice": true}
+	"exec": true, "command": true, "nice": true, "timeout": true, "stdbuf": true, "doas": true}
 
-// skipRunners drops leading runner commands (see runners) from s, with
-// the flags and VAR=value words that follow them.
+// skipRunners drops a leading runner command (see runners) from s, with
+// whatever it takes before the command it runs (flags, their values,
+// VAR=value words, timeout's duration, other runners): s from the first
+// shmem program word within a few words, or s unchanged.
 func skipRunners(s string) string {
-	for i := 0; i < 4; i++ {
-		w, rest, ok := cutShellWord(s)
-		if !ok || !runners[w] {
+	w, rest, ok := cutShellWord(s)
+	if !ok || !runners[w] {
+		return s
+	}
+	for i := 0; i < 8; i++ {
+		rest = strings.TrimLeft(rest, " \t")
+		w, r, ok := cutShellWord(rest)
+		if !ok {
 			return s
 		}
-		s = strings.TrimLeft(rest, " \t")
-		for {
-			w, rest, ok := cutShellWord(s)
-			if !ok || !(strings.HasPrefix(w, "-") || strings.Contains(w, "=")) {
-				break
-			}
-			s = strings.TrimLeft(rest, " \t")
+		if isShmemProgram(w) {
+			return rest
 		}
+		rest = r
 	}
 	return s
 }

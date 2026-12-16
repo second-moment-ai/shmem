@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -63,10 +64,30 @@ func (s *FactStore) ReadFactIDs(ids []types.FactID) (map[types.FactID]bool, erro
 // SharedMembershipCount is MembershipCount without read facts, which
 // never reach another account (readfact.Shareable): the count a reader
 // in another account is told the project holds.
+//
+// Leaving out reads means checking the content of the project's facts,
+// and every teammate's sweep asks for this count, so it is cached per
+// project and computed again only when the project's memberships change
+// (their number or latest time, both read from the project's index). A
+// change to a fact that keeps its memberships, such as a read's fact
+// row arriving after its membership, leaves the count high until the
+// next membership change; a count that is high only delays the reader's
+// removal of strays, and never removes a row the project still holds.
 func (s *FactStore) SharedMembershipCount(project string) (int, error) {
-	total, err := s.MembershipCount(project)
+	s.mu.RLock()
+	var (
+		key    sharedCountKey
+		latest sql.NullString
+	)
+	err := s.db.QueryRow(`SELECT COUNT(*), MAX(ts) FROM memberships WHERE project = ?`, project).
+		Scan(&key.total, &latest)
+	s.mu.RUnlock()
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("shared membership count: %w", err)
+	}
+	key.latest = latest.String
+	if n, ok := s.sharedCounts.get(project, key); ok {
+		return n, nil
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -77,7 +98,42 @@ func (s *FactStore) SharedMembershipCount(project string) (int, error) {
 	if err := s.eachRead(q, []any{project}, func(types.FactID) { reads++ }); err != nil {
 		return 0, fmt.Errorf("shared membership count: %w", err)
 	}
-	return total - reads, nil
+	n := key.total - reads
+	s.sharedCounts.put(project, key, n)
+	return n, nil
+}
+
+// sharedCountKey is what a cached shared count was computed against.
+type sharedCountKey struct {
+	total  int
+	latest string
+}
+
+// sharedCountCache holds SharedMembershipCount's answers by project.
+type sharedCountCache struct {
+	mu sync.Mutex
+	m  map[string]sharedCountEntry
+}
+
+type sharedCountEntry struct {
+	key sharedCountKey
+	n   int
+}
+
+func (c *sharedCountCache) get(project string, key sharedCountKey) (int, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.m[project]
+	return e.n, ok && e.key == key
+}
+
+func (c *sharedCountCache) put(project string, key sharedCountKey, n int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil {
+		c.m = map[string]sharedCountEntry{}
+	}
+	c.m[project] = sharedCountEntry{key, n}
 }
 
 // eachRead runs q, whose rows are (id, labelled, content), and calls fn

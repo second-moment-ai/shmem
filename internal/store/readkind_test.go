@@ -37,6 +37,17 @@ func TestSharedMembershipCount_LeavesOutReads(t *testing.T) {
 	if err != nil || all != 3 || shared != 1 {
 		t.Errorf("counts = %d all, %d shared (%v); want 3 and 1", all, shared, err)
 	}
+	// Cached until the memberships change: a new one is counted.
+	if err := s.Add(types.Fact{ID: "n", Content: "n", Source: types.SourceUser,
+		Timestamp: sessionBase.Add(3 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddMembership("n", "team", "alice", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if shared, err := s.SharedMembershipCount("team"); err != nil || shared != 2 {
+		t.Errorf("after a new membership: shared = %d (%v), want 2", shared, err)
+	}
 	reads, err := s.ReadFactIDs([]types.FactID{"r", "m", "u"})
 	if err != nil || len(reads) != 2 || !reads["r"] || !reads["u"] {
 		t.Errorf("ReadFactIDs = %v (%v), want r and u", reads, err)

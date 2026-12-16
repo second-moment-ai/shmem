@@ -65,6 +65,9 @@ const factInsertPlaceholders = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
 
 // FactStore is an append-only fact store backed by SQLite.
 type FactStore struct {
+	// sharedCounts caches SharedMembershipCount per project.
+	sharedCounts sharedCountCache
+
 	// mu also records, for the idle ranking backfill, when the store is
 	// in use in this process (see storeMutex).
 	mu   storeMutex

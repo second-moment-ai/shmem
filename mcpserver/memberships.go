@@ -376,7 +376,8 @@ func ListMembershipsSinceSrv(l llm.LLM, scope RequestScope, since string, limit 
 	}
 	// The total is checked against the client's copy once the stream is
 	// read, so a reader in another account is told it on the last page
-	// only: leaving out reads makes it a scan of the whole project.
+	// only. Leaving out reads makes it a scan of the project's facts,
+	// which SharedMembershipCount caches until the memberships change.
 	if scope.Project != "" && (!scope.CrossUser || !out.HasMore) {
 		count := memDB.Store.MembershipCount
 		if scope.CrossUser {
