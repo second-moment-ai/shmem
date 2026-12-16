@@ -256,6 +256,11 @@ runs `release.yml`, which requires CI on `main` to have passed for the tagged
 commit and then publishes the binaries, the Homebrew tap, the npm package, and the docs bundle. Only
 maintainers cut releases, and not without being asked to.
 
+**Release notes are written, not generated.** The workflow publishes each
+release with an install pointer only; a maintainer then sets its notes, which
+describe what changed for people who run shmem. The generated commit log stays
+off (`.goreleaser.yaml` says why).
+
 **Never run `goreleaser release` by hand.** `release.yml` owns publishing, and a
 manual run fights it over the release page and the tap formula. `make snapshot`
 builds locally without publishing anything; it needs a Mac, like the release.
