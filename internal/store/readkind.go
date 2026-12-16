@@ -140,8 +140,9 @@ func (s *FactStore) ReadLabelsPending() (bool, error) {
 // readKindCandidates selects, in a rowid range, the facts not labelled
 // yet that might be reads: a superset of what readfact.IsReadCapture
 // accepts, so the Go check reads only these. Every read capture names
-// one of the read tools followed by its closing bracket, or the shmem
-// program (LIKE is case-insensitive for ASCII, matching SHMEM.EXE too).
+// one of the read tools (bracketed, or after a server name as in Cline's
+// "[use_mcp_tool] server/ask_memory"), or the shmem program (LIKE is
+// case-insensitive for ASCII, matching SHMEM.EXE too).
 // The label's key is shmem's own, so a fact's other metadata (a user's
 // kind included) does not matter; one already labelled needs no write.
 // Metadata that is set but not a JSON object is left alone: the label
@@ -150,7 +151,7 @@ const readKindCandidates = `SELECT rowid, content FROM facts
 	WHERE rowid > ? AND rowid <= ?
 	AND (metadata IS NULL OR metadata = '' OR (json_valid(metadata) AND json_type(metadata) = 'object'
 		AND IFNULL(json_extract(metadata, '$.` + readfact.Key + `'), '') <> '` + readfact.Kind + `'))
-	AND (content LIKE '%ask\_memory]%' ESCAPE '\' OR content LIKE '%recall\_memory]%' ESCAPE '\'
+	AND (content LIKE '%ask\_memory%' ESCAPE '\' OR content LIKE '%recall\_memory%' ESCAPE '\'
 		OR content LIKE '%shmem%')`
 
 // readKindLabel puts the read label on one fact's metadata.

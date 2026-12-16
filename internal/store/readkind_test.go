@@ -30,6 +30,9 @@ var readKindFacts = []struct {
 	{"prose", "shmem ask what is the plan", nil, false},
 	// A user's own kind is theirs: the label goes beside it.
 	{"user-kind", "[mcp__shmem__ask_memory] {\"question\":\"q\"}\na", map[string]string{"kind": "note"}, true},
+	// Cline records an MCP call by server and tool, with no bracket after
+	// the tool, and the server need not be named shmem.
+	{"cline-mcp", "[use_mcp_tool] memory/ask_memory", nil, true},
 	// Not reads.
 	{"bash-grep", "[Bash] grep -rn shmem src\nsrc/a.go: shmem ask", nil, false},
 	{"mention", "we should make shmem ask faster", nil, false},

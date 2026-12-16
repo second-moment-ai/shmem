@@ -53,6 +53,11 @@ type ReplaySegment struct {
 	Facts   int       `json:"facts,omitempty"`   // facts read so far
 	Windows int       `json:"windows,omitempty"` // windows evaluated so far
 	Done    bool      `json:"done,omitempty"`
+	// NominateOnly keeps this segment's matches in review even when the
+	// replay shares (AutoShare): the user asked to share the history
+	// they replayed, not a segment added to it later, such as one
+	// FixReadNominations queues to re-nominate what it withdrew.
+	NominateOnly bool `json:"nominate_only,omitempty"`
 }
 
 // Progress sums the segments: facts read of the total, and how many

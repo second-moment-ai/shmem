@@ -201,7 +201,9 @@ func TestFixReadNominationsJoinsARunningReplay(t *testing.T) {
 	w1 := insertReadTest(t, dbPath, "Fixed the burst clamp", nil, 50*time.Minute)
 	r1 := insertReadTest(t, dbPath, "[Bash] shmem query clamp", nil, 49*time.Minute)
 	m1 := insertReadTest(t, dbPath, "Narrated", map[string]string{"distilled_from": w1}, 20*time.Minute)
-	running, err := StartReplay(root, dbPath, time.Now().Add(-100*time.Hour), 1, false)
+	// A replay the user asked to share: what joins it is still nominated
+	// only (NominateOnly).
+	running, err := StartReplay(root, dbPath, time.Now().Add(-100*time.Hour), 1, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,6 +222,9 @@ func TestFixReadNominationsJoinsARunningReplay(t *testing.T) {
 	r := Replay(root)
 	if r == nil || !sameReplay(*r, running) || len(r.Segments) != 2 || !r.Segments[0].Cursor.Equal(running.Segments[0].Cursor) {
 		t.Fatalf("replay = %+v, want the running one with the moment's segment added", r)
+	}
+	if !r.AutoShare || r.Segments[0].NominateOnly || !r.Segments[1].NominateOnly {
+		t.Errorf("replay = %+v, want it still sharing, with only the added segment nominate-only", r)
 	}
 }
 

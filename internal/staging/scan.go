@@ -362,9 +362,10 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 			aimNote = "no target: " + why + "; pick a target when you approve it"
 			res.Warnings = appendUnique(res.Warnings, fmt.Sprintf("nominated %q unaimed for review: %s", nom.Title, why))
 		}
-		if replay != nil && !replay.AutoShare && mode == ModeShare {
+		if replay != nil && (!replay.AutoShare || replay.Segments[seg].NominateOnly) && mode == ModeShare {
 			// A replay nominates only, unless asked to share (see
-			// ReplayState): the rule's target still aims the draft.
+			// ReplayState), and a segment added to it later always does
+			// (NominateOnly): the rule's target still aims the draft.
 			mode = ModeDraft
 		}
 		// A target the remote definitively doesn't know would make the

@@ -299,7 +299,9 @@ func queueRenomination(root, dbPath string, spans []timeSpan) (int, error) {
 				n++
 			}
 		}
-		segs = append(segs, ReplaySegment{From: s.From, Until: s.Until, Cursor: s.From, Total: n})
+		// Nominate only, whatever replay it joins: what it withdrew was
+		// waiting for review, and goes back to review.
+		segs = append(segs, ReplaySegment{From: s.From, Until: s.Until, Cursor: s.From, Total: n, NominateOnly: true})
 	}
 
 	replayMu.Lock()
