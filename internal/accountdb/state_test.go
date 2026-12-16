@@ -233,3 +233,34 @@ func TestStateWithFactsElsewhere(t *testing.T) {
 		t.Errorf("share-rules.yml in the root = %q, want it written back", data)
 	}
 }
+
+// A file an older release left that cannot be read is an error, not
+// "no state", and stays where it is.
+func TestImportState_UnreadableFileIsAnError(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads any file")
+	}
+	root := t.TempDir()
+	loc := storeloc.Location{Root: root}
+	if err := WriteState(loc, Account, "other", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "local-only.json")
+	put(t, file, `{"projects":["kept"]}`)
+	if err := os.Chmod(file, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(file, 0600) })
+	if _, ok, err := ReadState(loc, Account, "local-only.json"); err == nil || ok {
+		t.Errorf("ReadState of an unreadable file = %v, %v; want an error", ok, err)
+	}
+	if _, err := os.Lstat(file); err != nil {
+		t.Errorf("the unreadable file was moved: %v", err)
+	}
+	if err := os.Chmod(file, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := read(t, loc, Account, "local-only.json"); !ok || got != `{"projects":["kept"]}` {
+		t.Errorf("once readable = %q, %v; want the file's content", got, ok)
+	}
+}

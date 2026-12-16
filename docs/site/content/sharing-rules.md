@@ -14,7 +14,8 @@ they run: `shmem share rules` shows them and `shmem share rules --edit`
 edits them, and an agent reads and changes them with the
 `get_share_rules` and `set_share_rules` tools. Both refuse a write based
 on rules that changed in the meantime, so two edits can't clobber each
-other. This machine keeps a copy of the server's.
+other. This machine keeps a copy of the server's in its database, not in
+a file: a `share-rules.yml` written into `~/.shmem` by hand is not read.
 
 The first sharing command after you add a remote moves this machine's
 rules to the server, if you changed them from the starter rules and the

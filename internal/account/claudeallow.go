@@ -68,9 +68,17 @@ type allowState struct {
 }
 
 func loadAllowState() allowState {
-	var s allowState
-	_ = readState(AllowRulesState, &s)
+	s, _ := readAllowState()
 	return s
+}
+
+// readAllowState is loadAllowState for a caller about to change the
+// record: it says when the record could not be read, since a change
+// saved over an empty stand-in forgets which rules shmem wrote.
+func readAllowState() (allowState, error) {
+	var s allowState
+	err := readState(AllowRulesState, &s)
+	return s, err
 }
 
 // MemoryToolsChoice is the user's recorded answer about allowing the
@@ -149,7 +157,10 @@ func syncAllow(explicit bool) ([]string, error) {
 		return nil, nil
 	}
 	path := filepath.Join(dir, "settings.json")
-	state := loadAllowState()
+	state, err := readAllowState()
+	if err != nil {
+		return nil, err
+	}
 	if state.Settings != "" && state.Settings != path {
 		// The config dir moved since: take the rules out of the old
 		// file, then write them to the new one.
@@ -205,7 +216,10 @@ func syncAllow(explicit bool) ([]string, error) {
 // shmem wrote, leaving every other rule and setting as it is. It returns
 // the rules it removed.
 func DeclineMemoryTools() ([]string, error) {
-	state := loadAllowState()
+	state, err := readAllowState()
+	if err != nil {
+		return nil, err
+	}
 	removed, err := removedRules(state)
 	if err != nil {
 		return nil, err

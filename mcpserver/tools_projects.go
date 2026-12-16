@@ -12,6 +12,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -331,6 +332,11 @@ func deleteProject(scope RequestScope, name string) (deleted int, retracted map[
 			return delErr
 		}
 		projectPath := filepath.Join(scope.Root, "projects", name)
+		// The grants are not in the directory; a later project of the
+		// same name must not inherit them.
+		if err := permissions.DropProjectPermissions(projectPath); err != nil {
+			return err
+		}
 		_ = os.RemoveAll(projectPath) // best-effort; main signal is the fact-delete count
 		return nil
 	})
