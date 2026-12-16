@@ -40,16 +40,28 @@ func canonical(project string) string { return DisplayName(project) }
 // LocalOnlyProjects returns the local-only projects, sorted. A missing
 // or unreadable list is empty.
 func LocalOnlyProjects() []string {
+	list, _ := readLocalOnly()
+	return list
+}
+
+// readLocalOnly is LocalOnlyProjects for a caller about to change the
+// list: it says when the list could not be read, since saving a change
+// made to an empty stand-in would drop every other project's mark and
+// let those projects sync.
+func readLocalOnly() ([]string, error) {
 	data, ok, err := accountdb.ReadState(LocationOf(GetShmemRoot()), accountdb.Account, LocalOnlyState)
-	if err != nil || !ok {
-		return nil
+	if err != nil {
+		return nil, fmt.Errorf("read the local-only list: %w", err)
+	}
+	if !ok {
+		return nil, nil
 	}
 	var l localOnlyList
 	if json.Unmarshal(data, &l) != nil {
-		return nil
+		return nil, nil
 	}
 	sort.Strings(l.Projects)
-	return l.Projects
+	return l.Projects, nil
 }
 
 // LocalOnlySet is LocalOnlyProjects as a set, for checking many facts.
@@ -101,7 +113,14 @@ func SetLocalOnly(project string, on bool) error {
 		return fmt.Errorf("lock the local-only list: %w", err)
 	}
 	defer unlock()
-	set := LoadLocalOnly()
+	list, err := readLocalOnly()
+	if err != nil {
+		return err
+	}
+	set := LocalOnlySet{}
+	for _, p := range list {
+		set[p] = true
+	}
 	if set[project] == on {
 		return nil
 	}

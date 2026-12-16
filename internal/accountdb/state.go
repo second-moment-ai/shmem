@@ -209,8 +209,7 @@ func readRow(db *sql.DB, name string) ([]byte, bool, error) {
 // there is one that has not been brought in before, and returns it.
 func importState(db *sql.DB, loc storeloc.Location, name string) ([]byte, bool, error) {
 	path := stateFile(loc, name)
-	data, err := os.ReadFile(path)
-	if err != nil {
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
 	record := "state:" + name
@@ -218,6 +217,16 @@ func importState(db *sql.DB, loc storeloc.Location, name string) ([]byte, bool, 
 		return nil, false, fmt.Errorf("import %s: %w", name, err)
 	} else if done {
 		return nil, false, nil // a file that reappeared
+	}
+	// A file that is there and cannot be read is not "no state": the
+	// caller would write its default over an opt-out or a grant, and the
+	// file would be set aside.
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("import %s: %w", name, err)
 	}
 	if data == nil {
 		data = []byte{}

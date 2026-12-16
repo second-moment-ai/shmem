@@ -126,6 +126,38 @@ func grantsState(projectPath string) (storeloc.Location, string) {
 	return storeloc.Location{Root: projectPath}, grantsFile
 }
 
+// DropProjectPermissions removes the grants of the project directory
+// projectPath. They are not inside the directory, so deleting a project
+// takes this as well: a project created later under the same name must
+// not inherit them.
+func DropProjectPermissions(projectPath string) error {
+	loc, name := grantsState(projectPath)
+	if err := accountdb.DeleteState(loc, accountdb.Account, name); err != nil {
+		return fmt.Errorf("remove permissions: %w", err)
+	}
+	return nil
+}
+
+// MoveProjectPermissions gives the grants of the project directory
+// oldPath to newPath, for a rename. The new name gets them before the
+// old one loses them, so a rename that stops half-way leaves both names
+// shared as the project was, never one shared by accident.
+func MoveProjectPermissions(oldPath, newPath string) error {
+	loc, name := grantsState(oldPath)
+	data, ok, err := accountdb.ReadState(loc, accountdb.Account, name)
+	if err != nil {
+		return fmt.Errorf("read permissions: %w", err)
+	}
+	if !ok {
+		return nil
+	}
+	newLoc, newName := grantsState(newPath)
+	if err := accountdb.WriteState(newLoc, accountdb.Account, newName, data); err != nil {
+		return fmt.Errorf("move permissions: %w", err)
+	}
+	return DropProjectPermissions(oldPath)
+}
+
 // LoadProjectPermissions reads .permissions.json from a project directory.
 // Returns nil, nil if the file does not exist (backward compatible — owner-only).
 // Legacy single-group files are normalized into the Grants list.

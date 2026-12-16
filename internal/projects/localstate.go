@@ -21,6 +21,13 @@ func ReadLocalStateAt(root, name string) ([]byte, bool) {
 	return data, ok && err == nil
 }
 
+// ReadLocalStateErr is ReadLocalState for a caller about to change the
+// state: it says when the state could not be read, so the change is not
+// made to an empty stand-in and saved over what was there.
+func ReadLocalStateErr(name string) ([]byte, bool, error) {
+	return accountdb.ReadState(LocationOf(GetShmemRoot()), accountdb.Local, name)
+}
+
 // WriteLocalState replaces the machine state called name under the
 // active root.
 func WriteLocalState(name string, data []byte) error {

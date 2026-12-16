@@ -96,7 +96,16 @@ func SaveInbox(in Inbox) {
 // processes; the lock keeps one from saving over another's change.
 func updateInbox(fn func(*Inbox)) {
 	_ = withInboxLock(func() error {
-		in := LoadInbox()
+		// An inbox that cannot be read is left alone: saving a change
+		// made to an empty one would drop what it holds.
+		var in Inbox
+		data, ok, err := projects.ReadLocalStateErr(InboxState)
+		if err != nil {
+			return err
+		}
+		if ok {
+			_ = json.Unmarshal(data, &in)
+		}
 		fn(&in)
 		SaveInbox(in)
 		return nil

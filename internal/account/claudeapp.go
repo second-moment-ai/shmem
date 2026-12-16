@@ -156,12 +156,18 @@ const (
 	AllowRulesState = "claude-allow-rules.json"
 )
 
+// readState fills v from the state called name. It returns an error
+// only when the state could not be read; state that is missing or does
+// not parse leaves v as it is, as an unreadable file did.
 func readState(name string, v any) error {
-	data, ok := projects.ReadLocalState(name)
-	if !ok {
-		return os.ErrNotExist
+	data, ok, err := projects.ReadLocalStateErr(name)
+	if err != nil {
+		return err
 	}
-	return json.Unmarshal(data, v)
+	if ok {
+		_ = json.Unmarshal(data, v)
+	}
+	return nil
 }
 
 func writeState(name string, v any) error {
@@ -176,9 +182,16 @@ func writeState(name string, v any) error {
 }
 
 func loadAppState() addedRules {
-	var a addedRules
-	_ = readState(AddedRulesState, &a)
+	a, _ := readAppState()
 	return a
+}
+
+// readAppState is loadAppState for a caller about to change the record
+// (see readAllowState).
+func readAppState() (addedRules, error) {
+	var a addedRules
+	err := readState(AddedRulesState, &a)
+	return a, err
 }
 
 // DisableConnectors brings the connector rules in line with this
@@ -192,7 +205,10 @@ func DisableConnectors() error {
 		return nil
 	}
 	path := filepath.Join(dir, "settings.json")
-	added := loadAppState()
+	added, err := readAppState()
+	if err != nil {
+		return err
+	}
 	if added.Settings != "" && added.Settings != path {
 		// The config dir moved since; the old rules belong to the old
 		// file, and forgetting them would leave them there for good.
@@ -284,7 +300,10 @@ func wantedRules(names []string) []string {
 // RestoreConnectors removes every deny rule DisableConnectors wrote,
 // leaving every other rule and setting as it is.
 func RestoreConnectors() error {
-	added := loadAppState()
+	added, err := readAppState()
+	if err != nil {
+		return err
+	}
 	if len(added.Rules) == 0 {
 		return nil
 	}
