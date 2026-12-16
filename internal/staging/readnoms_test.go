@@ -2,6 +2,7 @@ package staging
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -86,8 +87,9 @@ func itemsByID(t *testing.T, root string) map[string]Item {
 // Nominations staged before reads were left out of them lose their
 // reads once: a span shipped as is keeps the rest, a span of reads
 // alone is discarded, a span that without its reads is another
-// nomination's goes, and a redacted or narrated one is withdrawn with
-// what was minted for it and its moment queued to be nominated again.
+// nomination's goes, and a redacted or narrated one loses its reads and
+// the text written from them, and waits in review for a scan to write
+// it again.
 // A read is a read by its label or, not yet labelled, by its content.
 // Nominations without reads, and shared or discarded ones, stay as
 // they were.
@@ -101,14 +103,16 @@ func TestFixReadNominations(t *testing.T) {
 	w3 := insertReadTest(t, dbPath, "Wrote up the clamp", nil, 30*time.Minute)
 	m1 := insertReadTest(t, dbPath, "A narrated line quoting the read", map[string]string{"distilled_from": w1}, 20*time.Minute)
 	m2 := insertReadTest(t, dbPath, "A stand-in", map[string]string{"redacted_by": "share-redaction"}, 20*time.Minute)
+	m3 := insertReadTest(t, dbPath, "An older nomination's distilled fact", nil, 20*time.Minute)
 
 	addItems(t, root,
 		Item{ID: "n-raw", Title: "raw", SourceIDs: []string{w1, r1, w2}},
 		Item{ID: "n-reads", Title: "reads", SourceIDs: []string{r1, r2}},
 		Item{ID: "n-w3", Title: "w3", SourceIDs: []string{w3}},
 		Item{ID: "n-dup", Title: "dup", SourceIDs: []string{w3, r2}},
-		Item{ID: "n-narr", Title: "narr", SourceIDs: []string{w1, r2, w2}, ShipIDs: []string{m1}, Form: FormNarrate},
-		Item{ID: "n-red", Title: "red", SourceIDs: []string{w3, r1}, ShipIDs: []string{w3, m2}, Form: FormRedact},
+		Item{ID: "n-narr", Title: "narr", SourceIDs: []string{w1, r2}, ShipIDs: []string{m1}, Form: FormNarrate},
+		Item{ID: "n-red", Title: "red", SourceIDs: []string{w3, r1, w2}, ShipIDs: []string{w3, m2, w2}, Form: FormRedact},
+		Item{ID: "n-old", Title: "old", SourceIDs: []string{w2, r2}, DistilledID: m3},
 		Item{ID: "n-clean", Title: "clean", SourceIDs: []string{w1, "missing-fact"}},
 		Item{ID: "n-shared", Title: "shared", SourceIDs: []string{w1, r1}, Status: StatusShared},
 		Item{ID: "n-disc", Title: "disc", SourceIDs: []string{w2, r1}, Status: StatusDiscarded},
@@ -123,9 +127,9 @@ func TestFixReadNominations(t *testing.T) {
 		!slices.Equal(fix.Merged, []string{"n-dup"}) {
 		t.Errorf("fix = %+v", fix)
 	}
-	withdrawn := slices.Clone(fix.Withdrawn)
-	slices.Sort(withdrawn)
-	if !slices.Equal(withdrawn, []string{"n-narr", "n-red"}) || fix.Renominate != 2 || fix.Warning != "" {
+	rewrite := slices.Clone(fix.Rewrite)
+	slices.Sort(rewrite)
+	if !slices.Equal(rewrite, []string{"n-narr", "n-old", "n-red"}) || fix.Warning != "" {
 		t.Errorf("fix = %+v", fix)
 	}
 
@@ -136,9 +140,17 @@ func TestFixReadNominations(t *testing.T) {
 	if it := after["n-reads"]; it.Status != StatusDiscarded || it.Note != discardedReadsNote {
 		t.Errorf("n-reads = %+v, want discarded with a note", it)
 	}
-	for _, id := range []string{"n-dup", "n-narr", "n-red"} {
-		if _, ok := after[id]; ok {
-			t.Errorf("%s still in staging", id)
+	if _, ok := after["n-dup"]; ok {
+		t.Errorf("n-dup still in staging")
+	}
+	for id, want := range map[string]struct {
+		span []string
+		form string
+	}{"n-narr": {[]string{w1}, FormNarrate}, "n-red": {[]string{w3, w2}, FormRedact}, "n-old": {[]string{w2}, FormNarrate}} {
+		it := after[id]
+		if it.Status != StatusStaged || !slices.Equal(it.SourceIDs, want.span) || it.Form != want.form ||
+			!it.NeedsRewrite() || it.Shipping() != nil || it.Note != rewriteNote {
+			t.Errorf("%s = %+v, want staged as %v in form %s, shipping nothing until rewritten", id, it, want.span, want.form)
 		}
 	}
 	for _, id := range []string{"n-w3", "n-clean", "n-shared", "n-disc"} {
@@ -147,11 +159,11 @@ func TestFixReadNominations(t *testing.T) {
 			t.Errorf("%s changed: %+v -> %+v", id, b, a)
 		}
 	}
-	// What was minted for the withdrawn nominations is gone; the span
+	// What was written for them from the reads is gone; the span
 	// facts are the user's memory and stay, reads included.
-	for _, id := range []string{m1, m2} {
+	for _, id := range []string{m1, m2, m3} {
 		if hasFact(t, dbPath, id) {
-			t.Errorf("minted fact %s outlived its nomination", id)
+			t.Errorf("minted fact %s outlived the reads it was written from", id)
 		}
 	}
 	for _, id := range []string{w1, w2, w3, r1, r2} {
@@ -160,17 +172,8 @@ func TestFixReadNominations(t *testing.T) {
 		}
 	}
 
-	// The withdrawn moments are queued for a replay, one segment each,
-	// covering their facts but the reads.
-	r := Replay(root)
-	if r == nil || len(r.Segments) != 2 || r.AutoShare {
-		t.Fatalf("replay = %+v, want two nominate-only segments", r)
-	}
-	if s := r.Segments[0]; s.Total != 3 { // w1, r2, w2: the window drops the read
-		t.Errorf("first segment = %+v, want the narrated moment's 3 facts", s)
-	}
-	if s := r.Segments[1]; s.Total != 1 {
-		t.Errorf("second segment = %+v, want the redacted moment's 1 fact", s)
+	if r := Replay(root); r != nil {
+		t.Errorf("replay = %+v, want none", r)
 	}
 
 	// Once only: a read nominated now (by an older binary, say) is left
@@ -185,118 +188,66 @@ func TestFixReadNominations(t *testing.T) {
 	}
 }
 
-// A withdrawn narration is nominated again by the replay it queued,
-// without the read.
-func TestFixReadNominationsRenominates(t *testing.T) {
+// A narration the pass took reads out of is written again by the next
+// scan, from the rest of its span, and can then be shared; until then
+// it cannot.
+func TestFixReadNominationsRewrites(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	writeRules(t, root, "rules:\n  - title: gotchas\n    criteria: gotcha stuff\n")
 	w1 := insertReadTest(t, dbPath, "Fixed the burst clamp", nil, 50*time.Minute)
 	r1 := insertReadTest(t, dbPath, "[mcp__shmem__ask_memory] {\"question\":\"why the clamp?\"}\nBecause Burst.", readfact.Label(nil), 49*time.Minute)
 	w2 := insertReadTest(t, dbPath, "Clamp now holds under load", nil, 48*time.Minute)
-	insertReadTest(t, dbPath, "Later work, outside the moment", nil, 10*time.Minute)
 	m1 := insertReadTest(t, dbPath, "Narrated: asked shmem why, it said Burst", map[string]string{"distilled_from": w1}, 20*time.Minute)
 	addItems(t, root, Item{ID: "n-narr", Title: "narr", Rule: "gotchas", SourceIDs: []string{w1, r1, w2}, ShipIDs: []string{m1}, Form: FormNarrate})
+	skipArrived(root, dbPath)
 
 	fix, err := FixReadNominations(testPub(root, dbPath))
-	if err != nil || !fix.Done || len(fix.Withdrawn) != 1 || fix.Renominate != 1 {
+	if err != nil || !fix.Done || !slices.Equal(fix.Rewrite, []string{"n-narr"}) {
 		t.Fatalf("fix: %+v %v", fix, err)
 	}
-	l := scanLLM{nomination: `[{"title": "The clamp", "summary": "s", "rule": "gotchas", "fact_indices": [0, 1], "distill": false}]`}
-	if n := runReplay(t, root, dbPath, l); n != 2 {
-		t.Fatalf("the replay evaluated %d facts; want the moment's 2, without the read", n)
+	if _, _, err := ResolveNominationID(root, "n-narr"); !errors.Is(err, ErrNotStaged) {
+		t.Fatalf("sharing it before the rewrite: %v, want refused", err)
 	}
-	var got []Item
-	for _, it := range itemsByID(t, root) {
-		got = append(got, it)
+
+	res, err := Scan(root, dbPath, scanLLM{nomination: "[]"}, time.Time{}, "", "dan", "test")
+	if err != nil || len(res.Warnings) != 0 {
+		t.Fatalf("scan: %+v %v", res, err)
 	}
-	if len(got) != 1 || got[0].Status != StatusStaged || !slices.Equal(got[0].SourceIDs, []string{w1, w2}) {
-		t.Fatalf("staging after the replay = %+v, want the moment nominated again as [w1 w2]", got)
+	it := itemsByID(t, root)["n-narr"]
+	if it.Status != StatusStaged || it.NeedsRewrite() || it.Form != FormNarrate || it.Note != "" ||
+		!slices.Equal(it.SourceIDs, []string{w1, w2}) || len(it.ShipIDs) == 0 || slices.Contains(it.ShipIDs, m1) {
+		t.Fatalf("after the scan: %+v, want it narrated again from [w1 w2], still in review", it)
+	}
+	ids, _, err := ResolveNominationID(root, "n-narr")
+	if err != nil || !slices.Equal(ids, it.ShipIDs) {
+		t.Fatalf("sharing it after the rewrite: %v %v", ids, err)
 	}
 }
 
-// A replay already under way keeps its range and progress; the moments
-// to nominate again join it as segments of their own.
-func TestFixReadNominationsJoinsARunningReplay(t *testing.T) {
+// While a segment of a replay is being scanned the pass waits: nothing
+// changes, and it is not done.
+func TestFixReadNominationsWaitsForAReplaySegment(t *testing.T) {
 	root, dbPath := scanEnv(t)
 	insertReadTest(t, dbPath, "Old work", nil, 72*time.Hour)
-	w1 := insertReadTest(t, dbPath, "Fixed the burst clamp", nil, 50*time.Minute)
-	r1 := insertReadTest(t, dbPath, "[Bash] shmem query clamp", nil, 49*time.Minute)
-	m1 := insertReadTest(t, dbPath, "Narrated", map[string]string{"distilled_from": w1}, 20*time.Minute)
-	// A replay the user asked to share: what joins it is still nominated
-	// only (NominateOnly).
-	running, err := StartReplay(root, dbPath, time.Now().Add(-100*time.Hour), 1, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Its one segment has read past the moment: the moment needs a
-	// segment of its own.
-	running.Segments[0].Cursor = time.Now().Add(-time.Minute)
-	if err := saveReplay(root, running); err != nil {
-		t.Fatal(err)
-	}
-	addItems(t, root, Item{ID: "n-narr", Title: "narr", SourceIDs: []string{w1, r1}, ShipIDs: []string{m1}, Form: FormNarrate})
-
-	fix, err := FixReadNominations(testPub(root, dbPath))
-	if err != nil || fix.Renominate != 1 {
-		t.Fatalf("fix: %+v %v", fix, err)
-	}
-	r := Replay(root)
-	if r == nil || !sameReplay(*r, running) || len(r.Segments) != 2 || !r.Segments[0].Cursor.Equal(running.Segments[0].Cursor) {
-		t.Fatalf("replay = %+v, want the running one with the moment's segment added", r)
-	}
-	if !r.AutoShare || r.Segments[0].NominateOnly || !r.Segments[1].NominateOnly {
-		t.Errorf("replay = %+v, want it still sharing, with only the added segment nominate-only", r)
-	}
-}
-
-// A segment of a sharing replay that spans the moment does not cover it:
-// it would share what the pass withdrew from review, so the moment gets
-// a nominate-only segment of its own. A nominate-only replay's segment
-// covers it.
-func TestFixReadNominationsCoveredOnlyByReview(t *testing.T) {
-	for _, share := range []bool{true, false} {
-		root, dbPath := scanEnv(t)
-		insertReadTest(t, dbPath, "Old work", nil, 72*time.Hour)
-		w1 := insertReadTest(t, dbPath, "Fixed the burst clamp", nil, 50*time.Minute)
-		r1 := insertReadTest(t, dbPath, "[Bash] shmem query clamp", nil, 49*time.Minute)
-		m1 := insertReadTest(t, dbPath, "Narrated", map[string]string{"distilled_from": w1}, 20*time.Minute)
-		running, err := StartReplay(root, dbPath, time.Now().Add(-100*time.Hour), 1, share)
-		if err != nil || len(running.Segments) != 1 {
-			t.Fatalf("replay = %+v, %v", running, err)
-		}
-		addItems(t, root, Item{ID: "n-narr", Title: "narr", SourceIDs: []string{w1, r1}, ShipIDs: []string{m1}, Form: FormNarrate})
-
-		want := 1 // segments
-		if share {
-			want = 2
-		}
-		if fix, err := FixReadNominations(testPub(root, dbPath)); err != nil || len(fix.Withdrawn) != 1 || fix.Renominate != want-1 {
-			t.Fatalf("share=%v: fix: %+v %v", share, fix, err)
-		}
-		r := Replay(root)
-		if r == nil || len(r.Segments) != want || (share && !r.Segments[1].NominateOnly) {
-			t.Errorf("share=%v: replay = %+v, want %d segments, an added one nominate-only", share, r, want)
-		}
-	}
-}
-
-// Until the store has labelled its earlier reads the pass waits: nothing
-// changes, and it is not done.
-func TestFixReadNominationsWaitsForLabels(t *testing.T) {
-	root, dbPath := scanEnv(t)
 	r1 := insertReadTest(t, dbPath, "[Bash] shmem ask why", nil, time.Hour)
 	addItems(t, root, Item{ID: "n-reads", Title: "reads", SourceIDs: []string{r1}})
-	labelsPending = func(string) (bool, error) { return true, nil }
+	if _, err := StartReplay(root, dbPath, time.Now().Add(-100*time.Hour), 2, false); err != nil {
+		t.Fatal(err)
+	}
+	release := trySegmentLock(root, 1)
+	if release == nil {
+		t.Fatal("segment lock")
+	}
 	fix, err := FixReadNominations(testPub(root, dbPath))
-	labelsPending = readLabelsPending
+	release()
 	if err != nil || fix.Done || fix.Changed() {
-		t.Fatalf("fix with labels pending: %+v %v", fix, err)
+		t.Fatalf("fix beside a segment scan: %+v %v", fix, err)
 	}
 	if it := itemsByID(t, root)["n-reads"]; it.Status != StatusStaged {
-		t.Fatalf("changed with labels pending: %+v", it)
+		t.Fatalf("changed beside a segment scan: %+v", it)
 	}
 	if fix, err = FixReadNominations(testPub(root, dbPath)); err != nil || !fix.Done || len(fix.Discarded) != 1 {
-		t.Fatalf("fix once labelled: %+v %v", fix, err)
+		t.Fatalf("fix after it: %+v %v", fix, err)
 	}
 }
 

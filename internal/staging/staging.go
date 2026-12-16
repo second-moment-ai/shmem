@@ -191,10 +191,19 @@ func (it Item) shipForm() string {
 // redaction or a narration) rather than its span as-is.
 func (it Item) Minted() bool { return it.DistilledID != "" || len(it.ShipIDs) > 0 }
 
+// NeedsRewrite reports a redacted or narrated nomination whose text is
+// gone, for a scan to write again from its span (rewritePending): one
+// FixReadNominations took reads out of. It ships nothing until then,
+// never its span as is, which its form says must not ship.
+func (it Item) NeedsRewrite() bool { return it.Form != "" && !it.Minted() }
+
 // Shipping is the facts sharing the item places: its distilled fact,
-// else its redacted or narrated span, else its span as-is.
+// else its redacted or narrated span, else its span as-is; nothing
+// while it waits to be rewritten (NeedsRewrite).
 func (it Item) Shipping() []string {
 	switch {
+	case it.NeedsRewrite():
+		return nil
 	case it.DistilledID != "":
 		return []string{it.DistilledID}
 	case len(it.ShipIDs) > 0:

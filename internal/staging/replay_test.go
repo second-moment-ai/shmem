@@ -394,25 +394,4 @@ func TestReplayNominatesUnlessAskedToShare(t *testing.T) {
 		}
 	})
 
-	// A segment added to a sharing replay as nominate-only (the reads
-	// pass's re-nominations) still stages its match for review.
-	t.Run("nominate-only segment", func(t *testing.T) {
-		root, dbPath := seed(t)
-		r, err := StartReplay(root, dbPath, time.Time{}, 1, true)
-		if err != nil || !r.AutoShare || len(r.Segments) != 1 {
-			t.Fatalf("replay = %+v, %v", r, err)
-		}
-		r.Segments[0].NominateOnly = true
-		if err := saveReplay(root, r); err != nil {
-			t.Fatal(err)
-		}
-		runReplay(t, root, dbPath, l)
-		staged := stagedItems(t, root)
-		if len(staged) != 1 || staged[0].Target != "team-memories" {
-			t.Fatalf("staged = %+v, want the match staged for review", staged)
-		}
-		if n := inSpace(dbPath); n != 0 {
-			t.Errorf("the space holds %d facts; a nominate-only segment must share nothing", n)
-		}
-	})
 }

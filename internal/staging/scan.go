@@ -176,6 +176,10 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 	if err != nil {
 		return res, err
 	}
+	if seg < 0 {
+		// Under the scan lock, which the reads pass takes too.
+		res.Warnings = append(res.Warnings, rewritePending(pub, l, cfg)...)
+	}
 	// The user's rules are the whole standard: shmem adds none of its own
 	// (the starter file EnsureRulesFile writes is where defaults live). A
 	// file with no rules nominates nothing, so skip the evaluation.
@@ -362,10 +366,9 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 			aimNote = "no target: " + why + "; pick a target when you approve it"
 			res.Warnings = appendUnique(res.Warnings, fmt.Sprintf("nominated %q unaimed for review: %s", nom.Title, why))
 		}
-		if replay != nil && (!replay.AutoShare || replay.Segments[seg].NominateOnly) && mode == ModeShare {
+		if replay != nil && !replay.AutoShare && mode == ModeShare {
 			// A replay nominates only, unless asked to share (see
-			// ReplayState), and a segment added to it later always does
-			// (NominateOnly): the rule's target still aims the draft.
+			// ReplayState): the rule's target still aims the draft.
 			mode = ModeDraft
 		}
 		// A target the remote definitively doesn't know would make the
@@ -1600,4 +1603,47 @@ func draftNeedsCheck(cfg RulesConfig, it Item, target string, facts []types.Fact
 // draftHeld words a held share check's note for a draft.
 func draftHeld(held string) string {
 	return strings.Replace(held, "auto-share held", "draft held", 1)
+}
+
+// rewritePending writes again the text of each nomination awaiting
+// review that has none (Item.NeedsRewrite: FixReadNominations deleted
+// what was written from the reads it held), from its span, in its form,
+// for where it ships, leaving out what its hide list names. It stays in
+// review. One that fails is left to the next scan, with a warning.
+func rewritePending(pub sharing.Publisher, l llm.LLM, cfg RulesConfig) []string {
+	ib, err := Open(pub.Root)
+	if err != nil {
+		return []string{"rewriting nominations: " + err.Error()}
+	}
+	defer ib.Close()
+	items, err := ib.List(StatusStaged)
+	if err != nil {
+		return []string{"rewriting nominations: " + err.Error()}
+	}
+	var warnings []string
+	for _, it := range items {
+		if !it.NeedsRewrite() {
+			continue
+		}
+		target := cmp.Or(pub.OwnTarget(it.Aim()), cfg.DefaultTarget())
+		nom := Nomination{Title: it.Title, Summary: it.Summary, Rule: it.Rule, Project: it.Project,
+			SourceIDs: it.SourceIDs, Redact: it.Hide, Form: it.Form}
+		m, err := mintShareable(pub, l, pub.DBPath, it.SourceIDs, nom, cfg, target, it.Form)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("nomination %s is still to be rewritten without reads: %v", it.ID, err))
+			continue
+		}
+		next := it
+		next.ShipIDs, next.Form, next.Title = m.ShipIDs, m.Form, m.Title
+		next.NarratedWhy = narratedWhy(next, cmp.Or(m.Why, it.NarratedWhy))
+		if err := ib.UpdateSpanDistilled(next); err != nil {
+			_, _ = pub.Delete(standIns(next))
+			warnings = append(warnings, fmt.Sprintf("nomination %s is still to be rewritten without reads: %v", it.ID, err))
+			continue
+		}
+		if it.Note == rewriteNote {
+			_ = ib.SetNote(it.ID, "")
+		}
+	}
+	return warnings
 }

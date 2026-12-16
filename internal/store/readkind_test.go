@@ -231,8 +231,8 @@ func TestReadKindBackfill_FinishedByDrain(t *testing.T) {
 	}
 	defer s.Close()
 	interruptReadKind(t, s, "gateway")
-	if pending, err := s.ReadLabelsPending(); err != nil || !pending {
-		t.Fatalf("ReadLabelsPending = %v, %v; want pending", pending, err)
+	if pending, err := backfillPending(s.db, readKindResumeTable); err != nil || !pending {
+		t.Fatalf("backfill pending = %v, %v; want pending", pending, err)
 	}
 	done, err := s.FinishSessionBackfill(t.Context(), time.Second, nil)
 	if err != nil || !done {

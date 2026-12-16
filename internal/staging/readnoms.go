@@ -5,10 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
-	"sort"
 	"strings"
-	"time"
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
@@ -41,52 +38,53 @@ type ReadNominationFix struct {
 	// Merged are nominations that, without their reads, were the span of
 	// another nomination for the same target, and were removed.
 	Merged []string `json:"merged,omitempty"`
-	// Withdrawn are redacted or narrated nominations, forgotten with
-	// the facts minted for them: their text was written from the reads
-	// and may quote them.
-	Withdrawn []string `json:"withdrawn,omitempty"`
-	// Renominate is how many stretches of history were queued for a
-	// replay to nominate again, without the reads.
-	Renominate int `json:"renominate,omitempty"`
-	// Warning is Forget's, when facts minted for a withdrawn nomination
-	// could not be deleted.
+	// Rewrite are redacted or narrated nominations whose text, written
+	// from the reads too, was deleted: they stay in review, shipping
+	// nothing, until a scan writes it again from the rest of their span
+	// (Item.NeedsRewrite).
+	Rewrite []string `json:"rewrite,omitempty"`
+	// Warning is set when text written for those nominations could not
+	// be deleted: it stays in the user's own store, shared by nothing.
 	Warning string `json:"warning,omitempty"`
 }
 
 // Changed reports whether the pass changed any nomination.
 func (f ReadNominationFix) Changed() bool {
-	return len(f.Trimmed)+len(f.Discarded)+len(f.Merged)+len(f.Withdrawn) > 0
+	return len(f.Trimmed)+len(f.Discarded)+len(f.Merged)+len(f.Rewrite) > 0
 }
 
 // discardedReadsNote is the note on a nomination discarded because it
 // held nothing but reads.
 const discardedReadsNote = "discarded: it held only reads (an agent asking shmem for memory), which are never shared"
 
+// rewriteNote is the note on a nomination waiting for a scan to write
+// its text again without the reads.
+const rewriteNote = "being rewritten without reads (an agent asking shmem for memory), which are never shared: the next scan writes it again; until then it cannot be shared"
+
 // FixReadNominations takes the reads out of the nominations awaiting
 // review in pub's staging, once: the pass is recorded as done in
 // staging.db and does nothing after that. A fact is a read when its
-// metadata says so or its content records one
-// (readfact.IsReadCapture). It runs only once the store has labelled
-// older reads (store.ReadLabelsPending), so that sharing, which trusts
-// the label alone, agrees with it. A source fact missing from the store
-// is left where it is.
+// metadata says so or its content records one (readfact.IsReadCapture),
+// so it need not wait for the store to label older reads. A source fact
+// missing from the store is left where it is.
 //
 //   - A nomination shipping its span as is loses the reads from its
 //     span; one that held only reads is discarded with a note, and one
 //     whose remaining span another nomination for the same target
 //     already holds is removed, as Forget would.
 //   - A redacted or narrated nomination ships text written from its
-//     span, reads included, which may quote them. It is forgotten
-//     (Forget: its row goes, and the facts minted for it are deleted
-//     unless something else uses them), and the stretch of history its
-//     other facts span is queued for a replay, which nominates the
-//     moment again from the facts alone. The replay needs a model, so
-//     it runs where replays run, not here.
+//     span, reads included, which may quote them. It loses the reads
+//     from its span and that text, which is deleted unless something
+//     else uses it, and keeps its form, rule and target. It stays in
+//     review but ships nothing (Item.NeedsRewrite) until the next scan
+//     writes its text again from the rest of its span (rewritePending):
+//     writing it needs a model, which this pass has not.
 //
 // Nominations shared or discarded are left alone. Sharing still refuses
-// any read, whatever this pass missed. The pass takes the scan lock, so
-// it never runs beside a scan; while one runs it does nothing and
-// reports Done false, for the caller to try again later.
+// any read, whatever this pass missed. The pass takes the scan lock and
+// the lock of every segment of a replay under way, so it never runs
+// beside a scan; while one runs it does nothing and reports Done false,
+// for the caller to try again later.
 func FixReadNominations(pub sharing.Publisher) (ReadNominationFix, error) {
 	var fix ReadNominationFix
 	root := pub.Root
@@ -105,17 +103,16 @@ func FixReadNominations(pub sharing.Publisher) (ReadNominationFix, error) {
 		fix.Done = done
 		return fix, err
 	}
-	// The replay this pass queues re-nominates the spans it withdraws,
-	// and the scan knows a read by its label alone: until the store has
-	// labelled every earlier read, a replay could nominate one again.
-	if pending, err := labelsPending(pub.DBPath); err != nil || pending {
-		return fix, err
-	}
 	release := tryScanLock(root)
 	if release == nil {
 		return fix, nil // a scan is running: try again after it
 	}
 	defer release()
+	releaseSegs := lockReplaySegments(root)
+	if releaseSegs == nil {
+		return fix, nil // a replay segment is being scanned: likewise
+	}
+	defer releaseSegs()
 
 	pending, err := ib.List(StatusStaged)
 	if err != nil {
@@ -130,8 +127,7 @@ func FixReadNominations(pub sharing.Publisher) (ReadNominationFix, error) {
 		return ok && (readfact.IsRead(f.Metadata) || readfact.IsReadCapture(f.Content))
 	}
 
-	var withdraw []string
-	var spans []timeSpan
+	var stale []string // text written for nominations from their reads
 	for _, it := range pending {
 		var reads, rest []string
 		for _, id := range it.SourceIDs {
@@ -145,14 +141,20 @@ func FixReadNominations(pub sharing.Publisher) (ReadNominationFix, error) {
 			continue
 		}
 		if it.Minted() {
-			withdraw = append(withdraw, it.ID)
-			if s, ok := spanOf(rest, facts); ok {
-				spans = append(spans, s)
+			stale = append(stale, standIns(it)...)
+			if it.DistilledID != "" {
+				stale = append(stale, it.DistilledID)
 			}
-			continue
 		}
 		if len(rest) == 0 {
-			if err := ib.SetStatus(it.ID, StatusDiscarded, it.DistilledID); err != nil {
+			if it.Minted() {
+				// Its text goes with the reads it was written from.
+				it.ShipIDs, it.DistilledID = nil, ""
+				if err := ib.UpdateSpanDistilled(it); err != nil {
+					return fix, err
+				}
+			}
+			if err := ib.SetStatus(it.ID, StatusDiscarded, ""); err != nil {
 				return fix, err
 			}
 			if err := ib.SetNote(it.ID, discardedReadsNote); err != nil {
@@ -161,10 +163,25 @@ func FixReadNominations(pub sharing.Publisher) (ReadNominationFix, error) {
 			fix.Discarded = append(fix.Discarded, it.ID)
 			continue
 		}
-		switch err := ib.UpdateSpan(it.ID, rest); {
-		case err == nil:
+		var uerr error
+		if it.Minted() {
+			next := it
+			next.SourceIDs, next.ShipIDs, next.DistilledID = rest, nil, ""
+			if next.Form == "" {
+				next.Form = FormNarrate // an older nomination's one distilled fact
+			}
+			if uerr = ib.UpdateSpanDistilled(next); uerr == nil {
+				if err := ib.SetNote(it.ID, rewriteNote); err != nil {
+					return fix, err
+				}
+				fix.Rewrite = append(fix.Rewrite, it.ID)
+			}
+		} else if uerr = ib.UpdateSpan(it.ID, rest); uerr == nil {
 			fix.Trimmed = append(fix.Trimmed, it.ID)
-		case strings.Contains(err.Error(), "UNIQUE constraint failed"):
+		}
+		switch {
+		case uerr == nil:
+		case strings.Contains(uerr.Error(), "UNIQUE constraint failed"):
 			// Another nomination for this target is already this span:
 			// it stands for the moment. Removed, not discarded, since a
 			// discard would keep the facts from ever being nominated.
@@ -173,28 +190,13 @@ func FixReadNominations(pub sharing.Publisher) (ReadNominationFix, error) {
 			}
 			fix.Merged = append(fix.Merged, it.ID)
 		default:
-			return fix, err
+			return fix, uerr
 		}
 	}
 
-	if len(withdraw) > 0 {
-		// Queued before the nominations go, so a failure between the
-		// two leaves them to be found by the next run, not lost.
-		n, err := queueRenomination(root, pub.DBPath, spans)
-		if err != nil {
-			return fix, fmt.Errorf("queue the withdrawn nominations' facts for a replay: %w", err)
-		}
-		fix.Renominate = n
-		res, err := Forget(pub, ForgetRequest{IDs: withdraw})
-		if err != nil {
-			return fix, err
-		}
-		// The nominations are gone either way; a minted fact left
-		// behind is clutter in the user's own store, not a share.
-		fix.Warning = res.Warning
-		fix.Withdrawn = withdraw
+	if len(stale) > 0 {
+		fix.Warning = deleteStale(pub, ib, stale)
 	}
-
 	if err := ib.markPassDone(readNominationsPass); err != nil {
 		return fix, err
 	}
@@ -202,20 +204,65 @@ func FixReadNominations(pub sharing.Publisher) (ReadNominationFix, error) {
 	return fix, nil
 }
 
-// labelsPending is readLabelsPending; a test replaces it to stand in for
-// a backfill that an open could not finish.
-var labelsPending = readLabelsPending
-
-// readLabelsPending reports whether the store at dbPath has yet to label
-// every earlier read (store.ReadLabelsPending). Opening it runs the
-// backfill, so this is false unless that open could not finish it.
-func readLabelsPending(dbPath string) (bool, error) {
-	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+// deleteStale deletes the facts written for nominations from their
+// reads, as Forget deletes a forgotten nomination's: unless a nomination
+// still names one or a share placed it somewhere. It returns a warning
+// when some could not be deleted.
+func deleteStale(pub sharing.Publisher, ib *DB, stale []string) string {
+	items, err := ib.List("")
 	if err != nil {
-		return false, err
+		return fmt.Sprintf("the text written from reads for %d nominations was kept: %v", len(stale), err)
 	}
-	defer memDB.Close()
-	return memDB.Store.ReadLabelsPending()
+	held := map[string]bool{}
+	for _, it := range items {
+		for _, id := range it.SourceIDs {
+			held[id] = true
+		}
+		for _, id := range it.ShipIDs {
+			held[id] = true
+		}
+		held[it.DistilledID], held[it.PlacedID] = true, true
+	}
+	var free []string
+	seen := map[string]bool{}
+	for _, id := range stale {
+		if id != "" && !held[id] && !seen[id] {
+			seen[id] = true
+			free = append(free, id)
+		}
+	}
+	if _, _, err := pub.DeleteUnshared(free); err != nil {
+		return fmt.Sprintf("some of the %d facts written from reads for nominations could not be deleted: %v", len(free), err)
+	}
+	return ""
+}
+
+// lockReplaySegments takes the lock of every unfinished segment of the
+// replay under way, so no segment is scanned meanwhile, and returns what
+// releases them; nil, holding none, when one is taken already.
+func lockReplaySegments(root string) func() {
+	var held []func()
+	release := func() {
+		for _, f := range held {
+			f()
+		}
+	}
+	r := Replay(root)
+	if r == nil {
+		return release
+	}
+	for i, s := range r.Segments {
+		if s.Done {
+			continue
+		}
+		f := trySegmentLock(root, i)
+		if f == nil {
+			release()
+			return nil
+		}
+		held = append(held, f)
+	}
+	return release
 }
 
 // factsByID loads the source facts of items from the store at dbPath,
@@ -248,108 +295,6 @@ func factsByID(dbPath string, items []Item) (map[string]types.Fact, error) {
 		out[string(f.ID)] = f
 	}
 	return out, nil
-}
-
-// timeSpan is a stretch of history, as a replay segment reads it: the
-// facts after From and no later than Until.
-type timeSpan struct{ From, Until time.Time }
-
-// spanOf is the stretch of history the facts ids name span, from just
-// before the earliest: a replay's cursor is exclusive and tells apart
-// instants only to about a millisecond (see sameInstant). ok is false
-// when the store holds none of them.
-func spanOf(ids []string, facts map[string]types.Fact) (timeSpan, bool) {
-	var s timeSpan
-	ok := false
-	for _, id := range ids {
-		f, found := facts[id]
-		if !found {
-			continue
-		}
-		ts := f.Timestamp.UTC()
-		if !ok || ts.Before(s.From) {
-			s.From = ts
-		}
-		if !ok || ts.After(s.Until) {
-			s.Until = ts
-		}
-		ok = true
-	}
-	s.From = s.From.Add(-time.Second)
-	return s, ok
-}
-
-// queueRenomination has a replay read spans again, so a scan nominates
-// what they hold afresh. Spans that overlap are read as one. A replay
-// already under way keeps its range and progress and gains the spans
-// as segments of its own, unless a segment of it still to be read
-// covers one; with none, a replay of just the spans starts. Like any
-// replay it only nominates. It returns how many segments it added.
-func queueRenomination(root, dbPath string, spans []timeSpan) (int, error) {
-	spans = mergeSpans(spans)
-	if len(spans) == 0 {
-		return 0, nil
-	}
-	// One read of the store covers every span (they are merged and in
-	// order), rather than one read from each span's start.
-	stamps, err := factTimes(dbPath, spans[0].From, spans[len(spans)-1].Until)
-	if err != nil {
-		return 0, err
-	}
-	segs := make([]ReplaySegment, 0, len(spans))
-	for _, s := range spans {
-		n := 0
-		for _, t := range stamps {
-			if t.After(s.From) && !t.After(s.Until) {
-				n++
-			}
-		}
-		// Nominate only, whatever replay it joins: what it withdrew was
-		// waiting for review, and goes back to review.
-		segs = append(segs, ReplaySegment{From: s.From, Until: s.Until, Cursor: s.From, Total: n, NominateOnly: true})
-	}
-
-	replayMu.Lock()
-	defer replayMu.Unlock()
-	cur := readReplay(root)
-	if cur == nil {
-		r := ReplayState{From: segs[0].From, Until: segs[len(segs)-1].Until, Segments: segs}
-		return len(segs), saveReplay(root, r)
-	}
-	added := 0
-	for _, seg := range segs {
-		// A segment still to scan covers the span only if it, too, keeps
-		// what it finds in review: one of a sharing replay would share the
-		// moment this pass withdrew from review.
-		covered := slices.ContainsFunc(cur.Segments, func(s ReplaySegment) bool {
-			return !s.Done && (s.NominateOnly || !cur.AutoShare) &&
-				!s.Cursor.After(seg.From) && !s.Until.Before(seg.Until)
-		})
-		if !covered {
-			cur.Segments = append(cur.Segments, seg)
-			added++
-		}
-	}
-	if added == 0 {
-		return 0, nil
-	}
-	return added, saveReplay(root, *cur)
-}
-
-// mergeSpans sorts spans and joins those that overlap.
-func mergeSpans(spans []timeSpan) []timeSpan {
-	sort.Slice(spans, func(i, j int) bool { return spans[i].From.Before(spans[j].From) })
-	var out []timeSpan
-	for _, s := range spans {
-		if n := len(out); n > 0 && !s.From.After(out[n-1].Until) {
-			if s.Until.After(out[n-1].Until) {
-				out[n-1].Until = s.Until
-			}
-			continue
-		}
-		out = append(out, s)
-	}
-	return out
 }
 
 // passDone reports whether the one-time pass name has finished here.

@@ -168,8 +168,8 @@ func fixReadNominations(ws sharingWorkspace) {
 		return
 	}
 	if fix.Changed() {
-		log.Printf("shmem: took reads out of %s's nominations: %d trimmed, %d discarded, %d merged, %d withdrawn (%d stretches queued to nominate again)",
-			ws.Scope.User, len(fix.Trimmed), len(fix.Discarded), len(fix.Merged), len(fix.Withdrawn), fix.Renominate)
+		log.Printf("shmem: took reads out of %s's nominations: %d trimmed, %d discarded, %d merged, %d to be rewritten by the next scan",
+			ws.Scope.User, len(fix.Trimmed), len(fix.Discarded), len(fix.Merged), len(fix.Rewrite))
 	}
 	if fix.Warning != "" {
 		log.Printf("shmem: taking reads out of %s's nominations: %s", ws.Scope.User, fix.Warning)

@@ -129,14 +129,6 @@ func backfillReadKind(db *sql.DB) error {
 	}
 }
 
-// ReadLabelsPending reports whether the read-label backfill has yet to
-// finish on this store, so some earlier read may still lack its label.
-func (s *FactStore) ReadLabelsPending() (bool, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return backfillPending(s.db, readKindResumeTable)
-}
-
 // readKindCandidates selects, in a rowid range, the facts not labelled
 // yet that might be reads: a superset of what readfact.IsReadCapture
 // accepts, so the Go check reads only these. Every read capture names

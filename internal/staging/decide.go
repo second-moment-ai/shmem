@@ -341,6 +341,9 @@ func ResolveNominationID(root, id string) (factIDs []string, target string, err 
 	if it.Status != StatusStaged {
 		return nil, "", mark(ErrNotStaged, "%s is already %s", id, it.Status)
 	}
+	if it.NeedsRewrite() {
+		return nil, "", mark(ErrNotStaged, "%s is being rewritten without the reads it held (an agent asking shmem for memory), which are never shared; the next scan writes it again, then it can be shared", id)
+	}
 	return it.Shipping(), it.Aim(), nil
 }
 
