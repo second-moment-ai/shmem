@@ -25,7 +25,7 @@ Uses multi-index retrieval: keyword BM25, temporal recency, and a local dense-em
 
 ### Time arguments
 
-Every time argument (`since`, `before`, `now`) on `recall_memory`, `ask_memory`, `distill_facts`, `share_log`, and `scan_shares` takes the same formats: an RFC3339 time; a date, `YYYY-MM-DD` or `YYYY/MM/DD`, optionally with `HH:MM` or `HH:MM:SS`; or a window back from now (`30m`, `48h`, `7d`, `2w`, or a Go duration such as `1h30m`). A value in none of these forms is an error.
+Every time argument (`since`, `before`, `now`) on `recall_memory`, `ask_memory`, `distill_facts`, `share_log`, and `scan_shares` takes the same formats: a date, `YYYY-MM-DD` or `YYYY/MM/DD`, optionally with a time (`HH:MM` or `HH:MM:SS`) and a time zone (`Z` or an offset such as `-08:00`), which covers RFC3339; or a window back from now (`30m`, `48h`, `7d`, `2w`, or a Go duration such as `1h30m`). A value in none of these forms is an error.
 
 Times are UTC on every server, local or hosted: a date or time without an offset is read as UTC, so `2026-12-01` is midnight UTC. An agent should convert a local time to UTC first, or give an RFC3339 offset; the server instructions and every time argument's description say so.
 
