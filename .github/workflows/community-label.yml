@@ -8,17 +8,19 @@
 # membership is private as a plain CONTRIBUTOR. Bots (Dependabot and the like)
 # are skipped.
 #
-# Pull requests need pull_request_target: a pull_request run from a fork gets
-# a read-only token and could not add the label. This job never checks out or
-# runs the pull request's code, and the only event values it reads (number,
-# author login and type) reach the shell through env, not template expansion.
+# Issues are labeled as they are opened. Pull requests are labeled by an
+# hourly sweep instead: a pull_request run from a fork gets a read-only token,
+# and GitHub blocks pull_request_target on public repositories by default.
+# The sweep reads only PR metadata from the API and never checks out PR code.
+# It labels each PR at most once, so removing the label by hand sticks.
 name: Community label
 
 on:
   issues:
     types: [opened]
-  pull_request_target:  # zizmor: ignore[dangerous-triggers] no checkout; reads only number and author
-    types: [opened]
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
 
 permissions: {}
 
@@ -29,28 +31,61 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      - name: Label if the author is outside the team
+      - name: Label items whose author is outside the team
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
-          AUTHOR: ${{ github.event.issue.user.login || github.event.pull_request.user.login }}
-          AUTHOR_TYPE: ${{ github.event.issue.user.type || github.event.pull_request.user.type }}
+          EVENT: ${{ github.event_name }}
+          NUMBER: ${{ github.event.issue.number }}
+          AUTHOR: ${{ github.event.issue.user.login }}
+          AUTHOR_TYPE: ${{ github.event.issue.user.type }}
         run: |
           set -euo pipefail
-          if [ "$AUTHOR_TYPE" = "Bot" ]; then
-            echo "$AUTHOR is a bot; not labeling."
+          label_if_community() {  # number login type
+            if [ "$3" = "Bot" ]; then
+              echo "#$1: $2 is a bot; skipping."
+              return
+            fi
+            # admin and maintain report as admin and write here; a
+            # non-collaborator reports read (public repo) or none.
+            # A 404 means no access at all; any other failure (5xx, rate
+            # limit) is not an answer, so skip and let a later run retry.
+            local perm err
+            if ! perm=$(gh api "repos/$REPO/collaborators/$2/permission" --jq .permission 2>"$RUNNER_TEMP/err"); then
+              err=$(cat "$RUNNER_TEMP/err")
+              case "$err" in
+                *"HTTP 404"*) perm=none ;;
+                *) echo "::warning::#$1: permission check for $2 failed ($err); skipping."; return ;;
+              esac
+            fi
+            case "$perm" in
+              admin|write) echo "#$1: $2 has $perm access; skipping." ;;
+              *)
+                echo "#$1: $2 has $perm access; labeling community."
+                gh api "repos/$REPO/issues/$1/labels" -f 'labels[]=community' >/dev/null
+                ;;
+            esac
+          }
+          if [ "$EVENT" = "issues" ]; then
+            label_if_community "$NUMBER" "$AUTHOR" "$AUTHOR_TYPE"
             exit 0
           fi
-          # admin and maintain report as admin and write here; a
-          # non-collaborator reports read (public repo) or none.
-          perm=$(gh api "repos/$REPO/collaborators/$AUTHOR/permission" --jq .permission 2>/dev/null || echo none)
-          case "$perm" in
-            admin|write)
-              echo "$AUTHOR has $perm access; not labeling."
-              ;;
-            *)
-              echo "$AUTHOR has $perm access; labeling #$NUMBER community."
-              gh api "repos/$REPO/issues/$NUMBER/labels" -f 'labels[]=community' >/dev/null
-              ;;
-          esac
+          # Open PRs created in the last six hours and not yet labeled. The
+          # window outlasts a few delayed or skipped hourly runs and keeps
+          # the sweep from revisiting old PRs; a PR whose label a maintainer
+          # already removed is left alone.
+          since=$(date -u -d '6 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          gh api --paginate "repos/$REPO/pulls?state=open&sort=created&direction=desc&per_page=100" \
+            --jq ".[] | select(.created_at >= \"$since\") | select(all(.labels[]; .name != \"community\")) | \"\\(.number) \\(.user.login) \\(.user.type)\"" |
+          while read -r num login type; do
+            if ! removed=$(gh api --paginate "repos/$REPO/issues/$num/events" \
+                 --jq '.[] | select(.event == "unlabeled" and .label.name == "community") | .id'); then
+              echo "::warning::#$num: could not read its events; skipping."
+              continue
+            fi
+            if [ -n "$removed" ]; then
+              echo "#$num: community label was removed by hand; skipping."
+              continue
+            fi
+            label_if_community "$num" "$login" "$type"
+          done
