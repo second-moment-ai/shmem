@@ -117,7 +117,7 @@ func Retarget(root, id, to, defaultTarget string, norm func(string) string, acto
 		}
 	}
 
-	r, err := conn.ExecContext(ctx, `UPDATE items SET target_override = ? WHERE id = ? AND status = ?`, override, id, StatusStaged)
+	r, err := conn.ExecContext(ctx, `UPDATE staging_items SET target_override = ? WHERE id = ? AND status = ?`, override, id, StatusStaged)
 	if err != nil {
 		return res, err
 	}

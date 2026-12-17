@@ -4,6 +4,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/store"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -158,8 +162,11 @@ func TestStagingSchemaVersionGuard(t *testing.T) {
 	}
 	d.Close()
 
+	// Staging is a table of the account database, whose schema version
+	// is the fact store's.
+	dbFile := filepath.Join(root, "db", "facts", "shmem.db")
 	setUV := func(v int) {
-		conn, err := sql.Open("sqlite", Path(root))
+		conn, err := sql.Open("sqlite", dbFile)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -168,28 +175,76 @@ func TestStagingSchemaVersionGuard(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	readUV := func() int {
-		conn, err := sql.Open("sqlite", Path(root))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
-		var v int
-		if err := conn.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
-			t.Fatal(err)
-		}
-		return v
+	if _, err := os.Stat(Path(root)); err == nil {
+		t.Error("a new staging store should not create staging.db")
 	}
 
-	if got := readUV(); got != CurrentSchemaVersion {
-		t.Fatalf("fresh store user_version = %d, want %d", got, CurrentSchemaVersion)
-	}
-
-	setUV(CurrentSchemaVersion + 1)
+	setUV(store.CurrentSchemaVersion + 1)
 	if _, err := Open(root); err == nil {
 		t.Fatal("expected Open to refuse a newer-stamped store")
 	} else if !contains(err.Error(), "newer version of shmem") {
 		t.Fatalf("wrong refusal: %v", err)
+	}
+}
+
+// legacySchema is staging.db's schema as releases before the account
+// database wrote it: the same tables under their older names.
+var legacySchema = legacyNames.Replace(schema)
+
+// A pass an older release recorded as done in staging.db is still done
+// once the nominations are in the database, and goes back with them on a
+// revert.
+func TestStagingPassesImportAndRevert(t *testing.T) {
+	root := t.TempDir()
+	conn, err := sql.Open("sqlite", Path(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(legacySchema + `PRAGMA user_version = 5;
+		INSERT INTO items (id, created, span_hash, source_ids, target) VALUES ('n-old', '2026-01-01T00:00:00Z', 'h', '["a"]', 'eng');
+		INSERT INTO passes (name, done) VALUES ('` + readNominationsPass + `', '2026-01-02T00:00:00Z');`); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+
+	d, err := Open(root)
+	if err != nil {
+		t.Fatalf("open a v5 staging.db: %v", err)
+	}
+	done, err := d.passDone(readNominationsPass)
+	d.Close()
+	if err != nil || !done {
+		t.Fatalf("pass done = %v, %v; want the imported pass", done, err)
+	}
+
+	loc := projects.LocationOf(root)
+	if wrote, err := Revert(loc); err != nil || !wrote {
+		t.Fatalf("revert = %v, %v", wrote, err)
+	}
+	conn, err = sql.Open("sqlite", Path(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var items, passes, version int
+	if err := conn.QueryRow(`SELECT (SELECT count(*) FROM items), (SELECT count(*) FROM passes)`).Scan(&items, &passes); err != nil {
+		t.Fatal(err)
+	}
+	conn.QueryRow(`PRAGMA user_version`).Scan(&version)
+	if items != 1 || passes != 1 || version != legacySchemaVersion {
+		t.Errorf("reverted staging.db: %d items, %d passes, version %d; want 1, 1, %d", items, passes, version, legacySchemaVersion)
+	}
+	acct, err := sql.Open("sqlite", loc.StoreFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer acct.Close()
+	var left int
+	if err := acct.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name IN ('staging_items', 'staging_passes')`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 {
+		t.Errorf("%d staging tables left in the database after a revert", left)
 	}
 }
 
@@ -212,7 +267,7 @@ func TestStagingShipIDs(t *testing.T) {
 	}
 	// The v2 schema: the current one without the v3 columns.
 	var lines []string
-	for _, line := range strings.Split(schema, "\n") {
+	for _, line := range strings.Split(legacySchema, "\n") {
 		if strings.Contains(line, "ship_ids") || strings.Contains(line, "form ") || strings.Contains(line, "hide ") || strings.Contains(line, "siblings ") || strings.Contains(line, "narrated_why") || strings.Contains(line, "target_override") {
 			continue
 		}

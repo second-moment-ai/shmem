@@ -2,7 +2,7 @@ package staging
 
 import (
 	"fmt"
-	"os"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"slices"
 
 	"github.com/second-moment-ai/shmem/internal/shares"
@@ -386,7 +386,7 @@ func NominationCollapsesTools(root, id string) bool {
 // logs (part of the span left out at share time) keeps its first-line
 // title. Returns how many entries it wrote.
 func BackfillShareTitles(root string) (int, error) {
-	if _, err := os.Stat(Path(root)); err != nil {
+	if !Exists(projects.LocationOf(root)) {
 		return 0, nil // no staging: nothing was ever nominated here
 	}
 	ib, err := Open(root)
