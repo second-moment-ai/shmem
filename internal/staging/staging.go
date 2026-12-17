@@ -191,10 +191,19 @@ func (it Item) shipForm() string {
 // redaction or a narration) rather than its span as-is.
 func (it Item) Minted() bool { return it.DistilledID != "" || len(it.ShipIDs) > 0 }
 
+// NeedsRewrite reports a redacted or narrated nomination whose text is
+// gone, for a scan to write again from its span (rewritePending): one
+// FixReadNominations took reads out of. It ships nothing until then,
+// never its span as is, which its form says must not ship.
+func (it Item) NeedsRewrite() bool { return it.Form != "" && !it.Minted() }
+
 // Shipping is the facts sharing the item places: its distilled fact,
-// else its redacted or narrated span, else its span as-is.
+// else its redacted or narrated span, else its span as-is; nothing
+// while it waits to be rewritten (NeedsRewrite).
 func (it Item) Shipping() []string {
 	switch {
+	case it.NeedsRewrite():
+		return nil
 	case it.DistilledID != "":
 		return []string{it.DistilledID}
 	case len(it.ShipIDs) > 0:
@@ -237,7 +246,12 @@ func Path(root string) string { return filepath.Join(root, "staging.db") }
 // v4: target_override, the target the user chose for a nomination. An
 // older binary would ignore it and share the nomination to the target
 // it was nominated for, not the one the user chose.
-const CurrentSchemaVersion = 4
+//
+// v5: a redacted or narrated nomination waiting to be rewritten
+// (Item.NeedsRewrite: a form, and nothing minted yet), which ships
+// nothing. An older binary would read it as a span to share as is, and
+// share it unredacted.
+const CurrentSchemaVersion = 5
 
 // Open opens (creating if needed) the staging store under a shmem root.
 func Open(root string) (*DB, error) {
@@ -356,6 +370,12 @@ CREATE TABLE IF NOT EXISTS items (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_items_span_target ON items(span_hash, target);
 CREATE INDEX IF NOT EXISTS idx_items_status ON items(status, created);
+-- One-time passes over the items, by name: a row means the pass is done.
+-- Added IF NOT EXISTS, which older binaries ignore (see CurrentSchemaVersion).
+CREATE TABLE IF NOT EXISTS passes (
+	name TEXT PRIMARY KEY,
+	done TEXT NOT NULL -- RFC3339Nano UTC
+);
 `
 
 // Close closes the staging.

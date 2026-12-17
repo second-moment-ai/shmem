@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -36,7 +37,7 @@ func (f *joinFixture) add(id, q string, offset time.Duration, r Read) {
 	if r.Surface == "" {
 		r.Surface = SurfaceCLI
 	}
-	r.QueryHash = HashQuery(q)
+	r.CLIJoinHash = HashCLIJoin(q)
 	r.Time = f.base.Add(offset)
 	if err := insertRead(f.d, &r, "succeeded"); err != nil {
 		f.t.Fatal(err)
@@ -45,7 +46,7 @@ func (f *joinFixture) add(id, q string, offset time.Duration, r Read) {
 
 func (f *joinFixture) join(toolUse, q string) string {
 	f.t.Helper()
-	id, err := JoinCLIRead(f.d.db, toolUse, "S", "c1", HashQuery(q), f.base)
+	id, err := JoinCLIRead(f.d.db, toolUse, "S", "c1", HashCLIJoin(q), f.base)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func TestRecordCLIReadJoin_ParsedFirst(t *testing.T) {
 	f := newJoinFixture(t)
 	f.add("r_Q", "computed", -2*time.Minute, Read{SessionID: "S"})
 	f.add("r_a", "a", -time.Minute, Read{SessionID: "S"})
-	RecordCLIReadJoin(f.dir, "toolu_X", "S", "c1", []string{"", HashQuery("a")})
+	RecordCLIReadJoin(f.dir, "toolu_X", "S", "c1", []string{"", HashCLIJoin("a")})
 	for _, id := range []string{"r_Q", "r_a"} {
 		if tu := f.joinedTo(id); tu != "toolu_X" {
 			t.Errorf("%s joined to %q, want toolu_X", id, tu)
@@ -187,5 +188,49 @@ func TestJoinCLIRead_RemoteAnswered(t *testing.T) {
 	}
 	if tu := f.joinedTo("r_mcp"); tu != "" {
 		t.Errorf("the MCP read was joined to %q", tu)
+	}
+}
+
+// A read's returned facts are found by the tool call that made it: cited
+// facts first, then in the order returned, capped; another call's read
+// and a call with no read give nothing.
+func TestReturnedByToolUse(t *testing.T) {
+	d, dir := openTest(t)
+	for _, r := range []Read{
+		{ID: "r_a", Surface: SurfaceMCP, ToolUseID: "toolu_a"},
+		{ID: "r_b", Surface: SurfaceMCP, ToolUseID: "toolu_b"},
+	} {
+		if err := insertRead(d, &r, "succeeded"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct {
+		read, fact string
+		rank       any
+		cited      int
+	}{
+		{"r_a", "f1", 1, 0}, {"r_a", "f2", 2, 1}, {"r_a", "f3", 3, 0},
+		{"r_a", "f4", nil, 1}, {"r_b", "g1", 1, 0},
+	} {
+		if _, err := d.db.Exec(`INSERT INTO retrievals(fact_id, event_type, read_id, rank, cited) VALUES (?, 'ask', ?, ?, ?)`,
+			row.fact, row.read, row.rank, row.cited); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := ReturnedByToolUse(d.db, "toolu_a", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "f2 f4 f1 f3"; strings.Join(got, " ") != want {
+		t.Errorf("returned = %v, want %s", got, want)
+	}
+	if got := LoadReturnedByToolUse(dir, "toolu_a", 2); strings.Join(got, " ") != "f2 f4" {
+		t.Errorf("capped = %v", got)
+	}
+	if got := LoadReturnedByToolUse(dir, "toolu_none", 10); len(got) != 0 {
+		t.Errorf("no read: %v", got)
+	}
+	if got := LoadReturnedByToolUse(dir, "", 10); len(got) != 0 {
+		t.Errorf("no tool use id: %v", got)
 	}
 }

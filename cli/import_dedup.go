@@ -11,7 +11,7 @@ import (
 // importKeyMeta is the metadata key holding an importer's stable id for a
 // record. It lives in metadata rather than the fact's dedup_key, which the
 // sync layer reads as already queued for push.
-const importKeyMeta = "import_key"
+const importKeyMeta = types.MetaImportKey
 
 // sameTurnWindow bounds how far apart in time a stored fact and an
 // imported fact can be and still be the same turn. A hook stamps a fact
@@ -41,13 +41,19 @@ const sameTurnWindow = 10 * time.Minute
 // and transcript content the hooks never stored (an assistant message
 // between tool calls, a turn whose capture failed) still comes in.
 type importDedup struct {
-	keys     map[string]bool
-	hashes   map[uint64]bool
+	keys     map[string]types.FactID
+	hashes   map[uint64]types.FactID
 	sessions map[string][]*storedTurn
+	// ids holds every stored fact's id, and snapIDs maps a stored
+	// snapshot fact's snapshot_id (full UUIDs only) to its id, so a
+	// snapshot's parent link can name a fact loaded before this run.
+	ids     map[types.FactID]bool
+	snapIDs map[string]types.FactID
 }
 
 // storedTurn is a stored fact that an imported fact may duplicate.
 type storedTurn struct {
+	id      types.FactID
 	content string
 	source  types.Source
 	ts      time.Time
@@ -55,7 +61,8 @@ type storedTurn struct {
 }
 
 func newImportDedup() *importDedup {
-	return &importDedup{keys: map[string]bool{}, hashes: map[uint64]bool{}, sessions: map[string][]*storedTurn{}}
+	return &importDedup{keys: map[string]types.FactID{}, hashes: map[uint64]types.FactID{}, sessions: map[string][]*storedTurn{},
+		ids: map[types.FactID]bool{}, snapIDs: map[string]types.FactID{}}
 }
 
 // loadImportDedup seeds an importDedup from every fact in memDB.
@@ -66,16 +73,41 @@ func loadImportDedup(memDB *db.MemoryDB) (*importDedup, error) {
 	}
 	d := newImportDedup()
 	for _, f := range existing {
-		if k := f.Metadata[importKeyMeta]; k != "" {
-			d.keys[k] = true
+		d.ids[f.ID] = true
+		// Only a snapshot import's own facts stand for a snapshot id: their
+		// import_key, stamped like snapshot_id, says so. A snapshot_id some
+		// other write left on a fact (a caller could set the key before it
+		// was stamped, and facts never change) is ignored, so it cannot claim
+		// a later page's parent or shadow the real one.
+		if old := f.Metadata[types.MetaSnapshotID]; types.ValidFactID(old) && strings.HasPrefix(f.Metadata[importKeyMeta], snapshotImportKeyPrefix) {
+			if _, dup := d.snapIDs[old]; !dup {
+				d.snapIDs[old] = f.ID
+			}
 		}
-		d.hashes[dedupHash(f.Content, f.Timestamp)] = true
+		if k := f.Metadata[importKeyMeta]; k != "" {
+			d.keys[k] = f.ID
+		}
+		d.hashes[dedupHash(f.Content, f.Timestamp)] = f.ID
 		// Only live captures stand for turns. An earlier import's fact is
 		// already caught by its hash; as a stored turn it would also absorb
 		// a real repeat of itself in a later stretch of the session.
 		if sid := f.Metadata["session_id"]; sid != "" && f.Metadata["imported_from"] == "" {
-			d.sessions[sid] = append(d.sessions[sid], &storedTurn{content: f.Content, source: f.Source, ts: f.Timestamp})
+			d.sessions[sid] = append(d.sessions[sid], &storedTurn{id: f.ID, content: f.Content, source: f.Source, ts: f.Timestamp})
 		}
+	}
+	return d, nil
+}
+
+// loadImportKeys seeds an importDedup from the stored import keys that
+// start with prefix, and nothing else (see openKeyedImportSink).
+func loadImportKeys(memDB *db.MemoryDB, prefix string) (*importDedup, error) {
+	keys, err := memDB.Store.ImportKeys(prefix)
+	if err != nil {
+		return nil, err
+	}
+	d := newImportDedup()
+	for k, id := range keys {
+		d.keys[k] = id
 	}
 	return d, nil
 }
@@ -83,22 +115,59 @@ func loadImportDedup(memDB *db.MemoryDB) (*importDedup, error) {
 // seen reports whether f is already in the store, or earlier in this
 // import run, and records it as seen otherwise.
 func (d *importDedup) seen(f types.Fact) bool {
-	if k := f.Metadata[importKeyMeta]; k != "" {
-		if d.keys[k] {
-			return true
+	_, dup := d.match(f)
+	return dup
+}
+
+// storedParent resolves a snapshot parent link that names no fact in the
+// file being imported: a stored fact an earlier snapshot import loaded
+// from that id, or a stored fact with that id (a snapshot loaded back into
+// the store that exported it). Short ids are never matched, since they
+// repeat across stores.
+func (d *importDedup) storedParent(old string) (types.FactID, bool) {
+	if !types.ValidFactID(old) {
+		return "", false
+	}
+	if id, ok := d.snapIDs[old]; ok {
+		return id, true
+	}
+	if d.ids[types.FactID(old)] {
+		return types.FactID(old), true
+	}
+	return "", false
+}
+
+// match is seen that also returns the id of the fact f duplicates: the
+// stored fact, or the earlier fact of this run that will be inserted. The
+// key and hash are recorded against that id, never against a skipped
+// fact's own id, which is never inserted, so a later duplicate is matched
+// to a fact that exists.
+func (d *importDedup) match(f types.Fact) (types.FactID, bool) {
+	k := f.Metadata[importKeyMeta]
+	if k != "" {
+		if id, ok := d.keys[k]; ok {
+			return id, true
 		}
-		d.keys[k] = true
 	}
 	key := dedupHash(f.Content, f.Timestamp)
-	if d.hashes[key] {
-		return true
+	id, dup := d.hashes[key]
+	if !dup {
+		if t := d.sameTurn(f); t != nil {
+			t.used = true
+			id, dup = t.id, true
+		}
 	}
-	d.hashes[key] = true
-	if t := d.sameTurn(f); t != nil {
-		t.used = true
-		return true
+	if !dup {
+		id = f.ID
 	}
-	return false
+	if k != "" {
+		d.keys[k] = id
+	}
+	d.hashes[key] = id
+	if dup {
+		return id, true
+	}
+	return "", false
 }
 
 // sameTurn returns the unused stored fact that records the same turn as f,

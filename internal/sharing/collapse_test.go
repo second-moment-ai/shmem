@@ -129,7 +129,7 @@ func TestShipContentCollapsesOnlyToolCalls(t *testing.T) {
 
 func TestShareKeepsToolOutputUnlessCollapsing(t *testing.T) {
 	p, _ := newTestPublisher(t)
-	content := "[Bash] shmem ask \"why\"\nNo facts matched."
+	content := "[Bash] go test ./...\nok  shmem 0.4s"
 	tool := insertToolFact(t, p, content)
 
 	res, err := p.Share([]string{string(tool)}, "team-memories")

@@ -257,8 +257,8 @@ func TestStagingTargetOverrideMigrates(t *testing.T) {
 	defer conn.Close()
 	var v int
 	conn.QueryRow("PRAGMA user_version").Scan(&v)
-	if v != 4 {
-		t.Errorf("user_version = %d; want 4", v)
+	if v != CurrentSchemaVersion {
+		t.Errorf("user_version = %d; want %d", v, CurrentSchemaVersion)
 	}
 }
 

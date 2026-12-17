@@ -61,6 +61,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/shares"
@@ -189,6 +190,9 @@ func (p Publisher) Share(factIDs []string, target string) (Result, error) {
 
 	srcFacts, err := p.getFacts(factIDs)
 	if err != nil {
+		return Result{}, err
+	}
+	if err := RefuseReads(srcFacts); err != nil {
 		return Result{}, err
 	}
 
@@ -971,8 +975,12 @@ func (p Publisher) mintFiltered(srcFacts []types.Fact, filtered []string) ([]typ
 			continue
 		}
 		redacted := p.standIn(f, filtered[i], "share-filter")
-		if df := f.Metadata["distilled_from"]; df != "" {
-			redacted.Metadata["distilled_from"] = df
+		// Provenance carries over: a redacted revision is still the
+		// edited copy of its original (see ShippedAs).
+		for _, k := range []string{"distilled_from", MetaEditedFrom} {
+			if v := f.Metadata[k]; v != "" {
+				redacted.Metadata[k] = v
+			}
 		}
 		if err := p.insertLocal(redacted); err != nil {
 			return nil, nil, nil, fmt.Errorf("minting redacted fact failed: %w", err)
@@ -1329,6 +1337,29 @@ func (p Publisher) SpanOf(factID, target string) []string {
 // ErrFactNotFound is returned (wrapped) when a fact id names no fact in
 // the Publisher's root, as distinct from a failure to read the store.
 var ErrFactNotFound = errors.New("fact not found")
+
+// ErrReadNotShareable is why a share of a read fact is refused.
+var ErrReadNotShareable = errors.New("reads are not shared")
+
+// RefuseReads returns an error naming the read facts among facts, if any:
+// a read (an agent asking shmem for memory) stays in its owner's account,
+// since its answer can quote facts others shared with them
+// (readfact.Shareable).
+func RefuseReads(facts []types.Fact) error {
+	var ids []string
+	for _, f := range facts {
+		if !readfact.Shareable(f.Metadata) {
+			ids = append(ids, string(f.ID))
+		}
+	}
+	switch len(ids) {
+	case 0:
+		return nil
+	case 1:
+		return fmt.Errorf("%w: fact %s is a read, an agent asking shmem for memory, and reads stay in your own account (the answer can quote what others shared with you); share the facts it was answered from instead", ErrReadNotShareable, ids[0])
+	}
+	return fmt.Errorf("%w: facts %s are reads, an agent asking shmem for memory, and reads stay in your own account (the answers can quote what others shared with you); share the facts they were answered from instead", ErrReadNotShareable, strings.Join(ids, ", "))
+}
 
 // getFacts loads facts by id from the local store, erroring on any
 // missing id (ErrFactNotFound).

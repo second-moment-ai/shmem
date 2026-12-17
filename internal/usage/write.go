@@ -84,7 +84,7 @@ type Read struct {
 	TotalMs        int64
 	NRetrieved     int
 	NCited         int
-	QueryHash      string // HashQuery of the question or query; "" stored as NULL
+	CLIJoinHash    string // CLI reads only: HashCLIJoin of the question or query, for JoinCLIRead; "" stored as NULL
 	Cites          []Cite
 }
 
@@ -308,12 +308,12 @@ func InsertRead(x DBTX, r *Read, row LogRow) error {
 	}
 	if _, err := x.Exec(`INSERT INTO activity_log (timestamp, ts_ms, event_type, status, caller_user, caller_agent,
 		read_id, surface, session_id, session_source, tool_use_id, cwd_hash, branch, project, cross_user,
-		abstain_reason, model, retrieval_ms, synthesis_ms, total_ms, n_retrieved, n_cited, query_hash)
+		abstain_reason, model, retrieval_ms, synthesis_ms, total_ms, n_retrieved, n_cited, cli_join_hash)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		row.Timestamp, row.TsMs, row.EventType, row.Status, row.CallerUser, row.CallerAgent,
 		r.ID, r.Surface, r.SessionID, r.SessionSource, r.ToolUseID, r.CwdHash, r.Branch, r.Project, cross,
 		abstain, r.Model, nullMs(r.RetrievalMs), nullMs(r.SynthesisMs), r.TotalMs, r.NRetrieved, r.NCited,
-		nullStr(r.QueryHash)); err != nil {
+		nullStr(r.CLIJoinHash)); err != nil {
 		return err
 	}
 	if r.SessionID != "" && (r.SessionSource == SessionClient || r.SessionSource == SessionEnv) {
@@ -381,12 +381,12 @@ func nullStr(s string) any {
 	return s
 }
 
-// HashQuery is the stored form of a read's question or query: the first
-// 16 hex characters of the SHA-256 of its words, lowercased and joined by
-// single spaces, so the same question typed with different spacing or
-// case hashes alike. It lets a Bash tool call be matched to the read it
-// made. "" for a blank query.
-func HashQuery(q string) string {
+// HashCLIJoin is a CLI read's cli_join_hash: the first 16 hex characters
+// of the SHA-256 of its question's or query's words, lowercased and joined
+// by single spaces, so the same question typed with different spacing or
+// case hashes alike. Its only use is the tiebreak in JoinCLIRead, which
+// links a Bash tool call to the read it made. "" for a blank query.
+func HashCLIJoin(q string) string {
 	norm := strings.Join(strings.Fields(strings.ToLower(q)), " ")
 	if norm == "" {
 		return ""

@@ -13,7 +13,6 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/projects"
-	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -26,7 +25,9 @@ import (
 // (owner_user, caller_user, caller_agent, project, dedup_key) are not read:
 // whoever imports a snapshot owns what they import, and --project decides
 // where it lands. Metadata keys holding the exporting store's local state
-// are dropped too (see snapshotLocalKeys).
+// are dropped too (see snapshotLocalKeys), as are the keys shmem stamps
+// itself (types.StampedMetaKey). The provenance stamps (stamp_*) describe
+// the fact, not the exporting store, so they are kept.
 type snapshotRecord struct {
 	ID        string                     `json:"id"`
 	Content   string                     `json:"content"`
@@ -85,12 +86,12 @@ func runImportSnapshot(args []string, targetProject string, dryRun bool) error {
 		f.Content = out
 		filtered = append(filtered, f)
 	}
-
 	sink, dbPath, err := openUnifiedImportSink(dryRun)
 	if err != nil {
 		return err
 	}
 	defer sink.Close()
+	remapSnapshotParents(filtered, sink.dedup.storedParent)
 
 	imported, dupes, err := sink.AddBatch(shmemProject, filtered, dryRun)
 	if err != nil {
@@ -122,6 +123,37 @@ func runImportSnapshot(args []string, targetProject string, dryRun bool) error {
 	return nil
 }
 
+// remapSnapshotParents points each fact's types.MetaParentFactID, which
+// holds an id from the exporting store, at the id the parent was given on
+// import. A parent not among facts is looked up with stored, which finds
+// one already in the store (loaded by an earlier snapshot, as when paged
+// list_facts_since output is imported page by page). A link resolved by
+// neither (unreadable, emptied by .shmemignore, or never imported) is
+// dropped: kept, it would name a fact that is missing here, or a different
+// one. The fact's parent_message_id still finds a parent captured with a
+// message id.
+func remapSnapshotParents(facts []types.Fact, stored func(old string) (types.FactID, bool)) {
+	newID := make(map[string]types.FactID, len(facts))
+	for _, f := range facts {
+		if old := f.Metadata[types.MetaSnapshotID]; old != "" {
+			newID[old] = f.ID
+		}
+	}
+	for _, f := range facts {
+		old, ok := f.Metadata[types.MetaParentFactID]
+		if !ok {
+			continue
+		}
+		if id, found := newID[old]; found && old != "" {
+			f.Metadata[types.MetaParentFactID] = string(id)
+		} else if id, found := stored(old); found {
+			f.Metadata[types.MetaParentFactID] = string(id)
+		} else {
+			delete(f.Metadata, types.MetaParentFactID)
+		}
+	}
+}
+
 // snapshotStats counts the lines parseSnapshot skipped, by reason.
 type snapshotStats struct {
 	unreadable  int // not a JSON object with content
@@ -151,7 +183,7 @@ func parseSnapshot(r io.Reader, now time.Time) ([]types.Fact, snapshotStats, err
 			continue
 		}
 		meta := snapshotMetadata(rec.Metadata)
-		if meta["kind"] == "share-event" {
+		if meta[types.MetaKind] == types.KindShareEvent {
 			stats.bookkeeping++
 			continue
 		}
@@ -165,7 +197,7 @@ func parseSnapshot(r io.Reader, now time.Time) ([]types.Fact, snapshotStats, err
 			meta["imported_from"] = "snapshot"
 		}
 		if rec.ID != "" {
-			meta["snapshot_id"] = rec.ID
+			meta[types.MetaSnapshotID] = rec.ID
 		}
 		meta[importKeyMeta] = snapshotImportKey(rec)
 		facts = append(facts, types.Fact{
@@ -185,33 +217,33 @@ func parseSnapshot(r io.Reader, now time.Time) ([]types.Fact, snapshotStats, err
 }
 
 // snapshotLocalKeys are metadata keys that describe the exporting store
-// rather than the fact: replica markers and sync bookkeeping each store
-// stamps for itself, and copies of the identity and placement fields the
+// rather than the fact, beyond the stamped keys of the metadata key
+// registry (types.StampedMetaKey: identity, replica markers, dedup and
+// import keys, snapshot_id), which snapshotMetadata drops too
+// (parseSnapshot sets snapshot_id again from the record's id): the fields
+// an export copies of the fact's identity and placement, which the
 // importer decides. Carried over, a via marker would make the importer's
 // own facts look like someone else's replica (never pushed, shown as
-// foreign).
+// foreign). A snapshot is the user's own data, so its provenance stamps
+// (where each fact was captured) and shmem's reserved keys (a distilled
+// fact's sources, the message tree, a read's label) are kept; share
+// events are skipped whole.
 var snapshotLocalKeys = map[string]bool{
-	store.ViaKey:            true,
-	store.ReplicaClaimKey:   true,
-	store.AuthorStampKey:    true,
 	sync.UnsyncedProjectKey: true,
 	"id":                    true,
 	"project":               true,
 	"owner_user":            true,
-	"caller_user":           true,
-	"caller_agent":          true,
-	"dedup_key":             true,
 	"remote_id":             true,
-	importKeyMeta:           true,
 }
 
-// snapshotMetadata keeps a record's string-valued metadata, minus
-// snapshotLocalKeys. Fact metadata is string to string; other values
-// (numbers, objects) are dropped rather than failing the record.
+// snapshotMetadata keeps a record's string-valued metadata, minus the
+// stamped keys and snapshotLocalKeys. Fact metadata is string to string;
+// other values (numbers, objects) are dropped rather than failing the
+// record.
 func snapshotMetadata(raw map[string]json.RawMessage) map[string]string {
 	meta := make(map[string]string, len(raw)+3)
 	for k, v := range raw {
-		if snapshotLocalKeys[k] {
+		if snapshotLocalKeys[k] || types.StampedMetaKey(k) {
 			continue
 		}
 		var s string
@@ -226,9 +258,13 @@ func snapshotMetadata(raw map[string]json.RawMessage) map[string]string {
 // and its original text, so loading the same snapshot again is a no-op even
 // for records without a timestamp (which get a fresh one each run). The text
 // is part of the key because short snapshot ids can repeat across snapshots.
+// snapshotImportKeyPrefix starts every snapshot import's import_key, which
+// marks the facts a snapshot import wrote (loadImportDedup).
+const snapshotImportKeyPrefix = "snapshot:"
+
 func snapshotImportKey(rec snapshotRecord) string {
 	h := sha256.Sum256([]byte(rec.ID + "\x00" + rec.Content))
-	return "snapshot:" + hex.EncodeToString(h[:16])
+	return snapshotImportKeyPrefix + hex.EncodeToString(h[:16])
 }
 
 // parseSnapshotTime accepts RFC 3339 (with or without fractional seconds) or

@@ -20,7 +20,7 @@ func TestInstall_WritesCustomRootIntoAgentConfig(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	runInstallCaptured(t, installOpts{noImport: true})
+	runInstallCaptured(t, installOpts{noImport: true, statusline: "on"})
 
 	read := func(path string) string {
 		t.Helper()
@@ -37,8 +37,9 @@ func TestInstall_WritesCustomRootIntoAgentConfig(t *testing.T) {
 		filepath.Join(antigravityConfigDir(), "hooks.json"),
 	} {
 		s := read(path)
-		if n := strings.Count(s, " hook "); n == 0 || strings.Count(s, hookFlag) != n {
-			t.Errorf("%s: every hook command should carry %q:\n%s", path, hookFlag, s)
+		// Every hook command carries it, and so does Claude Code's status line.
+		if n := strings.Count(s, " hook ") + strings.Count(s, " statusline "); n == 0 || strings.Count(s, hookFlag) != n {
+			t.Errorf("%s: every hook and status line command should carry %q:\n%s", path, hookFlag, s)
 		}
 	}
 	for _, path := range []string{

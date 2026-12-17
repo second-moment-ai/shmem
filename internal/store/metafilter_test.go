@@ -140,7 +140,7 @@ func TestNearestVectors_MetaFilter(t *testing.T) {
 	if err := s.SaveVectors("m", vecs); err != nil {
 		t.Fatal(err)
 	}
-	hits, err := s.NearestVectors("m", []float32{1, 0}, 2, time.Time{}, time.Time{}, types.MetaFilter{"branch": {"dev"}})
+	hits, err := s.NearestVectors("m", []float32{1, 0}, 2, time.Time{}, time.Time{}, types.MetaFilter{"branch": {"dev"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

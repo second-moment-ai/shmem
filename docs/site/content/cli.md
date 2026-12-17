@@ -15,10 +15,13 @@ shmem install
 | `--for <host>` | Wire only this agent: `claude-code`, `codex-cli`, `antigravity`, `grok`, or `opencode`. Cursor, Cowork, nanoclaw and OpenClaw need manual wiring; the error links to the steps. |
 | `--provider <name>` | Skip LLM detection and use this provider (`anthropic`, `openai`, `gemini`, `openrouter`, `ollama`, `claude-cli`, `codex-cli`, `mock`). |
 | `--no-import` | Skip importing past sessions. |
+| `--statusline` | Show this session's memory in Claude Code's status line, with [`shmem statusline`](#shmem-statusline). Off unless you pass it. |
 
 LLM detection order: an existing `SHMEM_QA_PROVIDER`; an API key in the environment (Anthropic, OpenAI, Gemini, OpenRouter); Claude Code's Bedrock or Vertex settings (`CLAUDE_CODE_USE_BEDROCK` / `CLAUDE_CODE_USE_VERTEX`); a signed-in Claude Code or Codex CLI, used headlessly (`claude-cli` / `codex-cli`); and only when none of those exists and no hosted remote is configured, a running Ollama with a model pulled, with a warning that local answers are slower and weaker. The choice is written to `~/.shmem/.env`. With none, install prints how to add one and exits 0 — capture works without an LLM.
 
 Agent-CLI providers inherit the parent command's network restrictions. When `CODEX_SANDBOX_NETWORK_DISABLED=1`, install warns that they may not answer in that Codex command sandbox. Calls still run, because Codex also sets the marker for allowlisted sandboxes that do reach the network, and a failure that looks like a cut-off network gets this explanation. Run `shmem ask` from a regular terminal outside the session, or configure an API provider in an environment with network access; adding a key does not bypass the sandbox. Merely running inside an agent session does not imply that networking is disabled.
+
+Claude Code's status line is opt-in. `shmem install --statusline` sets it to [`shmem statusline`](#shmem-statusline) if no other status line is configured; if you have your own, it leaves yours alone and prints the setting to add instead. Later installs keep the status line shmem set, updating its path if the binary moved, and never add one you didn't ask for. [`shmem statusline off`](#shmem-statusline) removes it.
 
 Agent config locations honor `CLAUDE_CONFIG_DIR` (Claude Code), `CODEX_HOME` (Codex), and `XDG_CONFIG_HOME` (OpenCode); the data root honors `SHMEM_ROOT`.
 
@@ -247,11 +250,10 @@ shmem query --ids secret | shmem delete --stdin
 
 Every `--since`, `--before`, and `--now` flag takes the same formats:
 
-- a full time with a time zone, such as `2026-12-01T09:00:00Z` (UTC) or `2026-12-01T09:00:00-08:00`;
-- a date, `YYYY-MM-DD` or `YYYY/MM/DD`, optionally with `HH:MM` or `HH:MM:SS`;
+- a date, `YYYY-MM-DD` or `YYYY/MM/DD`, optionally with a time (`HH:MM` or `HH:MM:SS`, after a space or a `T`) and a time zone (`Z` for UTC, or an offset such as `-08:00`);
 - a window back from now: a count of minutes, hours, days, or weeks (`30m`, `48h`, `7d`, `2w`), or a Go duration such as `1h30m`.
 
-Times are in your local time zone, so `2026-12-01` is midnight where you are. To give a UTC time, add `Z` at the end: `2026-12-01T09:00:00Z`. A value in none of these forms is an error.
+Times are in your local time zone, so `2026-12-01` is midnight where you are. To give a UTC time, add `Z` at the end of the time: `2026-12-01 09:30Z`. A bare date takes no time zone. A value in none of these forms is an error.
 
 The [MCP tools](../mcp-server/#time-arguments) read the same forms as UTC instead, since a server cannot know an agent's time zone.
 
@@ -293,6 +295,46 @@ facts owned by another identity: 6001  (not shareable)
 
 Exits non-zero when the two disagree, so scripts can gate on it. See
 [Author stamp vs. account identity](../mcp-server/#author-stamp-vs-account-identity).
+
+## shmem stats
+
+Summarize this machine's usage log: capture hook runs (saved, skipped by reason, failed) and reads (asks, recalls, abstentions, errors, latency), with how many reads were tied to an agent session.
+
+```bash
+shmem stats                       # everything recorded
+shmem stats --since 7d            # the last week (or an RFC 3339 time)
+shmem stats --session current     # this agent session
+shmem stats --effectiveness       # add cite rate, uptake and read reach
+shmem stats --json                # the full summary, for scripts
+```
+
+| Flag | Description |
+|------|-------------|
+| `--since` | Only activity since a duration ago (`7d`, `48h`, `90m`) or an RFC 3339 time |
+| `--session` | Only this session id, or `current` (read from `SHMEM_SESSION_ID`, `CODEX_THREAD_ID` or `CLAUDE_CODE_SESSION_ID`) |
+| `--project` | Only reads tagged with this project; hook runs carry no project |
+| `--effectiveness` | Add uptake (share of judged asks the agent used) and read reach (sessions that read) |
+| `--json` | Emit the full summary as JSON |
+
+An ask is **used** when the agent's next few actions in the same session, within 15 minutes, reuse rare words or identifiers that came from the facts its answer cited, rather than from the question, the prompt, or the agent's own actions just before the ask; further shmem calls, which repeat stored facts, don't count as actions. Uptake is a heuristic based on word overlap, not a judgement of whether the answer helped; an ask with too little to go on is counted as undetermined. An ask made outside an agent session is not assessed. The used count is shown once some ask has been judged used or not used, so a 0 there never means "not judged yet".
+
+In `--json`, `asks_used` counts used asks, and `asks_not_used`, `asks_uptake_undetermined` and `asks_uptake_pending` account for the other asks that cited a fact (`asks_cited`); `effectiveness` holds `uptake_rate`, and `cite_rate`, the share of asks whose answer cited a fact. A usage log written before uptake was recorded shows no uptake: the uptake keys and `uptake_rate` are `null` until shmem next writes to it.
+
+The log lives in the store's own database and never syncs. The summary shows counts and timings only. Rows older than [`SHMEM_LOG_RETENTION`](../environment/) are pruned.
+
+## shmem statusline
+
+Print one line about the current session's memory, for an agent harness's status bar. Claude Code runs it as its `statusLine` command after each message, passing the session on stdin.
+
+`shmem statusline on` sets it as Claude Code's status line if no other status line is configured (as [`shmem install --statusline`](#shmem-install) does); with your own, it leaves yours alone and prints the setting to add instead. `shmem statusline off` removes shmem's, and later installs don't add it back.
+
+```
+shmem ● 42 saved · 3 asks (1 used) · 4 recalls
+```
+
+The used count appears once one of the session's asks has been judged used or not used (see [`shmem stats`](#shmem-stats)). The mark is green normally, a yellow `!` after a capture failure in the last 30 minutes, and a hollow `○` while incognito (`SHMEM_INCOGNITO`) is on. It never fails: on any error it prints `shmem`. `NO_COLOR` or `SHMEM_STATUSLINE_COLOR=off` turns colour off. It reads only the local usage log and makes no network call.
+
+`--root DIR` reads the store under that data root. Install adds it when you install with a custom `SHMEM_ROOT`, as it does for the hooks, because Claude Code runs the status line without your shell's environment.
 
 ## shmem delete
 

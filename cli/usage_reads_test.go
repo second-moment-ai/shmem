@@ -65,8 +65,8 @@ func TestQueryLogsOneReadRow(t *testing.T) {
 	var readID string
 	raw, _ := sql.Open("sqlite", "file:"+usage.Path(projects.GetActiveDBPath())+"?mode=ro")
 	err = raw.QueryRow(`SELECT read_id FROM activity_log WHERE event_type = 'recall' AND surface = 'cli'
-		AND status = 'succeeded' AND query_hash = ? AND n_retrieved = 2 AND total_ms IS NOT NULL`,
-		usage.HashQuery("burst clamp")).Scan(&readID)
+		AND status = 'succeeded' AND cli_join_hash = ? AND n_retrieved = 2 AND total_ms IS NOT NULL`,
+		usage.HashCLIJoin("burst clamp")).Scan(&readID)
 	raw.Close()
 	if err != nil {
 		t.Fatalf("the recall row lacks its usage columns: %v", err)

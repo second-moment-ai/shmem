@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"github.com/second-moment-ai/shmem/internal/readfact"
 	"os"
 	"path/filepath"
 	"strings"
@@ -185,5 +186,66 @@ func TestWireGrokMCP_ExistingMCPServersSpellings(t *testing.T) {
 				t.Errorf("the existing server was lost: %v", servers)
 			}
 		})
+	}
+}
+
+// Another tool's ~/.grok (one community CLI keeps user-settings.json
+// there) is not Grok Build; the binary its installer writes, or what a
+// first run creates, is.
+func TestGrokBuildPresent(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GROK_HOME", home)
+	if grokBuildPresent() {
+		t.Error("an empty config directory counted as Grok Build")
+	}
+	if err := os.WriteFile(filepath.Join(home, "user-settings.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if grokBuildPresent() {
+		t.Error("another tool's settings file counted as Grok Build")
+	}
+	if err := os.MkdirAll(filepath.Join(home, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "bin", "grok"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !grokBuildPresent() {
+		t.Error("Grok Build's installed binary not recognized")
+	}
+}
+
+// A Grok-only setup signs in through shmem's MCP login tool: the reminder
+// looks for the server in Grok's own config.
+func TestAgentHasShmemMCP_Grok(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GROK_HOME", home)
+	t.Setenv("HOME", t.TempDir())
+	cwd := t.TempDir()
+	if agentHasShmemMCP("grok", cwd) {
+		t.Error("no config.toml, but the MCP server was reported wired")
+	}
+	if err := wireGrokMCP("/usr/local/bin/shmem-mcp"); err != nil {
+		t.Fatal(err)
+	}
+	if !agentHasShmemMCP("grok", cwd) {
+		t.Error("shmem-mcp in Grok's config.toml not found")
+	}
+}
+
+// A `shmem ask` Grok runs through its shell tool is labeled as a read,
+// like one Claude Code runs through Bash.
+func TestToolReadMeta_GrokShellRead(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	p := hookToolUseInput{
+		ToolName:  "run_terminal_command",
+		ToolInput: []byte(`{"command":"cd repo && shmem ask \"why nginx reloads twice\"","description":"ask memory"}`),
+	}
+	if content := formatToolUseFact(p); !readfact.IsReadCapture(content) {
+		t.Fatalf("capture not recognized as a read: %q", content)
+	}
+	meta := toolReadMeta(p, map[string]string{})
+	if meta[readfact.KeyTool] != "shmem ask" || meta[readfact.KeyQuery] != "why nginx reloads twice" {
+		t.Errorf("read metadata = %v, want tool shmem ask and its question", meta)
 	}
 }

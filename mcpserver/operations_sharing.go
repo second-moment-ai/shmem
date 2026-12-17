@@ -78,7 +78,7 @@ func classifySharing(err error) error {
 		return ops.Wrap(ops.Forbidden, err)
 	case errors.Is(err, permissions.ErrGroupNotFound), errors.Is(err, permissions.ErrNoGrant):
 		return ops.Wrap(ops.NotFound, err)
-	case errors.Is(err, permissions.ErrInvalidPermission):
+	case errors.Is(err, permissions.ErrInvalidPermission), errors.Is(err, sharing.ErrReadNotShareable):
 		return ops.Wrap(ops.Invalid, err)
 	}
 	return classify(err)
@@ -647,6 +647,9 @@ var opSharesCreate = &ops.Op[sharesCreateIn, ShareResult]{
 			if err != nil {
 				return ShareResult{}, classifySharing(err)
 			}
+			if err := staging.RefuseReadNomination(p, in.NominationID); err != nil {
+				return ShareResult{}, classifySharing(err)
+			}
 			ids, preAimed = resolved, target
 			// A nominated span ships its tool calls as its rule says;
 			// fact ids shared directly ship as written.
@@ -672,18 +675,39 @@ var opSharesCreate = &ops.Op[sharesCreateIn, ShareResult]{
 			if err != nil {
 				return ShareResult{}, classifySharing(err)
 			}
-			// An edited span ships as one new fact, the facts it was
-			// written from its provenance.
-			var meta map[string]string
-			if from := editProvenance(facts); len(ids) > 1 || facts[0].Metadata["distilled_from"] != "" {
-				meta = map[string]string{"distilled_from": strings.Join(from, ",")}
-			}
-			newID, err := p.MintFact(in.EditedContent, facts[0].Project, meta)
-			if err != nil {
+			// Refused before an edit of a read mints a copy that no
+			// longer carries the label.
+			if err := sharing.RefuseReads(facts); err != nil {
 				return ShareResult{}, classifySharing(err)
 			}
-			minted = string(newID)
-			ids = []string{minted}
+			// An edit that changed nothing ships the fact itself: a copy
+			// would be a duplicate under a new id.
+			if len(facts) > 1 || strings.TrimSpace(in.EditedContent) != strings.TrimSpace(facts[0].Content) {
+				// The edit ships as one new fact, the facts it was
+				// written from its provenance (distilled_from). An edit
+				// of one fact also names that fact (sharing.MetaEditedFrom),
+				// so the fact links to the copy that shipped in its place.
+				from := editProvenance(facts)
+				var original string
+				if len(facts) == 1 {
+					original = p.EditedFrom(facts[0])
+					if facts[0].Metadata["distilled_from"] == "" {
+						// A fact written as itself, or a filter-redacted
+						// copy of one: the revision is of the original.
+						from = []string{original}
+					}
+				}
+				meta := map[string]string{"distilled_from": strings.Join(from, ",")}
+				if original != "" {
+					meta[sharing.MetaEditedFrom] = original
+				}
+				newID, err := p.MintFact(in.EditedContent, revisionProject(p, facts[0]), meta)
+				if err != nil {
+					return ShareResult{}, classifySharing(err)
+				}
+				minted = string(newID)
+				ids = []string{minted}
+			}
 		}
 
 		target := in.To
@@ -798,6 +822,7 @@ var opSharesDelete = &ops.Op[sharesDeleteIn, Unshare]{
 				if err := staging.Restage(p.Root, nomID); err != nil {
 					return Unshare{}, classifySharing(err)
 				}
+				refixReadNominations(ws)
 				return Unshare{UnshareResult: UnshareResult{Restaged: true},
 					Message: fmt.Sprintf("Nothing of %s is shared anywhere; it is back in review.", nomID)}, nil
 			}
@@ -873,6 +898,7 @@ var opSharesDelete = &ops.Op[sharesDeleteIn, Unshare]{
 				note += " Could not return the nomination to review: " + err.Error() + "."
 			} else {
 				restaged = true
+				refixReadNominations(ws)
 				note += " " + nomID + " is back in review."
 			}
 		}
@@ -1000,6 +1026,9 @@ var opShareHistoryImport = &ops.Op[shareHistoryImportIn, ShareHistoryImport]{
 		}
 		if out.Pending, err = staging.ImportPending(ws.Root(), pending); err != nil {
 			return ShareHistoryImport{}, classifySharing(err)
+		}
+		if out.Pending > 0 {
+			refixReadNominations(ws) // the import reopened the reads pass
 		}
 		if out.Shares, err = importShares(ws.Root(), in.Shares); err != nil {
 			return ShareHistoryImport{}, classifySharing(err)

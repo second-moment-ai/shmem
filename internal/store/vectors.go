@@ -779,10 +779,14 @@ func (s *FactStore) rowTimesLocked(ids []types.FactID) (map[types.FactID]rowTime
 // a millisecond wide (callers needing the exact window recheck). Facts
 // with no positive similarity are left out.
 //
-// A non-empty meta restricts the search to facts whose metadata matches it.
-// sqlite-vec's KNN query can only constrain its own columns, so a metadata
-// filter always takes the scan form, which scores just the matching rows.
-func (s *FactStore) NearestVectors(model string, q []float32, k int, since, before time.Time, meta types.MetaFilter) ([]types.ScoredFact, error) {
+// A non-empty meta restricts the search to facts whose metadata matches it,
+// and a non-empty exclude leaves out the facts it matches (see
+// TimeWindow.Exclude); both apply before the k cut. sqlite-vec's KNN query
+// can only constrain its own columns, so a metadata filter always takes
+// the scan form, which scores just the matching rows. An exclusion keeps
+// the KNN form: it asks for more neighbours, doubling k up to vecMaxK,
+// until k of them are not excluded, and only then falls back to the scan.
+func (s *FactStore) NearestVectors(model string, q []float32, k int, since, before time.Time, meta, exclude types.MetaFilter) ([]types.ScoredFact, error) {
 	if k <= 0 {
 		return nil, nil
 	}
@@ -802,51 +806,85 @@ func (s *FactStore) NearestVectors(model string, q []float32, k int, since, befo
 	qb := float32sToBlob(qu)
 	lo, hi := TimeWindow{Since: since, Before: before}.msBounds()
 
-	var query string
-	var args []any
 	if k <= vecMaxK && meta.IsZero() {
-		query = fmt.Sprintf(`SELECT fact_id, distance FROM %s WHERE embedding MATCH ? AND k = ?`, t.name)
-		args = []any{qb, k}
-		if !since.IsZero() {
-			query += ` AND ts_ms >= ? AND wk >= ?`
-			args = append(args, lo, vecWeek(lo))
+		for kk := k; ; kk = min(kk*2, vecMaxK) {
+			excluded := "0"
+			var args []any
+			if !exclude.IsZero() {
+				cond, a := exclude.SQL("metadata")
+				excluded = "rid IN (SELECT rowid FROM facts WHERE " + cond + ")"
+				args = append(args, a...)
+			}
+			query := `SELECT fact_id, distance, ` + excluded + ` FROM ` + t.name + ` WHERE embedding MATCH ? AND k = ?`
+			args = append(args, qb, kk)
+			if !since.IsZero() {
+				query += ` AND ts_ms >= ? AND wk >= ?`
+				args = append(args, lo, vecWeek(lo))
+			}
+			if !before.IsZero() {
+				query += ` AND ts_ms <= ? AND wk <= ?`
+				args = append(args, hi, vecWeek(hi))
+			}
+			query += ` ORDER BY distance`
+			out, done, err := s.scanNearest(query, args, kk, k)
+			if err != nil || done || exclude.IsZero() {
+				return out, err
+			}
+			if kk == vecMaxK {
+				break // vecMaxK neighbours were not enough: scan
+			}
 		}
-		if !before.IsZero() {
-			query += ` AND ts_ms <= ? AND wk <= ?`
-			args = append(args, hi, vecWeek(hi))
-		}
-		query += ` ORDER BY distance`
-	} else {
-		// More than a KNN query can return, or a metadata filter: score
-		// every row in the window that passes the filter.
-		where := `ts_ms BETWEEN ? AND ?`
-		args = []any{qb, lo, hi}
-		if sub, metaArgs := (TimeWindow{Meta: meta}).metaRowIDs(); sub != "" {
-			where += ` AND rid IN (` + sub + `)`
-			args = append(args, metaArgs...)
-		}
-		query = fmt.Sprintf(`SELECT fact_id, vec_distance_l2(embedding, ?) AS distance FROM %s WHERE %s ORDER BY distance LIMIT ?`, t.name, where)
-		args = append(args, k)
 	}
+	// More than a KNN query can return, a metadata filter, or an exclusion
+	// the widest KNN could not get past: score every row in the window
+	// that passes the filters.
+	where := `ts_ms BETWEEN ? AND ?`
+	args := []any{qb, lo, hi}
+	if cond, metaArgs := (TimeWindow{Meta: meta, Exclude: exclude}).metaRowFilter("rid"); cond != "" {
+		where += ` AND ` + cond
+		args = append(args, metaArgs...)
+	}
+	query := fmt.Sprintf(`SELECT fact_id, vec_distance_l2(embedding, ?) AS distance, 0 FROM %s WHERE %s ORDER BY distance LIMIT ?`, t.name, where)
+	args = append(args, k)
+	out, _, err := s.scanNearest(query, args, k, k)
+	return out, err
+}
+
+// scanNearest runs a NearestVectors query, whose rows are (fact_id,
+// distance, excluded) ordered by distance, at most asked of them. It keeps
+// up to want rows that are not excluded and have positive similarity.
+// done reports that the rows say all there is: want were kept, or the
+// query ran out of rows (fewer than asked) or of positive similarity.
+func (s *FactStore) scanNearest(query string, args []any, asked, want int) (out []types.ScoredFact, done bool, err error) {
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("nearest vectors: %w", err)
+		return nil, false, fmt.Errorf("nearest vectors: %w", err)
 	}
 	defer rows.Close()
-	var out []types.ScoredFact
+	n := 0
 	for rows.Next() {
+		n++
 		var id string
 		var d sql.NullFloat64 // NULL if a stored vector holds a NaN
-		if err := rows.Scan(&id, &d); err != nil {
-			return nil, fmt.Errorf("nearest vectors scan: %w", err)
+		var excluded bool
+		if err := rows.Scan(&id, &d, &excluded); err != nil {
+			return nil, false, fmt.Errorf("nearest vectors scan: %w", err)
 		}
 		// Unit vectors: cosine = 1 - d²/2. float32 distances leave
 		// orthogonal vectors a hair above 0, so "positive" means past that.
-		if sim := 1 - d.Float64*d.Float64/2; d.Valid && sim > 1e-6 {
+		sim := 1 - d.Float64*d.Float64/2
+		if d.Valid && sim <= 1e-6 {
+			done = true // ordered by distance: no positive similarity follows
+			continue
+		}
+		if d.Valid && !excluded && len(out) < want {
 			out = append(out, types.ScoredFact{FactID: types.FactID(id), Score: sim})
 		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	return out, done || len(out) >= want || n < asked, nil
 }
 
 func isNoSuchTable(err error) bool {

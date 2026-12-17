@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/projectname"
+	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/usage"
 	"github.com/second-moment-ai/shmem/internal/warn"
@@ -65,6 +66,9 @@ const factInsertPlaceholders = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
 
 // FactStore is an append-only fact store backed by SQLite.
 type FactStore struct {
+	// sharedCounts caches SharedMembershipCount per project.
+	sharedCounts sharedCountCache
+
 	// mu also records, for the idle ranking backfill, when the store is
 	// in use in this process (see storeMutex).
 	mu   storeMutex
@@ -92,6 +96,17 @@ type FactStore struct {
 	// missing, for the same reason: ranking then reads no stored
 	// identifiers or word statistics.
 	noRankIndex bool
+
+	// openPace is the open's budget for paced work, until Open's
+	// catchUpUptake takes it; nil after.
+	openPace *openPace
+
+	// noReadIndex records that the index recall's default exclusion of
+	// read facts reads (readIndex) is missing, for the same reason. The
+	// searches then skip that exclusion before their cuts, which would
+	// scan every fact row on each recall, and leave it to the caller's
+	// exact check (see PreCut).
+	noReadIndex bool
 
 	// identOverlay caches the identifiers of facts whose fact_idents rows
 	// are not written yet (ident_pending; see ranking.go).
@@ -316,6 +331,9 @@ func Open(dir string) (*FactStore, error) {
 	}
 	s.mu.act = activityFor(dir)
 	s.dir = dir
+	// Settle the uptake of asks whose window has closed (uptake.go);
+	// bounded, and it never fails the open.
+	s.catchUpUptake()
 	return s, nil
 }
 
@@ -425,8 +443,9 @@ func openStore(dir string) (*FactStore, error) {
 	// skipped with a warning, and the store opens for reads. Any other
 	// failure is still fatal: it means a genuinely broken database, and
 	// continuing would produce confusing errors later.
+	pace := &openPace{}
 	if !readOnly {
-		if err := createTables(db); err != nil {
+		if err := createTables(db, pace); err != nil {
 			if !isReadOnlyErr(err) {
 				db.Close()
 				return nil, fmt.Errorf("create tables: %w", err)
@@ -502,20 +521,28 @@ func openStore(dir string) (*FactStore, error) {
 		if err != nil {
 			noRank = true
 		}
+		noRead, err := readIndexMissing(ro)
+		if err != nil {
+			noRead = true
+		}
 		// One connection: a model with no vec table gets one in the temp
 		// schema (see vectors.go), which only its own connection can see.
 		ro.SetMaxOpenConns(1)
-		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0, noArrivals: hasArrivals == 0, noFactSession: hasSession < 2, noRankIndex: noRank}, nil
+		return &FactStore{db: ro, path: dir, readOnly: true, noFactTimes: hasTimes == 0, noArrivals: hasArrivals == 0, noFactSession: hasSession < 2, noRankIndex: noRank, noReadIndex: noRead}, nil
 	}
 	return &FactStore{
 		db: db, path: dir, readOnly: false,
 		activityTsMs:   hasLogTsColumn(db, "activity_log"),
 		retrievalsTsMs: hasLogTsColumn(db, "retrievals"),
 		usageLog:       usage.SchemaReady(db),
+		openPace:       pace,
 	}, nil
 }
 
-func createTables(db *sql.DB) error {
+// createTables creates and migrates the schema. It sets *p to the open's
+// pace once the paced steps start, so the open's later paced work
+// (catchUpUptake) draws on the same budget.
+func createTables(db *sql.DB, p *openPace) error {
 	_, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS facts (
 			id         TEXT PRIMARY KEY,
@@ -542,6 +569,22 @@ func createTables(db *sql.DB) error {
 		-- isShareEvent exactly for SQLite to use it.
 		CREATE INDEX IF NOT EXISTS idx_facts_share_events ON facts(source, timestamp, id)
 			WHERE json_valid(metadata) AND json_extract(metadata, '$.kind') = 'share-event';
+		-- The "kind" metadata key, as types.MetaFilter.SQL writes it (the
+		-- text must match for SQLite to use the index). Recall leaves out
+		-- read facts (kind=read) by default, so every recall looks them
+		-- up; with this index that reads the index, not every fact row.
+		-- It serves a caller's filter on kind too. It is a whole index,
+		-- not a partial one on kind = 'read' like the share events' above:
+		-- the filter binds its value, and SQLite uses a partial index only
+		-- for a query whose own text implies the index's WHERE. A store
+		-- opened read-only may lack it (readIndexMissing).
+		CREATE INDEX IF NOT EXISTS ` + readIndex + ` ON facts(` + types.MetaKeyExpr("metadata", readfact.Key) + `);
+		-- The read label's earlier key (shmem_kind), for one release: the
+		-- relabel on every writable open finds the facts still under it
+		-- through this index (migrateReadKind). Development builds made
+		-- the same index under the same name, so a store moved between
+		-- one and this build is not re-indexed at each switch.
+		CREATE INDEX IF NOT EXISTS ` + oldReadIndex + ` ON facts(` + types.MetaKeyExpr("metadata", oldReadKey) + `);
 
 		-- Memberships: which projects a fact belongs to. Projects are
 		-- SETS of facts; the fact table carries no project column. A
@@ -596,11 +639,17 @@ func createTables(db *sql.DB) error {
 		return err
 	}
 	// One budget for every paced step below (see openBudget).
-	p := newOpenPace()
+	*p = *newOpenPace()
 	if err := migrateFactSession(db, p); err != nil {
 		return err
 	}
+	if err := migrateFactMessage(db, p); err != nil {
+		return err
+	}
 	if err := migrateLogTsMs(db, p); err != nil {
+		return err
+	}
+	if err := migrateReadKind(db, p); err != nil {
 		return err
 	}
 	if err := migrateUsageLog(db); err != nil {
@@ -720,19 +769,42 @@ type TimeWindow struct {
 	Since  time.Time
 	Before time.Time
 	Meta   types.MetaFilter
+	// Exclude leaves out the facts it matches (as a MetaFilter matches),
+	// after Meta keeps the ones it matches. A fact without the key, or
+	// with metadata that is not valid JSON, is not left out.
+	// Searches apply it before their cuts; set it from PreCut, and apply
+	// the exclusion exactly to what is kept.
+	Exclude types.MetaFilter
 }
 
-// IsZero reports whether the window has no time bounds. It ignores Meta.
+// IsZero reports whether the window has no time bounds. It ignores Meta
+// and Exclude.
 func (w TimeWindow) IsZero() bool { return w.Since.IsZero() && w.Before.IsZero() }
 
-// metaRowIDs returns a subquery selecting the rowids of facts that match
-// w.Meta, with its arguments, or "" when there is no metadata filter.
-func (w TimeWindow) metaRowIDs() (string, []any) {
-	if w.Meta.IsZero() {
-		return "", nil
+// Keeps reports whether metadata meta passes w.Meta and w.Exclude.
+func (w TimeWindow) Keeps(meta map[string]string) bool {
+	return w.Meta.Matches(meta) && (w.Exclude.IsZero() || !w.Exclude.Matches(meta))
+}
+
+// metaRowFilter returns a condition on col, a fact rowid, that holds when
+// the fact passes w.Meta and w.Exclude, with its arguments, or "" when
+// there is neither. Each is a subquery over facts: the excluded rowids
+// are found by their own lookup (readIndex serves the default exclusion),
+// so a fact row is read only if it is excluded.
+func (w TimeWindow) metaRowFilter(col string) (string, []any) {
+	var parts []string
+	var args []any
+	if !w.Meta.IsZero() {
+		cond, a := w.Meta.SQL("metadata")
+		parts = append(parts, col+" IN (SELECT rowid FROM facts WHERE "+cond+")")
+		args = append(args, a...)
 	}
-	cond, args := w.Meta.SQL("metadata")
-	return "SELECT rowid FROM facts WHERE " + cond, args
+	if !w.Exclude.IsZero() {
+		cond, a := w.Exclude.SQL("metadata")
+		parts = append(parts, col+" NOT IN (SELECT rowid FROM facts WHERE "+cond+")")
+		args = append(args, a...)
+	}
+	return strings.Join(parts, " AND "), args
 }
 
 // Contains reports whether ts falls inside the window.
@@ -770,15 +842,20 @@ func (s *FactStore) RecentIDs(w TimeWindow, limit int) ([]types.FactID, error) {
 		if err != nil {
 			return nil, err
 		}
-		var match map[types.FactID]bool
+		var match, excluded map[types.FactID]bool
 		if !w.Meta.IsZero() {
 			if match, err = s.metaIDSet(w.Meta); err != nil {
 				return nil, err
 			}
 		}
+		if !w.Exclude.IsZero() {
+			if excluded, err = s.metaIDSet(w.Exclude); err != nil {
+				return nil, err
+			}
+		}
 		var out []types.FactID
 		for i := len(all) - 1; i >= 0 && (limit <= 0 || len(out) < limit); i-- {
-			if w.Contains(all[i].ts) && (match == nil || match[all[i].id]) {
+			if w.Contains(all[i].ts) && (match == nil || match[all[i].id]) && !excluded[all[i].id] {
 				out = append(out, all[i].id)
 			}
 		}
@@ -793,8 +870,8 @@ func (s *FactStore) RecentIDs(w TimeWindow, limit int) ([]types.FactID, error) {
 	lo, hi := w.msBounds()
 	args := []any{lo, hi}
 	meta := ""
-	if sub, metaArgs := w.metaRowIDs(); sub != "" {
-		meta = "AND rid IN (" + sub + ")"
+	if cond, metaArgs := w.metaRowFilter("rid"); cond != "" {
+		meta = "AND " + cond
 		args = append(args, metaArgs...)
 	}
 	args = append(args, limit)
@@ -863,6 +940,45 @@ func (s *FactStore) Neighbors(id types.FactID, window int) ([]types.FactID, erro
 		return nil, fmt.Errorf("neighbors: %w", err)
 	}
 	return scanIDs(rows)
+}
+
+// readIndex is the index on the "kind" metadata key that recall's
+// default exclusion of read facts reads (see createTables).
+const readIndex = "idx_facts_meta_kind"
+
+// oldReadIndex indexes the read label's earlier key, shmem_kind, as
+// development builds did, for the release that still moves the label off
+// it (relabelOldReads). It goes with that key.
+const oldReadIndex = "idx_facts_meta_shmem_kind"
+
+// readIndexMissing reports whether readIndex is missing, reading only.
+func readIndexMissing(db *sql.DB) (bool, error) {
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='index' AND name=?`, readIndex).Scan(&n); err != nil {
+		return false, fmt.Errorf("probe %s: %w", readIndex, err)
+	}
+	return n == 0, nil
+}
+
+// PreCut returns the exclusion a search should apply before its top-N cut
+// (TimeWindow.Exclude, AuthorSample.Exclude, NearestVectors' exclude):
+// exclude itself, or nil on a store opened read-only without readIndex,
+// where the exclusion's subquery would read every fact row on every
+// recall. Callers must still apply exclude exactly to what they keep, as
+// recall's final selection and ask do; on such a store an excluded fact
+// can then take a candidate slot, which costs a slot, not a wrong answer.
+func (s *FactStore) PreCut(exclude types.MetaFilter) types.MetaFilter {
+	if s.noReadIndex {
+		return nil
+	}
+	return exclude
+}
+
+// MetaIDs returns the ids of every fact whose metadata matches m, which
+// must not be empty. For a filter on the indexed "kind" key it reads the
+// index, not the facts.
+func (s *FactStore) MetaIDs(m types.MetaFilter) (map[types.FactID]bool, error) {
+	return s.metaIDSet(m)
 }
 
 // metaIDSet returns the ids of every fact whose metadata matches m.
@@ -1163,7 +1279,7 @@ func (s *FactStore) KeywordSearchIn(match string, limit int, w TimeWindow) ([]Ke
 		// No fact_times to filter by: search unwindowed and as wide as the
 		// default allows, and let the caller's exact filter apply the window.
 		// The metadata filter doesn't need fact_times, so it stays.
-		w, limit = TimeWindow{Meta: w.Meta}, 0
+		w, limit = TimeWindow{Meta: w.Meta, Exclude: w.Exclude}, 0
 	}
 	if limit <= 0 {
 		limit = 1000
@@ -1194,10 +1310,10 @@ func (s *FactStore) KeywordSearchIn(match string, limit int, w TimeWindow) ([]Ke
 		lo, hi := w.msBounds()
 		args = append(args, lo, hi)
 	}
-	metaSub, metaArgs := w.metaRowIDs()
+	metaCond, metaArgs := w.metaRowFilter("+rowid")
 	args = append(args, metaArgs...)
 	args = append(args, limit)
-	rows, err := s.db.Query(keywordSearchSQL(!w.IsZero(), metaSub), args...)
+	rows, err := s.db.Query(keywordSearchSQL(!w.IsZero(), metaCond), args...)
 	if err != nil {
 		return nil, fmt.Errorf("keyword search: %w", err)
 	}
@@ -1223,15 +1339,16 @@ func (s *FactStore) KeywordSearchIn(match string, limit int, w TimeWindow) ([]Ke
 // whole MATCH once per in-window rowid. Measured at 600k facts with a 7-day
 // window (~10k rowids): over 120s, against 0.2s with the plus.
 //
-// metaSub, when non-empty, is a subquery of matching fact rowids (see
-// TimeWindow.metaRowIDs), applied the same way and with the same plus.
-func keywordSearchSQL(windowed bool, metaSub string) string {
+// metaCond, when non-empty, is a condition on +rowid from the metadata
+// filter and exclusion (see TimeWindow.metaRowFilter), applied the same way
+// and with the same plus.
+func keywordSearchSQL(windowed bool, metaCond string) string {
 	window := ""
 	if windowed {
 		window = `AND +rowid IN (SELECT rid FROM fact_times WHERE ts_ms BETWEEN ? AND ?)`
 	}
-	if metaSub != "" {
-		window += ` AND +rowid IN (` + metaSub + `)`
+	if metaCond != "" {
+		window += ` AND ` + metaCond
 	}
 	return `
 		SELECT f.id, f.content, f.source, ranked.score
@@ -1588,6 +1705,7 @@ func insertFactTx(db *sql.DB, fact types.Fact) error {
 func insertFactRow(x interface {
 	Exec(string, ...any) (sql.Result, error)
 }, fact types.Fact) error {
+	fact.Metadata = readfact.LabelCapture(fact.Metadata, fact.Content)
 	var metaJSON []byte
 	if len(fact.Metadata) > 0 {
 		var err error
@@ -1689,6 +1807,7 @@ func (s *FactStore) AddBatch(facts []types.Fact) error {
 		}
 		defer mstmt.Close()
 		for i, fact := range facts {
+			fact.Metadata = readfact.LabelCapture(fact.Metadata, fact.Content)
 			var metaJSON []byte
 			if len(fact.Metadata) > 0 {
 				if metaJSON, err = json.Marshal(fact.Metadata); err != nil {
@@ -2265,19 +2384,29 @@ func (s *FactStore) AllReadable() (facts []types.Fact, unreadable int, err error
 	return facts, unreadable, rows.Err()
 }
 
-// AllMatchingMeta returns the facts whose metadata matches m, in the same
-// order as All. It is All for a filtered read: the cost is the size of the
-// matching set, not the store.
-func (s *FactStore) AllMatchingMeta(m types.MetaFilter) ([]types.Fact, error) {
-	if m.IsZero() {
+// AllMatchingMeta returns the facts whose metadata matches m and not
+// exclude (either may be empty), in the same order as All. It is All for a
+// filtered read: with m set, the cost is the size of the matching set, not
+// the store.
+func (s *FactStore) AllMatchingMeta(m, exclude types.MetaFilter) ([]types.Fact, error) {
+	if m.IsZero() && exclude.IsZero() {
 		return s.All()
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	cond, args := m.SQL("metadata")
+	var conds []string
+	var args []any
+	if !m.IsZero() {
+		cond, a := m.SQL("metadata")
+		conds, args = append(conds, cond), append(args, a...)
+	}
+	if !exclude.IsZero() {
+		cond, a := exclude.NotSQL("metadata")
+		conds, args = append(conds, cond), append(args, a...)
+	}
 	rows, err := s.db.Query(
-		`SELECT `+factColumns+` FROM facts WHERE `+cond+` ORDER BY created_at, timestamp`, args...,
+		`SELECT `+factColumns+` FROM facts WHERE `+strings.Join(conds, " AND ")+` ORDER BY created_at, timestamp`, args...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query facts matching metadata: %w", err)
@@ -3367,4 +3496,29 @@ func (s *FactStore) LatestTurnInSession(sessionID, project string, lookback int)
 		return nil, err
 	}
 	return &facts[0], nil
+}
+
+// ImportKeys returns the import_key metadata values that start with
+// prefix, each with the id of the fact carrying it. A keyed importer that
+// runs often (a capture job) seeds its dedup set from these alone instead
+// of loading every fact's content.
+func (s *FactStore) ImportKeys(prefix string) (map[string]types.FactID, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.Query(`SELECT k, id FROM (
+		SELECT id, json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.import_key') AS k FROM facts
+	) WHERE k IS NOT NULL AND substr(k, 1, length(?)) = ?`, prefix, prefix)
+	if err != nil {
+		return nil, fmt.Errorf("import keys: %w", err)
+	}
+	defer rows.Close()
+	keys := map[string]types.FactID{}
+	for rows.Next() {
+		var k, id string
+		if err := rows.Scan(&k, &id); err != nil {
+			return nil, fmt.Errorf("import keys: %w", err)
+		}
+		keys[k] = types.FactID(id)
+	}
+	return keys, rows.Err()
 }

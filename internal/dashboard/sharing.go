@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/ignoresync"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
@@ -54,7 +55,34 @@ var shareSession shareclient.Session
 
 // callShareTool calls a sharing tool over shareSession; tests answer for
 // the server.
-var callShareTool = shareSession.Call
+var callShareTool = func(ctx context.Context, tool string, args map[string]any, dst any) (string, error) {
+	switch tool {
+	case "share_facts":
+		// The server filters a share with its copy of the .shmemignore
+		// rules: a rule edited on this machine must reach it first, and
+		// one that can't stops the share.
+		if _, err := ignoresync.BeforeShare(ctx); err != nil {
+			return "", err
+		}
+	case "share_show":
+		// The preview is filtered the same way, but shares nothing.
+		_, _ = ignoresync.BeforeShare(ctx)
+	}
+	return shareSession.Call(ctx, tool, args, dst)
+}
+
+// serverError restates a sharing call's error for the page: the
+// server's own message, without the transport's prefix.
+func serverError(err error) error {
+	if errors.As(err, new(*ignoresync.ShareBlockedError)) {
+		return err
+	}
+	msg := err.Error()
+	if i := strings.Index(msg, " returned error: "); i >= 0 {
+		msg = msg[i+len(" returned error: "):]
+	}
+	return errors.New(msg)
+}
 
 // CloseSharing closes the dashboard's session to the server, for a
 // dashboard shutting down: the server keeps an idle session until it
@@ -85,11 +113,7 @@ func shareCall(r *http.Request, tool string, args map[string]any, dst any) error
 	defer cancel()
 	out, err := callShareTool(ctx, tool, args, nil)
 	if err != nil {
-		msg := err.Error()
-		if i := strings.Index(msg, " returned error: "); i >= 0 {
-			msg = msg[i+len(" returned error: "):]
-		}
-		return errors.New(msg)
+		return serverError(err)
 	}
 	if dst == nil {
 		return nil
@@ -104,11 +128,7 @@ func shareCallResult(r *http.Request, tool string, args map[string]any, dst any)
 	ctx, cancel := context.WithTimeout(r.Context(), shareCallBudget)
 	defer cancel()
 	if _, err := callShareTool(ctx, tool, args, dst); err != nil {
-		msg := err.Error()
-		if i := strings.Index(msg, " returned error: "); i >= 0 {
-			msg = msg[i+len(" returned error: "):]
-		}
-		return errors.New(msg)
+		return serverError(err)
 	}
 	return nil
 }

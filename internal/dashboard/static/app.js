@@ -1007,7 +1007,8 @@
       $('#fact-page').appendChild(box);
       // Through the server when there is one, which knows which sources
       // were deleted since; else from this machine alone.
-      loadShareSources(box, `shared=${encodeURIComponent(f.id)}`, 'distilled', `sources=${encodeURIComponent(from)}&of=${encodeURIComponent(f.id)}`);
+      const kind = f.metadata.edited_from === from ? 'edited' : 'distilled';
+      loadShareSources(box, `shared=${encodeURIComponent(f.id)}`, kind, `sources=${encodeURIComponent(from)}&of=${encodeURIComponent(f.id)}`);
     }
   }
 
@@ -1058,6 +1059,7 @@
     const how = {
       distilled: 'Written from these facts',
       redacted: 'A filtered copy of this fact',
+      edited: 'An edited copy of this fact',
       nominated: 'The facts this nomination came from',
       // A staged nomination's card, which shows what would be shared above this list.
       private: 'The private facts this was written from: they are not shared',

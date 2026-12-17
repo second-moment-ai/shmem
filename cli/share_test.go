@@ -187,6 +187,74 @@ func TestAmendKeepsTheOriginalWhenTheShareFails(t *testing.T) {
 	}
 }
 
+// An amend that changes nothing replaces nothing: a revision identical
+// to the fact would retract it for a copy of itself.
+func TestAmendWithNoChangesDoesNothing(t *testing.T) {
+	hostedRoot(t, &fakeShareServer{})
+	t.Setenv("SHMEM_EDITOR", writeExecutable(t, "#!/bin/sh\nexit 0\n"))
+	t.Setenv("VISUAL", "")
+	t.Setenv("EDITOR", "")
+	var calls []string
+	shareTool = func(_ context.Context, tool string, _ map[string]any, _ any) (string, error) {
+		calls = append(calls, tool)
+		if tool == "share_show" {
+			return `{"kind":"fact","id":"f1","content":"the original\n","placements":[{"project":"team"}]}`, nil
+		}
+		return "", nil
+	}
+	out := captureStdout(t, func() {
+		if err := runShareAmend(context.Background(), &shareFlags{amend: "f1"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "No changes") || !slices.Equal(calls, []string{"share_show"}) {
+		t.Errorf("amend printed %q and called %v; want no changes reported and nothing shared or retracted", out, calls)
+	}
+}
+
+// An amend of a fact that only reached its targets as copies refuses,
+// and lists each copy with the command that amends it.
+func TestAmendListsTheCopiesThatShipped(t *testing.T) {
+	hostedRoot(t, &fakeShareServer{})
+	var calls []string
+	shareTool = func(_ context.Context, tool string, _ map[string]any, _ any) (string, error) {
+		calls = append(calls, tool)
+		return `{"kind":"fact","id":"f1-original","content":"the original","placements":[],"permalinks":[
+			{"target":"team","fact_id":"6ca0a30f-aaaa","form":"redacted"},
+			{"target":"ops","fact_id":"1b2c3d4e-bbbb","form":"edited"},
+			{"target":"eng","fact_id":"9f8e7d6c-cccc","form":"narrated"}]}`, nil
+	}
+	err := runShareAmend(context.Background(), &shareFlags{amend: "f1-original"})
+	if err == nil {
+		t.Fatal("amend of an unshared original succeeded")
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		"f1-original isn't shared itself; these copies of it are:",
+		"team", "redacted copy", "6ca0a30f…", "shmem share --amend 6ca0a30f-aaaa",
+		"ops", "edited copy", "shmem share --amend 1b2c3d4e-bbbb",
+		"eng", "narrated copy", "9f8e7d6c…",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("amend error lacks %q:\n%s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "--amend 9f8e7d6c") {
+		t.Errorf("a narrated line got an amend command:\n%s", msg)
+	}
+	if !slices.Equal(calls, []string{"share_show"}) {
+		t.Errorf("calls = %v; want nothing shared or retracted", calls)
+	}
+
+	// No copies: the message as before.
+	shareTool = func(context.Context, string, map[string]any, any) (string, error) {
+		return `{"kind":"fact","id":"f2","content":"private","placements":[]}`, nil
+	}
+	if err := runShareAmend(context.Background(), &shareFlags{amend: "f2"}); err == nil || !strings.Contains(err.Error(), "is not currently shared anywhere") {
+		t.Errorf("amend of a private fact = %v", err)
+	}
+}
+
 func TestShareLogSendsTheParsedTime(t *testing.T) {
 	hostedRoot(t, &fakeShareServer{})
 	var since string
