@@ -26,8 +26,8 @@ func TestHTTPMemoryOperations(t *testing.T) {
 	// Reserved keys are shmem's own: the API refuses them, a dedup_key
 	// or not (sync replicates through its own MCP tools).
 	for _, body := range []string{
-		`{"content":"a spoofed read","metadata":{"shmem_kind":"read"}}`,
-		`{"content":"a spoofed read","dedup_key":"k1","metadata":{"shmem_kind":"read"}}`,
+		`{"content":"a spoofed read","metadata":{"kind":"read"}}`,
+		`{"content":"a spoofed read","dedup_key":"k1","metadata":{"kind":"read"}}`,
 	} {
 		if code, out := apiCall(t, "POST", w.srv+"/v1/memories", alice, body); code != 400 || errCode(out) != "invalid" {
 			t.Errorf("add %s: %d %v, want invalid", body, code, out)

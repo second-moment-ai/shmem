@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	// readQueryMaxRunes caps the shmem_read_query a read fact carries; the
+	// readQueryMaxRunes caps the read_query a read fact carries; the
 	// whole question is in the fact's content.
 	readQueryMaxRunes = 1000
 )

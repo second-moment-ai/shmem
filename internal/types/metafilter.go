@@ -71,7 +71,8 @@ func (m MetaFilter) Matches(meta map[string]string) bool {
 //
 // The JSON path is written into the statement as a literal rather than
 // bound, so the expression can use an index on it (the store indexes the
-// "shmem_kind" key, which recall's default exclusion reads on every query).
+// "kind" key, which recall's default exclusion of reads reads on every
+// query).
 func (m MetaFilter) SQL(col string) (string, []any) {
 	keys := make([]string, 0, len(m))
 	for k := range m {

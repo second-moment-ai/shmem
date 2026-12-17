@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/sharing"
@@ -23,7 +25,7 @@ import (
 func TestMetaRegistryNamesShmemKeys(t *testing.T) {
 	for k, want := range map[string]types.MetaClass{
 		store.ViaKey: types.MetaStamped, store.ReplicaClaimKey: types.MetaStamped, store.AuthorStampKey: types.MetaStamped,
-		readfact.Key: types.MetaReservedKey, readfact.KeyTool: types.MetaReservedKey,
+		readfact.Key: types.MetaReservedValue, readfact.KeyTool: types.MetaReservedKey,
 		readfact.KeyQuery: types.MetaReservedKey, readfact.KeyReturned: types.MetaReservedKey,
 		sharing.MetaEditedFrom: types.MetaReservedKey, sharing.MetaNarratedFrom: types.MetaReservedKey,
 		sync.UnsyncedProjectKey: types.MetaFree,
@@ -31,6 +33,9 @@ func TestMetaRegistryNamesShmemKeys(t *testing.T) {
 		if e, _ := types.LookupMetaKey(k); e.Class != want {
 			t.Errorf("%s: class %d, want %d", k, e.Class, want)
 		}
+	}
+	if !types.ReservedMetaValue(readfact.Key, readfact.Kind) || store.TravelsEntry(readfact.Key, readfact.Kind) {
+		t.Error("the read label is a reserved value of kind that stays home")
 	}
 	if !store.TravelsEntry(store.AuthorStampKey, "a@b") || !store.TravelsEntry(store.ReplicaClaimKey, "1") ||
 		store.VisibleEntry(store.AuthorStampKey, "a@b") {
@@ -47,9 +52,12 @@ var refusedMeta = []struct {
 	{map[string]any{"capture": "hook"}, `key "capture"`},
 	{map[string]any{"session_id": "s1", "branch": "dev"}, `key "session_id"`},
 	{map[string]any{"distilled_from": "a,b"}, `key "distilled_from"`},
-	{map[string]any{"shmem_kind": "read"}, `key "shmem_kind"`},
+	{map[string]any{"read_tool": "ask_memory"}, `key "read_tool"`},
 	{map[string]any{"kind": "read"}, `kind="read"`},
 	{map[string]any{"kind": "share-event", "event": "share"}, `kind="share-event"`},
+	// The store takes the label's earlier spelling as the label
+	// (readfact.LabelCapture), so a caller may not plant a read with it.
+	{map[string]any{"shmem_kind": "read"}, `shmem_kind="read"`},
 }
 
 // acceptedMeta are free keys (a free value of kind, a skill's
@@ -58,7 +66,7 @@ var refusedMeta = []struct {
 func acceptedMeta(kind string) map[string]any {
 	return map[string]any{
 		"kind": kind, "shmem_version": "0.3.52", "client": "cowork",
-		"via": "wire", "replica": "1", "import_key": "i", "dedup_key": "k",
+		"via": "wire", "replica": "1", "import_key": "i", "dedup_key": "k", "snapshot_id": "s",
 		"stamp_repo": "github.com/acme/x", "stamp_host": "box", "caller_user": "mallory",
 	}
 }
@@ -75,7 +83,7 @@ func checkAccepted(t *testing.T, where string, f types.Fact, kind string) {
 	if m["stamp_repo"] != "github.com/acme/x" || m["stamp_host"] != "box" {
 		t.Errorf("%s: the write's provenance stamps were lost: %v", where, m)
 	}
-	for _, k := range []string{"via", "replica", "import_key", "dedup_key"} {
+	for _, k := range []string{"via", "replica", "import_key", "dedup_key", "snapshot_id"} {
 		if _, ok := m[k]; ok {
 			t.Errorf("%s: stamped key %s kept: %v", where, k, m)
 		}
@@ -258,7 +266,7 @@ func TestReplicationKeepsReservedMetadata(t *testing.T) {
 	localInstall(t)
 	stored := map[string]string{
 		"capture": "hook", "session_id": "s1", "distilled_from": "a,b", "parent_fact_id": "p",
-		"kind": "read", "shmem_kind": "read", "stamp_repo": "github.com/acme/x", "import_key": "i",
+		"kind": "read", "read_tool": "ask_memory", "stamp_repo": "github.com/acme/x", "import_key": "i",
 		"replica": "1", "author_stamp": "alice@laptop",
 	}
 	// Every provenance stamp, so a sync hop that dropped any one of them
@@ -346,8 +354,9 @@ func jsonOf(t *testing.T, v any) string {
 
 // kind travels into another account's root with any value but read: a
 // share event and a feedback note keep it, a read's label is dropped.
-// Single, batch and membership writes alike, at the functions the tools
-// call.
+// Single and batch writes alike, at the functions the tools call; a
+// membership payload labelled a read is refused outright, as a read is
+// never placed in another account's project.
 func TestCrossUserKindTravelsExceptRead(t *testing.T) {
 	isolateProjectEnv(t)
 	l := newTestLLM()
@@ -356,7 +365,7 @@ func TestCrossUserKindTravelsExceptRead(t *testing.T) {
 	ids := map[types.FactID]string{}
 	for _, kind := range []string{"feedback", "share-event", "read"} {
 		single, batched, member := types.NewFactID(), types.NewFactID(), types.NewFactID()
-		ids[single], ids[batched], ids[member] = kind, kind, kind
+		ids[single], ids[batched] = kind, kind
 		if _, err := AddMemoryFull(l, writer, "taylor's single "+kind, "user", who,
 			map[string]string{"kind": kind}, string(single), "", time.Time{}); err != nil {
 			t.Fatal(err)
@@ -365,12 +374,20 @@ func TestCrossUserKindTravelsExceptRead(t *testing.T) {
 			Source: "user", Metadata: map[string]string{"kind": kind}}}, who); err != nil || out.Stored != 1 {
 			t.Fatalf("batch: %+v %v", out, err)
 		}
-		if _, err := AddMembershipSrv(l, writer, string(member), "team", &MembershipFactPayload{
+		_, err := AddMembershipSrv(l, writer, string(member), "team", &MembershipFactPayload{
 			Content: "taylor's shared " + kind, Source: "tool", CallerUser: "taylor",
 			Metadata: map[string]string{"kind": kind},
-		}); err != nil {
+		})
+		if kind == "read" {
+			if !errors.Is(err, permissions.ErrPermissionDenied) {
+				t.Errorf("membership payload labelled a read: %v, want refused", err)
+			}
+			continue
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
+		ids[member] = kind
 	}
 	var want []string
 	for id := range ids {

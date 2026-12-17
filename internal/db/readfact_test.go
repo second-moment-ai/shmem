@@ -3,8 +3,10 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +18,7 @@ import (
 )
 
 // readFactDB holds a target fact, weaker matches, and reads of the same
-// question (shmem_kind=read) that match it best, are newest, and sit next to the
+// question (kind=read) that match it best, are newest, and sit next to the
 // target in time, so every candidate source would offer them first.
 func readFactDB(t *testing.T, threshold int) (memDB *MemoryDB, target types.FactID, reads map[types.FactID]bool) {
 	t.Helper()
@@ -97,20 +99,34 @@ func TestRecallExcludesReadFacts(t *testing.T) {
 				}
 			}
 
-			for _, meta := range []types.MetaFilter{
-				{"shmem_kind": {"read"}},
-				{"shmem_kind": {"read", "note"}},
+			// A filter that names kind decides which kinds come back:
+			// the reads when it names read, and nothing else is left out.
+			note, err := memDB.Insert("a note on the parquet schema change", types.SourceUser,
+				time.Date(2026, 1, 1, 3, 0, 0, 0, time.UTC), map[string]string{"kind": "note"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range []struct {
+				meta types.MetaFilter
+				note bool
+			}{
+				{types.MetaFilter{"kind": {"read"}}, false},
+				{types.MetaFilter{"kind": {"read", "note"}}, true},
 			} {
-				res, err := memDB.Recall("parquet schema change", 10, 0, RecallOptions{Meta: meta})
+				res, err := memDB.Recall("parquet schema change", 10, 0, RecallOptions{Meta: c.meta})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(res.Facts) != len(reads) {
-					t.Errorf("meta %v: got %v, want the %d reads", meta, factIDs(res.Facts), len(reads))
+				want := len(reads)
+				if c.note {
+					want++
+				}
+				if len(res.Facts) != want {
+					t.Errorf("meta %v: got %v, want the %d reads (and the note: %v)", c.meta, factIDs(res.Facts), len(reads), c.note)
 				}
 				for _, f := range res.Facts {
-					if !reads[f.ID] {
-						t.Errorf("meta %v: returned non-read %s", meta, f.ID)
+					if !reads[f.ID] && (!c.note || f.ID != note) {
+						t.Errorf("meta %v: returned %s", c.meta, f.ID)
 					}
 				}
 			}
@@ -158,7 +174,7 @@ func TestRecallExcludesReadFacts_ReadOnlyWithoutIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := raw.Exec(`DROP INDEX idx_facts_meta_shmem_kind`); err != nil {
+	if _, err := raw.Exec(`DROP INDEX idx_facts_meta_kind`); err != nil {
 		t.Fatal(err)
 	}
 	raw.Close()
@@ -200,9 +216,11 @@ func TestRecallExcludesReadFacts_ReadOnlyWithoutIndex(t *testing.T) {
 	}
 }
 
-// kind is the user's key: a fact a user tagged kind=read is recalled by
-// default, and a filter on kind finds it, not shmem's reads.
-func TestRecallKeepsUserKindRead(t *testing.T) {
+// kind is the caller's key for every value but shmem's own: a fact a
+// user tagged with another kind is recalled by default, a filter on that
+// kind finds it and not shmem's reads, and a filter on kind=read finds
+// the reads alone.
+func TestRecallKeepsUserKind(t *testing.T) {
 	memDB, err := NewMemoryDB(t.TempDir(), llm.NewMockLLM(), DefaultMemoryConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -210,20 +228,214 @@ func TestRecallKeepsUserKindRead(t *testing.T) {
 	defer memDB.Close()
 	ts := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	mine, err := memDB.Insert("reading list: the parquet format spec", types.SourceUser, ts,
-		map[string]string{"kind": "read"})
+		map[string]string{"kind": "reading-list"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := memDB.Insert("parquet format spec parquet", types.SourceTool, ts.Add(time.Second), readfact.Label(nil)); err != nil {
+	read, err := memDB.Insert("parquet format spec parquet", types.SourceTool, ts.Add(time.Second), readfact.Label(nil))
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, opts := range []RecallOptions{{}, {Meta: types.MetaFilter{"kind": {"read"}}}} {
-		res, err := memDB.Recall("parquet format spec", 10, 0, opts)
+	for _, c := range []struct {
+		meta types.MetaFilter
+		want types.FactID
+	}{
+		{nil, mine},
+		{types.MetaFilter{"kind": {"reading-list"}}, mine},
+		{types.MetaFilter{"kind": {"read"}}, read},
+	} {
+		res, err := memDB.Recall("parquet format spec", 10, 0, RecallOptions{Meta: c.meta})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(res.Facts) != 1 || res.Facts[0].ID != mine {
-			t.Errorf("meta %v: got %v, want only the user's fact", opts.Meta, factIDs(res.Facts))
+		if len(res.Facts) != 1 || res.Facts[0].ID != c.want {
+			t.Errorf("meta %v: got %v, want only %s", c.meta, factIDs(res.Facts), c.want)
 		}
+	}
+}
+
+// devBuildStore turns the store under dir, closed, into one a development
+// build left: its reads labelled under the label's earlier key
+// (shmem_kind=read) and not kind, the keys beside the label under that
+// build's names (shmem_read_tool, shmem_read_query, shmem_read_returned),
+// that build's read-label backfill done, and its index on the earlier
+// key in place of the one on kind.
+func devBuildStore(t *testing.T, dir string) {
+	t.Helper()
+	raw, err := sql.Open("sqlite", filepath.Join(dir, "facts", "shmem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	for _, q := range []string{
+		`UPDATE facts SET metadata = json_set(json_remove(metadata, '$.kind', '$.read_tool', '$.read_query', '$.read_returned'),
+				'$.shmem_kind', 'read', '$.shmem_read_tool', json_extract(metadata, '$.read_tool'),
+				'$.shmem_read_query', json_extract(metadata, '$.read_query'),
+				'$.shmem_read_returned', json_extract(metadata, '$.read_returned'))
+			WHERE json_valid(metadata) AND json_extract(metadata, '$.kind') = 'read'`,
+		`DROP TABLE read_kind_backfill`,
+		`CREATE TABLE read_label_backfill (done_rid INTEGER NOT NULL)`,
+		`DROP INDEX idx_facts_meta_kind`,
+		`CREATE INDEX IF NOT EXISTS idx_facts_meta_shmem_kind ON facts(
+			json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$."shmem_kind"'))`,
+	} {
+		if _, err := raw.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+}
+
+// A store a development build labelled shmem_kind=read is relabelled
+// kind=read at its first open by this one, whatever the reads' content
+// (a typed `shmem ask` is no read capture by content alone): recall
+// leaves them out by default, a filter on kind finds them, a reader in
+// another account is told the project's size without them, and they are
+// not shareable. The earlier key goes, the keys beside it move to their
+// current names, and the development build's resume table goes; its
+// index stays for this release.
+func TestDevBuildReadLabelMovesToKind(t *testing.T) {
+	dir := t.TempDir()
+	memDB, err := NewMemoryDB(dir, llm.NewMockLLM(), DefaultMemoryConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	target, err := memDB.Insert("the parquet schema change landed", types.SourceUser, base, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := map[types.FactID]bool{}
+	for i, content := range []string{
+		"shmem ask why did the parquet schema change parquet schema change",
+		`[mcp__shmem__ask_memory] {"question":"parquet schema change"} parquet schema change`,
+	} {
+		id, err := memDB.Insert(content, types.SourceUser, base.Add(time.Duration(i+1)*time.Minute),
+			readfact.Label(map[string]string{"session_id": "s", readfact.KeyTool: "ask_memory",
+				readfact.KeyQuery: "parquet schema change", readfact.KeyReturned: string(target)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		reads[id] = true
+	}
+	for _, id := range append([]types.FactID{target}, slices.Collect(maps.Keys(reads))...) {
+		if _, err := memDB.Store.AddMembership(id, "team", "me", time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := memDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	devBuildStore(t, dir)
+
+	memDB, err = NewMemoryDB(dir, llm.NewMockLLM(), DefaultMemoryConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	for id := range reads {
+		f, err := memDB.Store.Get(id)
+		if err != nil || f == nil {
+			t.Fatalf("get %s: %v", id, err)
+		}
+		if !readfact.IsRead(f.Metadata) || readfact.Shareable(f.Metadata) || f.Metadata["session_id"] != "s" {
+			t.Errorf("%q: metadata %v, want relabelled a read, the rest kept", f.Content, f.Metadata)
+		}
+		for _, k := range []string{"shmem_kind", "shmem_read_tool", "shmem_read_query", "shmem_read_returned"} {
+			if _, ok := f.Metadata[k]; ok {
+				t.Errorf("%q: the development build's %s was left on: %v", f.Content, k, f.Metadata)
+			}
+		}
+		if f.Metadata[readfact.KeyTool] != "ask_memory" || f.Metadata[readfact.KeyQuery] != "parquet schema change" ||
+			f.Metadata[readfact.KeyReturned] != string(target) {
+			t.Errorf("%q: metadata %v, want the development build's read keys under their current names", f.Content, f.Metadata)
+		}
+	}
+	res, err := memDB.Recall("parquet schema change", 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Facts) != 1 || res.Facts[0].ID != target {
+		t.Errorf("default recall = %v, want only the target", factIDs(res.Facts))
+	}
+	res, err = memDB.Recall("parquet schema change", 10, 0, RecallOptions{Meta: types.MetaFilter{"kind": {"read"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Facts) != len(reads) {
+		t.Errorf("recall of kind=read = %v, want the %d reads", factIDs(res.Facts), len(reads))
+	}
+	if n, err := memDB.Store.SharedMembershipCount("team"); err != nil || n != 1 {
+		t.Errorf("shared count = %d (%v), want 1: the reads left out", n, err)
+	}
+	ids, err := memDB.Store.MetaIDs(types.MetaFilter{"shmem_kind": {"read"}})
+	if err != nil || len(ids) != 0 {
+		t.Errorf("facts still labelled under the earlier key: %v (%v)", ids, err)
+	}
+	raw, err := sql.Open("sqlite", filepath.Join(dir, "facts", "shmem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var indexes string
+	if err := raw.QueryRow(`SELECT group_concat(name, ',') FROM (SELECT name FROM sqlite_master
+		WHERE type = 'index' AND name LIKE 'idx_facts_meta_%' ORDER BY name)`).Scan(&indexes); err != nil {
+		t.Fatal(err)
+	}
+	// The earlier key's index stays for the release that still moves the
+	// label off it, as the development build left it.
+	if indexes != "idx_facts_meta_kind,idx_facts_meta_shmem_kind" {
+		t.Errorf("metadata indexes = %q, want idx_facts_meta_kind and idx_facts_meta_shmem_kind", indexes)
+	}
+	var backfills string
+	if err := raw.QueryRow(`SELECT IFNULL(group_concat(name, ','), '') FROM (SELECT name FROM sqlite_master
+		WHERE type = 'table' AND name LIKE 'read_%_backfill' ORDER BY name)`).Scan(&backfills); err != nil {
+		t.Fatal(err)
+	}
+	if backfills != "read_kind_backfill" {
+		t.Errorf("read-label backfill tables = %q, want only read_kind_backfill", backfills)
+	}
+}
+
+// A read a development build labelled shmem_kind=read that reaches a
+// store after its one-time relabel (a sync pull, a replicated write) is
+// labelled kind=read by the write: default recall leaves it out, a
+// filter on kind finds it, and it is not shareable.
+func TestDevBuildReadAfterTheRelabel(t *testing.T) {
+	memDB, err := NewMemoryDB(t.TempDir(), llm.NewMockLLM(), DefaultMemoryConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	target, err := memDB.Insert("the parquet schema change landed", types.SourceUser, base, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := memDB.InsertFact(types.Fact{ID: types.NewFactID(),
+		Content: "shmem ask why did the parquet schema change parquet schema change", Source: types.SourceTool,
+		Timestamp: base.Add(time.Minute), Metadata: map[string]string{"shmem_kind": "read", "session_id": "s"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := memDB.Store.Get(read)
+	if err != nil || f == nil {
+		t.Fatalf("get %s: %v", read, err)
+	}
+	if !readfact.IsRead(f.Metadata) || readfact.Shareable(f.Metadata) || f.Metadata["shmem_kind"] != "" {
+		t.Errorf("metadata %v, want labelled kind=read with the earlier key off", f.Metadata)
+	}
+	res, err := memDB.Recall("parquet schema change", 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Facts) != 1 || res.Facts[0].ID != target {
+		t.Errorf("default recall = %v, want only the target", factIDs(res.Facts))
+	}
+	res, err = memDB.Recall("parquet schema change", 10, 0, RecallOptions{Meta: types.MetaFilter{"kind": {"read"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Facts) != 1 || res.Facts[0].ID != read {
+		t.Errorf("recall of kind=read = %v, want the read", factIDs(res.Facts))
 	}
 }

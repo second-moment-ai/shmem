@@ -34,7 +34,8 @@ import (
 //   - Reserved value (MetaReservedValue): the key is free, but some of
 //     its values are shmem's. kind=share-event and kind=read are refused;
 //     kind=feedback, kind=bug-report and any other value are the
-//     caller's.
+//     caller's. For one release shmem_kind=read, the read label's
+//     earlier spelling, is refused too.
 //   - Free: any key not in the registry, and the entries with class
 //     MetaFree, which are here to say whether they travel (the
 //     provenance stamps stay with the fact's owner).
@@ -59,9 +60,20 @@ import (
 // integrations; shmem never reads it), shmem_version (written by skills),
 // topic, and the capture bookkeeping that
 // shmem writes but neither acts on nor vouches for (turn_idx,
-// conversation_id, imported_from, …). A share event's companion keys
+// conversation_id, …). imported_from is free too: import dedup reads it
+// only on a fact that also has session_id, a reserved key, so on a fact a
+// caller wrote it changes nothing. A share event's companion keys
 // (event, fact_ids, count, actor, unsynced_project) need no reservation:
 // every reader checks kind=share-event first, and that value is reserved.
+//
+// A test keeps this list complete for shmem's own code:
+// TestMetaKeysRegistered (metakeys_guard_test.go) reads the module's
+// source and fails on a metadata key that has neither an entry here nor
+// a line in its list of descriptive keys, the free keys shmem writes. A
+// new key shmem writes needs one or the other. It also fails on a value
+// shmem's code compares kind with or sets it to that is neither reserved
+// here nor in its list of free values. The test reads syntax, not types,
+// so its comment says what it can miss.
 
 // MetaClass is how a caller-facing write treats a metadata key.
 type MetaClass int
@@ -133,12 +145,29 @@ const (
 	MetaKind      = "kind"
 	MetaDedupKey  = "dedup_key"
 	MetaImportKey = "import_key"
+	// MetaSnapshotID is a snapshot-imported fact's id in the store that
+	// exported it. A later snapshot import reads it to point a child's
+	// parent_fact_id at the fact (cli/import_snapshot.go), so only that
+	// import sets it.
+	MetaSnapshotID = "snapshot_id"
 
 	// KindShareEvent is kind's value on a share event (a share, an
 	// unshare, a delete or unsync event), which sync pulls act on.
 	KindShareEvent = "share-event"
-	// KindRead is kind's value reserved for shmem's own reads.
+	// KindRead is kind's value on a read: a capture of an agent asking
+	// shmem for memory (internal/readfact). Recall and ask leave reads
+	// out by default, and they never leave their owner's account.
 	KindRead = "read"
+
+	// MetaOldKind is the key the read label lived under in development
+	// builds, before it moved to kind: shmem_kind=read. For one release
+	// the store still takes that value as the read label: a write moves
+	// it to kind (readfact.LabelCapture), so a fact a development build
+	// labelled stays a read when it is synced in after the open's relabel
+	// has run; every writable open moves it on a fact such a build wrote
+	// straight to the store; and sharing refuses it until then
+	// (readfact.Shareable).
+	MetaOldKind = "shmem_kind"
 )
 
 // metaRegistry lists every key shmem acts on or vouches for, and the free
@@ -153,9 +182,11 @@ var metaRegistry = []MetaKey{
 	// another account reads both to place the fact.
 	{Key: "replica", Class: MetaStamped, Travel: TravelWire},
 	{Key: AuthorStampKey, Class: MetaStamped, Travel: TravelWire},
-	// Dedup and import bookkeeping.
+	// Dedup and import bookkeeping. A snapshot import sets snapshot_id
+	// from the record it reads and relinks the message tree by it.
 	{Key: MetaDedupKey, Class: MetaStamped},
 	{Key: MetaImportKey, Class: MetaStamped},
+	{Key: MetaSnapshotID, Class: MetaStamped},
 
 	// Free. The provenance stamps (stamps.go) record where a fact was
 	// captured. shmem fills in the ones a write leaves out and keeps the
@@ -173,6 +204,7 @@ var metaRegistry = []MetaKey{
 	{Key: MetaParentMessageID, Class: MetaReservedKey},
 	{Key: MetaToolUseID, Class: MetaReservedKey},
 	{Key: MetaParentToolUseID, Class: MetaReservedKey},
+	{Key: MetaResponseID, Class: MetaReservedKey},
 	{Key: MetaPromptHash, Class: MetaReservedKey},
 	{Key: MetaReplyHash, Class: MetaReservedKey},
 	{Key: MetaParentFactID, Class: MetaReservedKey},
@@ -189,11 +221,19 @@ var metaRegistry = []MetaKey{
 	{Key: "narrated_from", Class: MetaReservedKey},
 	{Key: "narration_title", Class: MetaReservedKey},
 	{Key: "redacted_by", Class: MetaReservedKey},
-	// The read label and its keys (internal/readfact).
-	{Key: "shmem_kind", Class: MetaReservedKey},
-	{Key: "shmem_read_tool", Class: MetaReservedKey},
-	{Key: "shmem_read_query", Class: MetaReservedKey},
-	{Key: "shmem_read_returned", Class: MetaReservedKey},
+	// The keys beside the read label (internal/readfact): which read it
+	// was, its query, and what it returned. The label itself is kind=read,
+	// below.
+	{Key: "read_tool", Class: MetaReservedKey},
+	{Key: "read_query", Class: MetaReservedKey},
+	{Key: "read_returned", Class: MetaReservedKey},
+	// The label's earlier key, for one release (MetaOldKind): the store
+	// turns shmem_kind=read into kind=read, so a caller may not set that
+	// value either. Any other value of the key is the caller's and stays
+	// home.
+	{Key: MetaOldKind, Class: MetaReservedValue, Values: []MetaValue{
+		{Value: KindRead, Travel: TravelHome},
+	}},
 
 	// Reserved values. A share event travels with the space log it
 	// belongs to; a read never leaves its owner's account.

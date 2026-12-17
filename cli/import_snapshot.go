@@ -135,7 +135,7 @@ func runImportSnapshot(args []string, targetProject string, dryRun bool) error {
 func remapSnapshotParents(facts []types.Fact, stored func(old string) (types.FactID, bool)) {
 	newID := make(map[string]types.FactID, len(facts))
 	for _, f := range facts {
-		if old := f.Metadata["snapshot_id"]; old != "" {
+		if old := f.Metadata[types.MetaSnapshotID]; old != "" {
 			newID[old] = f.ID
 		}
 	}
@@ -197,7 +197,7 @@ func parseSnapshot(r io.Reader, now time.Time) ([]types.Fact, snapshotStats, err
 			meta["imported_from"] = "snapshot"
 		}
 		if rec.ID != "" {
-			meta["snapshot_id"] = rec.ID
+			meta[types.MetaSnapshotID] = rec.ID
 		}
 		meta[importKeyMeta] = snapshotImportKey(rec)
 		facts = append(facts, types.Fact{
@@ -219,13 +219,15 @@ func parseSnapshot(r io.Reader, now time.Time) ([]types.Fact, snapshotStats, err
 // snapshotLocalKeys are metadata keys that describe the exporting store
 // rather than the fact, beyond the stamped keys of the metadata key
 // registry (types.StampedMetaKey: identity, replica markers, dedup and
-// import keys), which snapshotMetadata drops too: the fields an export
-// copies of the fact's identity and placement, which the importer decides.
-// Carried over, a via marker would make the importer's own facts look like
-// someone else's replica (never pushed, shown as foreign). A snapshot is
-// the user's own data, so its provenance stamps (where each fact was
-// captured) and shmem's reserved keys (a distilled fact's sources, the
-// message tree, a read's label) are kept; share events are skipped whole.
+// import keys, snapshot_id), which snapshotMetadata drops too
+// (parseSnapshot sets snapshot_id again from the record's id): the fields
+// an export copies of the fact's identity and placement, which the
+// importer decides. Carried over, a via marker would make the importer's
+// own facts look like someone else's replica (never pushed, shown as
+// foreign). A snapshot is the user's own data, so its provenance stamps
+// (where each fact was captured) and shmem's reserved keys (a distilled
+// fact's sources, the message tree, a read's label) are kept; share
+// events are skipped whole.
 var snapshotLocalKeys = map[string]bool{
 	sync.UnsyncedProjectKey: true,
 	"id":                    true,
@@ -256,9 +258,13 @@ func snapshotMetadata(raw map[string]json.RawMessage) map[string]string {
 // and its original text, so loading the same snapshot again is a no-op even
 // for records without a timestamp (which get a fresh one each run). The text
 // is part of the key because short snapshot ids can repeat across snapshots.
+// snapshotImportKeyPrefix starts every snapshot import's import_key, which
+// marks the facts a snapshot import wrote (loadImportDedup).
+const snapshotImportKeyPrefix = "snapshot:"
+
 func snapshotImportKey(rec snapshotRecord) string {
 	h := sha256.Sum256([]byte(rec.ID + "\x00" + rec.Content))
-	return "snapshot:" + hex.EncodeToString(h[:16])
+	return snapshotImportKeyPrefix + hex.EncodeToString(h[:16])
 }
 
 // parseSnapshotTime accepts RFC 3339 (with or without fractional seconds) or
