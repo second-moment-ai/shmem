@@ -112,9 +112,9 @@ func installHosts() []installHost {
 			},
 		},
 		{
-			name:   "grok",
-			label:  "Grok Build",
-			wiring: "capture hooks, memory tools (MCP) and a recall note in rules/shmem.md",
+			name:    "grok",
+			label:   "Grok Build",
+			wiring:  "capture hooks, memory tools (MCP) and a recall note in rules/shmem.md",
 			present: grokBuildPresent,
 			wire:    wireGrok,
 		},
