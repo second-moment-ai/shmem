@@ -154,6 +154,7 @@ func TestRunMigrateRevert(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.Close()
+	// The queue of unsent writes is a file of its own in every version.
 	q, err := pending.OpenAt(loc)
 	if err != nil {
 		t.Fatal(err)
@@ -167,7 +168,7 @@ func TestRunMigrateRevert(t *testing.T) {
 	if err := runMigrateRevert(&out, loc); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "the share log") || !strings.Contains(out.String(), "the queue of unsent writes") {
+	if !strings.Contains(out.String(), "the share log") {
 		t.Errorf("output = %q", out.String())
 	}
 
@@ -183,13 +184,10 @@ func TestRunMigrateRevert(t *testing.T) {
 		t.Errorf("shares.db rows = %d, want the imported entry and the later one", got)
 	}
 	if got := countRows(t, filepath.Join(root, "pending", "queue.db"), "queue"); got != 1 {
-		t.Errorf("pending/queue.db rows = %d, want the queued write", got)
+		t.Errorf("pending/queue.db rows = %d, want the queued write left where it was", got)
 	}
 	if got := countRows(t, storeFile, "sqlite_master WHERE name IN ('share_log', 'staging_items', 'legacy_imports')"); got != 0 {
 		t.Errorf("%d imported tables left in the store", got)
-	}
-	if _, err := os.Stat(filepath.Join(root, "local.db")); err == nil {
-		t.Error("local.db should be gone")
 	}
 
 	// This build refuses it, whichever store is opened.
@@ -198,9 +196,6 @@ func TestRunMigrateRevert(t *testing.T) {
 	}
 	if _, err := shares.OpenAt(loc); !errors.Is(err, store.ErrReverted) {
 		t.Errorf("ledger open after revert: %v, want ErrReverted", err)
-	}
-	if _, err := pending.OpenAt(loc); !errors.Is(err, store.ErrReverted) {
-		t.Errorf("queue open after revert: %v, want ErrReverted", err)
 	}
 	if got := countRows(t, filepath.Join(root, "shares.db"), "share_log"); got != 2 {
 		t.Errorf("shares.db rows after refused opens = %d, want 2", got)
@@ -307,9 +302,6 @@ func TestRevertRefusesSideStoresWhileItRuns(t *testing.T) {
 	}
 	if _, err := shares.OpenAt(loc); !errors.Is(err, store.ErrReverted) {
 		t.Errorf("share log during a revert: err = %v, want ErrReverted", err)
-	}
-	if _, err := pending.OpenAt(loc); !errors.Is(err, store.ErrReverted) {
-		t.Errorf("queue during a revert: err = %v, want ErrReverted", err)
 	}
 	// The revert, run again, finishes from the mark.
 	var out bytes.Buffer

@@ -46,7 +46,7 @@ func cacheAccount(t *testing.T) {
 // queued is how many writes wait in this root's push queue.
 func queued(t *testing.T) int {
 	t.Helper()
-	q, err := pending.Open(os.Getenv("SHMEM_ROOT"))
+	q, err := pending.Open(filepath.Join(os.Getenv("SHMEM_ROOT"), "pending"))
 	if err != nil {
 		t.Fatal(err)
 	}

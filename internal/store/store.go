@@ -279,10 +279,10 @@ func isReadOnlyErr(err error) bool {
 // that older binaries lack: a v3 binary would fail to delete a fact, and
 // would re-embed every fact it no longer finds a vector for.
 //
-// v5: the share ledger and staging are tables of this database, and the
-// queue of unsent writes is in local.db; the files that held them are
-// imported and set aside. A v4 binary reads those files, so it would
-// share, stage and queue against copies nothing reads any more. `shmem
+// v5: the share ledger and staging are tables of this database; the files
+// that held them are imported and set aside. A v4 binary reads those
+// files, so it would share and stage against copies nothing reads any
+// more. `shmem
 // admin migrate --revert` writes the files back and stamps the store v4
 // again (see revert.go).
 const CurrentSchemaVersion = 5

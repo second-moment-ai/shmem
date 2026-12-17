@@ -10,7 +10,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/staging"
@@ -24,8 +23,7 @@ func newMigrateCmd() *cobra.Command {
 		Use:   "migrate",
 		Short: "Bring this machine's memory up to the layout this version uses, now",
 		Long: `Brings what an older version of shmem left on disk into the database:
-the share log and staged nominations become tables of it, and the queue
-of unsent writes moves to local.db in your shmem directory.
+the share log and staged nominations become tables of it.
 
 You don't need to run this. Every shmem command does the same when it
 first opens your memory; 'shmem upgrade' runs it so the first command
@@ -74,13 +72,6 @@ func sideStores(loc storeloc.Location) []sideStore {
 			}
 			return err
 		}, func() (bool, error) { return staging.Revert(loc) }},
-		{"the queue of unsent writes", filepath.Join(loc.QueueDir(), "queue.db"), func() error {
-			q, err := pending.OpenAt(loc)
-			if err == nil {
-				q.Close()
-			}
-			return err
-		}, func() (bool, error) { return pending.Revert(loc) }},
 	}
 }
 
