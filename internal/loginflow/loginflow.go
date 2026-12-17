@@ -339,11 +339,11 @@ func (r *Result) OffersUpload() bool { return r.FirstSync && !r.Resumed }
 // than after the person answers, keeps a hook's drain from sending them
 // while the question waits.
 func withholdQueue(warn io.Writer) {
-	dir := filepath.Join(projects.GetShmemRoot(), "pending")
-	if _, err := os.Stat(dir); err != nil {
+	loc := projects.ActiveLocation()
+	if !pending.Exists(loc) {
 		return
 	}
-	q, err := pending.Open(dir)
+	q, err := pending.OpenAt(loc)
 	if err != nil {
 		fmt.Fprintf(warn, "warning: holding queued memory for your upload choice: %v\n", err)
 		return

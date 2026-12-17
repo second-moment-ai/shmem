@@ -131,12 +131,7 @@ func openHostedSyncFor(local *db.MemoryDB, remoteName string) (*sync.SyncedMemor
 		return nil, func() {}
 	}
 
-	queueDir, err := hostedDir("pending")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: hosted mode disabled (pending dir: %v)\n", err)
-		return nil, func() {}
-	}
-	queue, err := pending.Open(queueDir)
+	queue, err := pending.OpenAt(projects.ActiveLocation())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: hosted mode disabled (queue open: %v)\n", err)
 		return nil, func() {}

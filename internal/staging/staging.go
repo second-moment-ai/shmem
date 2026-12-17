@@ -24,7 +24,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
+	"github.com/second-moment-ai/shmem/internal/storeloc"
 )
 
 // Item statuses.
@@ -218,7 +220,7 @@ type DB struct {
 }
 
 // Path returns the staging store file path under root.
-func Path(root string) string { return filepath.Join(root, "staging.db") }
+func Path(root string) string { return storeloc.Location{Root: root}.StagingPath() }
 
 // CurrentSchemaVersion is the on-disk schema this binary writes to
 // staging.db, stamped via PRAGMA user_version. Open refuses a store
@@ -255,10 +257,17 @@ const CurrentSchemaVersion = 5
 
 // Open opens (creating if needed) the staging store under a shmem root.
 func Open(root string) (*DB, error) {
-	if err := os.MkdirAll(root, 0700); err != nil {
+	return OpenAt(projects.LocationOf(root))
+}
+
+// OpenAt opens (creating if needed) the staging store of the account at
+// loc.
+func OpenAt(loc storeloc.Location) (*DB, error) {
+	path := loc.StagingPath()
+	if err := os.MkdirAll(loc.Root, 0700); err != nil {
 		return nil, err
 	}
-	d, err := sql.Open("sqlite", Path(root)+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	d, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, err
 	}
@@ -275,14 +284,14 @@ func Open(root string) (*DB, error) {
 	}
 	// The first query opened the database in WAL mode, creating its
 	// files under the umask; it holds memory content, so keep it private.
-	sqlitedrv.RestrictFileModes(Path(root))
+	sqlitedrv.RestrictFileModes(path)
 	if onDisk > CurrentSchemaVersion {
 		d.Close()
 		return nil, fmt.Errorf(
 			"staging store at %s was created by a newer version of shmem "+
 				"(on-disk schema v%d, this binary understands v%d) — "+
 				"upgrade shmem to open it: shmem upgrade",
-			Path(root), onDisk, CurrentSchemaVersion)
+			path, onDisk, CurrentSchemaVersion)
 	}
 
 	if _, err := d.Exec(schema); err != nil {
@@ -341,7 +350,7 @@ func Open(root string) (*DB, error) {
 		}
 	}
 
-	os.Chmod(Path(root), 0600)
+	os.Chmod(path, 0600)
 	return &DB{db: d}, nil
 }
 

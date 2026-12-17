@@ -79,11 +79,11 @@ func claudeAppSignedOut() {
 // unsentCount is how many memories wait in the upload queue, read
 // without creating it.
 func unsentCount() int {
-	dir := filepath.Join(projects.GetShmemRoot(), "pending")
-	if _, err := os.Stat(dir); err != nil {
+	loc := projects.ActiveLocation()
+	if !pending.Exists(loc) {
 		return 0
 	}
-	q, err := pending.Open(dir)
+	q, err := pending.OpenAt(loc)
 	if err != nil {
 		return 0
 	}
