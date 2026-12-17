@@ -52,11 +52,24 @@ const (
 )
 
 // OldKey is the key the label lived under in development builds before
-// it moved to Key: shmem_kind=read. Nothing reads it as the label;
-// LabelCapture, which the store applies to every write, moves it to Key,
-// and the store relabelled the facts it already held once, at open. It
-// goes after one release, with the store's relabel.
+// it moved to Key: shmem_kind=read. Recall and ask do not read it as the
+// label. LabelCapture, which the store applies to every write, moves it
+// to Key; the store relabels the facts it holds at open, the first time
+// and again on every writable open after, for a fact an older process
+// wrote straight to the store meanwhile; and Shareable refuses it until
+// then. It goes after one release, with the store's relabel.
 const OldKey = types.MetaOldKind
+
+// OldKeys pairs each key a development build wrote beside the label under
+// OldKey with the key it moved to. Wherever the label moves off OldKey,
+// these move with it, so a read a development build stored carries the
+// same keys as one stored today. They move only on a fact labelled under
+// OldKey: anywhere else the old names are free keys, a caller's.
+var OldKeys = []struct{ Old, New string }{
+	{"shmem_read_tool", KeyTool},
+	{"shmem_read_query", KeyQuery},
+	{"shmem_read_returned", KeyReturned},
+}
 
 // Excluded returns the facts a read with metadata filter meta leaves out
 // by default: the read facts, unless meta filters on Key itself, in which

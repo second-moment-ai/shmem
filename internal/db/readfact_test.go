@@ -256,8 +256,10 @@ func TestRecallKeepsUserKind(t *testing.T) {
 
 // devBuildStore turns the store under dir, closed, into one a development
 // build left: its reads labelled under the label's earlier key
-// (shmem_kind=read) and not kind, that build's read-label backfill done,
-// and its index on the earlier key in place of the one on kind.
+// (shmem_kind=read) and not kind, the keys beside the label under that
+// build's names (shmem_read_tool, shmem_read_query, shmem_read_returned),
+// that build's read-label backfill done, and its index on the earlier
+// key in place of the one on kind.
 func devBuildStore(t *testing.T, dir string) {
 	t.Helper()
 	raw, err := sql.Open("sqlite", filepath.Join(dir, "facts", "shmem.db"))
@@ -266,12 +268,15 @@ func devBuildStore(t *testing.T, dir string) {
 	}
 	defer raw.Close()
 	for _, q := range []string{
-		`UPDATE facts SET metadata = json_set(json_remove(metadata, '$.kind'), '$.shmem_kind', 'read')
+		`UPDATE facts SET metadata = json_set(json_remove(metadata, '$.kind', '$.read_tool', '$.read_query', '$.read_returned'),
+				'$.shmem_kind', 'read', '$.shmem_read_tool', json_extract(metadata, '$.read_tool'),
+				'$.shmem_read_query', json_extract(metadata, '$.read_query'),
+				'$.shmem_read_returned', json_extract(metadata, '$.read_returned'))
 			WHERE json_valid(metadata) AND json_extract(metadata, '$.kind') = 'read'`,
 		`DROP TABLE read_kind_backfill`,
 		`CREATE TABLE read_label_backfill (done_rid INTEGER NOT NULL)`,
 		`DROP INDEX idx_facts_meta_kind`,
-		`CREATE INDEX idx_facts_meta_shmem_kind ON facts(
+		`CREATE INDEX IF NOT EXISTS idx_facts_meta_shmem_kind ON facts(
 			json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$."shmem_kind"'))`,
 	} {
 		if _, err := raw.Exec(q); err != nil {
@@ -285,7 +290,9 @@ func devBuildStore(t *testing.T, dir string) {
 // (a typed `shmem ask` is no read capture by content alone): recall
 // leaves them out by default, a filter on kind finds them, a reader in
 // another account is told the project's size without them, and they are
-// not shareable. The earlier key and its index are gone.
+// not shareable. The earlier key goes, the keys beside it move to their
+// current names, and the development build's resume table goes; its
+// index stays for this release.
 func TestDevBuildReadLabelMovesToKind(t *testing.T) {
 	dir := t.TempDir()
 	memDB, err := NewMemoryDB(dir, llm.NewMockLLM(), DefaultMemoryConfig())
@@ -303,7 +310,8 @@ func TestDevBuildReadLabelMovesToKind(t *testing.T) {
 		`[mcp__shmem__ask_memory] {"question":"parquet schema change"} parquet schema change`,
 	} {
 		id, err := memDB.Insert(content, types.SourceUser, base.Add(time.Duration(i+1)*time.Minute),
-			readfact.Label(map[string]string{"session_id": "s"}))
+			readfact.Label(map[string]string{"session_id": "s", readfact.KeyTool: "ask_memory",
+				readfact.KeyQuery: "parquet schema change", readfact.KeyReturned: string(target)}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -332,8 +340,14 @@ func TestDevBuildReadLabelMovesToKind(t *testing.T) {
 		if !readfact.IsRead(f.Metadata) || readfact.Shareable(f.Metadata) || f.Metadata["session_id"] != "s" {
 			t.Errorf("%q: metadata %v, want relabelled a read, the rest kept", f.Content, f.Metadata)
 		}
-		if _, ok := f.Metadata["shmem_kind"]; ok {
-			t.Errorf("%q: the earlier key was left on: %v", f.Content, f.Metadata)
+		for _, k := range []string{"shmem_kind", "shmem_read_tool", "shmem_read_query", "shmem_read_returned"} {
+			if _, ok := f.Metadata[k]; ok {
+				t.Errorf("%q: the development build's %s was left on: %v", f.Content, k, f.Metadata)
+			}
+		}
+		if f.Metadata[readfact.KeyTool] != "ask_memory" || f.Metadata[readfact.KeyQuery] != "parquet schema change" ||
+			f.Metadata[readfact.KeyReturned] != string(target) {
+			t.Errorf("%q: metadata %v, want the development build's read keys under their current names", f.Content, f.Metadata)
 		}
 	}
 	res, err := memDB.Recall("parquet schema change", 10, 0)
@@ -367,8 +381,18 @@ func TestDevBuildReadLabelMovesToKind(t *testing.T) {
 		WHERE type = 'index' AND name LIKE 'idx_facts_meta_%' ORDER BY name)`).Scan(&indexes); err != nil {
 		t.Fatal(err)
 	}
-	if indexes != "idx_facts_meta_kind" {
-		t.Errorf("metadata indexes = %q, want only idx_facts_meta_kind", indexes)
+	// The earlier key's index stays for the release that still moves the
+	// label off it, as the development build left it.
+	if indexes != "idx_facts_meta_kind,idx_facts_meta_shmem_kind" {
+		t.Errorf("metadata indexes = %q, want idx_facts_meta_kind and idx_facts_meta_shmem_kind", indexes)
+	}
+	var backfills string
+	if err := raw.QueryRow(`SELECT IFNULL(group_concat(name, ','), '') FROM (SELECT name FROM sqlite_master
+		WHERE type = 'table' AND name LIKE 'read_%_backfill' ORDER BY name)`).Scan(&backfills); err != nil {
+		t.Fatal(err)
+	}
+	if backfills != "read_kind_backfill" {
+		t.Errorf("read-label backfill tables = %q, want only read_kind_backfill", backfills)
 	}
 }
 

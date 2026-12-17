@@ -579,9 +579,12 @@ func createTables(db *sql.DB, p *openPace) error {
 		-- for a query whose own text implies the index's WHERE. A store
 		-- opened read-only may lack it (readIndexMissing).
 		CREATE INDEX IF NOT EXISTS ` + readIndex + ` ON facts(` + types.MetaKeyExpr("metadata", readfact.Key) + `);
-		-- The index of the read label's earlier key, which nothing reads
-		-- any more (migrateReadKind moves the label to kind).
-		DROP INDEX IF EXISTS ` + oldReadIndex + `;
+		-- The read label's earlier key (shmem_kind), for one release: the
+		-- relabel on every writable open finds the facts still under it
+		-- through this index (migrateReadKind). Development builds made
+		-- the same index under the same name, so a store moved between
+		-- one and this build is not re-indexed at each switch.
+		CREATE INDEX IF NOT EXISTS ` + oldReadIndex + ` ON facts(` + types.MetaKeyExpr("metadata", oldReadKey) + `);
 
 		-- Memberships: which projects a fact belongs to. Projects are
 		-- SETS of facts; the fact table carries no project column. A
@@ -943,9 +946,9 @@ func (s *FactStore) Neighbors(id types.FactID, window int) ([]types.FactID, erro
 // default exclusion of read facts reads (see createTables).
 const readIndex = "idx_facts_meta_kind"
 
-// oldReadIndex indexed the read label's earlier key, shmem_kind. A store
-// a development build labelled that way has it until its next writable
-// open drops it.
+// oldReadIndex indexes the read label's earlier key, shmem_kind, as
+// development builds did, for the release that still moves the label off
+// it (relabelOldReads). It goes with that key.
 const oldReadIndex = "idx_facts_meta_shmem_kind"
 
 // readIndexMissing reports whether readIndex is missing, reading only.

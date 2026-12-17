@@ -17,29 +17,51 @@ import (
 // asking shmem for memory, labelled kind=read. Captures label them as
 // they are written; facts captured before the label existed, and those a
 // development build labelled under the label's earlier key, are labelled
-// once, by backfillReadKind.
+// once, by backfillReadKind. For one release, facts still under the
+// earlier key are relabelled on every writable open (relabelOldReads).
 
 // readKindResumeTable holds the read-label backfill's resume point: the
 // highest rowid it has covered. The table existing means the backfill
 // was scheduled; a row in it means it is unfinished; an empty table
 // means it is done. A store that ran the backfill under an earlier name
 // of the label is labelled again under this one: the backfill first ran
-// under read_label_backfill, which labelled reads shmem_kind=read
-// (oldReadKey), and is left in place so that an older binary does not
-// run its own backfill again.
+// under oldReadKindResumeTable, which labelled reads shmem_kind=read
+// (oldReadKey).
 const readKindResumeTable = "read_kind_backfill"
+
+// oldReadKindResumeTable is the resume table of a development build's
+// read-label backfill, which labelled reads shmem_kind=read. Scheduling
+// this build's backfill drops it, once, so that a development build run
+// on the store afterwards (a downgrade, a dev build beside this one)
+// labels the reads again under its key, which it reads, rather than
+// treating facts this build labelled kind=read as no reads. This build
+// moves that label off again at its next open; a later downgrade finds
+// the development build's backfill done and the reads unlabelled for it,
+// a gap that closes when that build is upgraded.
+const oldReadKindResumeTable = "read_label_backfill"
 
 // oldReadKey is the key the read label lived under before it moved to
 // kind, in development builds only: shmem_kind=read. The backfill moves
-// the label off it for the facts the store holds, and every write does
-// for the facts that arrive later (readfact.LabelCapture).
+// the label off it for the facts the store holds, every write does for
+// the facts that arrive later (readfact.LabelCapture), and every
+// writable open does for those an older process wrote straight to the
+// store (relabelOldReads).
 const oldReadKey = readfact.OldKey
 
 // readKindSQL is the condition, over the metadata column of the row
-// aliased %[1]s, that a fact carries the read label. It is the
-// expression of the label's index (readIndex), so a query over it reads
-// the index rather than each fact's metadata.
-var readKindSQL = types.MetaKeyExpr("%[1]s.metadata", readfact.Key) + ` = '` + readfact.Kind + `'`
+// aliased %[1]s, that a fact is a read: it carries the read label, or
+// for one release the label's earlier key (oldReadKey), which a fact
+// carries only between an older process's write and the next writable
+// open (relabelOldReads). Both are the expressions of indexes (readIndex
+// and oldReadIndex), so a query that looks reads up reads the indexes
+// rather than each fact's metadata.
+var readKindSQL = `(` + types.MetaKeyExpr("%[1]s.metadata", readfact.Key) + ` = '` + readfact.Kind + `' OR ` +
+	oldReadKindSQL + `)`
+
+// oldReadKindSQL is the condition, over the metadata column of the row
+// aliased %[1]s, that a fact carries the read label under its earlier
+// key: the expression of oldReadIndex.
+var oldReadKindSQL = types.MetaKeyExpr("%[1]s.metadata", oldReadKey) + ` = '` + readfact.Kind + `'`
 
 // migrateReadKind schedules the read-label backfill on a store that has
 // not had it, then runs it to the end (see backfillReadKind). Like the
@@ -69,6 +91,9 @@ func migrateReadKind(db *sql.DB, _ *openPace) error {
 			if _, err := c.ExecContext(ctx, `CREATE TABLE `+readKindResumeTable+` (done_rid INTEGER NOT NULL)`); err != nil {
 				return err
 			}
+			if _, err := c.ExecContext(ctx, `DROP TABLE IF EXISTS `+oldReadKindResumeTable); err != nil {
+				return err
+			}
 			// A store with no facts has nothing to label: the table alone
 			// records the backfill as done, and the open spends nothing.
 			_, err := c.ExecContext(ctx, `INSERT INTO `+readKindResumeTable+`(done_rid)
@@ -79,10 +104,40 @@ func migrateReadKind(db *sql.DB, _ *openPace) error {
 		}
 	}
 	pending, err := backfillPending(db, readKindResumeTable)
-	if err != nil || !pending {
+	if err != nil {
 		return readKindBestEffort(err)
 	}
-	return readKindBestEffort(backfillReadKind(db))
+	if pending {
+		if err := backfillReadKind(db); err != nil {
+			return readKindBestEffort(err)
+		}
+	}
+	return readKindBestEffort(relabelOldReads(db))
+}
+
+// relabelOldReads moves the read label off its earlier key on every fact
+// that still carries it, as the backfill does (readKindLabel), so a read
+// a process still running a development build wrote straight to the
+// store after the backfill (its own sync pull, its own capture) is
+// labelled kind=read at the next writable open and drops out of recall.
+// It looks the facts up through oldReadIndex, and takes the write lock
+// only when there are some, so an open with none spends one index probe.
+// It goes with oldReadKey.
+func relabelOldReads(db *sql.DB) error {
+	cond := fmt.Sprintf(oldReadKindSQL, "facts")
+	var has int
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM facts WHERE ` + cond + `)`).Scan(&has); err != nil {
+		return fmt.Errorf("relabel earlier reads: probe: %w", err)
+	}
+	if has == 0 {
+		return nil
+	}
+	return withImmediateTx(db, func(c *sql.Conn) error {
+		if _, err := c.ExecContext(context.Background(), `UPDATE facts SET metadata = `+readKindMoveOld+` WHERE `+cond); err != nil {
+			return fmt.Errorf("relabel earlier reads: %w", err)
+		}
+		return nil
+	})
 }
 
 // readKindBestEffort drops a backfill error, except a read-only one, which
@@ -174,14 +229,33 @@ const readKindCandidates = `SELECT rowid, content, old FROM (
 		OR content LIKE '%shmem%'))`
 
 // readKindLabel puts the read label on one fact's metadata unless its
-// kind holds a value already, and takes the label's earlier key off. Only
-// that key's value "read" is shmem's label; any other value is left.
-const readKindLabel = `UPDATE facts SET metadata =
+// kind holds a value already, and takes the label's earlier key off
+// (readKindMoveOld). Only that key's value "read" is shmem's label; any
+// other value is left.
+var readKindLabel = `UPDATE facts SET metadata =
 	CASE WHEN metadata IS NULL OR metadata = '' THEN json_object('` + readfact.Key + `', '` + readfact.Kind + `')
 	WHEN json_extract(metadata, '$.` + oldReadKey + `') = '` + readfact.Kind + `'
-		THEN json_remove(` + readKindSet + `, '$.` + oldReadKey + `')
+		THEN ` + readKindMoveOld + `
 	ELSE ` + readKindSet + ` END
 	WHERE rowid = ?`
+
+// readKindMoveOld is the metadata, a JSON object labelled under the
+// label's earlier key, with the label moved to kind (readKindSet), and
+// the keys a development build wrote beside it moved to their current
+// names (readfact.OldKeys), each unless the fact holds its current name
+// already; the earlier key and the old names go. It is what
+// readfact.LabelCapture does at a write. json_patch sets a current name
+// to its own value where it is set, to the old name's where only that
+// is, and leaves it absent (a null in a merge patch) where neither is.
+var readKindMoveOld = func() string {
+	var set, remove []string
+	for _, k := range readfact.OldKeys {
+		set = append(set, `'`+k.New+`', COALESCE(json_extract(metadata, '$.`+k.New+`'), json_extract(metadata, '$.`+k.Old+`'))`)
+		remove = append(remove, `'$.`+k.Old+`'`)
+	}
+	return `json_remove(json_patch(` + readKindSet + `, json_object(` + strings.Join(set, ", ") + `)), '$.` +
+		oldReadKey + `', ` + strings.Join(remove, ", ") + `)`
+}()
 
 // readKindSet is metadata with the read label set, unless its kind holds
 // a value already.
@@ -235,8 +309,9 @@ func fillReadKind(ctx context.Context, c *sql.Conn, from, to int64) error {
 	return nil
 }
 
-// ReadFactIDs returns which of ids are read facts (readfact.IsRead), for
-// callers that hold only ids, such as membership rows.
+// ReadFactIDs returns which of ids are read facts (readKindSQL: the ones
+// readfact.Shareable refuses), for callers that hold only ids, such as
+// membership rows.
 func (s *FactStore) ReadFactIDs(ids []types.FactID) (map[types.FactID]bool, error) {
 	out := map[types.FactID]bool{}
 	s.mu.RLock()
@@ -277,7 +352,11 @@ func (s *FactStore) ReadFactIDs(ids []types.FactID) (map[types.FactID]bool, erro
 // computed again only when the project's memberships change (their
 // number or latest time, both read from the project's index). Labels
 // change without memberships changing only during the one-time backfill,
-// so no count is cached until it has finished.
+// so no count is cached until it has finished. Moving the label off its
+// earlier key (relabelOldReads) leaves a read a read, so the count
+// stands; the one fact it turns from a read into none, the earlier key
+// beside a caller's other kind, stays left out of a cached count until
+// the memberships change, which errs on the side of the smaller number.
 func (s *FactStore) SharedMembershipCount(project string) (int, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

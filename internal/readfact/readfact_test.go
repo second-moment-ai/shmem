@@ -154,8 +154,13 @@ func TestShareableAndLabelCapture(t *testing.T) {
 	if Shareable(map[string]string{"kind": "read"}) {
 		t.Error("kind=read is shareable")
 	}
-	if !Shareable(map[string]string{"kind": "feedback"}) || !Shareable(map[string]string{"shmem_kind": "read"}) {
-		t.Error("a fact of another kind, or with the label's earlier key, is not shareable")
+	if !Shareable(map[string]string{"kind": "feedback"}) || !Shareable(map[string]string{"shmem_kind": "note"}) {
+		t.Error("a fact of another kind, or with another value of the label's earlier key, is not shareable")
+	}
+	// A read a development build labelled, written straight to the store
+	// after its relabel, is not shareable before the next open moves it.
+	if Shareable(map[string]string{"shmem_kind": "read"}) || Shareable(map[string]string{"shmem_kind": "read", "kind": "note"}) {
+		t.Error("a fact with the label's earlier key is shareable")
 	}
 	meta := map[string]string{"session_id": "s"}
 	got := LabelCapture(meta, `[mcp__shmem__ask_memory] {"question":"q"}`)
@@ -183,13 +188,33 @@ func TestLabelCaptureMovesTheEarlierLabel(t *testing.T) {
 	if IsReadCapture(typed) {
 		t.Fatal("the typed read is a read capture by content: the test proves nothing")
 	}
-	meta := map[string]string{OldKey: Kind, "read_tool": "shmem ask"}
+	meta := map[string]string{OldKey: Kind, "shmem_read_tool": "shmem ask", "shmem_read_query": "deploy plan",
+		"shmem_read_returned": "a,b", "session_id": "s"}
 	got := LabelCapture(meta, typed)
-	if !IsRead(got) || Shareable(got) || got["read_tool"] != "shmem ask" {
+	if !IsRead(got) || Shareable(got) || got["session_id"] != "s" {
 		t.Errorf("LabelCapture of an earlier label = %v, want a read with the rest kept", got)
 	}
-	if _, ok := got[OldKey]; ok {
-		t.Errorf("LabelCapture left the earlier key on: %v", got)
+	// The keys beside the earlier label move to their current names.
+	for k, v := range map[string]string{KeyTool: "shmem ask", KeyQuery: "deploy plan", KeyReturned: "a,b"} {
+		if got[k] != v {
+			t.Errorf("LabelCapture of an earlier label: %s = %q, want %q (metadata %v)", k, got[k], v, got)
+		}
+	}
+	for _, k := range append([]string{OldKey}, "shmem_read_tool", "shmem_read_query", "shmem_read_returned") {
+		if _, ok := got[k]; ok {
+			t.Errorf("LabelCapture left %s on: %v", k, got)
+		}
+	}
+	// A current name the fact holds already is kept over the old one's
+	// value, and the old one still goes.
+	got = LabelCapture(map[string]string{OldKey: Kind, "shmem_read_tool": "old", KeyTool: "ask_memory"}, typed)
+	if got[KeyTool] != "ask_memory" || got["shmem_read_tool"] != "" {
+		t.Errorf("LabelCapture with both names = %v, want read_tool kept and shmem_read_tool off", got)
+	}
+	// Off the earlier label, the old names are a caller's free keys.
+	got = LabelCapture(map[string]string{"shmem_read_tool": "mine"}, `[mcp__shmem__ask_memory] {"question":"q"}`)
+	if !IsRead(got) || got["shmem_read_tool"] != "mine" || got[KeyTool] != "" {
+		t.Errorf("LabelCapture of a read capture with a caller's shmem_read_tool = %v, want it left as it is", got)
 	}
 	if meta[OldKey] != Kind || IsRead(meta) {
 		t.Errorf("LabelCapture changed the caller's map: %v", meta)
@@ -204,8 +229,8 @@ func TestLabelCaptureMovesTheEarlierLabel(t *testing.T) {
 	if _, ok := got[OldKey]; ok {
 		t.Errorf("LabelCapture left the earlier key beside kind=note: %v", got)
 	}
-	other := map[string]string{OldKey: "note"}
-	if got := LabelCapture(other, typed); IsRead(got) || got[OldKey] != "note" {
+	other := map[string]string{OldKey: "note", "shmem_read_tool": "mine"}
+	if got := LabelCapture(other, typed); IsRead(got) || got[OldKey] != "note" || got["shmem_read_tool"] != "mine" {
 		t.Errorf("LabelCapture of shmem_kind=note = %v, want it left alone", got)
 	}
 }

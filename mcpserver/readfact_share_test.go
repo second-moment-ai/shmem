@@ -275,9 +275,9 @@ func TestDevBuildReadStaysUnshared(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// What a development build left: the label under the earlier key, its
-	// backfill done under the earlier resume table, and no backfill of
-	// this build's yet.
+	// What a development build left: the label under the earlier key, the
+	// keys beside it under that build's names, its backfill done under the
+	// earlier resume table, and no backfill of this build's yet.
 	path, err := GetDBPathScoped(owner)
 	if err != nil {
 		t.Fatal(err)
@@ -287,7 +287,8 @@ func TestDevBuildReadStaysUnshared(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
-		`UPDATE facts SET metadata = json_set(json_remove(metadata, '$.kind'), '$.shmem_kind', 'read')
+		`UPDATE facts SET metadata = json_set(json_remove(metadata, '$.kind'), '$.shmem_kind', 'read',
+				'$.shmem_read_tool', 'shmem ask', '$.shmem_read_query', 'why was the burst clamp fixed')
 			WHERE json_extract(metadata, '$.kind') = 'read'`,
 		`DROP TABLE read_kind_backfill`,
 		`CREATE TABLE read_label_backfill (done_rid INTEGER NOT NULL)`,
@@ -301,6 +302,10 @@ func TestDevBuildReadStaysUnshared(t *testing.T) {
 	got, err := GetFactsSrv(l, owner, []string{string(read)})
 	if err != nil || len(got.Facts) != 1 || !readfact.IsRead(got.Facts[0].Metadata) || got.Facts[0].Metadata["shmem_kind"] != "" {
 		t.Fatalf("owner's read after the open = %+v, %v; want it labelled kind=read", got.Facts, err)
+	}
+	if m := got.Facts[0].Metadata; m[readfact.KeyTool] != "shmem ask" || m[readfact.KeyQuery] != "why was the burst clamp fixed" ||
+		m["shmem_read_tool"] != "" || m["shmem_read_query"] != "" {
+		t.Errorf("owner's read after the open: metadata %v, want the read keys under their current names", m)
 	}
 	if err := sharing.RefuseReads(got.Facts); !errors.Is(err, sharing.ErrReadNotShareable) {
 		t.Errorf("share of the relabelled read = %v, want refused", err)

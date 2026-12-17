@@ -9,11 +9,15 @@ import "maps"
 // get it through sync. Every sharing path asks this one question, so the
 // rule lives here.
 //
-// It reads the label alone. Every read carries it: the store labels a
-// read capture, or a fact a development build labelled under OldKey, as
-// it is written (LabelCapture), and labelled the reads written before
-// the label existed, or under OldKey, once, on upgrade.
-func Shareable(meta map[string]string) bool { return !IsRead(meta) }
+// It reads the label, and for one release the label's earlier key too
+// (OldKey). Every read the store writes carries the label: the store
+// labels a read capture, or a fact a development build labelled under
+// OldKey, as it is written (LabelCapture), and labelled the reads written
+// before the label existed, or under OldKey, once, on upgrade. A process
+// still running a development build can write a read under OldKey
+// straight to the store after that; the next writable open moves it, and
+// until then it is not shareable either.
+func Shareable(meta map[string]string) bool { return !IsRead(meta) && meta[OldKey] != Kind }
 
 // LabelCapture returns meta with the read label added when content is a
 // read capture (IsReadCapture) that lacks it and holds no other kind
@@ -29,7 +33,9 @@ func Shareable(meta map[string]string) bool { return !IsRead(meta) }
 // label under Key in its place, unless its kind holds a value, which
 // stays the caller's as above. That way a fact such a build writes or
 // syncs in after the store's one-time relabel is labelled like the ones
-// before it. Caller-facing writes refuse shmem_kind=read
+// before it. The keys that build wrote beside the label move to their
+// current names with it (OldKeys), each unless the fact already holds
+// its current name. Caller-facing writes refuse shmem_kind=read
 // (types.CheckClientMeta), so only shmem's own writes reach this with
 // it: replication, sync, and a snapshot import.
 func LabelCapture(meta map[string]string, content string) map[string]string {
@@ -38,7 +44,17 @@ func LabelCapture(meta map[string]string, content string) map[string]string {
 		return meta
 	}
 	meta = maps.Clone(meta)
-	delete(meta, OldKey)
+	if old {
+		delete(meta, OldKey)
+		for _, k := range OldKeys {
+			if v, ok := meta[k.Old]; ok {
+				if _, has := meta[k.New]; !has {
+					meta[k.New] = v
+				}
+				delete(meta, k.Old)
+			}
+		}
+	}
 	return Label(meta)
 }
 

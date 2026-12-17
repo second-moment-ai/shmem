@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -43,19 +44,27 @@ var readKindFacts = []struct {
 	{"mention", "we should make shmem ask faster", nil, false, nil},
 	{"other-tool", "[mcp__shmem__add_memory] {\"content\":\"x\"}", nil, false, nil},
 	{"plain", "the deploy runs on Fridays", map[string]string{"session_id": "S"}, false, nil},
-	// Labelled by a development build under the earlier key: a read
+	// Labelled by a development build under the earlier key, with the
+	// keys it wrote beside the label under their old names: a read
 	// whatever the content (a typed `shmem ask` the hook labelled, a
-	// gateway read), and the earlier key is taken off.
-	{"old-typed", "shmem ask what is the deploy plan", map[string]string{oldReadKey: "read", "read_tool": "shmem ask"}, true, nil},
-	{"old-mcp", "[mcp__shmem__recall_memory] {\"query\":\"q\"}", map[string]string{oldReadKey: "read", "session_id": "S"}, true, nil},
+	// gateway read), the earlier key is taken off, and the old names
+	// move to the current ones (readfact.OldKeys).
+	{"old-typed", "shmem ask what is the deploy plan", map[string]string{oldReadKey: "read",
+		"shmem_read_tool": "shmem ask", "shmem_read_query": "what is the deploy plan"}, true, nil},
+	{"old-mcp", "[mcp__shmem__recall_memory] {\"query\":\"q\"}", map[string]string{oldReadKey: "read", "session_id": "S",
+		"shmem_read_tool": "recall_memory", "shmem_read_query": "q", "shmem_read_returned": "id1,id2"}, true, nil},
+	// A current name the fact holds already is kept; the old one goes.
+	{"old-both", "[mcp__shmem__ask_memory] {\"question\":\"o\"}", map[string]string{oldReadKey: "read",
+		"shmem_read_tool": "ask_memory", "read_tool": "mine"}, true, nil},
 	// The earlier key beside a caller's kind: the kind is kept, so the
 	// fact is not a read, and the earlier key goes. It is what a write of
 	// the same fact gives today (readfact.LabelCapture): only a caller
 	// sets kind, never a capture, so the caller's word on what the fact
 	// is stands, as it does for a read capture given a kind.
 	{"old-user-kind", "shmem ask about the reading list", map[string]string{oldReadKey: "read", "kind": "note"}, false, nil},
-	// Another value of the earlier key was never shmem's label.
-	{"old-other", "notes on shmem", map[string]string{oldReadKey: "note"}, false, nil},
+	// Another value of the earlier key was never shmem's label, and the
+	// old names beside it are a caller's free keys.
+	{"old-other", "notes on shmem", map[string]string{oldReadKey: "note", "shmem_read_tool": "mine"}, false, nil},
 	// Metadata that is empty, or set but not a JSON object, in the same
 	// batch as the reads: it must not fail the batch. An empty one gets
 	// the label; one that is not an object is left as it was.
@@ -67,23 +76,57 @@ var readKindFacts = []struct {
 
 func ptr(s string) *string { return &s }
 
-// oldLabelGone reports whether the backfill took the earlier key off
-// fact f, as it should whenever it held the label: want is the metadata
-// the fact was written with.
-func oldLabelGone(want, got map[string]string) bool {
-	if want[oldReadKey] != readfact.Kind {
-		return got[oldReadKey] == want[oldReadKey]
+// relabelled returns the metadata a fact written with meta should hold
+// once the read label is moved off its earlier key, beside the label
+// itself: as written, or, where meta holds the earlier label, without it
+// and with the keys a development build wrote beside it under their
+// current names (readfact.OldKeys), a current name already set kept.
+func relabelled(meta map[string]string) map[string]string {
+	want := maps.Clone(meta)
+	if meta[oldReadKey] != readfact.Kind {
+		return want
 	}
-	_, ok := got[oldReadKey]
-	return !ok
+	delete(want, oldReadKey)
+	for _, k := range readfact.OldKeys {
+		if v, ok := want[k.Old]; ok {
+			if _, has := want[k.New]; !has {
+				want[k.New] = v
+			}
+			delete(want, k.Old)
+		}
+	}
+	return want
 }
+
+// checkRelabelled checks that got, the metadata of a fact written with
+// meta, holds what relabelled says, and none of the keys it takes off.
+func checkRelabelled(t *testing.T, id string, meta, got map[string]string) {
+	t.Helper()
+	want := relabelled(meta)
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s: metadata %s = %q, want %q (metadata %v)", id, k, got[k], v, got)
+		}
+	}
+	for k := range meta {
+		if _, kept := want[k]; !kept {
+			if _, ok := got[k]; ok {
+				t.Errorf("%s: metadata %v, want %s taken off", id, got, k)
+			}
+		}
+	}
+}
+
+// labelSQL is the condition that a fact in facts carries the read label
+// itself, under kind (readKindSQL holds for the earlier key too).
+var labelSQL = types.MetaKeyExpr("facts.metadata", readfact.Key) + ` = '` + readfact.Kind + `'`
 
 // unlabelReads takes the read label the writes put on off every fact in
 // s; a kind with any other value stays.
 func unlabelReads(t *testing.T, s *FactStore) {
 	t.Helper()
 	if _, err := s.db.Exec(`UPDATE facts SET metadata = NULLIF(json_remove(metadata, '$."` + readfact.Key + `"'), '{}')
-		WHERE ` + fmt.Sprintf(readKindSQL, "facts")); err != nil {
+		WHERE ` + labelSQL); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -95,7 +138,7 @@ func rescheduleReadKind(t *testing.T, s *FactStore) {
 	t.Helper()
 	unlabelReads(t, s)
 	var labelled int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM facts WHERE ` + fmt.Sprintf(readKindSQL, "facts")).Scan(&labelled); err != nil || labelled != 0 {
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM facts WHERE ` + labelSQL).Scan(&labelled); err != nil || labelled != 0 {
 		t.Fatalf("%d facts still labelled after stripping (%v)", labelled, err)
 	}
 	if _, err := s.db.Exec(`DROP TABLE ` + readKindResumeTable); err != nil {
@@ -164,14 +207,7 @@ func TestReadKindBackfill_LabelsReads(t *testing.T) {
 		if got := readfact.IsRead(f.Metadata); got != want.read {
 			t.Errorf("%s: labelled read = %v, want %v (metadata %v)", want.id, got, want.read, f.Metadata)
 		}
-		for k, v := range want.meta {
-			if k != oldReadKey && f.Metadata[k] != v {
-				t.Errorf("%s: metadata %s = %q, want %q kept", want.id, k, f.Metadata[k], v)
-			}
-		}
-		if !oldLabelGone(want.meta, f.Metadata) {
-			t.Errorf("%s: metadata %v, want the earlier key off only where it held the label", want.id, f.Metadata)
-		}
+		checkRelabelled(t, want.id, want.meta, f.Metadata)
 		if f.Content != want.content {
 			t.Errorf("%s: content changed", want.id)
 		}
@@ -255,7 +291,8 @@ func TestReadKind_EarlierLabelAtTheWrite(t *testing.T) {
 		t.Fatal("the typed read is a read capture by content: the test proves nothing")
 	}
 	old := func() map[string]string {
-		return map[string]string{oldReadKey: readfact.Kind, "read_tool": "shmem ask", "session_id": "S"}
+		return map[string]string{oldReadKey: readfact.Kind, "shmem_read_tool": "shmem ask",
+			"shmem_read_query": "what is the deploy plan", "session_id": "S"}
 	}
 	if err := s.Add(types.Fact{ID: "one", Content: typed, Source: types.SourceTool,
 		Timestamp: sessionBase, Metadata: old()}); err != nil {
@@ -266,7 +303,7 @@ func TestReadKind_EarlierLabelAtTheWrite(t *testing.T) {
 		{ID: "batch-kind", Content: typed, Source: types.SourceTool, Timestamp: sessionBase.Add(2 * time.Minute),
 			Metadata: map[string]string{oldReadKey: readfact.Kind, "kind": "note"}},
 		{ID: "batch-other", Content: "notes on shmem", Source: types.SourceTool, Timestamp: sessionBase.Add(3 * time.Minute),
-			Metadata: map[string]string{oldReadKey: "note"}},
+			Metadata: map[string]string{oldReadKey: "note", "shmem_read_tool": "mine"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -275,10 +312,10 @@ func TestReadKind_EarlierLabelAtTheWrite(t *testing.T) {
 		read bool
 		kept map[string]string
 	}{
-		{"one", true, map[string]string{"read_tool": "shmem ask", "session_id": "S"}},
-		{"batch", true, map[string]string{"read_tool": "shmem ask", "session_id": "S"}},
+		{"one", true, map[string]string{"read_tool": "shmem ask", "read_query": "what is the deploy plan", "session_id": "S"}},
+		{"batch", true, map[string]string{"read_tool": "shmem ask", "read_query": "what is the deploy plan", "session_id": "S"}},
 		{"batch-kind", false, map[string]string{"kind": "note"}},
-		{"batch-other", false, map[string]string{oldReadKey: "note"}},
+		{"batch-other", false, map[string]string{oldReadKey: "note", "shmem_read_tool": "mine"}},
 	} {
 		f, err := s.Get(types.FactID(c.id))
 		if err != nil || f == nil {
@@ -293,14 +330,141 @@ func TestReadKind_EarlierLabelAtTheWrite(t *testing.T) {
 			}
 		}
 		if c.kept[oldReadKey] == "" {
-			if _, ok := f.Metadata[oldReadKey]; ok {
-				t.Errorf("%s: metadata %v, want the earlier label off", c.id, f.Metadata)
+			for _, k := range []string{oldReadKey, "shmem_read_tool", "shmem_read_query"} {
+				if _, ok := f.Metadata[k]; ok {
+					t.Errorf("%s: metadata %v, want %s off with the earlier label", c.id, f.Metadata, k)
+				}
 			}
 		}
 	}
 	reads, err := s.ReadFactIDs([]types.FactID{"one", "batch", "batch-kind", "batch-other"})
 	if err != nil || len(reads) != 2 || !reads["one"] || !reads["batch"] {
 		t.Errorf("ReadFactIDs = %v, %v; want one and batch", reads, err)
+	}
+}
+
+// A read a process still on a development build writes straight to the
+// store after the backfill is done (its own sync pull or capture, which
+// label it under the earlier key only) is a read to every sharing check
+// at once, and the next writable open moves its label and keys, so it
+// drops out of recall. The open finds it through the earlier key's index.
+func TestReadKind_EarlierLabelWrittenAfterTheBackfill(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "facts")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{"work", "late"} {
+		if err := s.Add(types.Fact{ID: types.FactID(id), Content: "shmem ask what is the deploy plan " + id,
+			Source: types.SourceTool, Timestamp: sessionBase.Add(time.Duration(i) * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AddMembership(types.FactID(id), "team", "alice", time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if readKindPending(t, s) {
+		t.Fatal("backfill pending")
+	}
+	meta := map[string]string{oldReadKey: readfact.Kind, "session_id": "S",
+		"shmem_read_tool": "shmem ask", "shmem_read_query": "what is the deploy plan", "shmem_read_returned": "id1,id2"}
+	b, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As the older process stores it: past this build's write path.
+	if _, err := s.db.Exec(`UPDATE facts SET metadata = ? WHERE id = 'late'`, string(b)); err != nil {
+		t.Fatal(err)
+	}
+	f, err := s.Get("late")
+	if err != nil || f == nil {
+		t.Fatalf("get late: %v", err)
+	}
+	if readfact.Shareable(f.Metadata) {
+		t.Errorf("a read under the earlier key is shareable before the next open: %v", f.Metadata)
+	}
+	reads, err := s.ReadFactIDs([]types.FactID{"work", "late"})
+	if err != nil || len(reads) != 1 || !reads["late"] {
+		t.Errorf("ReadFactIDs = %v, %v; want late", reads, err)
+	}
+	if n, err := s.SharedMembershipCount("team"); err != nil || n != 1 {
+		t.Errorf("shared count = %d (%v), want 1: the late read left out", n, err)
+	}
+	s.Close()
+
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	f, err = s.Get("late")
+	if err != nil || f == nil {
+		t.Fatalf("get late: %v", err)
+	}
+	if !readfact.IsRead(f.Metadata) || readfact.Shareable(f.Metadata) {
+		t.Errorf("late read after the next open: metadata %v, want labelled kind=read", f.Metadata)
+	}
+	checkRelabelled(t, "late", meta, f.Metadata)
+	if f.Metadata[readfact.KeyReturned] != "id1,id2" {
+		t.Errorf("late read: metadata %v, want read_returned moved", f.Metadata)
+	}
+	ids, err := s.MetaIDs(readfact.Excluded(nil))
+	if err != nil || len(ids) != 1 || !ids["late"] {
+		t.Errorf("facts recall leaves out = %v, %v; want late", ids, err)
+	}
+	if w, _ := s.Get("work"); w == nil || readfact.IsRead(w.Metadata) {
+		t.Errorf("work: %v, want left alone (a typed command is no read capture by content)", w)
+	}
+	// The open's probe reads the earlier key's index, not every fact.
+	rows, err := s.db.Query(`EXPLAIN QUERY PLAN SELECT EXISTS (SELECT 1 FROM facts WHERE ` +
+		fmt.Sprintf(oldReadKindSQL, "facts") + `)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	rows.Close()
+	if p := strings.Join(plan, "; "); !strings.Contains(p, oldReadIndex) {
+		t.Errorf("relabel probe plan = %q, want it to use %s", p, oldReadIndex)
+	}
+}
+
+// Scheduling the backfill drops a development build's resume table, so
+// that build labels the reads again under its own key if it runs on the
+// store later, and keeps the earlier key's index, which that build reads.
+func TestReadKindBackfill_DropsTheEarlierResumeTable(t *testing.T) {
+	dir := storeWithUnlabelledReads(t)
+	raw, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.db.Exec(`DROP TABLE ` + readKindResumeTable); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.db.Exec(`CREATE TABLE ` + oldReadKindResumeTable + ` (done_rid INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var tables, indexes int
+	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`,
+		oldReadKindResumeTable).Scan(&tables); err != nil || tables != 0 {
+		t.Errorf("%s left in place (%d, %v)", oldReadKindResumeTable, tables, err)
+	}
+	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name IN (?, ?)`,
+		readIndex, oldReadIndex).Scan(&indexes); err != nil || indexes != 2 {
+		t.Errorf("%d of %s and %s (%v), want both", indexes, readIndex, oldReadIndex, err)
 	}
 }
 
