@@ -114,7 +114,7 @@ import (
 var descriptiveMetaKeys = map[string]string{
 	// Importers (cli/import*.go): where an imported fact came from, in
 	// the source tool's own terms.
-	"imported_from":      "importers: the tool a fact came from; import dedup reads it to tell an import from a live capture",
+	"imported_from":      "importers: the tool a fact came from. Import dedup reads it only beside session_id, a reserved key, so a caller's value changes nothing",
 	"source_file":        "importers: the file a fact was read from",
 	"section":            "markdown importer: the headings above a paragraph",
 	"conversation_id":    "ChatGPT importer: the conversation's id",
@@ -128,7 +128,6 @@ var descriptiveMetaKeys = map[string]string{
 	"model":              "Cline importer: the model",
 	"workspace_root":     "Cline importer: the task's workspace",
 	"team_name":          "Cline importer: the team",
-	"snapshot_id":        "snapshot import: the fact's id in the exporting store; a later import reads it to relink parent_fact_id within the same store",
 	"turn_idx":           "a fact's turn in its conversation; QA reads it only to order facts",
 	// The agent gateway (internal/gateway): what a recorded request was,
 	// as the gateway saw it. Nothing reads these back.

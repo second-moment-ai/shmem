@@ -35,7 +35,7 @@ func TestCheckClientMetaDropsStampedKeys(t *testing.T) {
 	in := map[string]string{
 		"caller_user": "mallory", "caller_agent": "x", "via": "wire", "replica": "1",
 		"author_stamp": "a@b", "stamp_repo": "github.com/acme/x", "stamp_host": "h",
-		"dedup_key": "k", "import_key": "i", "branch": "dev",
+		"dedup_key": "k", "import_key": "i", "snapshot_id": "s", "branch": "dev",
 	}
 	before := maps.Clone(in)
 	got, err := CheckClientMeta(in)
@@ -170,7 +170,7 @@ func TestMetaRegistryNamesTypesKeys(t *testing.T) {
 		MetaNarrated: MetaReservedKey, MetaSubagentID: MetaReservedKey, MetaTranscriptPath: MetaReservedKey,
 		MetaMessageID: MetaReservedKey, MetaParentMessageID: MetaReservedKey, MetaToolUseID: MetaReservedKey,
 		MetaParentToolUseID: MetaReservedKey, MetaPromptHash: MetaReservedKey, MetaReplyHash: MetaReservedKey,
-		MetaParentFactID: MetaReservedKey, MetaKind: MetaReservedValue,
+		MetaParentFactID: MetaReservedKey, MetaKind: MetaReservedValue, MetaSnapshotID: MetaStamped,
 	} {
 		if e, _ := LookupMetaKey(k); e.Class != class {
 			t.Errorf("%s: class %d, want %d", k, e.Class, class)

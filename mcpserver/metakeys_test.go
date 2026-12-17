@@ -66,7 +66,7 @@ var refusedMeta = []struct {
 func acceptedMeta(kind string) map[string]any {
 	return map[string]any{
 		"kind": kind, "shmem_version": "0.3.52", "client": "cowork",
-		"via": "wire", "replica": "1", "import_key": "i", "dedup_key": "k",
+		"via": "wire", "replica": "1", "import_key": "i", "dedup_key": "k", "snapshot_id": "s",
 		"stamp_repo": "github.com/acme/x", "stamp_host": "box", "caller_user": "mallory",
 	}
 }
@@ -83,7 +83,7 @@ func checkAccepted(t *testing.T, where string, f types.Fact, kind string) {
 	if m["stamp_repo"] != "github.com/acme/x" || m["stamp_host"] != "box" {
 		t.Errorf("%s: the write's provenance stamps were lost: %v", where, m)
 	}
-	for _, k := range []string{"via", "replica", "import_key", "dedup_key"} {
+	for _, k := range []string{"via", "replica", "import_key", "dedup_key", "snapshot_id"} {
 		if _, ok := m[k]; ok {
 			t.Errorf("%s: stamped key %s kept: %v", where, k, m)
 		}

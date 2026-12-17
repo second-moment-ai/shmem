@@ -74,7 +74,12 @@ func loadImportDedup(memDB *db.MemoryDB) (*importDedup, error) {
 	d := newImportDedup()
 	for _, f := range existing {
 		d.ids[f.ID] = true
-		if old := f.Metadata["snapshot_id"]; types.ValidFactID(old) {
+		// Only a snapshot import's own facts stand for a snapshot id: their
+		// import_key, stamped like snapshot_id, says so. A snapshot_id some
+		// other write left on a fact (a caller could set the key before it
+		// was stamped, and facts never change) is ignored, so it cannot claim
+		// a later page's parent or shadow the real one.
+		if old := f.Metadata[types.MetaSnapshotID]; types.ValidFactID(old) && strings.HasPrefix(f.Metadata[importKeyMeta], snapshotImportKeyPrefix) {
 			if _, dup := d.snapIDs[old]; !dup {
 				d.snapIDs[old] = f.ID
 			}
