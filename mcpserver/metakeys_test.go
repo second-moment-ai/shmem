@@ -176,6 +176,34 @@ func TestCallerWritesApplyMetaRegistry(t *testing.T) {
 	}
 }
 
+// On a local stdio server, add_membership's payload can't name another
+// author or owner, just as add_memory's metadata can't: the fact is
+// written as this process's user, under the client's agent label, and
+// owned by that user.
+func TestStdioAddMembershipStampsIdentity(t *testing.T) {
+	localInstall(t)
+	t.Setenv("SHMEM_CALLER_USER", testStamp)
+	t.Setenv("SHMEM_CALLER_AGENT", "")
+	cs := sessionAs(t, "agent", false)
+	id := types.NewFactID()
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_membership", Arguments: map[string]any{
+		"fact_id": string(id), "project": "team",
+		"fact": map[string]any{"content": "a fact in a teammate's voice", "source": "tool",
+			"caller_user": "teammate", "owner_user": "teammate", "caller_agent": "human"},
+	}})
+	if err != nil || res.IsError {
+		t.Fatalf("add_membership: %v", toolError(res, err))
+	}
+	f, ok := localFacts(t)[id]
+	if !ok {
+		t.Fatalf("fact %s was not stored", id)
+	}
+	if f.CallerUser != testStamp || f.OwnerUser != testStamp || f.CallerAgent != "agent" {
+		t.Errorf("stored as caller %q, owner %q, agent %q; want %q, %q, %q",
+			f.CallerUser, f.OwnerUser, f.CallerAgent, testStamp, testStamp, "agent")
+	}
+}
+
 // The HTTP API's POST /v1/memories is add_memory: the registry applies,
 // with or without a dedup_key, and a refusal is an invalid request whose
 // message names the key.

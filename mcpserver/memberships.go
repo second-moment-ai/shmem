@@ -554,13 +554,20 @@ func addMembershipTools(server *mcp.Server, l llm.LLM) {
 			// into another account's root keeps only what may cross
 			// accounts (store.TravelsEntry). On a local stdio server the
 			// caller is an agent, to which the metadata key registry
-			// applies (types.CheckClientMeta).
+			// applies (types.CheckClientMeta). Its author and owner are
+			// stamped as add_memory stamps them, from this process's
+			// identity and the client's agent label: an agent can't
+			// write a fact in someone else's name. The owner is left to
+			// the store, which takes the author as it does for
+			// add_memory.
 			if input.Fact != nil && stdioTransport.Load() {
 				checked, err := types.CheckClientMeta(input.Fact.Metadata)
 				if err != nil {
 					return nil, nil, fmt.Errorf("fact: %w", err)
 				}
 				input.Fact.Metadata = checked
+				id := callerFromRequest(request)
+				input.Fact.CallerUser, input.Fact.CallerAgent, input.Fact.OwnerUser = id.User, id.Agent, ""
 			}
 			result, err := AddMembershipSrv(l, scope, input.FactID, scope.Project, input.Fact)
 			if err != nil {
