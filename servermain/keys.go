@@ -226,7 +226,7 @@ func newHashedKey(f *keysfile.File, e keysfile.HashedEntry) (id, token string, e
 	if token, err = keysfile.NewToken(); err != nil {
 		return "", "", err
 	}
-	if id, err = freshID(f); err != nil {
+	if id, err = keysfile.FreshID(f); err != nil {
 		return "", "", err
 	}
 	created := keysNow()
@@ -234,19 +234,6 @@ func newHashedKey(f *keysfile.File, e keysfile.HashedEntry) (id, token string, e
 	e.Created = &created
 	f.HashedKeys[id] = e
 	return id, token, nil
-}
-
-// freshID returns a key id not yet used in f.
-func freshID(f *keysfile.File) (string, error) {
-	for {
-		id, err := keysfile.NewID()
-		if err != nil {
-			return "", err
-		}
-		if _, taken := f.HashedKeys[id]; !taken {
-			return id, nil
-		}
-	}
 }
 
 func createKey(out, note io.Writer, root string, args []string) error {
@@ -427,7 +414,7 @@ func migrateKeys(note io.Writer, root string, args []string) error {
 	now := keysNow()
 	for _, tok := range tokens {
 		e := f.Keys[tok]
-		id, err := freshID(f)
+		id, err := keysfile.FreshID(f)
 		if err != nil {
 			return err
 		}
