@@ -141,7 +141,9 @@ func factIDIn(t *testing.T, result string) string {
 func TestEditedDistillationKeepsItsProvenance(t *testing.T) {
 	alice, _, aliceRoot := accountClients(t)
 	call(t, alice, "set_sharing", map[string]any{"enabled": true})
-	id := factIDIn(t, call(t, alice, "add_memory", map[string]any{
+	// Through replicate_memory, as sync brings a distilled fact from the
+	// machine that wrote it: add_memory refuses distilled_from.
+	id := factIDIn(t, call(t, alice, "replicate_memory", map[string]any{
 		"content": "# Outcome\n\nThe draft", "metadata": map[string]string{"distilled_from": "s1,s2"},
 	}))
 	var res ShareResult
@@ -168,7 +170,9 @@ func TestEditedRedactionRecordsItsSources(t *testing.T) {
 	call(t, alice, "set_sharing", map[string]any{"enabled": true})
 	a := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "first part"}))
 	b := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "second part, Acme"}))
-	stand := factIDIn(t, call(t, alice, "add_memory", map[string]any{
+	// Through replicate_memory, as sync brings a stand-in from the
+	// machine that wrote it: add_memory refuses its reserved keys.
+	stand := factIDIn(t, call(t, alice, "replicate_memory", map[string]any{
 		"content": "second part, [client]", "metadata": map[string]string{"distilled_from": b, "redacted_by": "share-redaction"},
 	}))
 	ib, err := staging.Open(aliceRoot)

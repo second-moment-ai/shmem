@@ -47,9 +47,8 @@ func isOwnActivity(f types.Fact, selfUser string) bool {
 	if f.Metadata["kind"] == "share-event" {
 		return false
 	}
-	if !readfact.Shareable(f.Metadata, f.Content) {
-		// A read is never nominated or distilled for sharing, labelled
-		// or not (readfact.IsReadFact).
+	if !readfact.Shareable(f.Metadata) {
+		// A read is never nominated or distilled for sharing.
 		return false
 	}
 	if f.Metadata["distilled_from"] != "" || f.Metadata["redacted_by"] != "" {

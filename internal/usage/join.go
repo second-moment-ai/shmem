@@ -135,3 +135,50 @@ func RecordCLIReadJoin(dir, toolUseID, sessionID, cwdHash string, joinHashes []s
 		}
 	}
 }
+
+// ReturnedByToolUse returns the ids of the facts the reads made by tool
+// call toolUseID returned, cited ones first, then in the order returned,
+// at most max: an MCP read records the call's id itself, and a CLI read
+// run through the agent's Bash tool gets it from JoinCLIRead. It reads
+// retrievals rows, so it finds nothing when usage recording was off for
+// the read.
+func ReturnedByToolUse(x DBTX, toolUseID string, max int) ([]string, error) {
+	if toolUseID == "" || max <= 0 {
+		return nil, nil
+	}
+	rows, err := x.Query(`SELECT r.fact_id FROM retrievals r
+		JOIN activity_log a ON a.read_id = r.read_id
+		WHERE a.tool_use_id = ? AND a.tool_use_id <> '' AND a.read_id IS NOT NULL
+		GROUP BY r.fact_id
+		ORDER BY MAX(COALESCE(r.cited, 0)) DESC, MIN(a.ts_ms), MIN(COALESCE(r.rank, 1000000000)), MIN(r.id)
+		LIMIT ?`, toolUseID, max)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// LoadReturnedByToolUse opens dir's shmem.db read-only (see OpenReadOnly)
+// and applies ReturnedByToolUse. Errors, a missing store and a store
+// without the usage log give nil.
+func LoadReturnedByToolUse(dir, toolUseID string, max int) []string {
+	if dir == "" || toolUseID == "" {
+		return nil
+	}
+	d, err := OpenReadOnly(dir)
+	if err != nil {
+		return nil
+	}
+	defer d.Close()
+	ids, _ := ReturnedByToolUse(d.db, toolUseID, max)
+	return ids
+}

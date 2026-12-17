@@ -137,6 +137,12 @@ func sessionUsageLine(dir, sessionID string) string {
 		return ""
 	}
 	skipped, _, _ := s.UserSkips()
-	return fmt.Sprintf("\n\nThis session: %d saved, %d skipped, %d failed captures; %d asks (%d cited memory), %d recalls",
-		s.Saved, skipped, s.Failed, s.Asks, s.AsksUsed, s.Recalls)
+	// As in the status line and stats, the used count shows only once an
+	// ask has a verdict, so a 0 never stands for "not judged yet".
+	used := ""
+	if s.UptakeVerdicts() > 0 {
+		used = fmt.Sprintf(" (%d used)", s.AsksUsed)
+	}
+	return fmt.Sprintf("\n\nThis session: %d saved, %d skipped, %d failed captures; %d asks%s, %d recalls",
+		s.Saved, skipped, s.Failed, s.Asks, used, s.Recalls)
 }

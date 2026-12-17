@@ -292,8 +292,13 @@ function toolResponse(tool: string, args: Record<string, unknown>, output: strin
   return output
 }
 
+// SHMEM_READ_TOOL matches shmem's MCP read tools as OpenCode names them
+// (shmem_ask_memory, shmem_recall_memory).
+const SHMEM_READ_TOOL = /_(ask_memory|recall_memory)$/
+
 // toolUse captures one finished tool call. shmem's own MCP tools are left
-// out, as `shmem hook` leaves out shmem's own CLI calls.
+// out, except its reads: `shmem hook` stores those labelled as reads, as
+// it does the same reads from any agent.
 function toolUse(
   tool: string,
   args: Record<string, unknown> | undefined,
@@ -302,7 +307,7 @@ function toolUse(
   sessionID: string,
   cwd: string,
 ) {
-  if (/shmem/i.test(tool)) return
+  if (/shmem/i.test(tool) && !SHMEM_READ_TOOL.test(tool)) return
   shmemHookAsync("tool-use", {
     tool_name: TOOLS[tool] ?? tool,
     tool_input: toolInput(args ?? {}),

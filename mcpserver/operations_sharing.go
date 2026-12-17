@@ -647,6 +647,9 @@ var opSharesCreate = &ops.Op[sharesCreateIn, ShareResult]{
 			if err != nil {
 				return ShareResult{}, classifySharing(err)
 			}
+			if err := staging.RefuseReadNomination(p, in.NominationID); err != nil {
+				return ShareResult{}, classifySharing(err)
+			}
 			ids, preAimed = resolved, target
 			// A nominated span ships its tool calls as its rule says;
 			// fact ids shared directly ship as written.
@@ -819,6 +822,7 @@ var opSharesDelete = &ops.Op[sharesDeleteIn, Unshare]{
 				if err := staging.Restage(p.Root, nomID); err != nil {
 					return Unshare{}, classifySharing(err)
 				}
+				refixReadNominations(ws)
 				return Unshare{UnshareResult: UnshareResult{Restaged: true},
 					Message: fmt.Sprintf("Nothing of %s is shared anywhere; it is back in review.", nomID)}, nil
 			}
@@ -894,6 +898,7 @@ var opSharesDelete = &ops.Op[sharesDeleteIn, Unshare]{
 				note += " Could not return the nomination to review: " + err.Error() + "."
 			} else {
 				restaged = true
+				refixReadNominations(ws)
 				note += " " + nomID + " is back in review."
 			}
 		}
@@ -1021,6 +1026,9 @@ var opShareHistoryImport = &ops.Op[shareHistoryImportIn, ShareHistoryImport]{
 		}
 		if out.Pending, err = staging.ImportPending(ws.Root(), pending); err != nil {
 			return ShareHistoryImport{}, classifySharing(err)
+		}
+		if out.Pending > 0 {
+			refixReadNominations(ws) // the import reopened the reads pass
 		}
 		if out.Shares, err = importShares(ws.Root(), in.Shares); err != nil {
 			return ShareHistoryImport{}, classifySharing(err)

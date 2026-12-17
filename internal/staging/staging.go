@@ -192,10 +192,19 @@ func (it Item) shipForm() string {
 // redaction or a narration) rather than its span as-is.
 func (it Item) Minted() bool { return it.DistilledID != "" || len(it.ShipIDs) > 0 }
 
+// NeedsRewrite reports a redacted or narrated nomination whose text is
+// gone, for a scan to write again from its span (rewritePending): one
+// FixReadNominations took reads out of. It ships nothing until then,
+// never its span as is, which its form says must not ship.
+func (it Item) NeedsRewrite() bool { return it.Form != "" && !it.Minted() }
+
 // Shipping is the facts sharing the item places: its distilled fact,
-// else its redacted or narrated span, else its span as-is.
+// else its redacted or narrated span, else its span as-is; nothing
+// while it waits to be rewritten (NeedsRewrite).
 func (it Item) Shipping() []string {
 	switch {
+	case it.NeedsRewrite():
+		return nil
 	case it.DistilledID != "":
 		return []string{it.DistilledID}
 	case len(it.ShipIDs) > 0:
@@ -232,9 +241,10 @@ func Exists(loc storeloc.Location) bool {
 // staging had to itself before it became a table of the account
 // database. Its versions differ only in columns added along the way (v2
 // made span uniqueness per target; v3 added ship_ids, form, hide and
-// siblings; v4 added target_override), so any of them imports: a column
-// an older file lacks takes its default.
-const legacySchemaVersion = 4
+// siblings; v4 added target_override; v5 a nomination waiting to be
+// rewritten, which is a reading of the same columns), so any of them
+// imports: a column an older file lacks takes its default.
+const legacySchemaVersion = 5
 
 // Open opens (creating if needed) the staging store under a shmem root.
 func Open(root string) (*DB, error) {
@@ -282,15 +292,28 @@ func Revert(loc storeloc.Location) (bool, error) {
 		Name:    "staging.db",
 		Path:    loc.StagingPath(),
 		Version: legacySchemaVersion,
-		// The older file's table is the same one under its older name.
-		Schema: strings.ReplaceAll(schema, "staging_items", "items"),
+		// The older file's tables are the same ones under their older
+		// names.
+		Schema: legacyNames.Replace(schema),
 		Table:  "staging_items",
 		Copy: func(ctx context.Context, c *sql.Conn) error {
-			_, err := c.ExecContext(ctx, `INSERT INTO legacy.items (`+list+`) SELECT `+list+` FROM main.staging_items`)
-			return err
+			// The passes go with the items, in the same transaction.
+			for _, stmt := range []string{
+				`INSERT INTO legacy.items (` + list + `) SELECT ` + list + ` FROM main.staging_items`,
+				`INSERT INTO legacy.passes (name, done) SELECT name, done FROM main.staging_passes`,
+				`DROP TABLE main.staging_passes`,
+			} {
+				if _, err := c.ExecContext(ctx, stmt); err != nil {
+					return err
+				}
+			}
+			return nil
 		},
 	})
 }
+
+// legacyNames turns the schema's table and index names into staging.db's.
+var legacyNames = strings.NewReplacer("staging_items", "items", "staging_passes", "passes")
 
 // itemColumns are staging_items' columns, in schema order.
 var itemColumns = []string{
@@ -319,7 +342,17 @@ func copyLegacyItems(ctx context.Context, c *sql.Conn, _ int) error {
 		return err
 	}
 	if len(has) == 0 {
-		return nil // a staging.db that never got its table
+		return nil // a staging.db that never got its tables
+	}
+	// The passes table came later than the items.
+	var passes int
+	if err := c.QueryRowContext(ctx, `SELECT count(*) FROM legacy.sqlite_master WHERE type = 'table' AND name = 'passes'`).Scan(&passes); err != nil {
+		return err
+	}
+	if passes > 0 {
+		if _, err := c.ExecContext(ctx, `INSERT OR IGNORE INTO main.staging_passes (name, done) SELECT name, done FROM legacy.passes`); err != nil {
+			return err
+		}
 	}
 	var cols []string
 	for _, col := range itemColumns {
@@ -357,6 +390,11 @@ CREATE TABLE IF NOT EXISTS staging_items (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_staging_items_span_target ON staging_items(span_hash, target);
 CREATE INDEX IF NOT EXISTS idx_staging_items_status ON staging_items(status, created);
+-- One-time passes over the items, by name: a row means the pass is done.
+CREATE TABLE IF NOT EXISTS staging_passes (
+	name TEXT PRIMARY KEY,
+	done TEXT NOT NULL -- RFC3339Nano UTC
+);
 `
 
 // Close closes the staging.

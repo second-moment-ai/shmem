@@ -37,8 +37,15 @@ import (
 
 // LogSchemaVersion is the usage log schema this package writes, kept in
 // log_meta under usageSchemaKey. Version 2 added cli_join_hash in place
-// of query_hash (see activityColumns).
-const LogSchemaVersion = 2
+// of query_hash (see activityColumns); version 3 added uptake and
+// uptake_reason.
+const LogSchemaVersion = 3
+
+// readerSchemaVersion is the oldest usage log schema the readers accept.
+// A version 2 store has everything they read but uptake, which they then
+// count as zero; requiring version 3 would blank `shmem stats` and the
+// status line on such a store until a writer next migrated it.
+const readerSchemaVersion = 2
 
 const (
 	usageSchemaKey = "usage_schema"
@@ -87,6 +94,13 @@ var activityColumns = []column{
 	// new stores included, though this package no longer writes or reads
 	// it; version 2's migration copies it into cli_join_hash.
 	{"query_hash", "TEXT"},
+	// uptake is whether the agent took up a cited ask's answer (see
+	// internal/uptake): taken, not_taken or undetermined, with
+	// uptake_reason saying why when undetermined. NULL until the ask is
+	// evaluated, after its window closes; asks that cited nothing or
+	// have no session are never evaluated.
+	{"uptake", "TEXT"},
+	{"uptake_reason", "TEXT"},
 }
 
 // retrievalColumns are the columns added to retrievals.
@@ -110,6 +124,9 @@ var schemaStatements = []string{
 	// the current version), and drop its index, which nothing reads now.
 	`UPDATE activity_log SET cli_join_hash = query_hash WHERE query_hash IS NOT NULL AND cli_join_hash IS NULL`,
 	`DROP INDEX IF EXISTS idx_activity_query_hash`,
+	// The asks still waiting for an uptake verdict; its condition is
+	// UptakePendingSQL, which the evaluators query by.
+	`CREATE INDEX IF NOT EXISTS idx_activity_uptake_pending ON activity_log(session_id, ts_ms) WHERE ` + UptakePendingSQL,
 	`CREATE INDEX IF NOT EXISTS idx_retrievals_read_id ON retrievals(read_id) WHERE read_id IS NOT NULL`,
 	`CREATE TABLE IF NOT EXISTS hook_runs (
 		id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -200,14 +217,26 @@ func columnNames(x DBTX, table string) (map[string]bool, error) {
 	return out, rows.Err()
 }
 
+// UptakePendingSQL is the condition on an activity_log row that it is an
+// ask waiting for an uptake verdict: it cited a fact, has a session, and
+// has not been evaluated.
+const UptakePendingSQL = `read_id IS NOT NULL AND event_type = 'ask' AND n_cited > 0 AND session_id <> '' AND uptake IS NULL`
+
 // SchemaReady reports whether x's store has the usage log schema, by its
 // version mark (one indexed read). False on any error, a missing log_meta
 // included: callers then skip the write or report no usage.
-func SchemaReady(x DBTX) bool {
+func SchemaReady(x DBTX) bool { return schemaVersion(x) >= LogSchemaVersion }
+
+// schemaVersion is x's usage log schema version, 0 when it has none or
+// it cannot be read.
+func schemaVersion(x DBTX) int {
 	var v string
 	if err := x.QueryRow(`SELECT value FROM log_meta WHERE key = ?`, usageSchemaKey).Scan(&v); err != nil {
-		return false
+		return 0
 	}
 	n, err := strconv.Atoi(v)
-	return err == nil && n >= LogSchemaVersion
+	if err != nil {
+		return 0
+	}
+	return n
 }

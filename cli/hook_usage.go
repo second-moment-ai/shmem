@@ -21,7 +21,6 @@ const (
 	skipDedup            = "dedup"              // another registration already claimed this event
 	skipDeferred         = "deferred"           // a more specific settings level registers the hook
 	skipIncognito        = "incognito"          // SHMEM_INCOGNITO
-	skipShmemQuery       = "shmem_query"        // a captured `shmem ask` / `shmem query` invocation
 	skipShmemignore      = "shmemignore"        // a .shmemignore drop rule matched
 	skipEmptyAfterFilter = "empty_after_filter" // nothing left once .shmemignore redacted
 	skipOversize         = "oversize"           // over types.MaxFactSize
@@ -175,4 +174,23 @@ func joinReadToolUse(toolName, toolUseID, sessionID string) {
 		return
 	}
 	usage.RecordToolUseJoin(projects.GetActiveDBPath(), toolUseID, sessionID)
+}
+
+// Bounds on the uptake a capture hook settles after it saves a fact: a
+// handful of its session's asks, in a short time, so the hook stays fast.
+var (
+	hookUptakeMax    = 4
+	hookUptakeBudget = 50 * time.Millisecond
+)
+
+// hookUptake decides the uptake of session's asks whose window the fact
+// just saved may have closed (see store.EvaluateUptake). Best effort: a
+// hook never fails, or reports, because of uptake; what is left undecided
+// is settled by a later hook or store open.
+func hookUptake(st *store.FactStore, session string) {
+	if st == nil || session == "" {
+		return
+	}
+	defer func() { _ = recover() }()
+	_, _ = st.EvaluateUptake(session, hookUptakeMax, hookUptakeBudget)
 }
