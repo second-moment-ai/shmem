@@ -60,7 +60,9 @@ import (
 // integrations; shmem never reads it), shmem_version (written by skills),
 // topic, and the capture bookkeeping that
 // shmem writes but neither acts on nor vouches for (turn_idx,
-// conversation_id, imported_from, …). A share event's companion keys
+// conversation_id, …). imported_from is free too: import dedup reads it
+// only on a fact that also has session_id, a reserved key, so on a fact a
+// caller wrote it changes nothing. A share event's companion keys
 // (event, fact_ids, count, actor, unsynced_project) need no reservation:
 // every reader checks kind=share-event first, and that value is reserved.
 //
@@ -143,6 +145,11 @@ const (
 	MetaKind      = "kind"
 	MetaDedupKey  = "dedup_key"
 	MetaImportKey = "import_key"
+	// MetaSnapshotID is a snapshot-imported fact's id in the store that
+	// exported it. A later snapshot import reads it to point a child's
+	// parent_fact_id at the fact (cli/import_snapshot.go), so only that
+	// import sets it.
+	MetaSnapshotID = "snapshot_id"
 
 	// KindShareEvent is kind's value on a share event (a share, an
 	// unshare, a delete or unsync event), which sync pulls act on.
@@ -175,9 +182,11 @@ var metaRegistry = []MetaKey{
 	// another account reads both to place the fact.
 	{Key: "replica", Class: MetaStamped, Travel: TravelWire},
 	{Key: AuthorStampKey, Class: MetaStamped, Travel: TravelWire},
-	// Dedup and import bookkeeping.
+	// Dedup and import bookkeeping. A snapshot import sets snapshot_id
+	// from the record it reads and relinks the message tree by it.
 	{Key: MetaDedupKey, Class: MetaStamped},
 	{Key: MetaImportKey, Class: MetaStamped},
+	{Key: MetaSnapshotID, Class: MetaStamped},
 
 	// Free. The provenance stamps (stamps.go) record where a fact was
 	// captured. shmem fills in the ones a write leaves out and keeps the

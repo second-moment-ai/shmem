@@ -436,3 +436,74 @@ func TestImportSnapshot_DuplicateParentLineAlreadyStored(t *testing.T) {
 		}
 	}
 }
+
+// A caller cannot plant snapshot_id, so it cannot steer a snapshot's
+// parent link to a fact of its own: `shmem add --batch` drops the key (it
+// is stamped), and a later page whose parent is not in the file finds no
+// stored fact claiming that id, so the link is dropped rather than
+// pointed at the caller's fact.
+func TestImportSnapshot_CallerCannotClaimSnapshotID(t *testing.T) {
+	_ = scratchRoot(t)
+	const (
+		parentOld = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+		childOld  = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+	)
+	cleanup := withStdin(t, `{"content": "planted parent", "metadata": {"snapshot_id": "`+parentOld+`", "topic": "t"}}`)
+	defer cleanup()
+	if err := runAddBatch(projects.GetUnifiedDBPath(), "user"); err != nil {
+		t.Fatal(err)
+	}
+	childLine := `{"id":"` + childOld + `","content":"Edited tally/main.go.","source":"tool","timestamp":"2026-05-04T10:00:05Z","metadata":{"session_id":"s4","tool_use_id":"toolu_4","parent_fact_id":"` + parentOld + `"}}`
+	withSilencedStderr(t, func() {
+		if err := runImportSnapshot([]string{writeSnapshot(t, childLine)}, "snap-planted", false); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	memDB, err := db.Open(projects.GetUnifiedDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	all, err := memDB.Store.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var planted types.FactID
+	for _, f := range all {
+		if f.Content == "planted parent" {
+			planted = f.ID
+			if v, ok := f.Metadata[types.MetaSnapshotID]; ok {
+				t.Errorf("shmem add --batch kept a caller's snapshot_id %q", v)
+			}
+		}
+	}
+	if planted == "" {
+		t.Fatal("the caller's fact was not stored")
+	}
+	for _, f := range all {
+		if f.Metadata[types.MetaSnapshotID] != childOld {
+			continue
+		}
+		if got, ok := f.Metadata[types.MetaParentFactID]; ok {
+			t.Errorf("child parent_fact_id = %q (the caller's fact is %q), want the unresolved link dropped", got, planted)
+		}
+	}
+}
+
+// A record's own snapshot_id is not carried over: the key is stamped, and
+// import sets it from the record's id alone.
+func TestParseSnapshotSetsSnapshotIDFromRecordOnly(t *testing.T) {
+	lines := `{"content":"no id","metadata":{"snapshot_id":"ffffffff-ffff-4fff-8fff-ffffffffffff"}}` + "\n" +
+		`{"id":"r2","content":"with id","metadata":{"snapshot_id":"ffffffff-ffff-4fff-8fff-ffffffffffff"}}`
+	facts, _, err := parseSnapshot(strings.NewReader(lines), time.Now())
+	if err != nil || len(facts) != 2 {
+		t.Fatalf("parse: %v, %d facts", err, len(facts))
+	}
+	if v, ok := facts[0].Metadata[types.MetaSnapshotID]; ok {
+		t.Errorf("record without an id kept the export's snapshot_id %q", v)
+	}
+	if v := facts[1].Metadata[types.MetaSnapshotID]; v != "r2" {
+		t.Errorf("snapshot_id = %q, want the record's id r2", v)
+	}
+}

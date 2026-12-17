@@ -74,7 +74,7 @@ func loadImportDedup(memDB *db.MemoryDB) (*importDedup, error) {
 	d := newImportDedup()
 	for _, f := range existing {
 		d.ids[f.ID] = true
-		if old := f.Metadata["snapshot_id"]; types.ValidFactID(old) {
+		if old := f.Metadata[types.MetaSnapshotID]; types.ValidFactID(old) {
 			if _, dup := d.snapIDs[old]; !dup {
 				d.snapIDs[old] = f.ID
 			}
