@@ -4,15 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/second-moment-ai/shmem/internal/db"
-	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/sharing"
@@ -229,17 +226,16 @@ func TestHTTPAddAppliesMetaRegistry(t *testing.T) {
 			t.Fatalf("add %s: %d %v", body, code, out)
 		}
 	}
-	memDB, err := db.Open(filepath.Join(w.users, "alice", "db"), llm.NewMockLLM(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer memDB.Close()
-	all, err := memDB.Store.All()
-	if err != nil {
+	// Read alice's facts back through the server, which holds her store:
+	// opening it a second time from disk races the server's own writers
+	// against the test's temp-dir cleanup.
+	var out ListFactsSinceOutput
+	since := map[string]any{"since": time.Unix(0, 0).UTC().Format(time.RFC3339Nano)}
+	if _, err := w.alice.CallToolStructured(context.Background(), "list_facts_since", since, &out); err != nil {
 		t.Fatal(err)
 	}
 	seen := 0
-	for _, f := range all {
+	for _, f := range out.Facts {
 		switch {
 		case f.Content == "a refused write":
 			t.Errorf("a refused write was stored: %v", f.Metadata)
