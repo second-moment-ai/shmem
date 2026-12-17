@@ -97,6 +97,10 @@ type FactStore struct {
 	// identifiers or word statistics.
 	noRankIndex bool
 
+	// openPace is the open's budget for paced work, until Open's
+	// catchUpUptake takes it; nil after.
+	openPace *openPace
+
 	// noReadIndex records that the index recall's default exclusion of
 	// read facts reads (readIndex) is missing, for the same reason. The
 	// searches then skip that exclusion before their cuts, which would
@@ -327,6 +331,9 @@ func Open(dir string) (*FactStore, error) {
 	}
 	s.mu.act = activityFor(dir)
 	s.dir = dir
+	// Settle the uptake of asks whose window has closed (uptake.go);
+	// bounded, and it never fails the open.
+	s.catchUpUptake()
 	return s, nil
 }
 
@@ -436,8 +443,9 @@ func openStore(dir string) (*FactStore, error) {
 	// skipped with a warning, and the store opens for reads. Any other
 	// failure is still fatal: it means a genuinely broken database, and
 	// continuing would produce confusing errors later.
+	pace := &openPace{}
 	if !readOnly {
-		if err := createTables(db); err != nil {
+		if err := createTables(db, pace); err != nil {
 			if !isReadOnlyErr(err) {
 				db.Close()
 				return nil, fmt.Errorf("create tables: %w", err)
@@ -527,10 +535,14 @@ func openStore(dir string) (*FactStore, error) {
 		activityTsMs:   hasLogTsColumn(db, "activity_log"),
 		retrievalsTsMs: hasLogTsColumn(db, "retrievals"),
 		usageLog:       usage.SchemaReady(db),
+		openPace:       pace,
 	}, nil
 }
 
-func createTables(db *sql.DB) error {
+// createTables creates and migrates the schema. It sets *p to the open's
+// pace once the paced steps start, so the open's later paced work
+// (catchUpUptake) draws on the same budget.
+func createTables(db *sql.DB, p *openPace) error {
 	_, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS facts (
 			id         TEXT PRIMARY KEY,
@@ -618,7 +630,7 @@ func createTables(db *sql.DB) error {
 		return err
 	}
 	// One budget for every paced step below (see openBudget).
-	p := newOpenPace()
+	*p = *newOpenPace()
 	if err := migrateFactSession(db, p); err != nil {
 		return err
 	}

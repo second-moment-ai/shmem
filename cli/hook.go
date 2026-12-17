@@ -1272,6 +1272,9 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 		return hookFailure("save memory store at %s: %v", dbPath, err)
 	}
 	hookSaved(string(fact.ID))
+	if source != types.SourceUser {
+		hookUptake(memDB.Store, sessionID)
+	}
 	return nil
 }
 

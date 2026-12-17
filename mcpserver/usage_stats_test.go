@@ -2,12 +2,14 @@ package mcpserver
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/ops"
+	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/usage"
 )
@@ -34,9 +36,23 @@ func TestSessionUsageLine(t *testing.T) {
 	_ = d.InsertHookRun(usage.HookRun{SessionID: "s1", Outcome: usage.HookSkipped, SkipReason: "dedup"})
 	_ = d.InsertRead(&usage.Read{ID: usage.NewReadID(), SessionID: "s1", NCited: 1}, usage.RowAt(usage.KindAsk, "succeeded", time.Now()))
 	d.Close()
-	want := "\n\nThis session: 1 saved, 0 skipped, 0 failed captures; 1 asks (1 cited memory), 0 recalls"
+	// No verdict yet: no used count, rather than a 0 that reads as
+	// "not used".
+	want := "\n\nThis session: 1 saved, 0 skipped, 0 failed captures; 1 asks (1 cited), 0 recalls"
 	if got := sessionUsageLine(dir, "s1"); got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+	raw, err := sql.Open(sqlitedrv.DriverName, "file:"+usage.Path(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE activity_log SET uptake = 'not_taken' WHERE n_cited > 0`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	want = "\n\nThis session: 1 saved, 0 skipped, 0 failed captures; 1 asks (1 cited, 0 used), 0 recalls"
+	if got := sessionUsageLine(dir, "s1"); got != want {
+		t.Errorf("with a verdict: got %q, want %q", got, want)
 	}
 	if got := sessionUsageLine(dir, "other"); got != "" {
 		t.Errorf("other session: %q", got)

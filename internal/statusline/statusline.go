@@ -79,8 +79,13 @@ type State struct {
 	HasSession bool
 	Saved      int
 	Asks       int
+	AsksCited  int
 	AsksUsed   int
-	Recalls    int
+	// UptakeVerdicts is how many of the session's cited asks have been
+	// judged taken up or not; until one has, the used count is left off
+	// rather than shown as a misleading 0.
+	UptakeVerdicts int
+	Recalls        int
 	// RecentFailure is a capture failure within FailureWindow: in the
 	// session when there is one, anywhere otherwise.
 	RecentFailure bool
@@ -99,7 +104,8 @@ func load(dir, session string, now time.Time) (State, error) {
 		return st, err
 	}
 	if session != "" {
-		st.Saved, st.Asks, st.AsksUsed, st.Recalls = s.Saved, s.Asks, s.AsksUsed, s.Recalls
+		st.Saved, st.Asks, st.AsksCited, st.Recalls = s.Saved, s.Asks, s.AsksCited, s.Recalls
+		st.AsksUsed, st.UptakeVerdicts = s.AsksUsed, s.UptakeVerdicts()
 	}
 	st.RecentFailure = !s.LastFailureTs.IsZero() && now.Sub(s.LastFailureTs) < FailureWindow
 	return st, nil
@@ -134,7 +140,11 @@ func Render(st State, color bool) string {
 		parts = append(parts, fmt.Sprintf("%d saved", st.Saved))
 	}
 	if st.Asks > 0 {
-		parts = append(parts, fmt.Sprintf("%d %s (%d used)", st.Asks, plural(st.Asks, "ask", "asks"), st.AsksUsed))
+		used := ""
+		if st.UptakeVerdicts > 0 {
+			used = fmt.Sprintf(", %d used", st.AsksUsed)
+		}
+		parts = append(parts, fmt.Sprintf("%d %s (%d cited%s)", st.Asks, plural(st.Asks, "ask", "asks"), st.AsksCited, used))
 	}
 	if st.Recalls > 0 {
 		parts = append(parts, fmt.Sprintf("%d %s", st.Recalls, plural(st.Recalls, "recall", "recalls")))

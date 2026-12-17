@@ -21,7 +21,7 @@ func newStatuslineCmd() *cobra.Command {
 		Long: `Reads the harness's status-line JSON on stdin and prints one line about
 this session's memory, for example:
 
-  shmem ● 42 saved · 3 asks (2 used)
+  shmem ● 42 saved · 3 asks (2 cited, 1 used)
 
 The mark is green normally, a yellow ! after a capture failure in the
 last 30 minutes, and a hollow ○ while incognito (SHMEM_INCOGNITO) is on.

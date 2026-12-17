@@ -34,6 +34,12 @@ func newStatsCmd() *cobra.Command {
 skipped by reason, failed) and reads (asks, recalls, abstentions, errors,
 latency), with how many reads were attributed to an agent session.
 
+An ask is cited when its answer cited at least one fact, and used when
+the agent's next few actions in the same session reuse rare words or
+identifiers that came from those facts, rather than from the question,
+the prompt or the agent's own actions just before. Uptake is a
+heuristic based on word overlap, judged within 15 minutes of the ask.
+
 The log is kept in the store's own database (activity_log, retrievals,
 hook_runs and sessions) and never syncs. This summary shows counts and
 timings only. Rows older than SHMEM_LOG_RETENTION (default 365d) are
@@ -43,7 +49,7 @@ pruned.
   shmem stats --since 7d            # the last week (or an RFC 3339 time)
   shmem stats --session current     # this agent session
   shmem stats --project shmem       # reads tagged with one project
-  shmem stats --effectiveness       # add use rate and read reach
+  shmem stats --effectiveness       # add cite rate, uptake and read reach
   shmem stats --json                # the full summary, for scripts
 
 --session current reads the session id from SHMEM_SESSION_ID,
@@ -58,7 +64,7 @@ hook runs carry no project.`,
 	cmd.Flags().StringVar(&o.project, "project", "", "Only reads tagged with this project")
 	cmd.Flags().StringVar(&o.since, "since", "", "Only activity since a duration ago (7d, 48h, 90m) or an RFC 3339 time")
 	cmd.Flags().BoolVar(&o.json, "json", false, "Emit the full summary as JSON")
-	cmd.Flags().BoolVar(&o.effectiveness, "effectiveness", false, "Add use rate (asks that cited a fact) and read reach (sessions that read)")
+	cmd.Flags().BoolVar(&o.effectiveness, "effectiveness", false, "Add cite rate (asks that cited a fact), uptake (cited asks the agent used) and read reach (sessions that read)")
 	return cmd
 }
 
@@ -129,24 +135,30 @@ type statsJSON struct {
 	Failed              int            `json:"failed"`
 	LastFailure         *time.Time     `json:"last_failure,omitempty"`
 
-	Asks            int            `json:"asks"`
-	AsksUsed        int            `json:"asks_used"`
-	AskErrors       int            `json:"ask_errors"`
-	Recalls         int            `json:"recalls"`
-	AbstainNoFacts  int            `json:"abstain_no_facts"`
-	AbstainUncited  int            `json:"abstain_uncited"`
-	Errors          int            `json:"errors"`
-	P50TotalMs      int64          `json:"p50_total_ms"`
-	P95TotalMs      int64          `json:"p95_total_ms"`
-	SessionCoverage float64        `json:"session_coverage"`
-	BySessionSource map[string]int `json:"by_session_source"`
-	LastRead        *time.Time     `json:"last_read,omitempty"`
+	Asks      int `json:"asks"`
+	AsksCited int `json:"asks_cited"`
+	// Uptake counts: null when the usage log predates uptake.
+	AsksUsed         *int           `json:"asks_used"`
+	AsksNotUsed      *int           `json:"asks_not_used"`
+	AsksUndetermined *int           `json:"asks_uptake_undetermined"`
+	AsksPending      *int           `json:"asks_uptake_pending"`
+	AskErrors        int            `json:"ask_errors"`
+	Recalls          int            `json:"recalls"`
+	AbstainNoFacts   int            `json:"abstain_no_facts"`
+	AbstainUncited   int            `json:"abstain_uncited"`
+	Errors           int            `json:"errors"`
+	P50TotalMs       int64          `json:"p50_total_ms"`
+	P95TotalMs       int64          `json:"p95_total_ms"`
+	SessionCoverage  float64        `json:"session_coverage"`
+	BySessionSource  map[string]int `json:"by_session_source"`
+	LastRead         *time.Time     `json:"last_read,omitempty"`
 
 	Effectiveness *statsEffectiveness `json:"effectiveness,omitempty"`
 }
 
 type statsEffectiveness struct {
-	UseRate          *float64 `json:"use_rate"` // null: no completed asks
+	CiteRate         *float64 `json:"cite_rate"`   // null: no completed asks
+	UptakeRate       *float64 `json:"uptake_rate"` // null: no cited ask has a verdict, or no uptake recorded
 	CompletedAsks    int      `json:"completed_asks"`
 	Sessions         int      `json:"sessions"`
 	SessionsWithRead int      `json:"sessions_with_read"`
@@ -177,8 +189,11 @@ func runStats(w io.Writer, dir string, o statsOpts, now time.Time) error {
 	var eff *statsEffectiveness
 	if o.effectiveness {
 		eff = &statsEffectiveness{CompletedAsks: s.Asks - s.AskErrors}
-		if r, ok := s.UseRate(); ok {
-			eff.UseRate = &r
+		if r, ok := s.CiteRate(); ok {
+			eff.CiteRate = &r
+		}
+		if r, ok := s.UptakeRate(); ok {
+			eff.UptakeRate = &r
 		}
 		eff.Sessions, eff.SessionsWithRead, err = usage.LoadReach(dir, f)
 		if err != nil {
@@ -198,7 +213,11 @@ func runStats(w io.Writer, dir string, o statsOpts, now time.Time) error {
 		j.InternalSkips = s.Skipped - userSkips
 		j.InternalSkipReasons = internal
 		j.LastFailure = timePtr(s.LastFailureTs)
-		j.Asks, j.AsksUsed, j.AskErrors, j.Recalls = s.Asks, s.AsksUsed, s.AskErrors, s.Recalls
+		j.Asks, j.AsksCited, j.AskErrors, j.Recalls = s.Asks, s.AsksCited, s.AskErrors, s.Recalls
+		if s.UptakeKnown {
+			j.AsksUsed, j.AsksNotUsed = &s.AsksUsed, &s.AsksNotUsed
+			j.AsksUndetermined, j.AsksPending = &s.AsksUptakeUndetermined, &s.AsksUptakePending
+		}
 		j.AbstainNoFacts, j.AbstainUncited, j.Errors = s.AbstainNoFacts, s.AbstainUncited, s.Errors
 		j.P50TotalMs, j.P95TotalMs = s.P50TotalMs, s.P95TotalMs
 		j.SessionCoverage, j.BySessionSource = s.SessionCoverage, s.BySessionSource
@@ -235,7 +254,24 @@ func runStats(w io.Writer, dir string, o statsOpts, now time.Time) error {
 	if s.Reads() == 0 {
 		fmt.Fprintln(w, "Reads:    none")
 	} else {
-		fmt.Fprintf(w, "Reads:    %d asks (%d used), %d recalls\n", s.Asks, s.AsksUsed, s.Recalls)
+		// As in the status line, a used count of 0 is shown only once
+		// some ask was judged used or not, so it never stands for "not
+		// judged". The uptake line accounts for every cited ask that
+		// was not: those with no session are never assessed. A usage
+		// log from before uptake has no uptake to show.
+		cited := fmt.Sprintf("%d cited", s.AsksCited)
+		if s.UptakeVerdicts() > 0 {
+			cited += fmt.Sprintf(", %d used", s.AsksUsed)
+		}
+		fmt.Fprintf(w, "Reads:    %d asks (%s), %d recalls\n", s.Asks, cited, s.Recalls)
+		if s.UptakeKnown && s.AsksCited > s.UptakeVerdicts() {
+			line := fmt.Sprintf("uptake: %d used, %d not used, %d undetermined, %d pending",
+				s.AsksUsed, s.AsksNotUsed, s.AsksUptakeUndetermined, s.AsksUptakePending)
+			if n := s.AsksCited - s.UptakeVerdicts() - s.AsksUptakeUndetermined - s.AsksUptakePending; n > 0 {
+				line += fmt.Sprintf(", %d not assessed (no session)", n)
+			}
+			fmt.Fprintf(w, "          %s\n", line)
+		}
 		fmt.Fprintf(w, "          abstained: %d no facts, %d uncited; %d errors\n", s.AbstainNoFacts, s.AbstainUncited, s.Errors)
 		fmt.Fprintf(w, "Latency:  p50 %s, p95 %s\n", msLabel(s.P50TotalMs), msLabel(s.P95TotalMs))
 		fmt.Fprintf(w, "Sessions: %.0f%% of reads attributed (%s)\n", s.SessionCoverage*100, countList(s.BySessionSource))
@@ -243,11 +279,21 @@ func runStats(w io.Writer, dir string, o statsOpts, now time.Time) error {
 	}
 
 	if eff != nil {
-		use := "n/a (no completed asks)"
-		if eff.UseRate != nil {
-			use = fmt.Sprintf("%.0f%% (%d of %d completed asks cited a fact)", *eff.UseRate*100, s.AsksUsed, eff.CompletedAsks)
+		cite := "n/a (no completed asks)"
+		if eff.CiteRate != nil {
+			cite = fmt.Sprintf("%.0f%% (%d of %d completed asks cited a fact)", *eff.CiteRate*100, s.AsksCited, eff.CompletedAsks)
 		}
-		fmt.Fprintf(w, "Use rate: %s\n", use)
+		fmt.Fprintf(w, "Cite rate: %s\n", cite)
+		up := "n/a (no cited ask judged used or not used)"
+		if !s.UptakeKnown {
+			up = "n/a (this usage log does not record uptake yet)"
+		} else if s.AsksUptakePending > 0 {
+			up = "n/a (no cited ask judged used or not used yet)"
+		}
+		if eff.UptakeRate != nil {
+			up = fmt.Sprintf("%.0f%% (%d of %d cited asks with a verdict were taken up)", *eff.UptakeRate*100, s.AsksUsed, s.UptakeVerdicts())
+		}
+		fmt.Fprintf(w, "Uptake:   %s\n", up)
 		reach := "n/a (no captured sessions)"
 		if eff.ReadReach != nil {
 			reach = fmt.Sprintf("%.0f%% (%d of %d captured sessions read memory)", *eff.ReadReach*100, eff.SessionsWithRead, eff.Sessions)

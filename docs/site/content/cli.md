@@ -304,7 +304,7 @@ Summarize this machine's usage log: capture hook runs (saved, skipped by reason,
 shmem stats                       # everything recorded
 shmem stats --since 7d            # the last week (or an RFC 3339 time)
 shmem stats --session current     # this agent session
-shmem stats --effectiveness       # add use rate and read reach
+shmem stats --effectiveness       # add cite rate, uptake and read reach
 shmem stats --json                # the full summary, for scripts
 ```
 
@@ -313,8 +313,12 @@ shmem stats --json                # the full summary, for scripts
 | `--since` | Only activity since a duration ago (`7d`, `48h`, `90m`) or an RFC 3339 time |
 | `--session` | Only this session id, or `current` (read from `SHMEM_SESSION_ID`, `CODEX_THREAD_ID` or `CLAUDE_CODE_SESSION_ID`) |
 | `--project` | Only reads tagged with this project; hook runs carry no project |
-| `--effectiveness` | Add use rate (asks that cited a fact) and read reach (sessions that read) |
+| `--effectiveness` | Add cite rate (asks that cited a fact), uptake (cited asks the agent used) and read reach (sessions that read) |
 | `--json` | Emit the full summary as JSON |
+
+An ask is **cited** when its answer cited at least one fact. It is **used** when the agent's next few actions in the same session, within 15 minutes, reuse rare words or identifiers that came from the cited facts rather than from the question, the prompt, or the agent's own actions just before the ask; further shmem calls, which repeat stored facts, don't count as actions. Uptake is a heuristic based on word overlap, not a judgement of whether the answer helped; an ask with too little to go on is counted as undetermined. An ask made outside an agent session is not assessed. The used count is shown once some ask has been judged used or not used, so a 0 there never means "not judged yet".
+
+In `--json`, `asks_cited` counts cited asks and `asks_used` counts used ones; `asks_not_used`, `asks_uptake_undetermined` and `asks_uptake_pending` account for the other cited asks, and `effectiveness` holds `cite_rate` and `uptake_rate`. A usage log written before uptake was recorded shows no uptake: the uptake keys and `uptake_rate` are `null` until shmem next writes to it.
 
 The log lives in the store's own database and never syncs. The summary shows counts and timings only. Rows older than [`SHMEM_LOG_RETENTION`](../environment/) are pruned.
 
@@ -325,10 +329,10 @@ Print one line about the current session's memory, for an agent harness's status
 `shmem statusline on` sets it as Claude Code's status line if no other status line is configured (as [`shmem install --statusline`](#shmem-install) does); with your own, it leaves yours alone and prints the setting to add instead. `shmem statusline off` removes shmem's, and later installs don't add it back.
 
 ```
-shmem ● 42 saved · 3 asks (2 used)
+shmem ● 42 saved · 3 asks (2 cited, 1 used) · 4 recalls
 ```
 
-The mark is green normally, a yellow `!` after a capture failure in the last 30 minutes, and a hollow `○` while incognito (`SHMEM_INCOGNITO`) is on. It never fails: on any error it prints `shmem`. `NO_COLOR` or `SHMEM_STATUSLINE_COLOR=off` turns colour off. It reads only the local usage log and makes no network call.
+The used count appears once one of the session's cited asks has been judged used or not used (see [`shmem stats`](#shmem-stats)). The mark is green normally, a yellow `!` after a capture failure in the last 30 minutes, and a hollow `○` while incognito (`SHMEM_INCOGNITO`) is on. It never fails: on any error it prints `shmem`. `NO_COLOR` or `SHMEM_STATUSLINE_COLOR=off` turns colour off. It reads only the local usage log and makes no network call.
 
 `--root DIR` reads the store under that data root. Install adds it when you install with a custom `SHMEM_ROOT`, as it does for the hooks, because Claude Code runs the status line without your shell's environment.
 

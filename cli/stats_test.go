@@ -2,19 +2,22 @@ package cli
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/usage"
 )
 
 // seedStatsUsage writes a store with a small usage log: session s1 with two saves, a
-// short skip and a dedup skip, two asks (one cited, one erroring), and a
-// recall; session s2 with one failed capture and no reads.
+// short skip and a dedup skip, three asks (two cited, one of them taken
+// up and the other undetermined; one erroring), and a recall; session s2
+// with one failed capture and no reads.
 func seedStatsUsage(t *testing.T, now time.Time) string {
 	t.Helper()
 	t.Setenv("SHMEM_USAGE", "on")
@@ -47,6 +50,7 @@ func seedStatsUsage(t *testing.T, now time.Time) string {
 		status string
 	}{
 		{usage.Read{Kind: usage.KindAsk, SessionID: "s1", SessionSource: usage.SessionClient, NCited: 1, TotalMs: 1200, Project: "p"}, "succeeded"},
+		{usage.Read{Kind: usage.KindAsk, SessionID: "s1", SessionSource: usage.SessionClient, NCited: 2, TotalMs: 900, Project: "p"}, "succeeded"},
 		{usage.Read{Kind: usage.KindAsk, SessionID: "s1", SessionSource: usage.SessionClient, TotalMs: 50, Project: "p"}, "llm_unavailable"},
 		{usage.Read{Kind: usage.KindRecall, SessionID: "s1", SessionSource: usage.SessionEnv, TotalMs: 20, Project: "q"}, "succeeded"},
 	} {
@@ -56,7 +60,24 @@ func seedStatsUsage(t *testing.T, now time.Time) string {
 			t.Fatal(err)
 		}
 	}
+	setUptake(t, dir, map[int]string{1200: "taken", 900: "undetermined"})
 	return dir
+}
+
+// setUptake records uptake verdicts on the asks with the given total_ms,
+// as the store's evaluator would.
+func setUptake(t *testing.T, dir string, byMs map[int]string) {
+	t.Helper()
+	db, err := sql.Open(sqlitedrv.DriverName, "file:"+usage.Path(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for ms, v := range byMs {
+		if _, err := db.Exec(`UPDATE activity_log SET uptake = ? WHERE total_ms = ?`, v, ms); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestStatsHuman(t *testing.T) {
@@ -71,11 +92,13 @@ func TestStatsHuman(t *testing.T) {
 		"Capture:  2 saved, 1 skipped, 1 failed",
 		"skipped: short 1",
 		"last failure",
-		"Reads:    2 asks (1 used), 1 recalls",
+		"Reads:    3 asks (2 cited, 1 used), 1 recalls",
+		"uptake: 1 used, 0 not used, 1 undetermined, 0 pending",
 		"abstained: 0 no facts, 0 uncited; 1 errors",
 		"Latency:  p50 50ms, p95 1.2s",
-		"Sessions: 100% of reads attributed (client 2, env 1)",
-		"Use rate: 100% (1 of 1 completed asks cited a fact)",
+		"Sessions: 100% of reads attributed (client 3, env 1)",
+		"Cite rate: 100% (2 of 2 completed asks cited a fact)",
+		"Uptake:   100% (1 of 1 cited asks with a verdict were taken up)",
 		"Reach:    50% (1 of 2 captured sessions read memory)",
 	} {
 		if !strings.Contains(got, want) {
@@ -84,6 +107,37 @@ func TestStatsHuman(t *testing.T) {
 	}
 	if strings.Contains(got, "dedup") {
 		t.Errorf("internal skip reason shown:\n%s", got)
+	}
+}
+
+// With no ask judged used or not used, the used count is left out rather
+// than shown as 0, and the uptake line accounts for every cited ask,
+// those with no session included.
+func TestStatsHumanNoVerdict(t *testing.T) {
+	now := time.Now()
+	dir := seedStatsUsage(t, now)
+	setUptake(t, dir, map[int]string{1200: "undetermined"})
+	db, err := sql.Open(sqlitedrv.DriverName, "file:"+usage.Path(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE activity_log SET uptake = NULL, session_id = '' WHERE total_ms = 900`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	var out bytes.Buffer
+	if err := runStats(&out, dir, statsOpts{effectiveness: true}, now); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{
+		"Reads:    3 asks (2 cited), 1 recalls",
+		"uptake: 0 used, 0 not used, 1 undetermined, 0 pending, 1 not assessed (no session)",
+		"Uptake:   n/a (no cited ask judged used or not used)\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
 	}
 }
 
@@ -105,11 +159,94 @@ func TestStatsJSONAndFilters(t *testing.T) {
 	if j.Saved != 2 || j.Skipped != 1 || j.InternalSkips != 1 || j.InternalSkipReasons["dedup"] != 1 || j.Failed != 0 {
 		t.Errorf("capture = %+v", j)
 	}
-	if j.Asks != 2 || j.Recalls != 0 || j.AskErrors != 1 || j.LastFailure != nil {
+	if j.Asks != 3 || j.AsksCited != 2 || intOr(j.AsksUsed) != 1 || intOr(j.AsksNotUsed) != 0 || intOr(j.AsksUndetermined) != 1 ||
+		intOr(j.AsksPending) != 0 || j.Recalls != 0 || j.AskErrors != 1 || j.LastFailure != nil {
 		t.Errorf("reads = %+v", j)
 	}
-	if j.Effectiveness == nil || j.Effectiveness.UseRate == nil || *j.Effectiveness.UseRate != 1 {
+	if j.Effectiveness == nil || j.Effectiveness.CiteRate == nil || *j.Effectiveness.CiteRate != 1 ||
+		j.Effectiveness.UptakeRate == nil || *j.Effectiveness.UptakeRate != 1 {
 		t.Errorf("effectiveness = %+v", j.Effectiveness)
+	}
+	// The keys scripts read, by name.
+	var raw map[string]any
+	if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"asks_cited", "asks_used", "asks_not_used", "asks_uptake_undetermined", "asks_uptake_pending"} {
+		if _, ok := raw[k]; !ok {
+			t.Errorf("no %q key in:\n%s", k, out.String())
+		}
+	}
+	eff, _ := raw["effectiveness"].(map[string]any)
+	for _, k := range []string{"cite_rate", "uptake_rate"} {
+		if _, ok := eff[k]; !ok {
+			t.Errorf("no effectiveness.%s key in:\n%s", k, out.String())
+		}
+	}
+}
+
+// intOr is *p, or -1 for nil, so a null count fails a check for 0.
+func intOr(p *int) int {
+	if p == nil {
+		return -1
+	}
+	return *p
+}
+
+// On a usage log from before uptake (schema version 2, which readers
+// accept), stats shows no uptake: no uptake line, no used count, and null
+// uptake keys in JSON, rather than every cited ask as not assessed.
+func TestStatsV2UsageLog(t *testing.T) {
+	now := time.Now()
+	dir := seedStatsUsage(t, now)
+	db, err := sql.Open(sqlitedrv.DriverName, "file:"+usage.Path(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`DROP INDEX idx_activity_uptake_pending`,
+		`ALTER TABLE activity_log DROP COLUMN uptake_reason`,
+		`ALTER TABLE activity_log DROP COLUMN uptake`,
+		`UPDATE log_meta SET value = '2' WHERE key = 'usage_schema'`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+
+	var out bytes.Buffer
+	if err := runStats(&out, dir, statsOpts{effectiveness: true}, now); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "Reads:    3 asks (2 cited), 1 recalls") ||
+		!strings.Contains(got, "Uptake:   n/a (this usage log does not record uptake yet)") {
+		t.Errorf("v2 human output:\n%s", got)
+	}
+	if strings.Contains(got, "uptake:") || strings.Contains(got, "not assessed") {
+		t.Errorf("uptake line on a v2 log:\n%s", got)
+	}
+
+	out.Reset()
+	if err := runStats(&out, dir, statsOpts{json: true, effectiveness: true}, now); err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"asks_used", "asks_not_used", "asks_uptake_undetermined", "asks_uptake_pending"} {
+		if v, ok := raw[k]; !ok || v != nil {
+			t.Errorf("%s = %v (present %v), want null", k, v, ok)
+		}
+	}
+	if raw["asks_cited"] != float64(2) {
+		t.Errorf("asks_cited = %v", raw["asks_cited"])
+	}
+	eff, _ := raw["effectiveness"].(map[string]any)
+	if v, ok := eff["uptake_rate"]; !ok || v != nil {
+		t.Errorf("effectiveness.uptake_rate = %v (present %v), want null", v, ok)
 	}
 }
 

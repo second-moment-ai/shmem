@@ -381,7 +381,7 @@ func TestSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Asks != 3 || s.AsksUsed != 1 || s.Recalls != 2 || s.AbstainNoFacts != 1 || s.AbstainUncited != 1 || s.Errors != 1 {
+	if s.Asks != 3 || s.AsksCited != 1 || s.Recalls != 2 || s.AbstainNoFacts != 1 || s.AbstainUncited != 1 || s.Errors != 1 {
 		t.Errorf("read counts: %+v", s)
 	}
 	if s.Saved != 2 || s.Skipped != 1 || s.Failed != 1 || s.SkipReasons["dedup"] != 1 {
@@ -414,8 +414,8 @@ func TestSummary(t *testing.T) {
 	if n, user, internal := s.UserSkips(); n != 0 || len(user) != 0 || internal["dedup"] != 1 {
 		t.Errorf("UserSkips = %d %v %v", n, user, internal)
 	}
-	if r, ok := s.UseRate(); !ok || r != 0.5 {
-		t.Errorf("UseRate = %v %v", r, ok)
+	if r, ok := s.CiteRate(); !ok || r != 0.5 {
+		t.Errorf("CiteRate = %v %v", r, ok)
 	}
 	if n, w, err := d.Reach(Filter{}); err != nil || n != 2 || w != 2 {
 		t.Errorf("Reach = %d %d %v", n, w, err)

@@ -176,6 +176,78 @@ func IsReadCapture(content string) bool {
 	return false
 }
 
+// IsShmemToolCapture reports whether captured content records a call of
+// any shmem memory tool, not only a read: a read (IsReadCapture), an MCP
+// capture of a shmem server tool ("[mcp__shmem__get_facts] {…}"), or a
+// shell capture whose first command runs the shmem program, with any
+// subcommand (`shmem stats`, `shmem recall x`). Their output repeats
+// stored facts, so whoever weighs what an agent did on its own (uptake)
+// leaves them out; it is not a read label, which stays narrower.
+func IsShmemToolCapture(content string) bool {
+	if IsReadCapture(content) {
+		return true
+	}
+	s := strings.TrimSpace(content)
+	if rest, ok := strings.CutPrefix(s, "["); ok {
+		if end := strings.IndexByte(rest, ']'); end > 0 && isShmemMCPTool(rest[:end], rest[end+1:]) {
+			return true
+		}
+	}
+	cmd, ok := cutShellTool(s)
+	if !ok {
+		return false
+	}
+	if i := strings.IndexByte(cmd, '\n'); i >= 0 {
+		cmd = cmd[:i]
+	}
+	return firstIsShmem(cmd, 2)
+}
+
+// isShmemMCPTool reports whether a capture's bracketed tool name (and,
+// for Cline, the text after it) names a tool of a shmem MCP server,
+// however the harness spells the server: mcp__<server>__<tool> with
+// "shmem" in the server name (mcp__shmem__, a plugin's
+// mcp__plugin_shmem_shmem__, a claude.ai connector's
+// mcp__claude_ai_shmem__), a gateway's shmem_<tool>, or Cline's
+// "[use_mcp_tool] <server>/<tool>".
+func isShmemMCPTool(tool, after string) bool {
+	if rest, ok := strings.CutPrefix(tool, "mcp__"); ok {
+		server, _, found := strings.Cut(rest, "__")
+		return found && strings.Contains(strings.ToLower(server), "shmem")
+	}
+	if strings.HasPrefix(tool, "shmem_") {
+		return true
+	}
+	if tool == "use_mcp_tool" {
+		call, _, _ := strings.Cut(strings.TrimSpace(after), " ")
+		server, _, found := strings.Cut(call, "/")
+		return found && strings.Contains(strings.ToLower(server), "shmem")
+	}
+	return false
+}
+
+// firstIsShmem reports whether the first command on line, after any cd
+// or pushd into a directory, runs the shmem program, looking depth
+// levels into a script handed to a shell.
+func firstIsShmem(line string, depth int) bool {
+	cmds := shellCommands(line)
+	c := cmds[0]
+	for i := 0; i+1 < len(cmds); i++ {
+		prog, _, ok := cutShellWord(c + " ")
+		if !ok || (prog != "cd" && prog != "pushd") {
+			break
+		}
+		c = cmds[i+1]
+	}
+	if prog, _, ok := cutShellWord(skipRunners(c) + " "); ok && isShmemProgram(prog) {
+		return true
+	}
+	if script := unwrapShell(c); depth > 0 && script != c {
+		return firstIsShmem(script, depth-1)
+	}
+	return false
+}
+
 // IsTypedRead reports whether a prompt or reply the capture hook is
 // storing starts with a `shmem ask` or `shmem query` command, or is a
 // shell capture of one. The hook labels these as reads where they are
