@@ -20,17 +20,15 @@ export SHMEM_PROJECT=team-backend
 
 ## 2. Create API keys (servers without sign-in)
 
-With an identity provider configured, skip this step. Otherwise, `keys.json` in the server's root (`~/.shmem`, or `$SHMEM_ROOT`):
+With an identity provider configured, skip this step. Otherwise, issue each developer a key with `shmem-mcp keys create`, run on the server as the server's user (with the same `SHMEM_ROOT`, if you set one). It prints the token once; send it to the developer and don't keep a copy:
 
-```json
-{
-  "keys": {
-    "sk-alice-abc123": { "user": "alice@macbook",    "agent": "claude-code",  "root": "/data/shmem/users/alice" },
-    "sk-alice-def456": { "user": "alice@macbook",    "agent": "antigravity",  "root": "/data/shmem/users/alice" },
-    "sk-bob-ghi789":   { "user": "bob@workstation", "agent": "claude-code",  "root": "/data/shmem/users/bob" }
-  }
-}
+```bash
+shmem-mcp keys create alice@macbook --agent claude-code --data-root /data/shmem/users/alice --label "alice laptop"
+shmem-mcp keys create alice@macbook --agent antigravity --data-root /data/shmem/users/alice
+shmem-mcp keys create bob@workstation --agent claude-code --data-root /data/shmem/users/bob --expires 90d
 ```
+
+The keys go into `keys.json` in the server's root (`~/.shmem`, or `$SHMEM_ROOT`), which stores only a SHA-256 hash of each token, and a running server picks them up within a few seconds. `shmem-mcp keys list` shows them (never the tokens), `shmem-mcp keys rotate <id>` issues a replacement and retires the old one (`--grace 24h` keeps the old one working while clients move over), and `shmem-mcp keys revoke <id>` stops one at once. See [Transports](../transports/#api-keys) for the file format and for migrating a `keys.json` written by hand.
 
 Each key maps to a user identity. The server extracts identity from the auth token — callers cannot impersonate each other. Same user can have multiple tokens (one per client), all pointing to the same root. Different users get fully isolated databases.
 
@@ -40,7 +38,7 @@ Each developer installs shmem and signs in to the shared server:
 
 ```bash
 shmem login --remote https://shmem.example.com/mcp                     # with sign-in
-shmem login --remote https://shmem.example.com/mcp --token sk-alice-abc123   # with a keys.json token
+shmem login --remote https://shmem.example.com/mcp --token -   # with a key from `shmem-mcp keys create`, pasted on stdin
 ```
 
 Hooks still run locally, and what they save syncs to the server. Each developer's conversations are stamped with their identity. To point every machine at the server without typing `--remote`, set `SHMEM_LOGIN_SERVER` in the environment your installer provides.

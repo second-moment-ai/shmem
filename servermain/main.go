@@ -99,6 +99,13 @@ func Main(o Options) {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "keys" {
+		if err := runKeys(os.Stdout, os.Stderr, shmemRoot(), os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if isCallCommand(os.Args[1:]) {
 		log.SetOutput(io.Discard) // the result is the output; server logs would bury it
 		exitCall(os.Args[1:], version)

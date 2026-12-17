@@ -66,7 +66,7 @@ func keysAccounts(root string) (map[string]keysAccount, error) {
 	if f == nil {
 		return out, nil
 	}
-	for _, e := range f.Keys {
+	for _, e := range f.Accounts() {
 		if e.User == "" {
 			continue
 		}
