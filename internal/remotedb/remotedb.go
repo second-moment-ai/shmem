@@ -453,7 +453,8 @@ func (r *RemoteMemoryDB) DeleteFacts(ctx context.Context, ids []types.FactID) er
 	return nil
 }
 
-// BatchInsertResult is the structured response from add_memory_batch.
+// BatchInsertResult is the structured response from
+// replicate_memory_batch (add_memory_batch on an older server).
 type BatchInsertResult struct {
 	Stored  int `json:"stored"`
 	Deduped int `json:"deduped"`
@@ -505,7 +506,8 @@ func (r *RemoteMemoryDB) BatchInsert(ctx context.Context, facts []types.Fact) (B
 	return res, nil
 }
 
-// batchEntry is one fact as add_memory_batch takes it.
+// batchEntry is one fact as replicate_memory_batch and add_memory_batch
+// take it.
 func batchEntry(f types.Fact) map[string]any {
 	entry := map[string]any{
 		"content": f.Content,

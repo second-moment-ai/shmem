@@ -883,12 +883,12 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 	return result, err
 }
 
-// BatchAddInput is the request schema for the `add_memory_batch`
-// tool — bulk-insert path used by `shmem push --all` and any
-// future bulk-write client. Amortizes the expensive load-DB /
-// save-DB round trips that dominate per-call latency on the
-// single-add path; on a 14k-fact corpus this turns a ~30-min
-// migration into ~30 seconds.
+// BatchAddInput is the request schema for the `add_memory_batch` and
+// `replicate_memory_batch` tools — the bulk-insert path, which sync
+// (a first upload, `shmem push --all`) reaches through the latter.
+// Amortizes the expensive load-DB / save-DB round trips that dominate
+// per-call latency on the single-add path; on a 14k-fact corpus this
+// turns a ~30-min migration into ~30 seconds.
 type BatchAddInput struct {
 	Facts []BatchAddFact `json:"facts" jsonschema:"Facts to insert in a single transaction"`
 }

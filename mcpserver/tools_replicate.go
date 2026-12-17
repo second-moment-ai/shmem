@@ -45,8 +45,9 @@ const (
 // sync sessions do, on a hosted server (sync never reaches a stdio one).
 // Such a write keeps the old exemption from the reserved-key check, so
 // an older client still pushes a fact that a newer binary on the same
-// store labelled (a read, say) instead of leaving it queued for good. An agent's harness names itself, so an
-// agent's write is refused even with a dedup_key.
+// store labelled (a read, say) instead of leaving it queued for good.
+// An agent's harness names itself, so an agent's write is refused even
+// with a dedup_key.
 //
 // Known limit: a client that sends this name and a dedup_key can still
 // write shmem_ keys through the agent-facing tools. The exemption can
