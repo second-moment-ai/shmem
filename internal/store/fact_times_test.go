@@ -113,6 +113,7 @@ func TestFactTimes_BackfillExistingCorpus(t *testing.T) {
 	for _, stmt := range []string{
 		`DROP TRIGGER fact_times_ai`, `DROP TRIGGER fact_times_ad`,
 		`DROP TRIGGER fact_times_au`, `DROP TABLE fact_times`,
+		forgetSchemaSteps,
 	} {
 		if _, err := s.db.Exec(stmt); err != nil {
 			t.Fatalf("teardown %q: %v", stmt, err)
@@ -145,6 +146,7 @@ func TestMigrateFactTimes_ConcurrentOpens(t *testing.T) {
 	for _, stmt := range []string{
 		`DROP TRIGGER fact_times_ai`, `DROP TRIGGER fact_times_ad`,
 		`DROP TRIGGER fact_times_au`, `DROP TABLE fact_times`,
+		forgetSchemaSteps,
 	} {
 		if _, err := s.db.Exec(stmt); err != nil {
 			t.Fatal(err)
