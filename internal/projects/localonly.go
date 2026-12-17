@@ -67,17 +67,28 @@ func readLocalOnly() ([]string, error) {
 // LocalOnlySet is LocalOnlyProjects as a set, for checking many facts.
 type LocalOnlySet map[string]bool
 
-// LoadLocalOnly reads the local-only projects into a set.
+// unreadable marks a set whose list could not be read. No project can
+// have the name (see ValidTag).
+const unreadable = "\x00unreadable"
+
+// LoadLocalOnly reads the local-only projects into a set. The set is
+// what keeps a project's memory on this machine, so when the list cannot
+// be read every project counts as local-only: memory held back is sent
+// by a later push, and memory sent cannot be called back.
 func LoadLocalOnly() LocalOnlySet {
 	set := LocalOnlySet{}
-	for _, p := range LocalOnlyProjects() {
+	list, err := readLocalOnly()
+	if err != nil {
+		set[unreadable] = true
+	}
+	for _, p := range list {
 		set[p] = true
 	}
 	return set
 }
 
 // Has reports whether project ("" for default) is local-only.
-func (s LocalOnlySet) Has(project string) bool { return s[canonical(project)] }
+func (s LocalOnlySet) Has(project string) bool { return s[unreadable] || s[canonical(project)] }
 
 // IsLocalOnly reports whether project ("" for default) is local-only
 // on this machine.

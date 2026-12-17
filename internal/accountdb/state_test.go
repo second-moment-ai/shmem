@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -239,5 +240,73 @@ func TestImportState_UnreadableFileIsAnError(t *testing.T) {
 	}
 	if got, ok := read(t, loc, "local-only.json"); !ok || got != `{"projects":["kept"]}` {
 		t.Errorf("once readable = %q, %v; want the file's content", got, ok)
+	}
+}
+
+// When another process brought the file in between a reader finding no
+// row and looking for the file, the reader gets the row, not "no state".
+func TestImportStateSeesAnotherProcessesImport(t *testing.T) {
+	root := t.TempDir()
+	loc := storeloc.Location{Root: root}
+	makeStore(t, loc)
+	// As the other process left things: the row written, the file gone.
+	if err := WriteState(loc, "rules.yml", []byte("imported")); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openState(loc, "rules.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	data, ok, brought, err := importState(db, loc, "rules.yml")
+	if err != nil || !ok || brought || string(data) != "imported" {
+		t.Fatalf("importState = %q, %v, %v, %v; want the row the other import wrote", data, ok, brought, err)
+	}
+}
+
+// A fact store's own state goes back beside the database it was read
+// from, whatever SHMEM_DB_PATH says when the revert runs.
+func TestRevertStatePutsStoreStateBesideItsDatabase(t *testing.T) {
+	root := t.TempDir()
+	loc := storeloc.Location{Root: root}
+	if err := WriteState(loc, StoreMetaState, []byte("root-meta")); err != nil {
+		t.Fatal(err)
+	}
+	// SHMEM_DB_PATH set afterwards, to a store with no state of its own.
+	elsewhere := filepath.Join(t.TempDir(), "corpus")
+	later := storeloc.Location{Root: root, DBPath: elsewhere}
+	if _, err := RevertState(later); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "db", "db.json")); err != nil || string(data) != "root-meta" {
+		t.Errorf("<root>/db/db.json = %q, %v; want the root store's state", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(elsewhere, "db.json")); err == nil {
+		t.Error("the root store's state was written into the other store's directory")
+	}
+}
+
+// A database that cannot be written keeps its older file as the state.
+func TestReadStateFromAReadOnlyDatabase(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("needs file modes that bind")
+	}
+	root := t.TempDir()
+	loc := storeloc.Location{Root: root}
+	makeStore(t, loc)
+	put(t, filepath.Join(root, "db", "db.json"), "meta")
+	dir := filepath.Dir(loc.StoreFile())
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		os.Chmod(filepath.Join(dir, e.Name()), 0400)
+	}
+	os.Chmod(dir, 0500)
+	t.Cleanup(func() { os.Chmod(dir, 0700) })
+	got, ok, err := ReadState(loc, StoreMetaState)
+	if err != nil || !ok || string(got) != "meta" {
+		t.Fatalf("read = %q, %v, %v; want the file, read where it is", got, ok, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "db", "db.json")); err != nil {
+		t.Error("the file was set aside though nothing imported it")
 	}
 }

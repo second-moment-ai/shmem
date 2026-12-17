@@ -99,6 +99,14 @@ func ReadState(loc storeloc.Location, name string) ([]byte, bool, error) {
 	}
 	db, err := openState(loc, name)
 	if err != nil {
+		// A database that cannot be written (an archived corpus, a
+		// read-only mount) cannot be opened this way, and never took an
+		// import: an older file beside it is still the state.
+		if readOnly(err) {
+			if data, ferr := os.ReadFile(stateFile(loc, name)); ferr == nil {
+				return data, true, nil
+			}
+		}
 		return nil, false, fmt.Errorf("read %s: %w", name, err)
 	}
 	defer db.Close()
@@ -106,7 +114,18 @@ func ReadState(loc storeloc.Location, name string) ([]byte, bool, error) {
 	if err != nil || ok {
 		return data, ok, err
 	}
-	return importState(db, loc, name)
+	data, ok, _, err = importState(db, loc, name)
+	return data, ok, err
+}
+
+// readOnly reports an error from writing to a database that cannot be
+// written: one on read-only media, or that its user may only read.
+func readOnly(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "readonly database") || strings.Contains(msg, "read-only")
 }
 
 func readRow(db *sql.DB, name string) ([]byte, bool, error) {
@@ -125,27 +144,38 @@ func readRow(db *sql.DB, name string) ([]byte, bool, error) {
 }
 
 // importState brings in the file an older release kept for name, if
-// there is one that has not been brought in before, and returns it.
-func importState(db *sql.DB, loc storeloc.Location, name string) ([]byte, bool, error) {
+// there is one that has not been brought in before, and returns the
+// state. brought says whether this call put it in the table.
+//
+// Another process may bring the file in, and set it aside, between the
+// caller finding no row and this looking for the file. So wherever this
+// finds no file to import, it reads the row again before saying there is
+// no state: a caller told so would write its default over what the
+// other process just imported.
+func importState(db *sql.DB, loc storeloc.Location, name string) (data []byte, ok, brought bool, err error) {
+	again := func() ([]byte, bool, bool, error) {
+		data, ok, err := readRow(db, name)
+		return data, ok, false, err
+	}
 	path := stateFile(loc, name)
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		return nil, false, nil
+		return again()
 	}
 	record := "state:" + name
 	if done, err := imported(db, record); err != nil {
-		return nil, false, fmt.Errorf("import %s: %w", name, err)
+		return nil, false, false, fmt.Errorf("import %s: %w", name, err)
 	} else if done {
-		return nil, false, nil // a file that reappeared
+		return again() // a file that reappeared
 	}
 	// A file that is there and cannot be read is not "no state": the
 	// caller would write its default over an opt-out or a grant, and the
 	// file would be set aside.
-	data, err := os.ReadFile(path)
+	data, err = os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, false, nil
+		return again()
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("import %s: %w", name, err)
+		return nil, false, false, fmt.Errorf("import %s: %w", name, err)
 	}
 	if data == nil {
 		data = []byte{}
@@ -153,11 +183,17 @@ func importState(db *sql.DB, loc storeloc.Location, name string) ([]byte, bool, 
 	ctx := context.Background()
 	c, err := db.Conn(ctx)
 	if err != nil {
-		return nil, false, fmt.Errorf("import %s: %w", name, err)
+		return nil, false, false, fmt.Errorf("import %s: %w", name, err)
 	}
 	defer c.Close()
 	if _, err := c.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
-		return nil, false, fmt.Errorf("import %s: %w", name, err)
+		if readOnly(err) {
+			// A database that cannot be written (an archived corpus, a
+			// read-only mount) never takes the import: its file is the
+			// state, read where it is.
+			return data, true, false, nil
+		}
+		return nil, false, false, fmt.Errorf("import %s: %w", name, err)
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	var current []byte
@@ -179,17 +215,20 @@ func importState(db *sql.DB, loc storeloc.Location, name string) ([]byte, bool, 
 	}()
 	if err != nil {
 		_, _ = c.ExecContext(ctx, `ROLLBACK`)
-		return nil, false, fmt.Errorf("import %s: %w", name, err)
+		if readOnly(err) {
+			return data, true, false, nil
+		}
+		return nil, false, false, fmt.Errorf("import %s: %w", name, err)
 	}
 	if _, err := c.ExecContext(ctx, `COMMIT`); err != nil {
 		_, _ = c.ExecContext(ctx, `ROLLBACK`)
-		return nil, false, fmt.Errorf("import %s: %w", name, err)
+		return nil, false, false, fmt.Errorf("import %s: %w", name, err)
 	}
 	setAside(loc, name)
 	if current == nil {
 		current = []byte{}
 	}
-	return current, true, nil
+	return current, true, true, nil
 }
 
 // setAside moves an imported file into <root>/legacy/. Best effort: the
@@ -311,9 +350,9 @@ func importStates(loc storeloc.Location, names []string) ([]string, error) {
 			retire(db, loc, name)
 			continue
 		}
-		if _, ok, err := importState(db, loc, name); err != nil {
+		if _, _, brought, err := importState(db, loc, name); err != nil {
 			return did, err
-		} else if ok {
+		} else if brought {
 			did = append(did, name)
 		}
 	}
@@ -380,7 +419,14 @@ func revertState(loc storeloc.Location, path string) ([]string, error) {
 			return err
 		}
 		for _, r := range all {
-			if err := writeFile(stateFile(loc, r.name), r.data); err != nil {
+			file := stateFile(loc, r.name)
+			if rest, ok := strings.CutPrefix(r.name, DBDirPrefix); ok {
+				// The fact store's own state goes back beside the
+				// database it was read from, which SHMEM_DB_PATH may
+				// no longer name.
+				file = filepath.Join(filepath.Dir(filepath.Dir(path)), filepath.FromSlash(rest))
+			}
+			if err := writeFile(file, r.data); err != nil {
 				return fmt.Errorf("%s: %w", r.name, err)
 			}
 			names = append(names, r.name)

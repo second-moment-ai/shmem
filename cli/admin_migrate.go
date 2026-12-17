@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"github.com/second-moment-ai/shmem/internal/accountdb"
 	"io"
 	"os"
 	"os/exec"
