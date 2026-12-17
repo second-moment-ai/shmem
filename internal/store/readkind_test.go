@@ -236,6 +236,71 @@ func TestReadKindBackfill_RunsOnce(t *testing.T) {
 	}
 }
 
+// A fact labelled under the earlier key that arrives after the store's
+// relabel has run (synced in or replicated from a machine still on a
+// development build) is labelled by the write itself, through Add and
+// AddBatch alike, whatever its content: a typed `shmem ask` is no read
+// capture by content. The earlier key goes, and a caller's kind is kept
+// as at the backfill.
+func TestReadKind_EarlierLabelAtTheWrite(t *testing.T) {
+	s := newTestStore(t)
+	if readKindPending(t, s) {
+		t.Fatal("a new store's backfill is pending")
+	}
+	typed := "shmem ask what is the deploy plan"
+	if readfact.IsReadCapture(typed) {
+		t.Fatal("the typed read is a read capture by content: the test proves nothing")
+	}
+	old := func() map[string]string {
+		return map[string]string{oldReadKey: readfact.Kind, "read_tool": "shmem ask", "session_id": "S"}
+	}
+	if err := s.Add(types.Fact{ID: "one", Content: typed, Source: types.SourceTool,
+		Timestamp: sessionBase, Metadata: old()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddBatch([]types.Fact{
+		{ID: "batch", Content: typed, Source: types.SourceTool, Timestamp: sessionBase.Add(time.Minute), Metadata: old()},
+		{ID: "batch-kind", Content: typed, Source: types.SourceTool, Timestamp: sessionBase.Add(2 * time.Minute),
+			Metadata: map[string]string{oldReadKey: readfact.Kind, "kind": "note"}},
+		{ID: "batch-other", Content: "notes on shmem", Source: types.SourceTool, Timestamp: sessionBase.Add(3 * time.Minute),
+			Metadata: map[string]string{oldReadKey: "note"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		id   string
+		read bool
+		kept map[string]string
+	}{
+		{"one", true, map[string]string{"read_tool": "shmem ask", "session_id": "S"}},
+		{"batch", true, map[string]string{"read_tool": "shmem ask", "session_id": "S"}},
+		{"batch-kind", false, map[string]string{"kind": "note"}},
+		{"batch-other", false, map[string]string{oldReadKey: "note"}},
+	} {
+		f, err := s.Get(types.FactID(c.id))
+		if err != nil || f == nil {
+			t.Fatalf("get %s: %v", c.id, err)
+		}
+		if readfact.IsRead(f.Metadata) != c.read || readfact.Shareable(f.Metadata) == c.read {
+			t.Errorf("%s: metadata %v, want read=%v and shareable=%v", c.id, f.Metadata, c.read, !c.read)
+		}
+		for k, v := range c.kept {
+			if f.Metadata[k] != v {
+				t.Errorf("%s: metadata %v, want %s=%q kept", c.id, f.Metadata, k, v)
+			}
+		}
+		if c.kept[oldReadKey] == "" {
+			if _, ok := f.Metadata[oldReadKey]; ok {
+				t.Errorf("%s: metadata %v, want the earlier label off", c.id, f.Metadata)
+			}
+		}
+	}
+	reads, err := s.ReadFactIDs([]types.FactID{"one", "batch", "batch-kind", "batch-other"})
+	if err != nil || len(reads) != 2 || !reads["one"] || !reads["batch"] {
+		t.Errorf("ReadFactIDs = %v, %v; want one and batch", reads, err)
+	}
+}
+
 // interruptReadKind makes s look like a store whose read-label backfill
 // stopped after the fact with id mid (a busy store, a crash): every fact
 // holds the metadata it was written with, earlier labels and metadata

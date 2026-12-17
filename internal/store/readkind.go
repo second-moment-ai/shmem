@@ -31,8 +31,9 @@ const readKindResumeTable = "read_kind_backfill"
 
 // oldReadKey is the key the read label lived under before it moved to
 // kind, in development builds only: shmem_kind=read. The backfill moves
-// the label off it; nothing else reads it.
-const oldReadKey = "shmem_kind"
+// the label off it for the facts the store holds, and every write does
+// for the facts that arrive later (readfact.LabelCapture).
+const oldReadKey = readfact.OldKey
 
 // readKindSQL is the condition, over the metadata column of the row
 // aliased %[1]s, that a fact carries the read label. It is the

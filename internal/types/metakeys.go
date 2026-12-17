@@ -34,7 +34,8 @@ import (
 //   - Reserved value (MetaReservedValue): the key is free, but some of
 //     its values are shmem's. kind=share-event and kind=read are refused;
 //     kind=feedback, kind=bug-report and any other value are the
-//     caller's.
+//     caller's. For one release shmem_kind=read, the read label's
+//     earlier spelling, is refused too.
 //   - Free: any key not in the registry, and the entries with class
 //     MetaFree, which are here to say whether they travel (the
 //     provenance stamps stay with the fact's owner).
@@ -141,6 +142,13 @@ const (
 	// shmem for memory (internal/readfact). Recall and ask leave reads
 	// out by default, and they never leave their owner's account.
 	KindRead = "read"
+
+	// MetaOldKind is the key the read label lived under in development
+	// builds, before it moved to kind: shmem_kind=read. For one release
+	// the store still takes that value as the read label on a write
+	// (readfact.LabelCapture), so a fact a development build labelled
+	// stays a read when it is synced in after the open's relabel has run.
+	MetaOldKind = "shmem_kind"
 )
 
 // metaRegistry lists every key shmem acts on or vouches for, and the free
@@ -197,6 +205,13 @@ var metaRegistry = []MetaKey{
 	{Key: "read_tool", Class: MetaReservedKey},
 	{Key: "read_query", Class: MetaReservedKey},
 	{Key: "read_returned", Class: MetaReservedKey},
+	// The label's earlier key, for one release (MetaOldKind): the store
+	// turns shmem_kind=read into kind=read, so a caller may not set that
+	// value either. Any other value of the key is the caller's and stays
+	// home.
+	{Key: MetaOldKind, Class: MetaReservedValue, Values: []MetaValue{
+		{Value: KindRead, Travel: TravelHome},
+	}},
 
 	// Reserved values. A share event travels with the space log it
 	// belongs to; a read never leaves its owner's account.

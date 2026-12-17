@@ -9,15 +9,15 @@ import (
 
 // Free keys and free values of kind pass unchanged, whoever wrote them: a
 // skill's kind and shmem_version, a capture integration's client. The
-// read label's earlier key, shmem_kind, is no longer shmem's: nothing
-// reads it.
+// read label's earlier key, shmem_kind, is the caller's for every value
+// but read, and the earlier read keys (shmem_read_tool, ...) are free.
 func TestCheckClientMetaKeepsFreeKeys(t *testing.T) {
 	for _, in := range []map[string]string{
 		nil, {},
 		{"kind": "feedback", "shmem_version": "0.3.52", "topic": "sync"},
 		{"kind": "bug-report", "client": "cowork", "shmem": "x", "my_shmem_key": "y"},
 		{"title": "t", "shared.branch": "dev", "stamp": "not a stamp", "kindness": "read"},
-		{"shmem_kind": "read", "shmem_read_tool": "ask_memory"},
+		{"shmem_kind": "note", "shmem_read_tool": "ask_memory"},
 	} {
 		got, err := CheckClientMeta(in)
 		if err != nil {
@@ -65,6 +65,9 @@ func TestCheckClientMetaRefusesReserved(t *testing.T) {
 		{map[string]string{"read_query": "q", "read_returned": "a,b"}, []string{`key "read_query"`, `key "read_returned"`}},
 		{map[string]string{"kind": "read"}, []string{`kind="read"`}},
 		{map[string]string{"kind": "share-event", "event": "share"}, []string{`kind="share-event"`}},
+		// The store takes the label's earlier spelling as the label, so
+		// it is refused too, for as long as the store does.
+		{map[string]string{"shmem_kind": "read"}, []string{`shmem_kind="read"`}},
 		{map[string]string{"parent_fact_id": "x", "caller_user": "m"}, []string{`key "parent_fact_id"`}},
 	} {
 		got, err := CheckClientMeta(c.meta)

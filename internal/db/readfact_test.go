@@ -371,3 +371,47 @@ func TestDevBuildReadLabelMovesToKind(t *testing.T) {
 		t.Errorf("metadata indexes = %q, want only idx_facts_meta_kind", indexes)
 	}
 }
+
+// A read a development build labelled shmem_kind=read that reaches a
+// store after its one-time relabel (a sync pull, a replicated write) is
+// labelled kind=read by the write: default recall leaves it out, a
+// filter on kind finds it, and it is not shareable.
+func TestDevBuildReadAfterTheRelabel(t *testing.T) {
+	memDB, err := NewMemoryDB(t.TempDir(), llm.NewMockLLM(), DefaultMemoryConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	target, err := memDB.Insert("the parquet schema change landed", types.SourceUser, base, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := memDB.InsertFact(types.Fact{ID: types.NewFactID(),
+		Content: "shmem ask why did the parquet schema change parquet schema change", Source: types.SourceTool,
+		Timestamp: base.Add(time.Minute), Metadata: map[string]string{"shmem_kind": "read", "session_id": "s"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := memDB.Store.Get(read)
+	if err != nil || f == nil {
+		t.Fatalf("get %s: %v", read, err)
+	}
+	if !readfact.IsRead(f.Metadata) || readfact.Shareable(f.Metadata) || f.Metadata["shmem_kind"] != "" {
+		t.Errorf("metadata %v, want labelled kind=read with the earlier key off", f.Metadata)
+	}
+	res, err := memDB.Recall("parquet schema change", 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Facts) != 1 || res.Facts[0].ID != target {
+		t.Errorf("default recall = %v, want only the target", factIDs(res.Facts))
+	}
+	res, err = memDB.Recall("parquet schema change", 10, 0, RecallOptions{Meta: types.MetaFilter{"kind": {"read"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Facts) != 1 || res.Facts[0].ID != read {
+		t.Errorf("recall of kind=read = %v, want the read", factIDs(res.Facts))
+	}
+}

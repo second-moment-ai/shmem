@@ -51,6 +51,13 @@ const (
 	Kind = types.KindRead
 )
 
+// OldKey is the key the label lived under in development builds before
+// it moved to Key: shmem_kind=read. Nothing reads it as the label;
+// LabelCapture, which the store applies to every write, moves it to Key,
+// and the store relabelled the facts it already held once, at open. It
+// goes after one release, with the store's relabel.
+const OldKey = types.MetaOldKind
+
 // Excluded returns the facts a read with metadata filter meta leaves out
 // by default: the read facts, unless meta filters on Key itself, in which
 // case the caller has said which kinds it wants ({"kind": "read"} for

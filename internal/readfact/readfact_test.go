@@ -175,6 +175,63 @@ func TestShareableAndLabelCapture(t *testing.T) {
 	}
 }
 
+// The label's earlier key, written by a development build, becomes the
+// label at the write whatever the content, and goes; a caller's kind is
+// still kept, and another value of the earlier key is the caller's.
+func TestLabelCaptureMovesTheEarlierLabel(t *testing.T) {
+	typed := "shmem ask what is the deploy plan"
+	if IsReadCapture(typed) {
+		t.Fatal("the typed read is a read capture by content: the test proves nothing")
+	}
+	meta := map[string]string{OldKey: Kind, "read_tool": "shmem ask"}
+	got := LabelCapture(meta, typed)
+	if !IsRead(got) || Shareable(got) || got["read_tool"] != "shmem ask" {
+		t.Errorf("LabelCapture of an earlier label = %v, want a read with the rest kept", got)
+	}
+	if _, ok := got[OldKey]; ok {
+		t.Errorf("LabelCapture left the earlier key on: %v", got)
+	}
+	if meta[OldKey] != Kind || IsRead(meta) {
+		t.Errorf("LabelCapture changed the caller's map: %v", meta)
+	}
+	if !IsReadFact(meta, typed) {
+		t.Error("IsReadFact of an earlier label = false")
+	}
+	got = LabelCapture(map[string]string{OldKey: Kind, Key: "note"}, typed)
+	if got[Key] != "note" || IsRead(got) {
+		t.Errorf("LabelCapture over kind=note with the earlier label = %v, want note kept", got)
+	}
+	if _, ok := got[OldKey]; ok {
+		t.Errorf("LabelCapture left the earlier key beside kind=note: %v", got)
+	}
+	other := map[string]string{OldKey: "note"}
+	if got := LabelCapture(other, typed); IsRead(got) || got[OldKey] != "note" {
+		t.Errorf("LabelCapture of shmem_kind=note = %v, want it left alone", got)
+	}
+}
+
+// IsReadFact is what the store would label: the label, or a read capture
+// with no kind of its own.
+func TestIsReadFact(t *testing.T) {
+	capture := `[mcp__shmem__ask_memory] {"question":"q"}`
+	for _, c := range []struct {
+		meta    map[string]string
+		content string
+		want    bool
+	}{
+		{nil, capture, true},
+		{map[string]string{Key: Kind}, "anything", true},
+		{map[string]string{OldKey: Kind}, "anything", true},
+		{nil, "shmem ask what is the plan", false},
+		{map[string]string{Key: "note"}, capture, false},
+		{map[string]string{OldKey: Kind, Key: "note"}, capture, false},
+	} {
+		if got := IsReadFact(c.meta, c.content); got != c.want {
+			t.Errorf("IsReadFact(%v, %q) = %v, want %v", c.meta, c.content, got, c.want)
+		}
+	}
+}
+
 func TestLabel(t *testing.T) {
 	m := Label(nil)
 	if !IsRead(m) || m["kind"] != "read" {

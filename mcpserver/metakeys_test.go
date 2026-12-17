@@ -57,6 +57,9 @@ var refusedMeta = []struct {
 	{map[string]any{"read_tool": "ask_memory"}, `key "read_tool"`},
 	{map[string]any{"kind": "read"}, `kind="read"`},
 	{map[string]any{"kind": "share-event", "event": "share"}, `kind="share-event"`},
+	// The store takes the label's earlier spelling as the label
+	// (readfact.LabelCapture), so a caller may not plant a read with it.
+	{map[string]any{"shmem_kind": "read"}, `shmem_kind="read"`},
 }
 
 // acceptedMeta are free keys (a free value of kind, a skill's
