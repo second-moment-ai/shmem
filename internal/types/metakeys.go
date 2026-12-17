@@ -145,9 +145,12 @@ const (
 
 	// MetaOldKind is the key the read label lived under in development
 	// builds, before it moved to kind: shmem_kind=read. For one release
-	// the store still takes that value as the read label on a write
-	// (readfact.LabelCapture), so a fact a development build labelled
-	// stays a read when it is synced in after the open's relabel has run.
+	// the store still takes that value as the read label: a write moves
+	// it to kind (readfact.LabelCapture), so a fact a development build
+	// labelled stays a read when it is synced in after the open's relabel
+	// has run; every writable open moves it on a fact such a build wrote
+	// straight to the store; and sharing refuses it until then
+	// (readfact.Shareable).
 	MetaOldKind = "shmem_kind"
 )
 
