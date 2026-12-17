@@ -209,10 +209,12 @@ func TestCrossUserWriteKeepsOnlyTravellingMetadata(t *testing.T) {
 	}
 }
 
-// Replication into another account's project (a write grant on it) keeps
+// A write into another account's project (a write grant on it) keeps
 // only metadata that may cross accounts, as any write there does: no
 // shmem_ key is among it, so a teammate can't set a read label in the
-// owner's root. Single and batch writes alike.
+// owner's root. Single and batch writes alike, at the functions the
+// tools call; TestCrossUserSyncWritesOverHTTPKeepNoShmemKeys covers the
+// replication tools themselves.
 func TestCrossUserReplicationKeepsNoShmemKeys(t *testing.T) {
 	isolateProjectEnv(t)
 	l := newTestLLM()
@@ -245,7 +247,8 @@ func TestCrossUserReplicationKeepsNoShmemKeys(t *testing.T) {
 
 // A fact pushed with its membership into another account's project keeps
 // only metadata that may cross accounts: no shmem_ key reaches the
-// owner's root.
+// owner's root. TestCrossUserSyncWritesOverHTTPKeepNoShmemKeys covers
+// the add_membership tool on a hosted server.
 func TestCrossUserMembershipPayloadKeepsNoShmemKeys(t *testing.T) {
 	isolateProjectEnv(t)
 	l := newTestLLM()
