@@ -210,6 +210,31 @@ func TestRunAddBatch_FreeAndStampedKeys(t *testing.T) {
 	}
 }
 
+func TestRunAddBatch_EmptyContentDropped(t *testing.T) {
+	dbPath := t.TempDir()
+	cleanup := withStdin(t, strings.Join([]string{
+		`{"content": "kept"}`,
+		`{"content": ""}`,
+		`{"content": "   "}`,
+		``,
+	}, "\n"))
+	defer cleanup()
+
+	if err := runAddBatch(dbPath, "user"); err != nil {
+		t.Fatalf("runAddBatch: %v", err)
+	}
+	memDB, _ := db.Open(dbPath, llm.NewMockLLM(), nil)
+	defer memDB.Close()
+	n, _ := memDB.Len()
+	if n != 1 {
+		t.Errorf("expected 1 fact (empty content dropped), got %d", n)
+	}
+}
+
+// TestRunAddBatch_BadLineAfterFlushStoresNothing covers #491: a bad line
+// past the first 5000-record chunk used to leave the earlier chunks
+// stored, so a fixed re-run stored them twice. Now a bad line anywhere
+// stores nothing, and the fixed re-run stores each fact once.
 func TestRunAddBatch_BadLineAfterFlushStoresNothing(t *testing.T) {
 	const total, badAt = 6000, 5500 // bad line past the first flush
 	good := func(i int) string {
