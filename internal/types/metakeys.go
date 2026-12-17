@@ -68,8 +68,10 @@ import (
 // TestMetaKeysRegistered (metakeys_guard_test.go) reads the module's
 // source and fails on a metadata key that has neither an entry here nor
 // a line in its list of descriptive keys, the free keys shmem writes. A
-// new key shmem writes needs one or the other. The test reads syntax, not
-// types, so its comment says what it can miss.
+// new key shmem writes needs one or the other. It also fails on a value
+// shmem's code compares kind with or sets it to that is neither reserved
+// here nor in its list of free values. The test reads syntax, not types,
+// so its comment says what it can miss.
 
 // MetaClass is how a caller-facing write treats a metadata key.
 type MetaClass int

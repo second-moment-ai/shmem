@@ -27,15 +27,27 @@ import (
 // (an importer's source_file) goes in the
 // descriptive list, and stays the caller's to set too.
 //
+// It does the same for values of a reserved-value key (kind): every
+// constant shmem's code compares such a key with or sets it to must be
+// one of the key's reserved values in the registry (kind=read,
+// kind=share-event) or be listed in freeMetaValues below. Otherwise a
+// branch such as f.Metadata["kind"] == "nomination" would act on a value
+// any caller can set through add_memory.
+//
 // It reads syntax only (go/parser and go/ast, no type checker), so it
 // is a heuristic. It counts as fact metadata:
 //
-//   - any X.Metadata selector;
+//   - a selector X.F where F is the name of a struct field that holds
+//     metadata somewhere in the module: Metadata, any field of type
+//     types.MetaFilter (store's Meta and Exclude filters, mcpserver's
+//     RequestScope.Meta), and a metadata map field named as a variable
+//     below (ClientMeta). Fields are matched by name alone, so a field of
+//     another type that shares such a name is taken for metadata too;
 //   - a variable named meta, metadata or md, or ending in Meta or
 //     Metadata (baseMeta, clientMeta), unless it is declared in the same
 //     function with a type that is not a metadata map;
 //   - a variable, parameter, result or map literal that metadata flows
-//     to or from: by assignment, as a Metadata field's value, as the
+//     to or from: by assignment, as such a field's value, as the
 //     argument of a parameter found to be metadata, as the value of a
 //     return found to be metadata, or through a copy (maps.Copy, or a
 //     loop for k, v := range src { dst[k] = v }). Flow through a call
@@ -62,6 +74,13 @@ import (
 //     '$.kind')), written in one string literal or concatenated from a
 //     constant ('$.` + ViaKey + `').
 //
+// A key's values are the constants it is compared with (== or !=) or
+// switched on as meta["k"], assigned to it, or given it in a metadata
+// map literal (a filter's list of values counts each), and, in SQL, the
+// value json_extract of a metadata path is compared with or json_set
+// gives it, in one literal or concatenated as for keys, and the value a
+// types.MetaKeyExpr is compared with.
+//
 // What it misses: keys computed at run time (meta[k] in a loop, a key
 // built with fmt.Sprintf, a JSON path filled in by a format string as
 // in store's messageMeta), keys handed to a helper that takes the key
@@ -71,7 +90,15 @@ import (
 // a JSON path whose column is not plainly a metadata column
 // (json_remove over a patched value in store's readkind.go), and keys
 // written by code outside this module (skills, scripts, other repos).
-// It also cannot tell a metadata map from another map[string]string that
+// For values it misses, beyond the keys it misses: a value compared
+// after the key's value has been copied to a variable (kind :=
+// f.Metadata["kind"]; kind == "x") or scanned out of SQL into one (as
+// store's ranking reads kind), a value passed to a helper, a value in a
+// strings function (strings.HasPrefix(meta["kind"], "x")), SQL written
+// with json_object or bind arguments (kind = ? with the value in Go),
+// and the values of keys other than reserved-value keys, which it does
+// not check: a key shmem acts on by value is the registry's to reserve
+// whole. It also cannot tell a metadata map from another map[string]string that
 // a shared helper passes along, so a key may be reported that is not
 // fact metadata; such a key belongs in neither list, and the fix is to
 // rename the variable or helper, or to make the flow plainer, not to
@@ -123,6 +150,14 @@ var descriptiveMetaKeys = map[string]string{
 	"unsynced_project": "unsync events (internal/sync/deletes.go): the project facts left",
 }
 
+// freeMetaValues are values of a reserved-value key (kind) that shmem's
+// own code compares the key with or sets it to, and that callers may set
+// too, as key=value, each with where it comes from. A value shmem acts
+// on (a filter that trusts it, a decision that reads it) is reserved in
+// the registry instead. Like descriptiveMetaKeys, an entry nothing uses
+// any more fails the test.
+var freeMetaValues = map[string]string{}
+
 // descriptiveEntry returns the descriptiveMetaKeys entry covering k, or
 // "".
 func descriptiveEntry(k string) string {
@@ -139,7 +174,7 @@ func descriptiveEntry(k string) string {
 
 func TestMetaKeysRegistered(t *testing.T) {
 	root := moduleRoot(t)
-	scan, err := scanModuleMetaKeys(root)
+	scan, vals, err := scanModuleMeta(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,6 +206,45 @@ func TestMetaKeysRegistered(t *testing.T) {
 			"Add each to the registry in internal/types/metakeys.go if shmem acts on "+
 			"or vouches for it, or to descriptiveMetaKeys in %s if it only describes "+
 			"a fact.", strings.Join(lines, "\n"), "internal/types/metakeys_guard_test.go")
+	}
+
+	// A reserved-value key's values: each constant shmem's code compares
+	// it with or sets it to is a reserved value, which callers cannot
+	// set, or a free value listed in freeMetaValues.
+	usedValue := map[string]bool{}
+	badValue := map[string][]string{}
+	for _, v := range vals {
+		if e, ok := LookupMetaKey(v.Key); !ok || e.Class != MetaReservedValue || ReservedMetaValue(v.Key, v.Value) {
+			continue
+		}
+		kv := v.Key + "=" + v.Value
+		if freeMetaValues[kv] != "" {
+			usedValue[kv] = true
+			continue
+		}
+		rel, _ := filepath.Rel(root, v.Pos.Filename)
+		badValue[kv] = append(badValue[kv], fmt.Sprintf("%s:%d", rel, v.Pos.Line))
+	}
+	if len(badValue) > 0 {
+		var lines []string
+		for kv, at := range badValue {
+			sort.Strings(at)
+			lines = append(lines, fmt.Sprintf("  %q at %s", kv, strings.Join(at, ", ")))
+		}
+		sort.Strings(lines)
+		t.Errorf("values of reserved-value keys used by shmem's code but neither reserved nor listed as free:\n%s\n"+
+			"Add each to its key's Values in internal/types/metakeys.go if shmem acts on "+
+			"or vouches for it, or to freeMetaValues in %s if a caller may set it.",
+			strings.Join(lines, "\n"), "internal/types/metakeys_guard_test.go")
+	}
+	for kv := range freeMetaValues {
+		k, v, _ := strings.Cut(kv, "=")
+		if ReservedMetaValue(k, v) {
+			t.Errorf("free value %q is also reserved in the registry; keep one", kv)
+		}
+		if !usedValue[kv] {
+			t.Errorf("free value %q is not used by any code the guard reads; remove it", kv)
+		}
 	}
 
 	for k := range descriptiveMetaKeys {
@@ -207,6 +281,9 @@ const MetaThing = "k_const"
 const Prefix = "k_"
 const MetaConv = "k_conv"
 const SQLKey = "k_sql_concat"
+const ValCase = "v_case2"
+const ValSQL = "v_sql_concat"
+const ValSet = "v_sql_set"
 
 type MetaFilter map[string][]string
 `,
@@ -335,6 +412,61 @@ const sqlConcat = "json_extract(CASE WHEN json_valid(metadata) THEN metadata END
 const otherJSON = "json_extract(p.data, '$.not_meta_path')"
 
 func sqlExpr() string { return types.MetaKeyExpr("metadata", "k_key_expr") }
+
+// A filter held in a struct field named other than Metadata: the field
+// is metadata because its type is a filter, or a metadata map under a
+// metadata name.
+type listIn struct {
+	Meta       keys.MetaFilter
+	Exclude    keys.MetaFilter
+	ClientMeta map[string]string
+	Labels     map[string]string
+}
+
+func filterFields(in listIn) bool {
+	_, ok := in.Meta["k_filter_field"]
+	return ok || in.Exclude["k_exclude_field"] != nil || in.ClientMeta["k_named_field"] != ""
+}
+
+func filterFieldAlias(in listIn) int {
+	m := in.Meta
+	return len(m["k_filter_alias"])
+}
+
+func filterFieldValue() listIn {
+	x := map[string][]string{"k_filter_kv": nil}
+	return listIn{Exclude: x}
+}
+
+func labels(in listIn) string { return in.Labels["not_meta_field"] }
+
+// Values: the constants a metadata key is compared with or set to.
+const valNeq = "v_neq"
+
+func values(f Fact) bool {
+	meta := map[string]string{"k_val_lit": "v_lit"}
+	meta["k_val_set"] = "v_set"
+	switch f.Metadata["k_val_switch"] {
+	case "v_case1", keys.ValCase:
+	}
+	return f.Metadata["k_val_eq"] == "v_eq" || valNeq != f.Metadata[keys.MetaThing] || meta["k_val_empty"] == ""
+}
+
+func filterValue() opts { return opts{Exclude: keys.MetaFilter{"k_val_filter": {"v_filter"}}} }
+
+func notValue(env map[string]string, f Fact) bool {
+	return env["NOT_META"] == "not_value" || f.Metadata["k_val_eq"] < "not_value_lt"
+}
+
+const sqlValue = "SELECT 1 FROM facts f WHERE json_extract(metadata, '$.k_sqlv') = 'v_sql_in' AND " +
+	"IFNULL(CASE WHEN json_valid(f.metadata) THEN json_extract(f.metadata, '$.k_sqlv2') END, '') != 'v_sql_case' AND " +
+	"json_type(metadata, '$.k_sqlv') = 'not_value_type'"
+
+const sqlValueConcat = "json_extract(metadata, '$." + keys.SQLKey + "') = '" + keys.ValSQL + "'"
+
+const sqlValueSet = "json_set(metadata, '$." + keys.SQLKey + "', '" + keys.ValSet + "')"
+
+func sqlValueExpr() string { return types.MetaKeyExpr("metadata", "k_key_expr") + " = 'v_key_expr'" }
 `,
 	}
 	dir := t.TempDir()
@@ -350,13 +482,32 @@ func sqlExpr() string { return types.MetaKeyExpr("metadata", "k_key_expr") }
 			t.Fatal(err)
 		}
 	}
-	sites, err := scanModuleMetaKeys(dir)
+	sites, vals, err := scanModuleMeta(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := map[string]bool{}
 	for _, s := range sites {
 		got[s.Key] = true
+	}
+	gotVal := map[string]bool{}
+	for _, v := range vals {
+		gotVal[v.Key+"="+v.Value] = true
+	}
+	for _, kv := range []string{
+		"k_val_lit=v_lit", "k_val_set=v_set", "k_val_switch=v_case1", "k_val_switch=v_case2",
+		"k_val_eq=v_eq", "k_const=v_neq", "k_val_filter=v_filter",
+		"k_sqlv=v_sql_in", "k_sqlv2=v_sql_case", "k_sql_concat=v_sql_concat",
+		"k_sql_concat=v_sql_set", "k_key_expr=v_key_expr",
+	} {
+		if !gotVal[kv] {
+			t.Errorf("scanner missed the value %q", kv)
+		}
+	}
+	for kv := range gotVal {
+		if strings.Contains(kv, "not_value") || strings.HasSuffix(kv, "=") {
+			t.Errorf("scanner took %q for a metadata value", kv)
+		}
 	}
 	for _, k := range []string{
 		"k_selector", "k_const", "k_literal", "k_index", "k_local", "k_concat",
@@ -365,6 +516,7 @@ func sqlExpr() string { return types.MetaKeyExpr("metadata", "k_key_expr") }
 		"k_name", "k_filter", "k_var", "k_multi", "k_funclit", "k_conv",
 		"k_stamp_const", "k_key_const", "k_table", "k_keys_table",
 		"k_sql_path", "k_sql_concat", "k_key_expr",
+		"k_filter_field", "k_exclude_field", "k_named_field", "k_filter_alias", "k_filter_kv",
 	} {
 		if !got[k] {
 			t.Errorf("scanner missed %q", k)
@@ -372,7 +524,7 @@ func sqlExpr() string { return types.MetaKeyExpr("metadata", "k_key_expr") }
 	}
 	for _, k := range []string{
 		"NOT_META", "NOT_META_EITHER", "not_meta_any", "not_meta_marshal",
-		"not_meta_const", "k_", "not_meta_table", "not_meta_path",
+		"not_meta_const", "k_", "not_meta_table", "not_meta_path", "not_meta_field",
 	} {
 		if got[k] {
 			t.Errorf("scanner took %q for a metadata key", k)
@@ -403,6 +555,13 @@ func moduleRoot(t *testing.T) string {
 type metaKeySite struct {
 	Key string
 	Pos token.Position
+}
+
+// metaValueSite is one constant value a constant metadata key is
+// compared with or set to.
+type metaValueSite struct {
+	Key, Value string
+	Pos        token.Position
 }
 
 // metaName matches variable names taken for fact metadata.
@@ -452,6 +611,11 @@ type metaScanner struct {
 	// (structuralMeta, snapshotLocalKeys): the sets in which shmem's code
 	// decides what to do with a key.
 	tables []tableLit
+	values []metaValueSite
+	// fields are the names of the module's struct fields that hold
+	// metadata: Metadata, any field of filter type (store's Meta and
+	// Exclude), and a metadata map under a metadata name (ClientMeta).
+	fields map[string]bool
 }
 
 // tableLit is a package-level key table and the file it is in.
@@ -460,12 +624,13 @@ type tableLit struct {
 	lit *ast.CompositeLit
 }
 
-// scanModuleMetaKeys returns every constant metadata key the non-test
-// Go files of the module rooted at root use.
-func scanModuleMetaKeys(root string) ([]metaKeySite, error) {
+// scanModuleMeta returns every constant metadata key the non-test Go
+// files of the module rooted at root use, and every constant value they
+// compare such a key with or set it to.
+func scanModuleMeta(root string) ([]metaKeySite, []metaValueSite, error) {
 	modBytes, err := os.ReadFile(filepath.Join(root, "go.mod"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var mod string
 	for _, line := range strings.Split(string(modBytes), "\n") {
@@ -475,7 +640,7 @@ func scanModuleMetaKeys(root string) ([]metaKeySite, error) {
 		}
 	}
 	if mod == "" {
-		return nil, fmt.Errorf("no module line in %s/go.mod", root)
+		return nil, nil, fmt.Errorf("no module line in %s/go.mod", root)
 	}
 
 	s := &metaScanner{
@@ -488,6 +653,7 @@ func scanModuleMetaKeys(root string) ([]metaKeySite, error) {
 
 		mapParams:  map[string]map[int]bool{},
 		mapResults: map[string]map[int]bool{},
+		fields:     map[string]bool{"Metadata": true},
 	}
 	pkgName := map[string]string{}
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -524,7 +690,7 @@ func scanModuleMetaKeys(root string) ([]metaKeySite, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	for _, sf := range s.files {
@@ -540,6 +706,18 @@ func scanModuleMetaKeys(root string) ([]metaKeySite, error) {
 			}
 			sf.imports[local] = p
 		}
+		ast.Inspect(sf.file, func(n ast.Node) bool {
+			if st, ok := n.(*ast.StructType); ok {
+				for _, f := range st.Fields.List {
+					for _, id := range f.Names {
+						if isMetaFilterType(f.Type) || (isMapType(f.Type) && metaName.MatchString(id.Name)) {
+							s.fields[id.Name] = true
+						}
+					}
+				}
+			}
+			return true
+		})
 		for _, d := range sf.file.Decls {
 			switch d := d.(type) {
 			case *ast.GenDecl:
@@ -599,6 +777,26 @@ func scanModuleMetaKeys(root string) ([]metaKeySite, error) {
 					for _, el := range n.Elts {
 						if kv, ok := el.(*ast.KeyValueExpr); ok {
 							add(fn.f, kv.Key)
+							s.litValues(fn.f, kv)
+						}
+					}
+				}
+			case *ast.BinaryExpr:
+				if n.Op == token.EQL || n.Op == token.NEQ {
+					s.indexValue(fn, n.X, n.Y)
+					s.indexValue(fn, n.Y, n.X)
+				}
+			case *ast.AssignStmt:
+				if len(n.Lhs) == len(n.Rhs) {
+					for i := range n.Lhs {
+						s.indexValue(fn, n.Lhs[i], n.Rhs[i])
+					}
+				}
+			case *ast.SwitchStmt:
+				if n.Tag != nil {
+					for _, st := range n.Body.List {
+						for _, e := range st.(*ast.CaseClause).List {
+							s.indexValue(fn, n.Tag, e)
 						}
 					}
 				}
@@ -629,7 +827,43 @@ func scanModuleMetaKeys(root string) ([]metaKeySite, error) {
 			sites = append(sites, metaKeySite{Key: v, Pos: s.fset.Position(c.expr.Pos())})
 		}
 	}
-	return sites, nil
+	return sites, s.values, nil
+}
+
+// value records that key k (an expression in sf) is compared with or set
+// to v, if both are constants and v is not empty.
+func (s *metaScanner) value(sf *scanFile, k, v ast.Expr) {
+	key, ok := s.resolve(sf, k, 0)
+	if !ok {
+		return
+	}
+	val, ok := s.resolve(sf, v, 0)
+	if !ok || val == "" {
+		return
+	}
+	s.values = append(s.values, metaValueSite{Key: key, Value: val, Pos: s.fset.Position(v.Pos())})
+}
+
+// indexValue records the value of other where side is a metadata index
+// expression (f.Metadata["kind"]) in fn.
+func (s *metaScanner) indexValue(fn *funcScope, side, other ast.Expr) {
+	ix, ok := ast.Unparen(side).(*ast.IndexExpr)
+	if !ok || !s.isMeta(fn, ix.X) {
+		return
+	}
+	s.value(fn.f, ix.Index, other)
+}
+
+// litValues records the value of one entry of a metadata map literal: a
+// constant, or a filter's list of constants.
+func (s *metaScanner) litValues(sf *scanFile, kv *ast.KeyValueExpr) {
+	if list, ok := ast.Unparen(kv.Value).(*ast.CompositeLit); ok {
+		for _, e := range list.Elts {
+			s.value(sf, kv.Key, e)
+		}
+		return
+	}
+	s.value(sf, kv.Key, kv.Value)
 }
 
 // tableName matches the names of package-level key tables.
@@ -665,6 +899,41 @@ var (
 	sqlPathEnd = regexp.MustCompile(`metadata(?:\s+END)?\s*,\s*'\$\.$`)
 )
 
+// The values SQL compares a metadata key with or sets it to.
+// sqlValueIn matches json_extract(metadata, '$.kind') = 'share-event'
+// (or != , with the path inside CASE WHEN json_valid(...) and IFNULL),
+// and json_set(metadata, '$.kind', 'read'), in one string literal.
+// sqlValuePathEnd matches a literal that ends where a concatenated key
+// begins, as sqlPathEnd does but only in json_extract or json_set; the
+// literal after the key must then match sqlValueAfterPath, and after a
+// types.MetaKeyExpr call sqlValueAfterExpr. In both, group 1 is a value
+// written out; a literal that ends at the opening quote takes the value
+// from the operand that follows it.
+var (
+	sqlValueIn = regexp.MustCompile(`json_(?:extract|set)\((?:CASE WHEN json_valid\([\w.]+\) THEN )?[\w.]*metadata(?:\s+END)?\s*,\s*'\$\.([A-Za-z_][A-Za-z0-9_]*)'` +
+		`(?:\)(?:\s*END)?(?:\s*,\s*''\))?\s*(?:=|!=)|\s*,)\s*'([^']*)'`)
+	sqlValuePathEnd   = regexp.MustCompile(`json_(?:extract|set)\((?:CASE WHEN json_valid\([\w.]+\) THEN )?[\w.]*metadata(?:\s+END)?\s*,\s*'\$\.$`)
+	sqlValueAfterPath = regexp.MustCompile(`^'(?:\)(?:\s*END)?(?:\s*,\s*''\))?\s*(?:=|!=)|\s*,)\s*'(?:([^']*)'|$)`)
+	sqlValueAfterExpr = regexp.MustCompile(`^(?:\s*,\s*''\))?\s*(?:=|!=)\s*'(?:([^']*)'|$)`)
+)
+
+// sqlValue records the value a literal after a key in SQL gives it: the
+// one written out in the literal (m, from sqlValueAfterPath or
+// sqlValueAfterExpr), or else next, the operand after the literal.
+func (s *metaScanner) sqlValue(sf *scanFile, key ast.Expr, lit *ast.BasicLit, m []int, next ast.Expr) {
+	if m == nil {
+		return
+	}
+	if m[2] >= 0 {
+		v, _ := stringLit(lit)
+		s.value(sf, key, &ast.BasicLit{ValuePos: lit.Pos(), Kind: token.STRING, Value: strconv.Quote(v[m[2]:m[3]])})
+		return
+	}
+	if next != nil {
+		s.value(sf, key, next)
+	}
+}
+
 // sqlKeys passes add the metadata keys sf names in SQL: the key argument
 // of types.MetaKeyExpr calls, and the keys of JSON paths into a metadata
 // column, written out or concatenated from constants.
@@ -673,20 +942,17 @@ func (s *metaScanner) sqlKeys(sf *scanFile, add func(*scanFile, ast.Expr)) {
 	ast.Inspect(sf.file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CallExpr:
-			var name string
-			switch f := n.Fun.(type) {
-			case *ast.Ident:
-				name = f.Name
-			case *ast.SelectorExpr:
-				name = f.Sel.Name
-			}
-			if name == "MetaKeyExpr" && len(n.Args) == 2 {
+			if calleeName(n) == "MetaKeyExpr" && len(n.Args) == 2 {
 				add(sf, n.Args[1])
 			}
 		case *ast.BasicLit:
 			if v, ok := stringLit(n); ok {
 				for _, m := range sqlPathIn.FindAllStringSubmatch(v, -1) {
 					add(sf, &ast.BasicLit{ValuePos: n.Pos(), Kind: token.STRING, Value: strconv.Quote(m[1])})
+				}
+				for _, m := range sqlValueIn.FindAllStringSubmatch(v, -1) {
+					s.value(sf, &ast.BasicLit{ValuePos: n.Pos(), Kind: token.STRING, Value: strconv.Quote(m[1])},
+						&ast.BasicLit{ValuePos: n.Pos(), Kind: token.STRING, Value: strconv.Quote(m[2])})
 				}
 			}
 		case *ast.BinaryExpr:
@@ -705,16 +971,58 @@ func (s *metaScanner) sqlKeys(sf *scanFile, add func(*scanFile, ast.Expr)) {
 				ops = append(ops, e)
 			}
 			flatten(n)
+			at := func(i int) (*ast.BasicLit, string) {
+				if i < 0 || i >= len(ops) {
+					return nil, ""
+				}
+				lit, ok := ast.Unparen(ops[i]).(*ast.BasicLit)
+				if !ok {
+					return nil, ""
+				}
+				v, ok := stringLit(lit)
+				if !ok {
+					return nil, ""
+				}
+				return lit, v
+			}
 			for i := 0; i+1 < len(ops); i++ {
-				if lit, ok := ast.Unparen(ops[i]).(*ast.BasicLit); ok {
-					if v, ok := stringLit(lit); ok && sqlPathEnd.MatchString(v) {
-						add(sf, ops[i+1])
+				var next ast.Expr
+				if i+3 < len(ops) {
+					next = ops[i+3]
+				}
+				if lit, v := at(i); lit != nil && sqlPathEnd.MatchString(v) {
+					add(sf, ops[i+1])
+					if sqlValuePathEnd.MatchString(v) {
+						if after, av := at(i + 2); after != nil {
+							s.sqlValue(sf, ops[i+1], after, sqlValueAfterPath.FindStringSubmatchIndex(av), next)
+						}
+					}
+				}
+				if c, ok := ast.Unparen(ops[i]).(*ast.CallExpr); ok && len(c.Args) == 2 && calleeName(c) == "MetaKeyExpr" {
+					if i+2 < len(ops) {
+						next = ops[i+2]
+					} else {
+						next = nil
+					}
+					if after, av := at(i + 1); after != nil {
+						s.sqlValue(sf, c.Args[1], after, sqlValueAfterExpr.FindStringSubmatchIndex(av), next)
 					}
 				}
 			}
 		}
 		return true
 	})
+}
+
+// calleeName returns the name of the function a call calls, or "".
+func calleeName(c *ast.CallExpr) string {
+	switch f := c.Fun.(type) {
+	case *ast.Ident:
+		return f.Name
+	case *ast.SelectorExpr:
+		return f.Sel.Name
+	}
+	return ""
 }
 
 // stringLit returns the value of a string literal.
@@ -935,7 +1243,7 @@ func (s *metaScanner) isMeta(fn *funcScope, e ast.Expr) bool {
 	case *ast.Ident:
 		return fn.meta[e.Name] || (metaName.MatchString(e.Name) && fn.typeOK(e.Name))
 	case *ast.SelectorExpr:
-		return e.Sel.Name == "Metadata"
+		return s.fields[e.Sel.Name]
 	case *ast.CallExpr:
 		return s.results[calleeKey(e)][0]
 	case *ast.CompositeLit:
@@ -1045,7 +1353,7 @@ func (s *metaScanner) walk(fn *funcScope, body ast.Node, key string, ft *ast.Fun
 				}
 			}
 		case *ast.KeyValueExpr:
-			if isIdent(n.Key, "Metadata") {
+			if id, ok := n.Key.(*ast.Ident); ok && s.fields[id.Name] {
 				s.mark(fn, n.Value)
 			}
 		case *ast.RangeStmt:
