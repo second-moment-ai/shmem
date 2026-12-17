@@ -305,12 +305,10 @@ func fmtCount(n int, noun string) string {
 	return fmt.Sprintf("%d %ss", n, noun)
 }
 
-// importerFn is the per-source runner signature for runAllImports's
-// dispatch. Wrapping the real runImportX functions as zero-arg
-// closures keeps the dispatch table simple and lets tests verify the
-// hint→runner mapping without invoking the real importers (which
-// would write to the user's actual DB).
-type importerFn func() error
+// importerFn runs one source's importer: sessions since a time (zero for
+// all), written or only counted (dryRun), into the source's own project
+// routing or one named project.
+type importerFn func(since time.Time, dryRun bool, project string) error
 
 // importersByHint maps each probe.hint to the importer that should
 // run when the user accepts the offer. Keys are the literal command
@@ -321,17 +319,28 @@ type importerFn func() error
 // files needs path args) are intentionally absent — `runAllImports`
 // falls through to a per-source manual hint for those.
 var importersByHint = map[string]importerFn{
-	"shmem import --from claude-code": func() error { return runImportClaude("", time.Time{}, false, "") },
-	"shmem import --from cursor":      func() error { return runImportCursor(time.Time{}, false, "") },
-	"shmem import --from codex-cli":   func() error { return runImportCodex(time.Time{}, false, "") },
-	"shmem import --from grok":        func() error { return runImportGrok(time.Time{}, false, "") },
-	"shmem import --from cline":       func() error { return runImportCline(time.Time{}, false, "") },
-	"shmem import --from opencode":    func() error { return runImportOpenCode(time.Time{}, false, "") },
-	"shmem import --from chatgpt":     func() error { return runImportChatGPT("", time.Time{}, false, "") },
+	"shmem import --from claude-code": func(since time.Time, dryRun bool, project string) error {
+		return runImportClaude("", since, dryRun, project)
+	},
+	"shmem import --from cursor":    runImportCursor,
+	"shmem import --from codex-cli": runImportCodex,
+	"shmem import --from grok":      runImportGrok,
+	"shmem import --from cline":     runImportCline,
+	"shmem import --from opencode":  runImportOpenCode,
+	"shmem import --from chatgpt": func(since time.Time, dryRun bool, project string) error {
+		return runImportChatGPT("", since, dryRun, project)
+	},
+}
+
+// importEverything is an importerFn as install and the new-agent check
+// run it: all of the source's history, written, routed per source.
+func importEverything(fn importerFn) func() error {
+	return func() error { return fn(time.Time{}, false, "") }
 }
 
 // runAllImports runs every importer the probes detected, in sequence,
-// with per-source-default routing. Default routing means:
+// passing each the import command's --since, --dry-run and --project.
+// Without --project, routing is each source's default:
 //   - claude-code: one shmem project per Claude project
 //   - cursor: one shmem project per workspace
 //   - codex-cli: one shmem project per cwd
@@ -341,7 +350,7 @@ var importersByHint = map[string]importerFn{
 // partial success is the right outcome for "run all imports" because
 // each source is independent. The first error is returned for the
 // caller's exit code; later errors are printed inline.
-func runAllImports(probes []importProbe, w io.Writer) error {
+func runAllImports(probes []importProbe, w io.Writer, since time.Time, dryRun bool, project string) error {
 	var firstErr error
 	for _, p := range probes {
 		fn, ok := importersByHint[p.hint]
@@ -352,7 +361,7 @@ func runAllImports(probes []importProbe, w io.Writer) error {
 			continue
 		}
 		fmt.Fprintf(w, "\n=== %s ===\n", p.label)
-		if err := fn(); err != nil {
+		if err := fn(since, dryRun, project); err != nil {
 			fmt.Fprintf(w, "  error: %v\n", err)
 			if firstErr == nil {
 				firstErr = err

@@ -229,7 +229,7 @@ func connectNewAgents(out io.Writer) {
 		msg := fmt.Sprintf("shmem: connected %s, installed since setup", h.label)
 		if hint, ok := agentConnectImports[h.name]; ok && !f.NoImport {
 			before, _ := cheapFactCount()
-			if quietly(importersByHint[hint]) == nil {
+			if quietly(importEverything(importersByHint[hint])) == nil {
 				if after, _ := cheapFactCount(); after > before {
 					msg += fmt.Sprintf("; imported %d memories from its past sessions", after-before)
 				}

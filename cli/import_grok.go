@@ -63,7 +63,14 @@ type grokSessionInfo struct {
 	SessionID string
 	Cwd       string
 	Subagent  bool
+	// Live is set when the update log was written moments ago: Grok may
+	// still be streaming the reply the log ends with.
+	Live bool
 }
+
+// grokLiveWindow is how recently an update log must have been written for
+// its session to count as still running.
+const grokLiveWindow = 2 * time.Minute
 
 // grokSummary is the part of a session's summary.json read here.
 type grokSummary struct {
@@ -215,7 +222,7 @@ func discoverGrokSessions(sessionsDir string, since time.Time) ([]grokSessionInf
 			continue
 		}
 		dir := filepath.Dir(log)
-		s := grokSessionInfo{Dir: dir, SessionID: filepath.Base(dir)}
+		s := grokSessionInfo{Dir: dir, SessionID: filepath.Base(dir), Live: time.Since(info.ModTime()) < grokLiveWindow}
 		var sum grokSummary
 		if data, err := os.ReadFile(filepath.Join(dir, "summary.json")); err == nil {
 			_ = json.Unmarshal(data, &sum)
@@ -352,7 +359,13 @@ func parseGrokSession(s grokSessionInfo, matcher *ignore.Matcher) ([]types.Fact,
 			flush()
 		}
 	}
-	flush()
+	// A reply the log ends on, with nothing after it to close it, in a
+	// session still being written: Grok may be mid-reply. Saved now it
+	// would be a fragment that the whole reply, imported later, would sit
+	// beside. Leave it for that import.
+	if !(s.Live && pending.kind == "agent_message_chunk") {
+		flush()
+	}
 	return facts, scanner.Err()
 }
 

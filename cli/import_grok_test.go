@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -131,6 +132,7 @@ func TestParseGrokSession_SubagentPromptIsTheAgents(t *testing.T) {
 	writeGrokSession(t, home, "/Users/me/repos/app", "child-1", "subagent",
 		grokUpdateAt(1, "user_message_chunk", grokText("Child task: find where the cert is written.")),
 		grokUpdateAt(2, "agent_message_chunk", grokText("The cert is written in deploy.sh, before the reload.")),
+		grokUpdateAt(3, "turn_completed", map[string]any{"stop_reason": "end_turn"}),
 	)
 	sessions, err := discoverGrokSessions(filepath.Join(home, "sessions"), time.Time{})
 	if err != nil || len(sessions) != 1 {
@@ -301,5 +303,87 @@ func TestRunImportGrok_MissingDir(t *testing.T) {
 	t.Setenv("SHMEM_ROOT", filepath.Join(t.TempDir(), "shmem"))
 	if err := runImportGrok(time.Time{}, false, ""); err != nil {
 		t.Fatalf("runImportGrok with no Grok data: %v", err)
+	}
+}
+
+// A reply still streaming when the import runs is left for a later import,
+// which gets all of it; in a session that has gone quiet it is imported.
+func TestParseGrokSession_LeavesAReplyStillStreaming(t *testing.T) {
+	home := t.TempDir()
+	dir := writeGrokSession(t, home, "/Users/me/repos/app", "sess-1", "interactive",
+		grokUpdateAt(1, "user_message_chunk", grokPrompt(0, "Why does the deploy script reload nginx twice?")),
+		grokUpdateAt(2, "agent_message_chunk", grokText("It reloads once from the script and ")),
+	)
+	s := grokSessionInfo{Dir: dir, SessionID: "sess-1", Live: true}
+	facts, err := parseGrokSession(s, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts) != 1 || facts[0].Source != types.SourceUser {
+		t.Errorf("live session: got %q, want only the prompt", factContents(facts))
+	}
+	s.Live = false
+	if facts, _ = parseGrokSession(s, nil); len(facts) != 2 {
+		t.Errorf("quiet session: got %q, want the prompt and the reply", factContents(facts))
+	}
+
+	sessions, err := discoverGrokSessions(filepath.Join(home, "sessions"), time.Time{})
+	if err != nil || len(sessions) != 1 || !sessions[0].Live {
+		t.Fatalf("a log written just now: %+v, %v; want one live session", sessions, err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, "updates.jsonl"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if sessions, _ = discoverGrokSessions(filepath.Join(home, "sessions"), time.Time{}); len(sessions) != 1 || sessions[0].Live {
+		t.Errorf("a log an hour old: %+v; want one session, not live", sessions)
+	}
+}
+
+// `shmem import --auto --dry-run` previews: it writes nothing.
+func TestImportAuto_DryRunWritesNothing(t *testing.T) {
+	grokHome := t.TempDir()
+	t.Setenv("GROK_HOME", grokHome)
+	shmemHome := t.TempDir()
+	t.Setenv("HOME", shmemHome)
+	t.Setenv("SHMEM_ROOT", "")
+	writeGrokSession(t, grokHome, "/Users/me/repos/app", "sess-1", "headless",
+		grokUpdateAt(1, "user_message_chunk", grokPrompt(0, "How many lines are in notes.txt?")),
+		grokUpdateAt(2, "agent_message_chunk", grokText("notes.txt has 10 lines in total.")),
+		grokUpdateAt(3, "turn_completed", nil),
+	)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(grokHome, "sessions", url.PathEscape("/Users/me/repos/app"), "sess-1", "updates.jsonl"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	probes := []importProbe{*probeGrok()}
+
+	if err := runAllImports(probes, io.Discard, time.Time{}, true, "autotarget"); err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(shmemHome, ".shmem", "projects", "autotarget")); err == nil {
+		t.Error("a dry run created the target project")
+	}
+	facts := func() int {
+		t.Helper()
+		memDB, err := db.Open(filepath.Join(shmemHome, ".shmem", "db"), llm.NewMockLLM(), nil)
+		if err != nil {
+			t.Fatalf("open unified db: %v", err)
+		}
+		defer memDB.Close()
+		all, err := memDB.Store.All()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(all)
+	}
+	if n := facts(); n != 0 {
+		t.Fatalf("a dry run stored %d facts", n)
+	}
+	if err := runAllImports(probes, io.Discard, time.Time{}, false, "autotarget"); err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if n := facts(); n != 2 {
+		t.Errorf("the real run stored %d facts, want 2", n)
 	}
 }

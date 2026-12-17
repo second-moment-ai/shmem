@@ -115,7 +115,7 @@ shmem import --from grok --since 30d           # only sessions active in the las
 shmem import --from grok --dry-run             # preview
 ```
 
-Reads each session's update log under `~/.grok/sessions/` (or `$GROK_HOME/sessions/`): your prompts, Grok's replies, and one line per tool call (the tool and its arguments, not its output). Reasoning is skipped. Without `--project`, each session goes to the shmem project its working directory maps to. A subagent's session is imported too, with its opening prompt saved as the agent's words. Sessions the capture hooks already saved are not duplicated; an import over them adds only what the hooks don't save, such as Grok's remarks between tool calls. `grok-build` works as an alias.
+Reads each session's update log under `~/.grok/sessions/` (or `$GROK_HOME/sessions/`): your prompts, Grok's replies, and one line per tool call (the tool and its arguments, not its output). Reasoning is skipped. Without `--project`, each session goes to the shmem project its working directory maps to. A subagent's session is imported too, with its opening prompt saved as the agent's words. Sessions the capture hooks already saved are not duplicated; an import over them adds only what the hooks don't save, such as Grok's remarks between tool calls. A reply Grok is still writing when the import runs is left for the next import. `grok-build` works as an alias.
 
 ## `--from chatgpt`
 

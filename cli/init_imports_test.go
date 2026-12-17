@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // withFakeHome sets HOME to a fresh temp dir and returns the path.
@@ -239,7 +240,7 @@ func TestImportersByHint_OmitsGitHub(t *testing.T) {
 
 func TestRunAllImports_EmptyProbeListIsNoop(t *testing.T) {
 	var buf bytes.Buffer
-	if err := runAllImports(nil, &buf); err != nil {
+	if err := runAllImports(nil, &buf, time.Time{}, false, ""); err != nil {
 		t.Errorf("expected nil error for empty probes, got %v", err)
 	}
 	if buf.Len() != 0 {
@@ -254,7 +255,7 @@ func TestRunAllImports_GitHubFallthroughPrintsHint(t *testing.T) {
 	probes := []importProbe{
 		{label: "GitHub PRs/issues", summary: "gh authenticated", hint: "shmem import --from github"},
 	}
-	_ = runAllImports(probes, &buf)
+	_ = runAllImports(probes, &buf, time.Time{}, false, "")
 	s := buf.String()
 	for _, want := range []string{"GitHub PRs/issues", "Needs explicit config", "shmem import --from github"} {
 		if !strings.Contains(s, want) {

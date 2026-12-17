@@ -147,7 +147,14 @@ Examples:
 					fmt.Fprintln(os.Stderr, "shmem import --auto: nothing detected on disk to import.")
 					return nil
 				}
-				return runAllImports(probes, os.Stdout)
+				var since time.Time
+				if sinceStr != "" {
+					var err error
+					if since, err = parseTimeArg(sinceStr); err != nil {
+						return fmt.Errorf("invalid --since: %w", err)
+					}
+				}
+				return runAllImports(probes, os.Stdout, since, dryRun, targetProject)
 			}
 			// Map short host aliases to canonical names so import / init /
 			// install all speak the same vocabulary. "cursor", "files",

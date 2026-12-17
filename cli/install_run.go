@@ -413,7 +413,7 @@ func runInstallImports() int {
 			fmt.Printf("      %s%s %s ", p.label, count, dim("…"))
 			before, _ := cheapFactCount()
 			start := time.Now()
-			err := quietly(importersByHint[p.hint])
+			err := quietly(importEverything(importersByHint[p.hint]))
 			after, _ := cheapFactCount()
 			if err != nil {
 				fmt.Printf("%s %v\n", red("failed:"), err)
