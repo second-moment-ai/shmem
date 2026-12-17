@@ -512,3 +512,56 @@ func TestParseSnapshotSetsSnapshotIDFromRecordOnly(t *testing.T) {
 		t.Errorf("snapshot_id = %q, want the record's id r2", v)
 	}
 }
+
+// A snapshot_id that a write other than a snapshot import left on a fact
+// (before the key was stamped, a caller could set it, and facts never
+// change) does not claim a later page's parent: only facts with a
+// snapshot import's import_key are indexed by it.
+func TestImportSnapshot_OldPlantedSnapshotIDIgnored(t *testing.T) {
+	_ = scratchRoot(t)
+	const (
+		parentOld = "abababab-abab-4bab-8bab-abababababab"
+		childOld  = "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd"
+	)
+	memDB, err := db.Open(projects.GetUnifiedDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planted := types.Fact{ID: types.NewFactID(), Content: "planted before the upgrade", Source: types.SourceUser,
+		Timestamp: time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC), Project: "snap-old",
+		Metadata: map[string]string{types.MetaSnapshotID: parentOld}}
+	if _, err := memDB.InsertBatch([]types.Fact{planted}); err != nil {
+		t.Fatal(err)
+	}
+	memDB.Close()
+
+	childLine := `{"id":"` + childOld + `","content":"Edited tally/main.go.","source":"tool","timestamp":"2026-05-04T10:00:05Z","metadata":{"session_id":"s5","tool_use_id":"toolu_5","parent_fact_id":"` + parentOld + `"}}`
+	withSilencedStderr(t, func() {
+		if err := runImportSnapshot([]string{writeSnapshot(t, childLine)}, "snap-old", false); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	memDB, err = db.Open(projects.GetUnifiedDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	facts, err := memDB.Store.AllByProject("snap-old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundChild := false
+	for _, f := range facts {
+		if f.Metadata[types.MetaSnapshotID] != childOld {
+			continue
+		}
+		foundChild = true
+		if got, ok := f.Metadata[types.MetaParentFactID]; ok {
+			t.Errorf("child parent_fact_id = %q (the planted fact is %q), want the unresolved link dropped", got, planted.ID)
+		}
+	}
+	if !foundChild {
+		t.Fatal("the snapshot's child was not stored with its snapshot_id")
+	}
+}

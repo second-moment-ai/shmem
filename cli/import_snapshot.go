@@ -258,9 +258,13 @@ func snapshotMetadata(raw map[string]json.RawMessage) map[string]string {
 // and its original text, so loading the same snapshot again is a no-op even
 // for records without a timestamp (which get a fresh one each run). The text
 // is part of the key because short snapshot ids can repeat across snapshots.
+// snapshotImportKeyPrefix starts every snapshot import's import_key, which
+// marks the facts a snapshot import wrote (loadImportDedup).
+const snapshotImportKeyPrefix = "snapshot:"
+
 func snapshotImportKey(rec snapshotRecord) string {
 	h := sha256.Sum256([]byte(rec.ID + "\x00" + rec.Content))
-	return "snapshot:" + hex.EncodeToString(h[:16])
+	return snapshotImportKeyPrefix + hex.EncodeToString(h[:16])
 }
 
 // parseSnapshotTime accepts RFC 3339 (with or without fractional seconds) or
