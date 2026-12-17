@@ -392,4 +392,5 @@ func TestReplayNominatesUnlessAskedToShare(t *testing.T) {
 			t.Errorf("the space holds %d facts, want the shared span", n)
 		}
 	})
+
 }

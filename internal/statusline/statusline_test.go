@@ -78,13 +78,13 @@ func TestRun(t *testing.T) {
 		extra       map[string]string
 		want        string
 	}{
-		{"session", `{"session_id":"s1","cwd":"/home/user/x","model":{"id":"m"}}`, nil, "shmem ● 3 saved · 2 asks (1 used) · 1 recall"},
+		{"session", `{"session_id":"s1","cwd":"/home/user/x","model":{"id":"m"}}`, nil, "shmem ● 3 saved · 2 asks · 1 recall"},
 		{"failure", `{"session_id":"s2"}`, nil, "shmem ! capture failed"},
 		{"no activity", `{"session_id":"nope"}`, nil, "shmem ● ready"},
 		{"empty stdin, no session: global failure shows", ``, nil, "shmem ! capture failed"},
 		{"invalid json", `{not json`, nil, "shmem ! capture failed"},
-		{"env session", ``, map[string]string{"CLAUDE_CODE_SESSION_ID": "s1"}, "shmem ● 3 saved · 2 asks (1 used) · 1 recall"},
-		{"incognito", `{"session_id":"s1"}`, map[string]string{"SHMEM_INCOGNITO": "1"}, "shmem ○ incognito · 3 saved · 2 asks (1 used) · 1 recall"},
+		{"env session", ``, map[string]string{"CLAUDE_CODE_SESSION_ID": "s1"}, "shmem ● 3 saved · 2 asks · 1 recall"},
+		{"incognito", `{"session_id":"s1"}`, map[string]string{"SHMEM_INCOGNITO": "1"}, "shmem ○ incognito · 3 saved · 2 asks · 1 recall"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -99,6 +99,43 @@ func TestRun(t *testing.T) {
 				t.Errorf("got %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// The used count shows once a cited ask of the session has a verdict,
+// and a store whose usage log predates uptake still reads.
+func TestRunUptake(t *testing.T) {
+	dir := seed(t)
+	raw, err := sql.Open("sqlite", usage.Path(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`UPDATE activity_log SET uptake = 'taken' WHERE n_cited > 0`); err != nil {
+		t.Fatal(err)
+	}
+	e := map[string]string{"SHMEM_DB_PATH": dir, "NO_COLOR": "1"}
+	if got, want := run(t, `{"session_id":"s1"}`, e), "shmem ● 3 saved · 2 asks (1 used) · 1 recall"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if _, err := raw.Exec(`UPDATE activity_log SET uptake = 'undetermined' WHERE n_cited > 0`); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := run(t, `{"session_id":"s1"}`, e), "shmem ● 3 saved · 2 asks · 1 recall"; got != want {
+		t.Errorf("undetermined only: got %q, want %q", got, want)
+	}
+	for _, q := range []string{
+		`DROP INDEX idx_activity_uptake_pending`,
+		`ALTER TABLE activity_log DROP COLUMN uptake_reason`,
+		`ALTER TABLE activity_log DROP COLUMN uptake`,
+		`UPDATE log_meta SET value = '2' WHERE key = 'usage_schema'`,
+	} {
+		if _, err := raw.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := run(t, `{"session_id":"s1"}`, e), "shmem ● 3 saved · 2 asks · 1 recall"; got != want {
+		t.Errorf("v2 store: got %q, want %q", got, want)
 	}
 }
 

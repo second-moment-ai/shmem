@@ -30,17 +30,19 @@ func TestAskMemoryCitationsOverHTTP(t *testing.T) {
 	call(t, alice, "share_project", map[string]any{"project": "team", "group": "alice/crew", "permission": "rw"})
 	call(t, bob, "set_sharing", map[string]any{"enabled": true})
 
-	bobFact := factIDIn(t, call(t, bob, "add_memory", map[string]any{
+	// Stamped facts arrive as sync brings them from the machine that
+	// captured them, through replicate_memory: add_memory drops stamps.
+	bobFact := factIDIn(t, call(t, bob, "replicate_memory", map[string]any{
 		"content":  "billing retry cap is 3 after the runner storm",
 		"metadata": map[string]string{types.StampRepo: "github.com/bob/private", types.StampHost: "bob-desktop", types.StampDir: "~/secret"},
 	}))
 	call(t, bob, "share_facts", map[string]any{"fact_ids": []string{bobFact}, "to": "alice/team"})
-	call(t, bob, "add_memory", map[string]any{
+	call(t, bob, "replicate_memory", map[string]any{
 		"content":  "billing retry jitter is 20 percent",
 		"project":  "alice/team",
 		"metadata": map[string]string{types.StampRepo: "github.com/bob/private"},
 	})
-	call(t, alice, "add_memory", map[string]any{
+	call(t, alice, "replicate_memory", map[string]any{
 		"content":  "billing retry backoff base is 250ms",
 		"project":  "team",
 		"metadata": map[string]string{types.StampRepo: "github.com/acme/billing", types.StampHost: "laptop"},
@@ -93,7 +95,7 @@ func TestAskMemoryCrossUserFencesMetadata(t *testing.T) {
 	call(t, alice, "invite_to_group", map[string]any{"group": "alice/crew", "user": "bob"})
 	call(t, bob, "accept_invitation", map[string]any{"group": "alice/crew"})
 	call(t, alice, "share_project", map[string]any{"project": "team", "group": "alice/crew", "permission": "r"})
-	call(t, alice, "add_memory", map[string]any{
+	call(t, alice, "replicate_memory", map[string]any{
 		"content": "billing retry cap is 3 after the runner storm",
 		"project": "team",
 		"metadata": map[string]string{"title": "Retry cap", "customer": "acme-secret",

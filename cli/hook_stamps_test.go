@@ -171,6 +171,8 @@ func TestAddBatch_ProcessStampsOnly(t *testing.T) {
 				t.Errorf("stamp_host = %q, want %q", m[types.StampHost], h)
 			}
 		case "fact with its own stamps":
+			// A record's own stamps describe where it was captured,
+			// which a bulk load's process doesn't know: they win.
 			if m[types.StampHost] != "oldbox" || m[types.StampRepo] != "github.com/acme/old" {
 				t.Errorf("record stamps should win: %v", m)
 			}

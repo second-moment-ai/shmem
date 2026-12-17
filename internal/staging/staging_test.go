@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"os"
 	"path/filepath"
@@ -187,8 +188,65 @@ func TestStagingSchemaVersionGuard(t *testing.T) {
 }
 
 // legacySchema is staging.db's schema as releases before the account
-// database wrote it: the same columns, in a table named items.
-var legacySchema = strings.ReplaceAll(schema, "staging_items", "items")
+// database wrote it: the same tables under their older names.
+var legacySchema = legacyNames.Replace(schema)
+
+// A pass an older release recorded as done in staging.db is still done
+// once the nominations are in the database, and goes back with them on a
+// revert.
+func TestStagingPassesImportAndRevert(t *testing.T) {
+	root := t.TempDir()
+	conn, err := sql.Open("sqlite", Path(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(legacySchema + `PRAGMA user_version = 5;
+		INSERT INTO items (id, created, span_hash, source_ids, target) VALUES ('n-old', '2026-01-01T00:00:00Z', 'h', '["a"]', 'eng');
+		INSERT INTO passes (name, done) VALUES ('` + readNominationsPass + `', '2026-01-02T00:00:00Z');`); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+
+	d, err := Open(root)
+	if err != nil {
+		t.Fatalf("open a v5 staging.db: %v", err)
+	}
+	done, err := d.passDone(readNominationsPass)
+	d.Close()
+	if err != nil || !done {
+		t.Fatalf("pass done = %v, %v; want the imported pass", done, err)
+	}
+
+	loc := projects.LocationOf(root)
+	if wrote, err := Revert(loc); err != nil || !wrote {
+		t.Fatalf("revert = %v, %v", wrote, err)
+	}
+	conn, err = sql.Open("sqlite", Path(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var items, passes, version int
+	if err := conn.QueryRow(`SELECT (SELECT count(*) FROM items), (SELECT count(*) FROM passes)`).Scan(&items, &passes); err != nil {
+		t.Fatal(err)
+	}
+	conn.QueryRow(`PRAGMA user_version`).Scan(&version)
+	if items != 1 || passes != 1 || version != legacySchemaVersion {
+		t.Errorf("reverted staging.db: %d items, %d passes, version %d; want 1, 1, %d", items, passes, version, legacySchemaVersion)
+	}
+	acct, err := sql.Open("sqlite", loc.StoreFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer acct.Close()
+	var left int
+	if err := acct.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name IN ('staging_items', 'staging_passes')`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 {
+		t.Errorf("%d staging tables left in the database after a revert", left)
+	}
+}
 
 func contains(s, sub string) bool {
 	for i := 0; i+len(sub) <= len(s); i++ {

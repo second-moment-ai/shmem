@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -53,6 +54,10 @@ var structuralMeta = map[string]bool{
 	types.MetaPromptHash:      true,
 	types.MetaReplyHash:       true,
 	types.MetaParentFactID:    true,
+	types.MetaResponseID:      true,
+
+	// A read's returned fact ids (see internal/readfact).
+	readfact.KeyReturned: true,
 
 	"caller_agent": true,
 	"caller_user":  true,

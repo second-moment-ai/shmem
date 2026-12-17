@@ -172,7 +172,10 @@ func SettleShared(root string, entries []shares.Entry) (int, error) {
 // ImportPending records nominations still awaiting the user's review in
 // another workspace of theirs, under their own ids, so a draft the user
 // was told about keeps its id. A span already here for the same target
-// (staged, shared or discarded) is left as it is.
+// (staged, shared or discarded) is left as it is. Nominations from a
+// workspace that never took reads out of its own can hold them, so an
+// import reopens that pass (FixReadNominations) for them; until it runs
+// again, sharing refuses those built from reads (RefuseReadNomination).
 func ImportPending(root string, items []Item) (int, error) {
 	ib, err := Open(root)
 	if err != nil {
@@ -191,6 +194,11 @@ func ImportPending(root string, items []Item) (int, error) {
 		}
 		if added {
 			n++
+		}
+	}
+	if n > 0 {
+		if err := ib.reopenReadsPass(); err != nil {
+			return n, err
 		}
 	}
 	return n, nil
