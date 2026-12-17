@@ -48,8 +48,11 @@ var readKindFacts = []struct {
 	// gateway read), and the earlier key is taken off.
 	{"old-typed", "shmem ask what is the deploy plan", map[string]string{oldReadKey: "read", "read_tool": "shmem ask"}, true, nil},
 	{"old-mcp", "[mcp__shmem__recall_memory] {\"query\":\"q\"}", map[string]string{oldReadKey: "read", "session_id": "S"}, true, nil},
-	// The earlier key beside a user's kind: the kind is kept, so the fact
-	// is not a read, and the earlier key, which nothing reads, goes.
+	// The earlier key beside a caller's kind: the kind is kept, so the
+	// fact is not a read, and the earlier key goes. It is what a write of
+	// the same fact gives today (readfact.LabelCapture): only a caller
+	// sets kind, never a capture, so the caller's word on what the fact
+	// is stands, as it does for a read capture given a kind.
 	{"old-user-kind", "shmem ask about the reading list", map[string]string{oldReadKey: "read", "kind": "note"}, false, nil},
 	// Another value of the earlier key was never shmem's label.
 	{"old-other", "notes on shmem", map[string]string{oldReadKey: "note"}, false, nil},

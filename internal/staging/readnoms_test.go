@@ -302,6 +302,46 @@ func TestRefuseReadNomination(t *testing.T) {
 	}
 }
 
+// A fact whose kind a caller set is what the caller says, even when its
+// content looks like a read capture: the store does not label it, and
+// sharing and the scan read the label. The pass and the refusal agree
+// with them rather than read the content on their own.
+func TestReadNominationsFollowTheStoresLabel(t *testing.T) {
+	root, dbPath := scanEnv(t)
+	note := insertReadTest(t, dbPath, "[mcp__shmem__ask_memory] {\"question\":\"clamp\"}\nThe clamp holds.",
+		map[string]string{"kind": "note"}, 50*time.Minute)
+	read := insertReadTest(t, dbPath, "[Bash] shmem query clamp", nil, 49*time.Minute)
+	note2 := insertReadTest(t, dbPath, "[mcp__shmem__recall_memory] {\"query\":\"clamp\"}\n[1] a fact",
+		map[string]string{"kind": "note"}, 48*time.Minute)
+	read2 := insertReadTest(t, dbPath, "[Bash] shmem ask why the clamp", nil, 47*time.Minute)
+	mNote := insertReadTest(t, dbPath, "Narrated from the note", map[string]string{"distilled_from": note2}, 20*time.Minute)
+	mRead := insertReadTest(t, dbPath, "Narrated from the read", map[string]string{"distilled_from": read2}, 20*time.Minute)
+	addItems(t, root,
+		Item{ID: "n-note", Title: "note", SourceIDs: []string{note}},
+		Item{ID: "n-read", Title: "read", SourceIDs: []string{read}},
+		Item{ID: "m-note", Title: "note", SourceIDs: []string{note2}, ShipIDs: []string{mNote}, Form: FormNarrate},
+		Item{ID: "m-read", Title: "read", SourceIDs: []string{read2}, ShipIDs: []string{mRead}, Form: FormNarrate})
+	pub := testPub(root, dbPath)
+	if err := RefuseReadNomination(pub, "m-note"); err != nil {
+		t.Errorf("m-note: %v, want allowed as sharing allows it", err)
+	}
+	if err := RefuseReadNomination(pub, "m-read"); !errors.Is(err, ErrNotStaged) {
+		t.Errorf("m-read: %v, want refused", err)
+	}
+	fix, err := FixReadNominations(pub)
+	if err != nil || !fix.Done {
+		t.Fatalf("fix: %+v %v", fix, err)
+	}
+	for _, id := range slices.Concat(fix.Trimmed, fix.Discarded, fix.Merged, fix.Rewrite) {
+		if strings.HasSuffix(id, "-note") {
+			t.Errorf("fix = %+v, changed %s", fix, id)
+		}
+	}
+	if !slices.Contains(fix.Discarded, "n-read") {
+		t.Errorf("fix = %+v, want n-read discarded", fix)
+	}
+}
+
 // While a segment of a replay is being scanned the pass waits: nothing
 // changes, and it is not done.
 func TestFixReadNominationsWaitsForAReplaySegment(t *testing.T) {

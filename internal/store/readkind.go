@@ -149,7 +149,11 @@ func backfillReadKind(db *sql.DB) error {
 // case-insensitive for ASCII, matching SHMEM.EXE too).
 // A fact whose kind holds a value is left alone unless it carries the
 // earlier key: kind=read needs no write, and any other kind is the
-// caller's, which the label does not replace (readfact.Label).
+// caller's, which the label does not replace (readfact.Label). A fact
+// that carries both loses the earlier key and keeps its kind, so it is
+// no longer a read, as a write of it would be today: captures write no
+// kind, so a kind beside the label was a caller's word on what the
+// fact is, and it stands as it does for any read capture given a kind.
 // Metadata that is set but not a JSON object is left alone: the label
 // could not be added to it without losing what it holds.
 //
