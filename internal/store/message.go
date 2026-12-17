@@ -157,7 +157,7 @@ func backfillFactMessageBestEffort(db *sql.DB, p *openPace) error {
 	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM fact_session_backfill)`).Scan(&sessionPending); err != nil || sessionPending == 1 {
 		return nil
 	}
-	err := pacedBackfill(db, p, "fact_message", "fact_message_backfill", factMessageInsert)
+	err := pacedBackfill(db, p, "fact_message", "fact_message_backfill", execFill(factMessageInsert))
 	if err != nil && isReadOnlyErr(err) {
 		return err
 	}

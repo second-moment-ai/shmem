@@ -11,11 +11,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/second-moment-ai/shmem/internal/projects"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/agentnote"
+	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -72,27 +74,27 @@ type Options struct {
 	// MaxContent truncates a single fact body. Zero means no limit.
 	MaxContent int
 
-	// CaptureMemoryTools records shmem's own MCP tool calls as facts. Off by
-	// default; see SelfTools.
+	// CaptureMemoryTools records the rest of shmem's own MCP tool calls
+	// (add_memory, the admin tools) as facts too. Off by default; see
+	// SelfTools. Reads are recorded either way.
 	CaptureMemoryTools bool
 }
 
 // SelfTools are shmem's own MCP tools. When shmem sits behind the same
-// gateway it is ingesting from, it observes its own traffic, and storing
-// that is actively harmful in two ways:
-//
-//   - A read (recall_memory, ask_memory) would be stored along with its
-//     result, so the answer to one question becomes a fact that later
-//     questions retrieve. The hook path guards against exactly this with
-//     isShmemQueryInvocation; the gateway path needs its own guard.
-//   - A write (add_memory) is already being stored by the tool call itself.
-//     Recording the gateway's view of it too files every deliberate memory
-//     twice, once as its real content and once wrapped in tool-call JSON.
+// gateway it is ingesting from, it observes its own traffic. Its reads
+// (ask_memory, recall_memory) are stored as any capture path stores them,
+// labelled as reads: the rule, and why, is the readfact package comment.
+// The rest are dropped: a write (add_memory) is already stored by the
+// tool call itself, so recording the gateway's view of it too would file
+// every deliberate memory twice, once as its real content and once
+// wrapped in tool-call JSON; the admin tools carry nothing worth
+// remembering.
 //
 // Tool names arrive bare or prefixed by the multiplexing target name
 // (shmem_add_memory), so matching tolerates a prefix.
 var SelfTools = map[string]bool{
 	"add_memory": true, "add_memory_batch": true, "delete_memory": true,
+	"replicate_memory": true, "replicate_memory_batch": true,
 	"recall_memory": true, "ask_memory": true, "list_facts_since": true,
 	"list_sources": true, "get_stats": true, "current_project": true,
 	"project_info": true, "list_projects": true, "list_shared_projects": true,
@@ -102,20 +104,19 @@ var SelfTools = map[string]bool{
 	"share_project": true, "unshare_project": true,
 }
 
-// skipTool reports whether a tool call should not become a fact.
+// skipTool reports whether a tool call should not become a fact: one of
+// SelfTools other than a read, unless CaptureMemoryTools is on.
 func (o Options) skipTool(name string) bool {
-	if o.CaptureMemoryTools {
+	if o.CaptureMemoryTools || readfact.IsReadTool(name) {
 		return false
 	}
 	if SelfTools[name] {
 		return true
 	}
 	// Multiplexed targets prefix tool names with the target name.
-	if i := strings.LastIndex(name, "_"); i > 0 {
-		for tool := range SelfTools {
-			if strings.HasSuffix(name, "_"+tool) {
-				return true
-			}
+	for tool := range SelfTools {
+		if strings.HasSuffix(name, "_"+tool) {
+			return true
 		}
 	}
 	return false
@@ -199,7 +200,7 @@ func DedupKey(user, role, text string) string {
 func (r Record) ToFacts(d *Deduper, opt Options) []types.Fact {
 	var out []types.Fact
 
-	emit := func(role, text string, src types.Source) {
+	emit := func(role, text string, src types.Source, extra map[string]string) {
 		text = strings.TrimSpace(text)
 		if text == "" {
 			return
@@ -219,6 +220,9 @@ func (r Record) ToFacts(d *Deduper, opt Options) []types.Fact {
 		f.Project = r.project(opt)
 		f.DedupKey = key
 		f.Metadata = r.MetadataFor(role)
+		for k, v := range extra {
+			f.Metadata[k] = v
+		}
 		out = append(out, f)
 	}
 
@@ -227,15 +231,33 @@ func (r Record) ToFacts(d *Deduper, opt Options) []types.Fact {
 		if role == "system" && !opt.IncludeSystem {
 			continue
 		}
-		emit(role, m.Text, sourceForRole(role))
+		emit(role, m.Text, sourceForRole(role), nil)
 	}
 	for _, m := range r.Completion {
-		emit(strings.ToLower(m.Role), m.Text, types.SourceLLM)
+		emit(strings.ToLower(m.Role), m.Text, types.SourceLLM, nil)
 	}
 	if r.ToolName != "" && !opt.skipTool(r.ToolName) {
-		emit("tool", r.toolFactBody(), types.SourceTool)
+		emit("tool", r.toolFactBody(), types.SourceTool, r.readMeta())
 	}
 	return out
+}
+
+// readMeta is the metadata a read tool call's fact carries beside the
+// gateway's own (see readfact): the label, the tool, and the ids of the
+// facts its result names (ask_memory's sources; recall_memory's text
+// result names none). nil for any other tool. The query is left off: the
+// callers apply .shmemignore to a fact's content only, and a copy in
+// metadata would get past it (see contentAttrs).
+func (r Record) readMeta() map[string]string {
+	tool := readfact.ToolName(r.ToolName)
+	if tool == "" {
+		return nil
+	}
+	m := readfact.Label(map[string]string{readfact.KeyTool: tool})
+	if ids := readfact.JoinIDs(readfact.IDsIn(r.ToolResult)); ids != "" {
+		m[readfact.KeyReturned] = ids
+	}
+	return m
 }
 
 func sourceForRole(role string) types.Source {
@@ -260,7 +282,14 @@ func (r Record) toolFactBody() string {
 	if args := strings.TrimSpace(r.ToolArgs); args != "" && args != "{}" {
 		b.WriteString(" " + args)
 	}
-	if res := strings.TrimSpace(r.ToolResult); res != "" {
+	res := r.ToolResult
+	if readfact.ToolName(r.ToolName) == "ask_memory" {
+		// As in the capture hook: the notes on an answer are for the
+		// agent in that turn, and stored they would come back in later
+		// recalls.
+		res = agentnote.Strip(res)
+	}
+	if res = strings.TrimSpace(res); res != "" {
 		b.WriteString("\n" + res)
 	}
 	return b.String()

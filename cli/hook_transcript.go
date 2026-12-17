@@ -95,12 +95,14 @@ type tEntry struct {
 	SourceToolAssistantUUID string          `json:"sourceToolAssistantUUID"`
 	Message                 json.RawMessage `json:"message"`
 
-	kind     entryKind
-	text     string
-	toolUses []string
+	kind       entryKind
+	text       string
+	toolUses   []string
+	responseID string // message.id: shared by the entries of one model response
 }
 
 type tMessage struct {
+	ID      string          `json:"id"`
 	Content json.RawMessage `json:"content"`
 }
 
@@ -116,6 +118,7 @@ func (e *tEntry) classify() {
 	if len(e.Message) == 0 || json.Unmarshal(e.Message, &m) != nil {
 		return
 	}
+	e.responseID = m.ID
 	var blocks []tBlock
 	var str string
 	if json.Unmarshal(m.Content, &str) == nil {
@@ -229,6 +232,9 @@ func readTranscriptTail(path string, n int64) (entries []tEntry, whole bool, err
 type msgRef struct {
 	MessageID       string
 	ParentMessageID string
+	// ResponseID is the target entry's model response id (see
+	// types.MetaResponseID), "" when unknown.
+	ResponseID string
 	// What the parent entry is, for finding its fact without its message
 	// id (see types.MetaParentFactID): its tool_use ids, or its prompt's
 	// or reply's hash.
@@ -276,6 +282,9 @@ func locateMessage(path string, find transcriptFind, acceptText, leafFallback bo
 			start = entries[len(entries)-1].UUID
 		case idx >= 0:
 			ref.MessageID = entries[idx].UUID
+			if entries[idx].Type == "assistant" {
+				ref.ResponseID = entries[idx].responseID
+			}
 			start = entries[idx].ParentUUID
 		case whole && leafFallback && len(entries) > 0:
 			// The whole transcript is read and the call's entry is not in
@@ -289,7 +298,7 @@ func locateMessage(path string, find transcriptFind, acceptText, leafFallback bo
 			continue
 		}
 		pr, resolved := parentRef(entries, start, acceptText, skipped)
-		pr.MessageID = ref.MessageID
+		pr.MessageID, pr.ResponseID = ref.MessageID, ref.ResponseID
 		ref = pr
 		if resolved || whole {
 			return ref
@@ -586,6 +595,7 @@ func messageFields(kind int, agent string, input []byte, extra map[string]string
 		ref = locateMessage(path, findPrompt(p.Prompt), true, false, skipped)
 	}
 	set(types.MetaMessageID, ref.MessageID)
+	set(types.MetaResponseID, ref.ResponseID)
 	if ref.ParentMessageID != "" {
 		pf := factForParent(p.SessionID, ref)
 		// The parent's hook saved nothing: link past it, to the nearest

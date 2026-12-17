@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/projectname"
+	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/usage"
 	"github.com/second-moment-ai/shmem/internal/warn"
@@ -95,6 +96,10 @@ type FactStore struct {
 	// missing, for the same reason: ranking then reads no stored
 	// identifiers or word statistics.
 	noRankIndex bool
+
+	// openPace is the open's budget for paced work, until Open's
+	// catchUpUptake takes it; nil after.
+	openPace *openPace
 
 	// noReadIndex records that the index recall's default exclusion of
 	// read facts reads (readIndex) is missing, for the same reason. The
@@ -326,6 +331,9 @@ func Open(dir string) (*FactStore, error) {
 	}
 	s.mu.act = activityFor(dir)
 	s.dir = dir
+	// Settle the uptake of asks whose window has closed (uptake.go);
+	// bounded, and it never fails the open.
+	s.catchUpUptake()
 	return s, nil
 }
 
@@ -435,8 +443,9 @@ func openStore(dir string) (*FactStore, error) {
 	// skipped with a warning, and the store opens for reads. Any other
 	// failure is still fatal: it means a genuinely broken database, and
 	// continuing would produce confusing errors later.
+	pace := &openPace{}
 	if !readOnly {
-		if err := migrateSchema(db, onDiskVersion); err != nil {
+		if err := migrateSchema(db, onDiskVersion, pace); err != nil {
 			if !isReadOnlyErr(err) {
 				db.Close()
 				return nil, fmt.Errorf("create tables: %w", err)
@@ -504,6 +513,7 @@ func openStore(dir string) (*FactStore, error) {
 		activityTsMs:   hasLogTsColumn(db, "activity_log"),
 		retrievalsTsMs: hasLogTsColumn(db, "retrievals"),
 		usageLog:       usage.SchemaReady(db),
+		openPace:       pace,
 	}, nil
 }
 
@@ -610,9 +620,11 @@ func createTables(db *sql.DB) error {
 // openTasks is the schema work every open checks: additions that retry on
 // a later open when they fail, backfills paced across opens, and the log
 // prune. Each probes first, so a store with nothing pending only reads.
-func openTasks(db *sql.DB) error {
+// It sets *p to the open's pace once the paced steps start, so the open's
+// later paced work (catchUpUptake) draws on the same budget.
+func openTasks(db *sql.DB, p *openPace) error {
 	// One budget for every paced step below (see openBudget).
-	p := newOpenPace()
+	*p = *newOpenPace()
 	if err := migrateFactSession(db, p); err != nil {
 		return err
 	}
@@ -620,6 +632,9 @@ func openTasks(db *sql.DB) error {
 		return err
 	}
 	if err := migrateLogTsMs(db, p); err != nil {
+		return err
+	}
+	if err := migrateReadKind(db, p); err != nil {
 		return err
 	}
 	if err := migrateUsageLog(db); err != nil {
@@ -1661,6 +1676,7 @@ func insertFactTx(db *sql.DB, fact types.Fact) error {
 func insertFactRow(x interface {
 	Exec(string, ...any) (sql.Result, error)
 }, fact types.Fact) error {
+	fact.Metadata = readfact.LabelCapture(fact.Metadata, fact.Content)
 	var metaJSON []byte
 	if len(fact.Metadata) > 0 {
 		var err error
@@ -1762,6 +1778,7 @@ func (s *FactStore) AddBatch(facts []types.Fact) error {
 		}
 		defer mstmt.Close()
 		for i, fact := range facts {
+			fact.Metadata = readfact.LabelCapture(fact.Metadata, fact.Content)
 			var metaJSON []byte
 			if len(fact.Metadata) > 0 {
 				if metaJSON, err = json.Marshal(fact.Metadata); err != nil {

@@ -176,6 +176,10 @@ func scanWith(pub sharing.Publisher, l llm.LLM, since time.Time, project string,
 	if err != nil {
 		return res, err
 	}
+	if seg < 0 {
+		// Under the scan lock, which the reads pass takes too.
+		res.Warnings = append(res.Warnings, rewritePending(pub, l, cfg)...)
+	}
 	// The user's rules are the whole standard: shmem adds none of its own
 	// (the starter file EnsureRulesFile writes is where defaults live). A
 	// file with no rules nominates nothing, so skip the evaluation.
@@ -800,7 +804,7 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		chars := sync.OnceValue(func() int { return spanChars(pub, dbPath, merged) })
 		form := mergedForm(*it, nom.Form, chars)
 		newSibs := unionSiblings(aim, it.Siblings, sibs)
-		if len(merged) == len(it.SourceIDs) && form == it.shipForm() && len(newSibs) == len(it.Siblings) {
+		if len(merged) == len(it.SourceIDs) && form == it.shipForm() && len(newSibs) == len(it.Siblings) && !it.NeedsRewrite() {
 			// Fully contained, with nothing stricter to apply: nothing
 			// new to persist. (A raw item that a redact or narrate
 			// nomination falls inside is minted below, so it doesn't
@@ -896,6 +900,11 @@ func mergeIntoPending(ib *DB, pub sharing.Publisher, l llm.LLM, dbPath string, c
 		// stand-ins (a fact the new span ships as itself is never one).
 		if gone := without(standIns(*it), next.ShipIDs); len(gone) > 0 {
 			_, _ = pub.Delete(gone)
+		}
+		if next.Note == rewriteNote {
+			// It ships again: the note saying it can't is stale.
+			_ = ib.SetNote(next.ID, "")
+			next.Note = ""
 		}
 		*it = next // keep the caller's snapshot current
 		return &NomInfo{ID: it.ID, Title: it.Title, Rule: it.Rule, Facts: len(merged), Distilled: it.Narrated(), Redacted: it.Redacted(), Ships: len(it.Shipping()), Target: aim, reminted: true}, nil
@@ -1599,4 +1608,62 @@ func draftNeedsCheck(cfg RulesConfig, it Item, target string, facts []types.Fact
 // draftHeld words a held share check's note for a draft.
 func draftHeld(held string) string {
 	return strings.Replace(held, "auto-share held", "draft held", 1)
+}
+
+// rewritePending writes again the text of each nomination awaiting
+// review that has none (Item.NeedsRewrite: FixReadNominations deleted
+// what was written from the reads it held), from its span. It is minted
+// as a merge mints a pending item's union (mergeIntoPending), here of
+// the item with itself: in its form, under its rule's tool-output
+// setting, as its target's copy when it has siblings, leaving out what
+// its hide list names and what its target already holds; then a
+// redaction gets the draft check a merged one does. It stays in
+// review. One that fails is left to the next scan, with a warning.
+func rewritePending(pub sharing.Publisher, l llm.LLM, cfg RulesConfig) []string {
+	ib, err := Open(pub.Root)
+	if err != nil {
+		return []string{"rewriting nominations: " + err.Error()}
+	}
+	defer ib.Close()
+	items, err := ib.List(StatusStaged)
+	if err != nil {
+		return []string{"rewriting nominations: " + err.Error()}
+	}
+	if !slices.ContainsFunc(items, Item.NeedsRewrite) {
+		return nil
+	}
+	for i := range items {
+		items[i].Target = pub.OwnTarget(items[i].Target)
+		if items[i].TargetOverride != "" {
+			items[i].TargetOverride = pub.OwnTarget(items[i].TargetOverride)
+		}
+	}
+	_, sharedSources := sharedState(pub.Root, pub.DBPath, pub.OwnTarget)
+	parts := newSiblingGroups(cfg, nil)
+	var warnings []string
+	for i := range items {
+		if !items[i].NeedsRewrite() {
+			continue
+		}
+		it := items[i]
+		nom := Nomination{Title: it.Title, Summary: it.Summary, Rule: it.Rule, Project: it.Project,
+			SourceIDs: it.SourceIDs, Form: it.Form, Redact: it.Hide}
+		info, err := mergeIntoPending(ib, pub, l, pub.DBPath, cfg, nom, "", nil, parts, sharedSources, items[i:i+1])
+		if err == nil && (info == nil || items[i].NeedsRewrite()) {
+			err = errors.New("nothing was written")
+		}
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("nomination %s is still to be rewritten without reads: %v", it.ID, err))
+			continue
+		}
+		it = items[i]
+		if checkTarget, ok := draftNeedsCheck(cfg, it, it.Aim(), nil); ok {
+			cpub := pub
+			cpub.CollapseTools, cpub.ScrubPaths = cfg.CollapseTools(it.Rule, it.Project), true
+			if _, held, _ := recheck(ib, cpub, l, pub.DBPath, cfg, it, nom, checkTarget); held != "" {
+				_ = ib.SetNote(it.ID, draftHeld(held))
+			}
+		}
+	}
+	return warnings
 }

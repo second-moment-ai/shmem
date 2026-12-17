@@ -96,12 +96,31 @@ func localInstall(t *testing.T) *syncRemote {
 // agent host does over STDIO.
 func localSession(t *testing.T) *mcp.ClientSession {
 	t.Helper()
+	return localSessionAs(t, "agent")
+}
+
+// localSessionAs is localSession for a client that names itself name in
+// the handshake.
+func localSessionAs(t *testing.T, name string) *mcp.ClientSession {
+	t.Helper()
+	return sessionAs(t, name, false)
+}
+
+// hostedSessionAs is localSessionAs on a server built as a hosted one
+// (NewServer's hosted), with no token: it serves the same local store.
+func hostedSessionAs(t *testing.T, name string) *mcp.ClientSession {
+	t.Helper()
+	return sessionAs(t, name, true)
+}
+
+func sessionAs(t *testing.T, name string, hosted bool) *mcp.ClientSession {
+	t.Helper()
 	ctx := context.Background()
 	serverT, clientT := mcp.NewInMemoryTransports()
-	if _, err := NewServer(newTestLLM(), "test", false).Connect(ctx, serverT, nil); err != nil {
+	if _, err := NewServer(newTestLLM(), "test", hosted).Connect(ctx, serverT, nil); err != nil {
 		t.Fatal(err)
 	}
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "agent", Version: "test"}, nil).Connect(ctx, clientT, nil)
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: name, Version: "test"}, nil).Connect(ctx, clientT, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
