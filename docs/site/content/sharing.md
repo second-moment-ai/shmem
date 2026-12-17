@@ -96,8 +96,9 @@ labels, reviewers), plus any key whose name starts with `shared.`. How
 you captured it stays with you: session and import bookkeeping, capture
 stamps (`stamp_*`), what a distilled fact was made from, the share
 filters' redaction mark, local markers, and any other key you set.
-`kind: read`, which shmem reserves for its own reads, never leaves your
-account: a fact carrying it travels without its `kind`. The same allowlist applies to a fact written straight
+A read (a fact labelled `kind: read`, shmem's record of an agent asking
+it for memory) is never shared: its answer can quote what others shared
+with you, and the label itself never crosses to another account. The same allowlist applies to a fact written straight
 into someone else's project and to what a reader in another account
 sees. shmem keeps the list in one registry of the metadata keys it uses
 (see [Metadata filters](../mcp-server/#metadata-filters) for which keys

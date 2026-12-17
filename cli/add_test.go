@@ -143,7 +143,7 @@ func TestRunAddBatch_BadJSONLineErrors(t *testing.T) {
 // stored. A free value of kind and shmem_version pass.
 func TestRunAddBatch_RejectsReservedMetaKey(t *testing.T) {
 	for _, c := range []struct{ bad, want string }{
-		{`{"content": "spoofed read", "metadata": {"shmem_kind": "read"}}`, `key "shmem_kind"`},
+		{`{"content": "spoofed read", "metadata": {"read_tool": "ask_memory"}}`, `key "read_tool"`},
 		{`{"content": "spoofed read", "metadata": {"kind": "read"}}`, `kind="read"`},
 		{`{"content": "spoofed event", "metadata": {"kind": "share-event"}}`, `kind="share-event"`},
 		{`{"content": "spoofed capture", "metadata": {"capture": "hook", "session_id": "s1"}}`, `key "capture", key "session_id"`},
@@ -176,7 +176,7 @@ func TestRunAddBatch_FreeAndStampedKeys(t *testing.T) {
 	dbPath := t.TempDir()
 	cleanup := withStdin(t, strings.Join([]string{
 		`{"content": "feedback", "metadata": {"kind": "feedback", "shmem_version": "0.3.52", "client": "cowork"}}`,
-		`{"content": "report", "metadata": {"kind": "bug-report", "via": "wire", "dedup_key": "k", "import_key": "i", "replica": "1"}}`,
+		`{"content": "report", "metadata": {"kind": "bug-report", "via": "wire", "dedup_key": "k", "import_key": "i", "replica": "1", "snapshot_id": "s"}}`,
 	}, "\n"))
 	defer cleanup()
 	if err := runAddBatch(dbPath, "user"); err != nil {
@@ -202,7 +202,7 @@ func TestRunAddBatch_FreeAndStampedKeys(t *testing.T) {
 			if m["kind"] != "bug-report" {
 				t.Errorf("kind=bug-report lost: %v", m)
 			}
-			for _, k := range []string{"via", "dedup_key", "import_key", "replica"} {
+			for _, k := range []string{"via", "dedup_key", "import_key", "replica", "snapshot_id"} {
 				if _, ok := m[k]; ok {
 					t.Errorf("stamped key %s kept: %v", k, m)
 				}

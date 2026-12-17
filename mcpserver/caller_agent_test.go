@@ -84,12 +84,12 @@ func toolError(res *mcp.CallToolResult, err error) string {
 	return msg
 }
 
-// storedKinds maps each stored fact's content to its shmem_kind.
+// storedKinds maps each stored fact's content to its kind.
 func storedKinds(t *testing.T) map[string]string {
 	t.Helper()
 	got := map[string]string{}
 	for _, f := range localFacts(t) {
-		got[f.Content] = f.Metadata["shmem_kind"]
+		got[f.Content] = f.Metadata["kind"]
 	}
 	return got
 }
@@ -110,9 +110,9 @@ func TestAddMemoryRejectsReservedMetaKey(t *testing.T) {
 		cs   *mcp.ClientSession
 		args map[string]any
 	}{
-		{agent, map[string]any{"content": refused[0], "metadata": map[string]any{"shmem_kind": "read"}}},
-		{agent, map[string]any{"content": refused[1], "dedup_key": "k0", "metadata": map[string]any{"shmem_kind": "read"}}},
-		{legacy, map[string]any{"content": refused[2], "metadata": map[string]any{"shmem_kind": "read"}}},
+		{agent, map[string]any{"content": refused[0], "metadata": map[string]any{"kind": "read"}}},
+		{agent, map[string]any{"content": refused[1], "dedup_key": "k0", "metadata": map[string]any{"kind": "read"}}},
+		{legacy, map[string]any{"content": refused[2], "metadata": map[string]any{"kind": "read"}}},
 	} {
 		res, err := c.cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_memory", Arguments: c.args})
 		if err == nil && !res.IsError || !strings.Contains(toolError(res, err), "reserved for shmem") {
@@ -128,7 +128,7 @@ func TestAddMemoryRejectsReservedMetaKey(t *testing.T) {
 	} {
 		content := "a read pushed by " + c.tool + " from " + c.client
 		res, err := c.cs.CallTool(context.Background(), &mcp.CallToolParams{Name: c.tool, Arguments: map[string]any{
-			"content": content, "dedup_key": "k-" + c.tool, "metadata": map[string]any{"shmem_kind": "read"},
+			"content": content, "dedup_key": "k-" + c.tool, "metadata": map[string]any{"kind": "read"},
 		}})
 		if err != nil || res.IsError {
 			t.Fatalf("%s from %s: %v %+v", c.tool, c.client, err, res)
@@ -142,7 +142,7 @@ func TestAddMemoryRejectsReservedMetaKey(t *testing.T) {
 	}
 	for _, c := range []string{"a read pushed by replicate_memory from agent", "a read pushed by add_memory from " + remotedb.DefaultClientName} {
 		if got[c] != "read" {
-			t.Errorf("%q: shmem_kind = %q, want read", c, got[c])
+			t.Errorf("%q: kind = %q, want read", c, got[c])
 		}
 	}
 }
@@ -163,9 +163,9 @@ func TestAddMemoryBatchRejectsReservedMetaKey(t *testing.T) {
 		ordinary string
 		entry    map[string]any
 	}{
-		{agent, refused[0], map[string]any{"content": refused[1], "metadata": map[string]any{"shmem_kind": "read"}}},
-		{agent, refused[0], map[string]any{"content": refused[2], "dedup_key": "k0", "metadata": map[string]any{"shmem_kind": "read"}}},
-		{legacy, refused[3], map[string]any{"content": refused[4], "metadata": map[string]any{"shmem_kind": "read"}}},
+		{agent, refused[0], map[string]any{"content": refused[1], "metadata": map[string]any{"kind": "read"}}},
+		{agent, refused[0], map[string]any{"content": refused[2], "dedup_key": "k0", "metadata": map[string]any{"kind": "read"}}},
+		{legacy, refused[3], map[string]any{"content": refused[4], "metadata": map[string]any{"kind": "read"}}},
 	} {
 		res, err := c.cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_memory_batch", Arguments: map[string]any{
 			"facts": []map[string]any{{"content": c.ordinary}, c.entry},
@@ -186,7 +186,7 @@ func TestAddMemoryBatchRejectsReservedMetaKey(t *testing.T) {
 	} {
 		content := "a read pushed by " + c.tool + " from " + c.client
 		res, err := c.cs.CallTool(context.Background(), &mcp.CallToolParams{Name: c.tool, Arguments: map[string]any{
-			"facts": []map[string]any{{"content": content, "dedup_key": "k-" + c.tool, "metadata": map[string]any{"shmem_kind": "read"}}},
+			"facts": []map[string]any{{"content": content, "dedup_key": "k-" + c.tool, "metadata": map[string]any{"kind": "read"}}},
 		}})
 		if err != nil || res.IsError {
 			t.Fatalf("%s from %s: %v %+v", c.tool, c.client, err, res)
@@ -200,7 +200,7 @@ func TestAddMemoryBatchRejectsReservedMetaKey(t *testing.T) {
 	}
 	for _, c := range []string{"a read pushed by replicate_memory_batch from agent", "a read pushed by add_memory_batch from " + remotedb.DefaultClientName} {
 		if got[c] != "read" {
-			t.Errorf("%q: shmem_kind = %q, want read", c, got[c])
+			t.Errorf("%q: kind = %q, want read", c, got[c])
 		}
 	}
 }
@@ -224,13 +224,13 @@ func TestReplicationToolsAreHostedOnly(t *testing.T) {
 	}
 	legacy := localSessionAs(t, remotedb.DefaultClientName)
 	res, err := legacy.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_memory", Arguments: map[string]any{
-		"content": "a push to a stdio server", "dedup_key": "k1", "metadata": map[string]any{"shmem_kind": "read"},
+		"content": "a push to a stdio server", "dedup_key": "k1", "metadata": map[string]any{"kind": "read"},
 	}})
 	if err == nil && !res.IsError || !strings.Contains(toolError(res, err), "reserved for shmem") {
 		t.Errorf("stdio add_memory from %s: %+v %v, want a reserved-key error", remotedb.DefaultClientName, res, err)
 	}
 	res, err = legacy.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_memory_batch", Arguments: map[string]any{
-		"facts": []map[string]any{{"content": "a batch push to a stdio server", "dedup_key": "k2", "metadata": map[string]any{"shmem_kind": "read"}}},
+		"facts": []map[string]any{{"content": "a batch push to a stdio server", "dedup_key": "k2", "metadata": map[string]any{"kind": "read"}}},
 	}})
 	if err == nil && !res.IsError || !strings.Contains(toolError(res, err), "reserved for shmem") {
 		t.Errorf("stdio add_memory_batch from %s: %+v %v, want a reserved-key error", remotedb.DefaultClientName, res, err)
@@ -250,15 +250,15 @@ func TestAddMembershipPayloadReservedMetaKey(t *testing.T) {
 		}})
 	}
 	stdio := localSession(t)
-	res, err := call(stdio, "a planted read", map[string]any{"shmem_kind": "read", "shmem_read_tool": "ask_memory"})
+	res, err := call(stdio, "a planted read", map[string]any{"kind": "read", "read_tool": "ask_memory"})
 	if err == nil && !res.IsError || !strings.Contains(toolError(res, err), "reserved for shmem") {
-		t.Errorf("stdio add_membership with shmem_kind: %+v %v, want a reserved-key error", res, err)
+		t.Errorf("stdio add_membership with kind=read: %+v %v, want a reserved-key error", res, err)
 	}
 	if res, err := call(stdio, "a plain payload", map[string]any{"branch": "dev"}); err != nil || res.IsError {
 		t.Errorf("stdio add_membership without reserved keys: %+v %v", res, err)
 	}
-	if res, err := call(hostedSessionAs(t, "agent"), "a replicated read", map[string]any{"shmem_kind": "read"}); err != nil || res.IsError {
-		t.Errorf("hosted add_membership with shmem_kind: %+v %v", res, err)
+	if res, err := call(hostedSessionAs(t, "agent"), "a replicated read", map[string]any{"kind": "read"}); err != nil || res.IsError {
+		t.Errorf("hosted add_membership with kind=read: %+v %v", res, err)
 	}
 	got := storedKinds(t)
 	if _, ok := got["a planted read"]; ok {
@@ -268,6 +268,6 @@ func TestAddMembershipPayloadReservedMetaKey(t *testing.T) {
 		t.Error("the plain payload was not stored")
 	}
 	if got["a replicated read"] != "read" {
-		t.Errorf("hosted payload stored with shmem_kind %q, want read kept", got["a replicated read"])
+		t.Errorf("hosted payload stored with kind %q, want read kept", got["a replicated read"])
 	}
 }
