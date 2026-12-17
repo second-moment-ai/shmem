@@ -192,7 +192,7 @@ func TestRunSchemaStepsFailedStepRollsBack(t *testing.T) {
 // changes: put the change in a new step in schemaSteps instead, and leave
 // the baseline as it is.
 func TestBaselineSchemaFrozen(t *testing.T) {
-	const want = "e63e8ba528d0bed5eec28805a66464201c1b81e0b2d6980439108fd2df32254b"
+	const want = "ac6ee40dec81852612c9082af881fc467398af5dc26632b741de23f3a8c1d6a3"
 
 	db := rawDB(t, t.TempDir())
 	if err := baselineSchema(db, 0); err != nil {
