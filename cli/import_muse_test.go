@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -204,5 +205,71 @@ func TestImportMuse_ReadsHistoryPagesAndDropsOverlap(t *testing.T) {
 	})
 	if got := unifiedDBProjectCount(t, "muse-pages"); got != 4 {
 		t.Errorf("re-import as an array: %d facts, want 4", got)
+	}
+}
+
+func readMuseWatermark(t *testing.T, path string) museWatermark {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w museWatermark
+	if err := json.Unmarshal(data, &w); err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+// The importer, not the agent, keeps the watermark: it moves to the
+// highest seq handled once the facts are saved, never backwards, and an
+// agent-kept file in the old shape is folded in.
+func TestImportMuse_AdvancesWatermark(t *testing.T) {
+	_ = scratchRoot(t)
+	wm := filepath.Join(t.TempDir(), "watermark.json")
+	if err := os.WriteFile(wm, []byte(`{"chat_id":"chat-0","last_seq":7}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(p string, dry bool) error {
+		var err error
+		withSilencedStderr(t, func() {
+			err = runImportMuse(museImportOpts{paths: []string{p}, targetProject: "muse-wm", watermark: wm, dryRun: dry})
+		})
+		return err
+	}
+
+	// The developer item (seq 102) is skipped but still handled, so the
+	// watermark passes it.
+	p := writeMuseItems(t, "a.jsonl", museLines...)
+	if err := run(p, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := readMuseWatermark(t, wm); got.ChatID != "chat-0" {
+		t.Fatalf("a dry run rewrote the watermark: %+v", got)
+	}
+	if err := run(p, false); err != nil {
+		t.Fatal(err)
+	}
+	w := readMuseWatermark(t, wm)
+	if w.Chats["chat-1"].LastSeq != 103 || w.Chats["chat-0"].LastSeq != 7 || w.ChatID != "" {
+		t.Fatalf("watermark = %+v, want chat-1 at 103 and the old chat-0 entry kept", w)
+	}
+
+	// Re-sending older items doesn't move it back.
+	old := writeMuseItems(t, "old.jsonl", museLines[0])
+	if err := run(old, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := readMuseWatermark(t, wm).Chats["chat-1"].LastSeq; got != 103 {
+		t.Errorf("watermark moved back to %d", got)
+	}
+
+	// A failed import leaves it alone.
+	bad := writeMuseItems(t, "bad.jsonl", `{"chat_id":"chat-1","seq":500,"role":"user","occurred_at_ms":1767225600000,"content":"x"}`, `{"seq":`)
+	if err := run(bad, false); err == nil {
+		t.Fatal("want an error")
+	}
+	if got := readMuseWatermark(t, wm).Chats["chat-1"].LastSeq; got != 103 {
+		t.Errorf("a failed import moved the watermark to %d", got)
 	}
 }

@@ -217,3 +217,5 @@ Each item has these fields:
 | `content` | The message text |
 
 Each item becomes one fact, however long, with `imported_from=muse`, `conversation_id`, `seq`, `turn_id`, and an `import_key` of chat and sequence number. So an item imported twice, or in two overlapping pages, is stored once. `developer` items (scheduled-job deliveries, background handoffs, runtime notices) are skipped unless you pass `--include-system`. An item with an unknown role or no `occurred_at_ms` is skipped and counted, so one odd item doesn't stall a capture job. Invalid JSON, or an item with no `seq` or no chat, fails the whole import, since such an item can't be keyed. On a signed-in machine the new facts are pushed to your account, as live captures are.
+
+After the facts are saved, the import advances a per-chat watermark, `~/.shmem/muse/watermark.json` (`{"chats": {"<chat_id>": {"last_seq": N}}}`), to the highest `seq` it handled, never lowering it. The capture job reads it to know where to stop paging, and never writes it. A failed or `--dry-run` import leaves it alone. `--muse-watermark PATH` uses another file, and `--muse-watermark ""` none.

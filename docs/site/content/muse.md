@@ -20,16 +20,15 @@ Re-run it after upgrading shmem; it rewrites both connector files.
 
 Muse has no hooks and keeps no transcript on disk. Its chat history lives on Muse's side, behind an API only the agent can page, and only the agent can create scheduled jobs. So capture is a job the agent creates, every 5 minutes by default:
 
-1. Page the chat's history, newest first, back to the last sequence number it imported (`~/.shmem/muse/watermark.json`). If nothing is new, stop.
+1. Page the chat's history, newest first, back to the last sequence number shmem recorded for it in `~/.shmem/muse/watermark.json`. If nothing is new, stop.
 2. Save the pages it got, as-is, to `~/.shmem/muse/pending.json`.
-3. Run `shmem import --from muse --project muse-<chat name> ~/.shmem/muse/pending.json`.
-4. Save the new watermark.
+3. Run `shmem import --from muse --project muse-<chat name> ~/.shmem/muse/pending.json`, which saves the messages and then advances the watermark.
 
 The importer ([`--from muse`](../cli-import/#from-muse)) reads Muse's history pages directly. It keys each message by chat and sequence number and dates it from the message itself, so overlapping pages or a job that runs twice add nothing, and the memory shows when things were said, not when the job ran. It skips Muse's `developer` items (scheduled-job deliveries, background handoffs, runtime notices), which share the history stream but aren't the conversation. On a signed-in machine, imported messages queue for push to your account, as a hook's capture does.
 
 Each message is one fact, however long, so a fact never holds half a message. A capture job needs no separate `shmem push`: the import pushes its own writes.
 
-**Moving from an earlier capture script.** Before this importer, capture scripts rendered items to a transcript and imported it with `--from files` (which splits messages into chunks dated at import time) or `--from snapshot`. Those facts aren't keyed the way `--from muse` keys messages, so switching keeps the old copies alongside the new. To switch cleanly, delete the project (`shmem project delete muse-<chat name>`), reset `last_seq` in the watermark to 0, and run the backfill from the setup block. Muse keeps a chat's full history, so nothing is lost.
+**Moving from an earlier capture script.** Before this importer, capture scripts rendered items to a transcript and imported it with `--from files` (which splits messages into chunks dated at import time) or `--from snapshot`. Those facts aren't keyed the way `--from muse` keys messages, so switching keeps the old copies alongside the new. To switch cleanly, delete the project (`shmem project delete muse-<chat name>`), delete `~/.shmem/muse/watermark.json`, and run the backfill from the setup block. Muse keeps a chat's full history, so nothing is lost.
 
 ## Reading memory
 

@@ -179,6 +179,7 @@ func (s *unifiedImportSink) Close() error {
 	}
 	saveErr := s.memDB.Save()
 	closeErr := s.memDB.Close()
+	s.memDB = nil // closed: a later Close is a no-op
 	if saveErr != nil {
 		return saveErr
 	}

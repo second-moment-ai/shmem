@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,6 +37,7 @@ type museImportOpts struct {
 	includeDeveloper bool     // --include-system
 	dryRun           bool
 	targetProject    string
+	watermark        string // file to advance after a successful import; "" for none
 }
 
 // runImportMuse imports Muse chat items. Each item becomes one fact,
@@ -89,7 +91,10 @@ func runImportMuse(o museImportOpts) error {
 	if len(facts) == 0 {
 		fmt.Fprintf(os.Stderr, "No Muse messages to import (%d %s read).\n", len(items), plural(len(items), "item", "items"))
 		printMuseSkips(skips)
-		return nil
+		if o.dryRun {
+			return nil
+		}
+		return advanceMuseWatermark(o.watermark, items, o.chatID)
 	}
 
 	sink, _, err := openKeyedImportSink(o.dryRun, "muse:")
@@ -108,9 +113,96 @@ func runImportMuse(o museImportOpts) error {
 			newCount, plural(newCount, "message", "messages"), shmemProject, dupeCount)
 		return nil
 	}
+	// The watermark moves only once the facts are saved: a run that dies
+	// before this re-sends its items, which the import keys absorb.
+	if err := sink.Close(); err != nil {
+		return fmt.Errorf("save: %w", err)
+	}
 	fmt.Fprintf(os.Stderr, "Done: %d Muse %s imported, %d already stored, into project %q\n",
 		newCount, plural(newCount, "message", "messages"), dupeCount, shmemProject)
 	printMuseSkips(skips)
+	return advanceMuseWatermark(o.watermark, items, o.chatID)
+}
+
+// museWatermark is the capture job's paging state, kept by the importer:
+// per chat, the highest seq it has handled (stored, already stored, or
+// deliberately skipped). The agent reads it to know where to stop paging;
+// it only ever writes items, so it can't leave the watermark wrong. A
+// watermark.json the agent kept itself ({"chat_id", "last_seq"}) is read
+// as that chat's entry.
+type museWatermark struct {
+	Chats map[string]museChatMark `json:"chats"`
+	// The agent-kept form, read once and folded into Chats.
+	ChatID  string `json:"chat_id,omitempty"`
+	LastSeq int64  `json:"last_seq,omitempty"`
+}
+
+type museChatMark struct {
+	LastSeq int64 `json:"last_seq"`
+}
+
+// advanceMuseWatermark raises each chat's last_seq in path to the highest
+// seq among items, never lowering it, and prints each chat's new value.
+func advanceMuseWatermark(path string, items []museItem, defaultChat string) error {
+	if path == "" || len(items) == 0 {
+		return nil
+	}
+	var w museWatermark
+	if data, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(data, &w); err != nil {
+			return fmt.Errorf("read watermark %s: %w", path, err)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("read watermark %s: %w", path, err)
+	}
+	if w.Chats == nil {
+		w.Chats = map[string]museChatMark{}
+	}
+	if w.ChatID != "" {
+		if w.LastSeq > w.Chats[w.ChatID].LastSeq {
+			w.Chats[w.ChatID] = museChatMark{LastSeq: w.LastSeq}
+		}
+		w.ChatID, w.LastSeq = "", 0
+	}
+	moved := map[string]bool{}
+	for _, it := range items {
+		chat := strings.TrimSpace(it.ChatID)
+		if chat == "" {
+			chat = strings.TrimSpace(defaultChat)
+		}
+		if chat == "" || it.Seq == nil {
+			continue
+		}
+		if *it.Seq > w.Chats[chat].LastSeq {
+			w.Chats[chat] = museChatMark{LastSeq: *it.Seq}
+			moved[chat] = true
+		}
+	}
+	if len(moved) == 0 {
+		return nil
+	}
+	data, err := json.MarshalIndent(w, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
+		return fmt.Errorf("write watermark: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("write watermark: %w", err)
+	}
+	chats := make([]string, 0, len(moved))
+	for c := range moved {
+		chats = append(chats, c)
+	}
+	sort.Strings(chats)
+	for _, c := range chats {
+		fmt.Fprintf(os.Stderr, "  Watermark: chat %s last_seq %d (%s)\n", c, w.Chats[c].LastSeq, tildePath(path))
+	}
 	return nil
 }
 

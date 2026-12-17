@@ -38,6 +38,7 @@ func newImportCmd() *cobra.Command {
 	var agwLimit int
 	var agwIncludeSystem bool
 	var museChat string
+	var museWatermarkPath string
 
 	cmd := &cobra.Command{
 		Use:   "import",
@@ -244,7 +245,11 @@ Examples:
 			case "snapshot":
 				return runImportSnapshot(args, targetProject, dryRun)
 			case "muse":
-				return runImportMuse(museImportOpts{paths: args, chatID: museChat, includeDeveloper: agwIncludeSystem, dryRun: dryRun, targetProject: targetProject})
+				wm := museWatermarkPath
+				if !cmd.Flags().Changed("muse-watermark") {
+					wm = filepath.Join(museStateDir(), "watermark.json")
+				}
+				return runImportMuse(museImportOpts{paths: args, chatID: museChat, includeDeveloper: agwIncludeSystem, dryRun: dryRun, targetProject: targetProject, watermark: wm})
 			case "github":
 				return runImportGithub(ghRepos, ghOrg, sinceStr, dryRun, targetProject, ghPerRepo)
 			case "":
@@ -272,6 +277,7 @@ Examples:
 	cmd.Flags().IntVar(&agwLimit, "limit", 0, "Stop after this many request-log rows, 0 for all (--from agentgateway)")
 	cmd.Flags().BoolVar(&agwIncludeSystem, "include-system", false, "Import system-role messages too: agentgateway system prompts, which repeat on every call, or Muse developer items (job deliveries, handoffs, runtime notices). Off by default (--from agentgateway, muse)")
 	cmd.Flags().StringVar(&museChat, "muse-chat", "", "Chat id for Muse items that carry no chat_id (--from muse)")
+	cmd.Flags().StringVar(&museWatermarkPath, "muse-watermark", "", "Watermark file the import advances per chat; empty for none (--from muse; default ~/.shmem/muse/watermark.json)")
 
 	cmd.Flags().StringArrayVar(&ghRepos, "repo", nil, "Restrict import to repo(s) in OWNER/REPO form; can be repeated (--from github)")
 	cmd.Flags().StringVar(&ghOrg, "org", "", "Restrict import to all repos in this organization (--from github)")
