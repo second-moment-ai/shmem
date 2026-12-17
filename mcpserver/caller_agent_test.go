@@ -98,17 +98,25 @@ func storedKinds(t *testing.T) map[string]string {
 // agent's write that sets one and stores nothing, with or without a
 // dedup_key, while replicate_memory (sync pushing a stored fact) carries
 // them. A sync push through add_memory from a client older than
-// replicate_memory still goes through (legacySyncPush).
+// replicate_memory still goes through (legacySyncPush), but only with a
+// dedup_key: a write without one from a session with that client's name
+// is refused like an agent's.
 func TestAddMemoryRejectsReservedMetaKey(t *testing.T) {
 	localInstall(t)
 	agent := hostedSessionAs(t, "agent")
-	for _, args := range []map[string]any{
-		{"content": "spoofed read", "metadata": map[string]any{"shmem_kind": "read"}},
-		{"content": "spoofed read with a key", "dedup_key": "k0", "metadata": map[string]any{"shmem_kind": "read"}},
+	legacy := hostedSessionAs(t, remotedb.DefaultClientName)
+	refused := []string{"spoofed read", "spoofed read with a key", "spoofed read from a legacy name"}
+	for _, c := range []struct {
+		cs   *mcp.ClientSession
+		args map[string]any
+	}{
+		{agent, map[string]any{"content": refused[0], "metadata": map[string]any{"shmem_kind": "read"}}},
+		{agent, map[string]any{"content": refused[1], "dedup_key": "k0", "metadata": map[string]any{"shmem_kind": "read"}}},
+		{legacy, map[string]any{"content": refused[2], "metadata": map[string]any{"shmem_kind": "read"}}},
 	} {
-		res, err := agent.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_memory", Arguments: args})
+		res, err := c.cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_memory", Arguments: c.args})
 		if err == nil && !res.IsError || !strings.Contains(toolError(res, err), "reserved for shmem") {
-			t.Fatalf("add_memory %v: %+v %v, want a reserved-key error", args, res, err)
+			t.Fatalf("add_memory %v: %+v %v, want a reserved-key error", c.args, res, err)
 		}
 	}
 	for _, c := range []struct {
@@ -116,7 +124,7 @@ func TestAddMemoryRejectsReservedMetaKey(t *testing.T) {
 		tool, client string
 	}{
 		{agent, "replicate_memory", "agent"},
-		{hostedSessionAs(t, remotedb.DefaultClientName), "add_memory", remotedb.DefaultClientName},
+		{legacy, "add_memory", remotedb.DefaultClientName},
 	} {
 		content := "a read pushed by " + c.tool + " from " + c.client
 		res, err := c.cs.CallTool(context.Background(), &mcp.CallToolParams{Name: c.tool, Arguments: map[string]any{
@@ -127,7 +135,7 @@ func TestAddMemoryRejectsReservedMetaKey(t *testing.T) {
 		}
 	}
 	got := storedKinds(t)
-	for _, c := range []string{"spoofed read", "spoofed read with a key"} {
+	for _, c := range refused {
 		if _, ok := got[c]; ok {
 			t.Errorf("refused write %q was stored", c)
 		}
@@ -143,19 +151,27 @@ func TestAddMemoryRejectsReservedMetaKey(t *testing.T) {
 // shmem_ key refuses the whole call, dedup_key or not, so nothing in it
 // is stored, while replicate_memory_batch (a first upload or shmem push
 // --all) carries them, as add_memory_batch does for an older client's
-// sync push.
+// sync push, whose entries carry a dedup_key; an entry without one is
+// refused even from a session with that client's name.
 func TestAddMemoryBatchRejectsReservedMetaKey(t *testing.T) {
 	localInstall(t)
 	agent := hostedSessionAs(t, "agent")
-	for _, entry := range []map[string]any{
-		{"content": "spoofed read", "metadata": map[string]any{"shmem_kind": "read"}},
-		{"content": "spoofed read with a key", "dedup_key": "k0", "metadata": map[string]any{"shmem_kind": "read"}},
+	legacy := hostedSessionAs(t, remotedb.DefaultClientName)
+	refused := []string{"an ordinary note", "spoofed read", "spoofed read with a key", "a legacy name's ordinary note", "spoofed read from a legacy name"}
+	for _, c := range []struct {
+		cs       *mcp.ClientSession
+		ordinary string
+		entry    map[string]any
+	}{
+		{agent, refused[0], map[string]any{"content": refused[1], "metadata": map[string]any{"shmem_kind": "read"}}},
+		{agent, refused[0], map[string]any{"content": refused[2], "dedup_key": "k0", "metadata": map[string]any{"shmem_kind": "read"}}},
+		{legacy, refused[3], map[string]any{"content": refused[4], "metadata": map[string]any{"shmem_kind": "read"}}},
 	} {
-		res, err := agent.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_memory_batch", Arguments: map[string]any{
-			"facts": []map[string]any{{"content": "an ordinary note"}, entry},
+		res, err := c.cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_memory_batch", Arguments: map[string]any{
+			"facts": []map[string]any{{"content": c.ordinary}, c.entry},
 		}})
 		if err == nil && !res.IsError {
-			t.Fatalf("add_memory_batch with %v: %+v, want a reserved-key error", entry, res)
+			t.Fatalf("add_memory_batch with %v: %+v, want a reserved-key error", c.entry, res)
 		}
 		if msg := toolError(res, err); !strings.Contains(msg, "reserved for shmem") || !strings.Contains(msg, "facts[1]") {
 			t.Errorf("error = %q, want the reserved-key error naming facts[1]", msg)
@@ -166,7 +182,7 @@ func TestAddMemoryBatchRejectsReservedMetaKey(t *testing.T) {
 		tool, client string
 	}{
 		{agent, "replicate_memory_batch", "agent"},
-		{hostedSessionAs(t, remotedb.DefaultClientName), "add_memory_batch", remotedb.DefaultClientName},
+		{legacy, "add_memory_batch", remotedb.DefaultClientName},
 	} {
 		content := "a read pushed by " + c.tool + " from " + c.client
 		res, err := c.cs.CallTool(context.Background(), &mcp.CallToolParams{Name: c.tool, Arguments: map[string]any{
@@ -177,7 +193,7 @@ func TestAddMemoryBatchRejectsReservedMetaKey(t *testing.T) {
 		}
 	}
 	got := storedKinds(t)
-	for _, c := range []string{"an ordinary note", "spoofed read", "spoofed read with a key"} {
+	for _, c := range refused {
 		if _, ok := got[c]; ok {
 			t.Errorf("%q from a refused batch was stored", c)
 		}
