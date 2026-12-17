@@ -5,8 +5,8 @@ import "strings"
 // Provenance stamps: metadata recorded on a captured fact describing where
 // it was captured. They belong to the fact's owner. They sync to the owner's
 // own server copy like any other metadata, but never travel with a shared
-// copy: they are not among the keys that cross accounts (see
-// store.Travels).
+// copy: they are not among the keys that cross accounts (see MetaTravelOf
+// in metakeys.go, read by store.TravelsEntry).
 const (
 	// StampPrefix starts every provenance stamp key.
 	StampPrefix = "stamp_"
