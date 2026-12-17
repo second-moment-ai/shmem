@@ -215,8 +215,8 @@ func TestGrokBuildPresent(t *testing.T) {
 	}
 }
 
-// A Grok-only setup signs in through shmem's MCP login tool: the reminder
-// looks for the server in Grok's own config.
+// Grok signs in through shmem's MCP login tool when it has the server: the
+// reminder looks in Grok's own config and in Claude Code's, which Grok loads.
 func TestAgentHasShmemMCP_Grok(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("GROK_HOME", home)
@@ -224,6 +224,14 @@ func TestAgentHasShmemMCP_Grok(t *testing.T) {
 	cwd := t.TempDir()
 	if agentHasShmemMCP("grok", cwd) {
 		t.Error("no config.toml, but the MCP server was reported wired")
+	}
+	// Grok loads Claude Code's MCP servers as well as its own.
+	claudeWired := t.TempDir()
+	if err := os.WriteFile(filepath.Join(claudeWired, ".mcp.json"), []byte(`{"mcpServers":{"shmem":{"command":"shmem-mcp"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !agentHasShmemMCP("grok", claudeWired) {
+		t.Error("shmem-mcp in Claude Code's config, which Grok loads, not found")
 	}
 	if err := wireGrokMCP("/usr/local/bin/shmem-mcp"); err != nil {
 		t.Fatal(err)
