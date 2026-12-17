@@ -253,16 +253,28 @@ func TestUptake_PriorActionsExcluded(t *testing.T) {
 	}
 }
 
-// A reply in the ask's own message was written before the answer
-// existed: its words are the agent's own, like any prior action.
-func TestUptake_SameMessagePriorExcluded(t *testing.T) {
-	s, _ := uptakeStore(t)
-	addUptakeFact(t, s, "S-plan", types.SourceLLM, "S", 200*time.Millisecond,
-		"I'll raise the watchdog throttle; first a look at memory.", map[string]string{types.MetaMessageID: "msg_ask"})
-	addAsk(t, s, "S", mcpAsk)
-	if _, err := s.db.Exec(`UPDATE facts SET metadata = json_set(metadata, '$.` + types.MetaMessageID + `', 'msg_ask') WHERE id = 'S-ask'`); err != nil {
+// setAskResponse gives session's ask fact its own transcript entry and
+// the model response the entry belongs to.
+func setAskResponse(t *testing.T, s *FactStore, session, msg, response string) {
+	t.Helper()
+	if _, err := s.db.Exec(`UPDATE facts SET metadata = json_set(metadata, '$.`+types.MetaMessageID+`', ?, '$.`+types.MetaResponseID+`', ?) WHERE id = ?`,
+		msg, response, session+"-ask"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A call in the ask's own model response was sent before the answer
+// existed, even when it finished after it: its words are the agent's
+// own, like any prior action. Claude Code writes each content block of a
+// response as its own transcript entry, so the call's message_id differs
+// from the ask's; the response id is what they share.
+func TestUptake_SameMessagePriorExcluded(t *testing.T) {
+	s, _ := uptakeStore(t)
+	addAsk(t, s, "S", mcpAsk)
+	setAskResponse(t, s, "S", "entry_ask", "resp_ask")
+	addUptakeFact(t, s, "S-plan", types.SourceTool, "S", 1500*time.Millisecond,
+		"[TodoWrite] raise the watchdog throttle; pin grpcurl",
+		map[string]string{types.MetaMessageID: "entry_plan", types.MetaResponseID: "resp_ask"})
 	addNext(t, s, "S", "[Edit] internal/net/net.go\nraise the watchdog throttle", "[Bash] go test ./...\nok", "Raised the throttle on the watchdog.")
 	if n := evaluate(t, s, "S"); n != 1 {
 		t.Fatalf("decided %d", n)
@@ -380,22 +392,21 @@ func TestUptake_FactFoundThroughHookRun(t *testing.T) {
 	}
 }
 
-// Calls made in the same assistant message as the ask were sent before
-// its answer existed: they are not next actions, however late they
-// finished.
+// Calls made in the same model response as the ask were sent before its
+// answer existed: they are not next actions, however late they finished.
+// Each is its own transcript entry (its own message_id); the response id
+// is what they share with the ask.
 func TestUptake_SameMessageNotNext(t *testing.T) {
 	s, _ := uptakeStore(t)
 	addAsk(t, s, "S", mcpAsk)
-	if _, err := s.db.Exec(`UPDATE facts SET metadata = json_set(metadata, '$.` + types.MetaMessageID + `', 'msg_ask') WHERE id = 'S-ask'`); err != nil {
-		t.Fatal(err)
-	}
+	setAskResponse(t, s, "S", "entry_ask", "resp_ask")
 	for i, c := range []string{"[Bash] grep -rn watchdog\ninternal/net/watchdog.go: throttle", "[Bash] go test ./internal/net/\nwatchdog throttle ok"} {
 		addUptakeFact(t, s, fmt.Sprintf("S-par%d", i), types.SourceTool, "S", time.Duration(2+i)*time.Second, c,
-			map[string]string{types.MetaMessageID: "msg_ask"})
+			map[string]string{types.MetaMessageID: fmt.Sprintf("entry_par%d", i), types.MetaResponseID: "resp_ask"})
 	}
 	for i, c := range []string{"[Bash] ls\nREADME.md", "[Bash] git status\nclean", "All done."} {
 		addUptakeFact(t, s, fmt.Sprintf("S-next%d", i), types.SourceTool, "S", time.Duration(5+i)*time.Second, c,
-			map[string]string{types.MetaMessageID: "msg_next"})
+			map[string]string{types.MetaMessageID: fmt.Sprintf("entry_next%d", i), types.MetaResponseID: "resp_next"})
 	}
 	if n := evaluate(t, s, "S"); n != 1 {
 		t.Fatalf("decided %d", n)
@@ -475,5 +486,27 @@ func TestUptake_CatchUpSharesOpenPace(t *testing.T) {
 	}
 	if sleeps != 1 {
 		t.Errorf("yielded %d times between two verdicts", sleeps)
+	}
+}
+
+// Facts captured before response ids are matched to the ask's response
+// by a shared message_id, as before.
+func TestUptake_SameMessageIDFallback(t *testing.T) {
+	s, _ := uptakeStore(t)
+	addAsk(t, s, "S", mcpAsk)
+	setAskResponse(t, s, "S", "msg_ask", "")
+	for i, c := range []string{"[Bash] grep -rn watchdog\ninternal/net/watchdog.go: throttle", "[Bash] go test ./internal/net/\nwatchdog throttle ok"} {
+		addUptakeFact(t, s, fmt.Sprintf("S-par%d", i), types.SourceTool, "S", time.Duration(2+i)*time.Second, c,
+			map[string]string{types.MetaMessageID: "msg_ask"})
+	}
+	for i, c := range []string{"[Bash] ls\nREADME.md", "[Bash] git status\nclean", "All done."} {
+		addUptakeFact(t, s, fmt.Sprintf("S-next%d", i), types.SourceTool, "S", time.Duration(5+i)*time.Second, c,
+			map[string]string{types.MetaMessageID: "msg_next"})
+	}
+	if n := evaluate(t, s, "S"); n != 1 {
+		t.Fatalf("decided %d", n)
+	}
+	if v, _ := uptakeOf(t, s, "S"); v != string(uptake.NotTaken) {
+		t.Errorf("uptake %q: the ask's own message counted as next actions", v)
 	}
 }

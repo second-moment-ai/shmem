@@ -226,13 +226,13 @@ func (s *FactStore) readAskTexts(a pendingAsk, now time.Time) (askTexts, error) 
 		return askTexts{decided: true, reason: uptake.ReasonNoAnswerFact}, nil
 	}
 
-	// Calls the agent made in the same message as the ask were sent
-	// before its answer existed, however late they finished.
-	var msg string
-	if err := s.db.QueryRow(`SELECT message_id FROM fact_message WHERE rid = ?`, rid).Scan(&msg); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return askTexts{}, fmt.Errorf("uptake: ask message: %w", err)
+	// Calls the agent made in the same model response as the ask were
+	// sent before its answer existed, however late they finished.
+	own, err := s.askResponse(rid)
+	if err != nil {
+		return askTexts{}, err
 	}
-	next, err := s.nextActions(session, msg, factTs, rid, window)
+	next, err := s.nextActions(session, own, factTs, rid, window)
 	if err != nil {
 		return askTexts{}, err
 	}
@@ -270,7 +270,7 @@ func (s *FactStore) readAskTexts(a pendingAsk, now time.Time) (askTexts, error) 
 		t.reason = uptake.ReasonNoCitedFacts
 		return t, nil
 	}
-	if t.in.Prior, err = s.priorActions(session, msg, factTs, rid, window); err != nil {
+	if t.in.Prior, err = s.priorActions(session, own, factTs, rid, window); err != nil {
 		return askTexts{}, err
 	}
 
@@ -321,25 +321,57 @@ func (s *FactStore) askFactRid(a pendingAsk, window int64) (int64, error) {
 	return rid, nil
 }
 
+// ownResponse identifies the model response an ask was made in: the
+// ask fact's response id (types.MetaResponseID), shared by every
+// transcript entry of the response, and its message_id, which only
+// facts captured from the same entry share. Either may be "".
+type ownResponse struct {
+	response, msg string
+}
+
+// askResponse reads the ask fact's ownResponse.
+func (s *FactStore) askResponse(rid int64) (ownResponse, error) {
+	var o ownResponse
+	err := s.db.QueryRow(`SELECT COALESCE(json_extract(CASE WHEN json_valid(f.metadata) THEN f.metadata END, '$.`+types.MetaResponseID+`'), ''),
+		COALESCE(m.message_id, '') FROM facts f LEFT JOIN fact_message m ON m.rid = f.rowid WHERE f.rowid = ?`, rid).Scan(&o.response, &o.msg)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return ownResponse{}, fmt.Errorf("uptake: ask message: %w", err)
+	}
+	return o, nil
+}
+
+// inOwnResponseSQL is true for a fact of the ask's own model response:
+// the same response id, or (facts captured before response ids) the same
+// message_id. Its args are ownResponse.args.
+const inOwnResponseSQL = `(? <> '' AND json_extract(CASE WHEN json_valid(f.metadata) THEN f.metadata END, '$.` + types.MetaResponseID + `') = ?
+	OR ? <> '' AND m.message_id = ?)`
+
+func (o ownResponse) args() []any { return []any{o.response, o.response, o.msg, o.msg} }
+
 // nextActions returns the content of the agent's next actions after the
 // ask's fact: up to uptake.NextActions replies and tool calls in its
-// session within the window, leaving out the facts agentActions does.
-func (s *FactStore) nextActions(session, msg string, factTs, rid, window int64) ([]string, error) {
+// session within the window, leaving out the facts agentActions does
+// and those of the ask's own response.
+func (s *FactStore) nextActions(session string, own ownResponse, factTs, rid, window int64) ([]string, error) {
+	args := append([]any{factTs, rid, factTs + window}, own.args()...)
 	return s.agentActions(`(s.ts_ms, s.rid) > (?, ?) AND s.ts_ms <= ?
-		AND (? = '' OR COALESCE(m.message_id, '') <> ?)`, `s.ts_ms, s.rid`,
-		uptake.NextActions, session, rid, factTs, rid, factTs+window, msg, msg)
+		AND NOT COALESCE(`+inOwnResponseSQL+`, 0)`, `s.ts_ms, s.rid`,
+		uptake.NextActions, session, rid, args...)
 }
 
 // priorActions returns the content of the agent's own replies and tool
 // calls before the ask's answer existed, latest first: up to
 // uptake.PriorActions within the window before the ask's fact, and those
-// of the ask's own message msg (written or sent before the answer,
-// whenever they finished), leaving out the facts agentActions does.
-// Their words are the agent's, not the answer's.
-func (s *FactStore) priorActions(session, msg string, factTs, rid, window int64) ([]string, error) {
+// of the ask's own response (written or sent before the answer, whenever
+// they finished), leaving out the facts agentActions does. Their words
+// are the agent's, not the answer's.
+func (s *FactStore) priorActions(session string, own ownResponse, factTs, rid, window int64) ([]string, error) {
+	args := []any{factTs, rid, factTs - window}
+	args = append(args, own.args()...)
+	args = append(args, factTs-window, factTs+window)
 	return s.agentActions(`((s.ts_ms, s.rid) < (?, ?) AND s.ts_ms >= ?
-		OR ? <> '' AND m.message_id = ? AND s.ts_ms BETWEEN ? AND ?)`, `s.ts_ms DESC, s.rid DESC`,
-		uptake.PriorActions, session, rid, factTs, rid, factTs-window, msg, msg, factTs-window, factTs+window)
+		OR `+inOwnResponseSQL+` AND s.ts_ms BETWEEN ? AND ?)`, `s.ts_ms DESC, s.rid DESC`,
+		uptake.PriorActions, session, rid, args...)
 }
 
 // agentActions returns up to max replies and tool calls of session that

@@ -140,6 +140,36 @@ func TestMessageFields_ThreeHookKinds(t *testing.T) {
 	}
 }
 
+// Claude Code writes each content block of a model response as its own
+// transcript entry: parallel tool calls have different uuids but share the
+// response's message.id, which a tool fact records as its response id.
+func TestMessageFields_ResponseID(t *testing.T) {
+	tp := filepath.Join(t.TempDir(), "sess.jsonl")
+	inResponse := func(e map[string]any, id string) map[string]any {
+		e["message"].(map[string]any)["id"] = id
+		return e
+	}
+	writeTreeTranscript(t, tp,
+		tUser("u1", "", "why is the burst clamp failing?"),
+		inResponse(tToolUse("a1", "u1", "toolu_ask"), "msg_resp1"),
+		inResponse(tToolUse("a2", "a1", "toolu_grep"), "msg_resp1"),
+		tResult("r1", "a1", "toolu_ask", "an answer"),
+		tResult("r2", "a2", "toolu_grep", "limiter.go"),
+		inResponse(tToolUse("a3", "r2", "toolu_edit"), "msg_resp2"),
+	)
+	for _, c := range []struct{ tool, msg, response string }{
+		{"toolu_ask", "a1", "msg_resp1"},
+		{"toolu_grep", "a2", "msg_resp1"},
+		{"toolu_edit", "a3", "msg_resp2"},
+	} {
+		got := messageFields(msgHookTool, caller.ClaudeCode, payloadJSON(map[string]any{
+			"transcript_path": tp, "tool_use_id": c.tool}), nil)
+		if got[types.MetaMessageID] != c.msg || got[types.MetaResponseID] != c.response {
+			t.Errorf("%s: message %q response %q, want %q %q", c.tool, got[types.MetaMessageID], got[types.MetaResponseID], c.msg, c.response)
+		}
+	}
+}
+
 // A subagent's hook names the session's transcript and its agent_id; its
 // entries are in subagents/agent-<id>.jsonl, and the meta file beside it
 // names the Agent call that spawned it.
