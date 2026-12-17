@@ -49,7 +49,7 @@ func LocalOnlyProjects() []string {
 // made to an empty stand-in would drop every other project's mark and
 // let those projects sync.
 func readLocalOnly() ([]string, error) {
-	data, ok, err := accountdb.ReadState(LocationOf(GetShmemRoot()), accountdb.Account, LocalOnlyState)
+	data, ok, err := accountdb.ReadState(LocationOf(GetShmemRoot()), LocalOnlyState)
 	if err != nil {
 		return nil, fmt.Errorf("read the local-only list: %w", err)
 	}
@@ -138,5 +138,5 @@ func SetLocalOnly(project string, on bool) error {
 	if err != nil {
 		return err
 	}
-	return accountdb.WriteState(LocationOf(GetShmemRoot()), accountdb.Account, LocalOnlyState, append(data, '\n'))
+	return accountdb.WriteState(LocationOf(GetShmemRoot()), LocalOnlyState, append(data, '\n'))
 }

@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 	"github.com/second-moment-ai/shmem/internal/accountdb"
-	"github.com/second-moment-ai/shmem/internal/permissions"
 	"io"
 	"os"
 	"os/exec"
@@ -26,10 +25,10 @@ func newMigrateCmd() *cobra.Command {
 		Short: "Bring this machine's memory up to the layout this version uses, now",
 		Long: `Brings what an older version of shmem left on disk into the database:
 the share log and staged nominations become tables of it, and so do your
-share rules, project list, grants and other account settings. Groups go
-to groups.db in your shmem directory. What belongs to this machine alone
-(the queue of unsent writes, sync state) stays in the files it is in, and
-so do your .env and .shmemignore.
+share rules, project list, grants and other account settings. What
+belongs to this machine alone (the queue of unsent writes, sync state)
+stays in the files it is in, and so do groups, your .env and
+.shmemignore.
 
 You don't need to run this. Every shmem command does the same when it
 first opens your memory; 'shmem upgrade' runs it so the first command
@@ -96,11 +95,6 @@ func accountStateNames(loc storeloc.Location) []string {
 	return names
 }
 
-// groupsStateNames is what goes to groups.db: a root's groups.
-func groupsStateNames() []string {
-	return []string{permissions.GroupsState}
-}
-
 // factsElsewhere returns the directory of the fact store SHMEM_DB_PATH
 // names, when that is not the account's own database (see
 // storeloc.Location.StoreFile), and the schema version it has. The
@@ -137,16 +131,7 @@ func runMigrate(w io.Writer, loc storeloc.Location, quiet bool) error {
 		return err
 	}
 	if !ok {
-		// A root with no memory of its own, such as a server's, which
-		// holds every account's groups: only those move.
-		in, err := accountdb.ImportState(loc, accountdb.Groups, groupsStateNames()...)
-		if err != nil {
-			return fmt.Errorf("migrate settings and state: %w", err)
-		}
-		switch {
-		case len(in) > 0:
-			fmt.Fprintf(w, "Migrated: imported %s. No memory store at %s.\n", stateFiles(len(in)), tildePath(loc.StoreFile()))
-		case !quiet:
+		if !quiet {
 			fmt.Fprintf(w, "No memory store at %s yet; nothing to migrate.\n", tildePath(loc.StoreFile()))
 		}
 		return nil
@@ -179,16 +164,9 @@ func runMigrate(w io.Writer, loc storeloc.Location, quiet bool) error {
 		}
 	}
 
-	var files []string
-	for _, scope := range []struct {
-		scope accountdb.Scope
-		names []string
-	}{{accountdb.Account, accountStateNames(loc)}, {accountdb.Groups, groupsStateNames()}} {
-		in, err := accountdb.ImportState(loc, scope.scope, scope.names...)
-		if err != nil {
-			return fmt.Errorf("migrate settings and state: %w", err)
-		}
-		files = append(files, in...)
+	files, err := accountdb.ImportState(loc, accountStateNames(loc)...)
+	if err != nil {
+		return fmt.Errorf("migrate settings and state: %w", err)
 	}
 	if len(files) > 0 {
 		did = append(did, "imported "+stateFiles(len(files)))
@@ -226,22 +204,7 @@ func runMigrateRevert(w io.Writer, loc storeloc.Location) error {
 		return err
 	}
 	if !ok {
-		// A root with no memory of its own (see runMigrate). Nothing
-		// here can carry the mark that stops this build bringing the
-		// files in again, so revert it with nothing running on it.
-		wrote, err := accountdb.RevertState(loc, accountdb.Groups)
-		if err != nil {
-			return fmt.Errorf("revert settings and state: %w", err)
-		}
-		if len(wrote) == 0 {
-			fmt.Fprintf(w, "No memory store at %s; nothing to revert.\n", tildePath(loc.StoreFile()))
-			return nil
-		}
-		if err := accountdb.RemoveGroups(loc.Root); err != nil {
-			return err
-		}
-		fmt.Fprintf(w, "Reverted: wrote %s back where older versions read them.\n", stateFiles(len(wrote)))
-		fmt.Fprintln(w, "This directory has no memory store to mark, so this version brings them in again the next time it runs here.")
+		fmt.Fprintf(w, "No memory store at %s; nothing to revert.\n", tildePath(loc.StoreFile()))
 		return nil
 	}
 	if v > store.CurrentSchemaVersion {
@@ -274,20 +237,12 @@ func runMigrateRevert(w io.Writer, loc storeloc.Location) error {
 			did = append(did, s.name)
 		}
 	}
-	files := 0
-	for _, scope := range []accountdb.Scope{accountdb.Account, accountdb.Groups} {
-		wrote, err := accountdb.RevertState(loc, scope)
-		if err != nil {
-			return fmt.Errorf("revert settings and state: %w", err)
-		}
-		files += len(wrote)
+	wrote, err := accountdb.RevertState(loc)
+	if err != nil {
+		return fmt.Errorf("revert settings and state: %w", err)
 	}
-	if files > 0 {
-		did = append(did, stateFiles(files))
-	}
-	// The groups have gone back to groups.json.
-	if err := accountdb.RemoveGroups(loc.Root); err != nil {
-		return err
+	if len(wrote) > 0 {
+		did = append(did, stateFiles(len(wrote)))
 	}
 	if v < store.CurrentSchemaVersion && len(did) == 0 {
 		fmt.Fprintln(w, "This memory store is already in the older layout; nothing to revert.")

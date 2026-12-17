@@ -523,7 +523,7 @@ func (w e2eWorld) dropLocalGrantMirror(t *testing.T) {
 	if _, ok, err := projects.ReadAccountStateAt(root, grants); err != nil || !ok {
 		t.Fatalf("setup: no local grant mirror to drop: %v, %v", ok, err)
 	}
-	if err := accountdb.DeleteState(projects.LocationOf(root), accountdb.Account, grants); err != nil {
+	if err := accountdb.DeleteState(projects.LocationOf(root), grants); err != nil {
 		t.Fatal(err)
 	}
 }

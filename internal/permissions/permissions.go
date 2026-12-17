@@ -132,7 +132,7 @@ func grantsState(projectPath string) (storeloc.Location, string) {
 // not inherit them.
 func DropProjectPermissions(projectPath string) error {
 	loc, name := grantsState(projectPath)
-	if err := accountdb.DeleteState(loc, accountdb.Account, name); err != nil {
+	if err := accountdb.DeleteState(loc, name); err != nil {
 		return fmt.Errorf("remove permissions: %w", err)
 	}
 	return nil
@@ -144,7 +144,7 @@ func DropProjectPermissions(projectPath string) error {
 // shared as the project was, never one shared by accident.
 func MoveProjectPermissions(oldPath, newPath string) error {
 	loc, name := grantsState(oldPath)
-	data, ok, err := accountdb.ReadState(loc, accountdb.Account, name)
+	data, ok, err := accountdb.ReadState(loc, name)
 	if err != nil {
 		return fmt.Errorf("read permissions: %w", err)
 	}
@@ -152,7 +152,7 @@ func MoveProjectPermissions(oldPath, newPath string) error {
 		return nil
 	}
 	newLoc, newName := grantsState(newPath)
-	if err := accountdb.WriteState(newLoc, accountdb.Account, newName, data); err != nil {
+	if err := accountdb.WriteState(newLoc, newName, data); err != nil {
 		return fmt.Errorf("move permissions: %w", err)
 	}
 	return DropProjectPermissions(oldPath)
@@ -163,7 +163,7 @@ func MoveProjectPermissions(oldPath, newPath string) error {
 // Legacy single-group files are normalized into the Grants list.
 func LoadProjectPermissions(projectPath string) (*ProjectPermissions, error) {
 	loc, name := grantsState(projectPath)
-	data, ok, err := accountdb.ReadState(loc, accountdb.Account, name)
+	data, ok, err := accountdb.ReadState(loc, name)
 	if err != nil {
 		return nil, fmt.Errorf("read permissions: %w", err)
 	}
@@ -204,7 +204,7 @@ func SaveProjectPermissions(projectPath string, pp *ProjectPermissions) error {
 		return fmt.Errorf("marshal permissions: %w", err)
 	}
 	loc, name := grantsState(projectPath)
-	return accountdb.WriteState(loc, accountdb.Account, name, append(data, '\n'))
+	return accountdb.WriteState(loc, name, append(data, '\n'))
 }
 
 // UserRegistry maps usernames to their filesystem root paths.

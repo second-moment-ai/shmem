@@ -21,13 +21,13 @@ const (
 var StateNames = []string{sharingState, rulesState, scanState, deliveredState, replayState}
 
 func readState(root, name string) ([]byte, bool, error) {
-	return accountdb.ReadState(projects.LocationOf(root), accountdb.Account, name)
+	return accountdb.ReadState(projects.LocationOf(root), name)
 }
 
 func writeState(root, name string, data []byte) error {
-	return accountdb.WriteState(projects.LocationOf(root), accountdb.Account, name, data)
+	return accountdb.WriteState(projects.LocationOf(root), name, data)
 }
 
 func deleteState(root, name string) error {
-	return accountdb.DeleteState(projects.LocationOf(root), accountdb.Account, name)
+	return accountdb.DeleteState(projects.LocationOf(root), name)
 }
