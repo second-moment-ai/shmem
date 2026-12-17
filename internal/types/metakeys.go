@@ -195,6 +195,7 @@ var metaRegistry = []MetaKey{
 	{Key: MetaParentMessageID, Class: MetaReservedKey},
 	{Key: MetaToolUseID, Class: MetaReservedKey},
 	{Key: MetaParentToolUseID, Class: MetaReservedKey},
+	{Key: MetaResponseID, Class: MetaReservedKey},
 	{Key: MetaPromptHash, Class: MetaReservedKey},
 	{Key: MetaReplyHash, Class: MetaReservedKey},
 	{Key: MetaParentFactID, Class: MetaReservedKey},
