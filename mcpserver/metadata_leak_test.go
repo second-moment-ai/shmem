@@ -208,3 +208,37 @@ func TestCrossUserWriteKeepsOnlyTravellingMetadata(t *testing.T) {
 		t.Errorf("travelling keys and identity should be kept: %v", meta)
 	}
 }
+
+// Replication into another account's project (a write grant on it) keeps
+// only metadata that may cross accounts, as any write there does: no
+// shmem_ key is among it, so a teammate can't set a read label in the
+// owner's root. Single and batch writes alike.
+func TestCrossUserReplicationKeepsNoShmemKeys(t *testing.T) {
+	isolateProjectEnv(t)
+	l := newTestLLM()
+	writer := RequestScope{Owner: "sam", User: "taylor", CrossUser: true, Project: "team"}
+	meta := func() map[string]string {
+		return map[string]string{"shmem_kind": "read", "shmem_read_tool": "ask_memory", "kind": "note"}
+	}
+	single, batched := types.NewFactID(), types.NewFactID()
+	if _, err := AddMemoryFull(l, writer, "taylor's note in sam's project", "user", types.CallerIdentity{User: "taylor"},
+		meta(), string(single), "k1", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := AddMemoryBatch(l, writer, []BatchAddFact{{ID: string(batched), Content: "taylor's batched note", Source: "user", DedupKey: "k2", Metadata: meta()}},
+		types.CallerIdentity{User: "taylor"}); err != nil || out.Stored != 1 {
+		t.Fatalf("batch: %+v %v", out, err)
+	}
+	got, err := GetFactsSrv(l, RequestScope{Owner: "sam"}, []string{string(single), string(batched)})
+	if err != nil || len(got.Facts) != 2 {
+		t.Fatalf("get: %v %+v", err, got)
+	}
+	for _, f := range got.Facts {
+		if f.Metadata["shmem_kind"] != "" || f.Metadata["shmem_read_tool"] != "" {
+			t.Errorf("%q landed in sam's root with %v; want no shmem_ key", f.Content, f.Metadata)
+		}
+		if f.Metadata["kind"] != "note" {
+			t.Errorf("%q lost the writer's travelling kind: %v", f.Content, f.Metadata)
+		}
+	}
+}

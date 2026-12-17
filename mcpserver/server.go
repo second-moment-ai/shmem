@@ -2149,8 +2149,8 @@ type AddInput struct {
 	// fields, …) so the sharing data plane survives replication.
 	// Identity keys are ignored — the server stamps
 	// caller_user/caller_agent from the bearer token. Keys starting with
-	// shmem_ are refused unless the write is a replicated insert (see
-	// opMemoriesAdd).
+	// shmem_ are refused unless the write replicates a stored fact
+	// (replicate_memory; see opMemoriesAdd and legacySyncPush).
 	Metadata map[string]string `json:"metadata,omitempty" jsonschema:"Fact metadata markers; identity keys are server-stamped and ignored; keys starting with shmem_ are reserved for shmem"`
 
 	// AppProject is the Claude app project the agent is working in, as

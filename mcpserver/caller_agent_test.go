@@ -3,10 +3,13 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 )
 
 // With no SHMEM_CALLER_AGENT in its config, the server labels a write with
@@ -70,81 +73,149 @@ func TestAddMemoryMarksDefaultedSource(t *testing.T) {
 	}
 }
 
-// Metadata keys under shmem_ are shmem's own: add_memory refuses an
-// agent's write that sets one and stores nothing, while a replicated
-// insert (sync pushing a stored fact, with its dedup_key) carries them.
-func TestAddMemoryRejectsReservedMetaKey(t *testing.T) {
-	localInstall(t)
-	cs := localSession(t)
-	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_memory", Arguments: map[string]any{
-		"content": "spoofed read", "metadata": map[string]any{"shmem_kind": "read"},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !res.IsError || !strings.Contains(fmt.Sprint(res.Content[0]), "reserved for shmem") {
-		t.Fatalf("add_memory with shmem_kind: %+v, want a reserved-key error", res)
-	}
-	res, err = cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_memory", Arguments: map[string]any{
-		"content": "a pushed read", "dedup_key": "k1", "metadata": map[string]any{"shmem_kind": "read"},
-	}})
-	if err != nil || res.IsError {
-		t.Fatalf("replicated add_memory: %v %+v", err, res)
-	}
-	got := map[string]string{}
-	for _, f := range localFacts(t) {
-		got[f.Content] = f.Metadata["shmem_kind"]
-	}
-	if _, ok := got["spoofed read"]; ok {
-		t.Error("refused write was stored")
-	}
-	if got["a pushed read"] != "read" {
-		t.Errorf("replicated write: shmem_kind = %q, want read", got["a pushed read"])
-	}
-}
-
-// add_memory_batch holds the same line: an entry without a dedup_key
-// that sets a shmem_ key refuses the whole call, so nothing in it is
-// stored, while a batch whose shmem_ entries all carry a dedup_key (a
-// first upload or shmem push --all) goes through.
-func TestAddMemoryBatchRejectsReservedMetaKey(t *testing.T) {
-	localInstall(t)
-	cs := localSession(t)
-	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_memory_batch", Arguments: map[string]any{
-		"facts": []map[string]any{
-			{"content": "an ordinary note"},
-			{"content": "spoofed read", "metadata": map[string]any{"shmem_kind": "read"}},
-		},
-	}})
-	if err == nil && !res.IsError {
-		t.Fatalf("add_memory_batch with shmem_kind: %+v, want a reserved-key error", res)
-	}
+// toolError is the error text of a failed tool call, from either the
+// call's error or its error result.
+func toolError(res *mcp.CallToolResult, err error) string {
 	msg := fmt.Sprint(err)
 	if res != nil && len(res.Content) > 0 {
 		msg += fmt.Sprint(res.Content[0])
 	}
-	if !strings.Contains(msg, "reserved for shmem") || !strings.Contains(msg, "facts[1]") {
-		t.Errorf("error = %q, want the reserved-key error naming facts[1]", msg)
-	}
-	res, err = cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_memory_batch", Arguments: map[string]any{
-		"facts": []map[string]any{
-			{"content": "a pushed read", "dedup_key": "k1", "metadata": map[string]any{"shmem_kind": "read"}},
-		},
-	}})
-	if err != nil || res.IsError {
-		t.Fatalf("replicated add_memory_batch: %v %+v", err, res)
-	}
+	return msg
+}
+
+// storedKinds maps each stored fact's content to its shmem_kind.
+func storedKinds(t *testing.T) map[string]string {
+	t.Helper()
 	got := map[string]string{}
 	for _, f := range localFacts(t) {
 		got[f.Content] = f.Metadata["shmem_kind"]
 	}
-	if _, ok := got["an ordinary note"]; ok {
-		t.Error("a refused batch stored its other entries")
+	return got
+}
+
+// Metadata keys under shmem_ are shmem's own: add_memory refuses an
+// agent's write that sets one and stores nothing, with or without a
+// dedup_key, while replicate_memory (sync pushing a stored fact) carries
+// them. A sync push through add_memory from a client older than
+// replicate_memory still goes through (legacySyncPush).
+func TestAddMemoryRejectsReservedMetaKey(t *testing.T) {
+	localInstall(t)
+	agent := hostedSessionAs(t, "agent")
+	for _, args := range []map[string]any{
+		{"content": "spoofed read", "metadata": map[string]any{"shmem_kind": "read"}},
+		{"content": "spoofed read with a key", "dedup_key": "k0", "metadata": map[string]any{"shmem_kind": "read"}},
+	} {
+		res, err := agent.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_memory", Arguments: args})
+		if err == nil && !res.IsError || !strings.Contains(toolError(res, err), "reserved for shmem") {
+			t.Fatalf("add_memory %v: %+v %v, want a reserved-key error", args, res, err)
+		}
 	}
-	if _, ok := got["spoofed read"]; ok {
-		t.Error("refused entry was stored")
+	for _, c := range []struct {
+		cs           *mcp.ClientSession
+		tool, client string
+	}{
+		{agent, "replicate_memory", "agent"},
+		{hostedSessionAs(t, remotedb.DefaultClientName), "add_memory", remotedb.DefaultClientName},
+	} {
+		content := "a read pushed by " + c.tool + " from " + c.client
+		res, err := c.cs.CallTool(context.Background(), &mcp.CallToolParams{Name: c.tool, Arguments: map[string]any{
+			"content": content, "dedup_key": "k-" + c.tool, "metadata": map[string]any{"shmem_kind": "read"},
+		}})
+		if err != nil || res.IsError {
+			t.Fatalf("%s from %s: %v %+v", c.tool, c.client, err, res)
+		}
 	}
-	if got["a pushed read"] != "read" {
-		t.Errorf("replicated entry: shmem_kind = %q, want read", got["a pushed read"])
+	got := storedKinds(t)
+	for _, c := range []string{"spoofed read", "spoofed read with a key"} {
+		if _, ok := got[c]; ok {
+			t.Errorf("refused write %q was stored", c)
+		}
+	}
+	for _, c := range []string{"a read pushed by replicate_memory from agent", "a read pushed by add_memory from " + remotedb.DefaultClientName} {
+		if got[c] != "read" {
+			t.Errorf("%q: shmem_kind = %q, want read", c, got[c])
+		}
+	}
+}
+
+// add_memory_batch holds the same line: an agent's entry that sets a
+// shmem_ key refuses the whole call, dedup_key or not, so nothing in it
+// is stored, while replicate_memory_batch (a first upload or shmem push
+// --all) carries them, as add_memory_batch does for an older client's
+// sync push.
+func TestAddMemoryBatchRejectsReservedMetaKey(t *testing.T) {
+	localInstall(t)
+	agent := hostedSessionAs(t, "agent")
+	for _, entry := range []map[string]any{
+		{"content": "spoofed read", "metadata": map[string]any{"shmem_kind": "read"}},
+		{"content": "spoofed read with a key", "dedup_key": "k0", "metadata": map[string]any{"shmem_kind": "read"}},
+	} {
+		res, err := agent.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_memory_batch", Arguments: map[string]any{
+			"facts": []map[string]any{{"content": "an ordinary note"}, entry},
+		}})
+		if err == nil && !res.IsError {
+			t.Fatalf("add_memory_batch with %v: %+v, want a reserved-key error", entry, res)
+		}
+		if msg := toolError(res, err); !strings.Contains(msg, "reserved for shmem") || !strings.Contains(msg, "facts[1]") {
+			t.Errorf("error = %q, want the reserved-key error naming facts[1]", msg)
+		}
+	}
+	for _, c := range []struct {
+		cs           *mcp.ClientSession
+		tool, client string
+	}{
+		{agent, "replicate_memory_batch", "agent"},
+		{hostedSessionAs(t, remotedb.DefaultClientName), "add_memory_batch", remotedb.DefaultClientName},
+	} {
+		content := "a read pushed by " + c.tool + " from " + c.client
+		res, err := c.cs.CallTool(context.Background(), &mcp.CallToolParams{Name: c.tool, Arguments: map[string]any{
+			"facts": []map[string]any{{"content": content, "dedup_key": "k-" + c.tool, "metadata": map[string]any{"shmem_kind": "read"}}},
+		}})
+		if err != nil || res.IsError {
+			t.Fatalf("%s from %s: %v %+v", c.tool, c.client, err, res)
+		}
+	}
+	got := storedKinds(t)
+	for _, c := range []string{"an ordinary note", "spoofed read", "spoofed read with a key"} {
+		if _, ok := got[c]; ok {
+			t.Errorf("%q from a refused batch was stored", c)
+		}
+	}
+	for _, c := range []string{"a read pushed by replicate_memory_batch from agent", "a read pushed by add_memory_batch from " + remotedb.DefaultClientName} {
+		if got[c] != "read" {
+			t.Errorf("%q: shmem_kind = %q, want read", c, got[c])
+		}
+	}
+}
+
+// Sync reaches a server only over HTTP: a local stdio server's agents
+// don't see the replication tools, and its add_memory and
+// add_memory_batch refuse shmem_ keys even from a session named as an
+// older client's sync session.
+func TestReplicationToolsAreHostedOnly(t *testing.T) {
+	localInstall(t)
+	for hosted, want := range map[bool]bool{false: false, true: true} {
+		res, err := sessionAs(t, "agent", hosted).ListTools(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"replicate_memory", "replicate_memory_batch"} {
+			if got := slices.ContainsFunc(res.Tools, func(tl *mcp.Tool) bool { return tl.Name == name }); got != want {
+				t.Errorf("hosted=%v: %s listed = %v, want %v", hosted, name, got, want)
+			}
+		}
+	}
+	legacy := localSessionAs(t, remotedb.DefaultClientName)
+	res, err := legacy.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_memory", Arguments: map[string]any{
+		"content": "a push to a stdio server", "dedup_key": "k1", "metadata": map[string]any{"shmem_kind": "read"},
+	}})
+	if err == nil && !res.IsError || !strings.Contains(toolError(res, err), "reserved for shmem") {
+		t.Errorf("stdio add_memory from %s: %+v %v, want a reserved-key error", remotedb.DefaultClientName, res, err)
+	}
+	res, err = legacy.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_memory_batch", Arguments: map[string]any{
+		"facts": []map[string]any{{"content": "a batch push to a stdio server", "dedup_key": "k2", "metadata": map[string]any{"shmem_kind": "read"}}},
+	}})
+	if err == nil && !res.IsError || !strings.Contains(toolError(res, err), "reserved for shmem") {
+		t.Errorf("stdio add_memory_batch from %s: %+v %v, want a reserved-key error", remotedb.DefaultClientName, res, err)
 	}
 }
