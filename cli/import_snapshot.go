@@ -26,7 +26,7 @@ import (
 // whoever imports a snapshot owns what they import, and --project decides
 // where it lands. Metadata keys holding the exporting store's local state
 // are dropped too (see snapshotLocalKeys), as are the keys shmem stamps
-// itself (types.StampedMetaKey).
+// itself (types.StampedMetaKey) other than the provenance stamps.
 type snapshotRecord struct {
 	ID        string                     `json:"id"`
 	Content   string                     `json:"content"`
@@ -217,14 +217,19 @@ func parseSnapshot(r io.Reader, now time.Time) ([]types.Fact, snapshotStats, err
 
 // snapshotLocalKeys are metadata keys that describe the exporting store
 // rather than the fact, beyond the stamped keys of the metadata key
-// registry (types.StampedMetaKey: identity, replica markers, provenance
-// stamps, dedup and import keys), which snapshotMetadata drops too: the
-// fields an export copies of the fact's identity and placement, which the
-// importer decides. Carried over, a via marker would make the importer's
-// own facts look like someone else's replica (never pushed, shown as
-// foreign). A snapshot is the user's own data, so shmem's reserved keys
-// (a distilled fact's sources, the message tree, a read's label) are
-// kept; share events are skipped whole.
+// registry (types.StampedMetaKey: identity, replica markers, dedup and
+// import keys), which snapshotMetadata drops too: the fields an export
+// copies of the fact's identity and placement, which the importer
+// decides. Carried over, a via marker would make the importer's own facts
+// look like someone else's replica (never pushed, shown as foreign).
+//
+// The provenance stamps (stamp_repo, stamp_branch, …) are stamped keys
+// too, but they describe where the fact was captured, not the exporting
+// store, and nothing on import sets them again, so they are kept: a
+// cited answer still names the repo and branch an imported fact came
+// from. A snapshot is the user's own data, so shmem's reserved keys (a
+// distilled fact's sources, the message tree, a read's label) are kept
+// as well; share events are skipped whole.
 var snapshotLocalKeys = map[string]bool{
 	sync.UnsyncedProjectKey: true,
 	"id":                    true,
@@ -233,13 +238,14 @@ var snapshotLocalKeys = map[string]bool{
 	"remote_id":             true,
 }
 
-// snapshotMetadata keeps a record's string-valued metadata, minus the
-// stamped keys and snapshotLocalKeys. Fact metadata is string to string; other values
-// (numbers, objects) are dropped rather than failing the record.
+// snapshotMetadata keeps a record's string-valued metadata, minus
+// snapshotLocalKeys and the stamped keys other than the provenance
+// stamps. Fact metadata is string to string; other values (numbers,
+// objects) are dropped rather than failing the record.
 func snapshotMetadata(raw map[string]json.RawMessage) map[string]string {
 	meta := make(map[string]string, len(raw)+3)
 	for k, v := range raw {
-		if snapshotLocalKeys[k] || types.StampedMetaKey(k) {
+		if snapshotLocalKeys[k] || (types.StampedMetaKey(k) && !types.IsStampKey(k)) {
 			continue
 		}
 		var s string

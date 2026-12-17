@@ -46,7 +46,9 @@ import (
 // a sharing client's add_membership payload to a hosted server, and, for
 // one release, the sync pushes of clients from v0.3.52 and earlier
 // (mcpserver's legacySyncPush). Importing a snapshot of the user's own
-// store drops the stamped keys and keeps the rest (cli/import_snapshot.go).
+// store drops the stamped keys that describe the exporting store, keeps
+// the provenance stamps, which describe the fact and which nothing on
+// import sets again, and keeps the rest (cli/import_snapshot.go).
 //
 // Each entry also says whether the key travels with a fact into another
 // account's root (MetaTravel); internal/store's crossuser.go reads that.
