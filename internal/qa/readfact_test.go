@@ -10,7 +10,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
-// Ask leaves read facts (shmem_kind=read) out of the facts it answers from by
+// Ask leaves read facts (kind=read) out of the facts it answers from by
 // default: from recall, from identifier links (the reads share the
 // target's rare identifier), and from a self-question's sample of the
 // asker's facts. A filter on the label answers from the reads alone.
@@ -76,11 +76,11 @@ func TestAskExcludesReadFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(res.FactIDs) != len(reads) {
-		t.Errorf("shmem_kind=read: facts %v, want the %d reads", res.FactIDs, len(reads))
+		t.Errorf("kind=read: facts %v, want the %d reads", res.FactIDs, len(reads))
 	}
 	for _, id := range res.FactIDs {
 		if !reads[id] {
-			t.Errorf("shmem_kind=read: answered from non-read %s", id)
+			t.Errorf("kind=read: answered from non-read %s", id)
 		}
 	}
 }

@@ -8,13 +8,16 @@ import (
 )
 
 // Free keys and free values of kind pass unchanged, whoever wrote them: a
-// skill's kind and shmem_version, a capture integration's client.
+// skill's kind and shmem_version, a capture integration's client. The
+// read label's earlier key, shmem_kind, is the caller's for every value
+// but read, and the earlier read keys (shmem_read_tool, ...) are free.
 func TestCheckClientMetaKeepsFreeKeys(t *testing.T) {
 	for _, in := range []map[string]string{
 		nil, {},
 		{"kind": "feedback", "shmem_version": "0.3.52", "topic": "sync"},
 		{"kind": "bug-report", "client": "cowork", "shmem": "x", "my_shmem_key": "y"},
 		{"title": "t", "shared.branch": "dev", "stamp": "not a stamp", "kindness": "read"},
+		{"shmem_kind": "note", "shmem_read_tool": "ask_memory"},
 	} {
 		got, err := CheckClientMeta(in)
 		if err != nil {
@@ -32,7 +35,7 @@ func TestCheckClientMetaDropsStampedKeys(t *testing.T) {
 	in := map[string]string{
 		"caller_user": "mallory", "caller_agent": "x", "via": "wire", "replica": "1",
 		"author_stamp": "a@b", "stamp_repo": "github.com/acme/x", "stamp_host": "h",
-		"dedup_key": "k", "import_key": "i", "branch": "dev",
+		"dedup_key": "k", "import_key": "i", "snapshot_id": "s", "branch": "dev",
 	}
 	before := maps.Clone(in)
 	got, err := CheckClientMeta(in)
@@ -58,9 +61,13 @@ func TestCheckClientMetaRefusesReserved(t *testing.T) {
 		{map[string]string{"capture": "add_memory"}, []string{`key "capture"`}},
 		{map[string]string{"session_id": "s", "branch": "dev"}, []string{`key "session_id"`}},
 		{map[string]string{"distilled_from": "a,b", "edited_from": "c"}, []string{`key "distilled_from"`, `key "edited_from"`}},
-		{map[string]string{"shmem_kind": "read", "shmem_read_tool": "ask_memory"}, []string{`key "shmem_kind"`, `key "shmem_read_tool"`}},
+		{map[string]string{"kind": "read", "read_tool": "ask_memory"}, []string{`kind="read"`, `key "read_tool"`}},
+		{map[string]string{"read_query": "q", "read_returned": "a,b"}, []string{`key "read_query"`, `key "read_returned"`}},
 		{map[string]string{"kind": "read"}, []string{`kind="read"`}},
 		{map[string]string{"kind": "share-event", "event": "share"}, []string{`kind="share-event"`}},
+		// The store takes the label's earlier spelling as the label, so
+		// it is refused too, for as long as the store does.
+		{map[string]string{"shmem_kind": "read"}, []string{`shmem_kind="read"`}},
 		{map[string]string{"parent_fact_id": "x", "caller_user": "m"}, []string{`key "parent_fact_id"`}},
 	} {
 		got, err := CheckClientMeta(c.meta)
@@ -134,7 +141,7 @@ func TestMetaTravel(t *testing.T) {
 		{"replica", "1", TravelWire},
 		{"session_id", "s", TravelHome},
 		{"stamp_repo", "r", TravelHome},
-		{"shmem_kind", "read", TravelHome},
+		{"read_tool", "ask_memory", TravelHome},
 		{"client", "cowork", TravelHome},
 	} {
 		if got := MetaTravelOf(c.k, c.v); got != c.want {
@@ -163,7 +170,7 @@ func TestMetaRegistryNamesTypesKeys(t *testing.T) {
 		MetaNarrated: MetaReservedKey, MetaSubagentID: MetaReservedKey, MetaTranscriptPath: MetaReservedKey,
 		MetaMessageID: MetaReservedKey, MetaParentMessageID: MetaReservedKey, MetaToolUseID: MetaReservedKey,
 		MetaParentToolUseID: MetaReservedKey, MetaPromptHash: MetaReservedKey, MetaReplyHash: MetaReservedKey,
-		MetaParentFactID: MetaReservedKey, MetaKind: MetaReservedValue,
+		MetaParentFactID: MetaReservedKey, MetaKind: MetaReservedValue, MetaSnapshotID: MetaStamped,
 	} {
 		if e, _ := LookupMetaKey(k); e.Class != class {
 			t.Errorf("%s: class %d, want %d", k, e.Class, class)

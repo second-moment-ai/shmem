@@ -1,7 +1,9 @@
 package store
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,31 +15,120 @@ import (
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
-// readKindFacts are captures from before reads were labelled: which are
-// reads, and the metadata each was written with.
+// readKindFacts are captures from before reads were labelled, or from a
+// development build that labelled them under the label's earlier key
+// (oldReadKey): which are reads, and the metadata each was written with.
 var readKindFacts = []struct {
 	id, content string
 	meta        map[string]string
 	read        bool // labelled by the backfill
+	// raw, when set, replaces the metadata column as stored, for
+	// metadata no write produces today: empty, or not a JSON object.
+	raw *string
 }{
-	{"mcp-ask", "[mcp__shmem__ask_memory] {\"question\":\"what did we decide?\"}\nWe decided to ship.", map[string]string{"session_id": "S"}, true},
-	{"mcp-recall", "[mcp__abc123__recall_memory] {\"query\":\"deploy\"}\n[1] a fact", nil, true},
-	{"gateway", "[shmem_ask_memory] {\"question\":\"q\"}\nanswer", map[string]string{}, true},
-	{"bash-query", "[Bash] cd sub && shmem query deploy\n[1] a fact about deploys", map[string]string{"session_id": "S"}, true},
-	{"bash-exe", "[Bash] C:\\tools\\SHMEM.EXE ask \"why\"\nbecause", nil, true},
+	{"mcp-ask", "[mcp__shmem__ask_memory] {\"question\":\"what did we decide?\"}\nWe decided to ship.", map[string]string{"session_id": "S"}, true, nil},
+	{"mcp-recall", "[mcp__abc123__recall_memory] {\"query\":\"deploy\"}\n[1] a fact", nil, true, nil},
+	{"gateway", "[shmem_ask_memory] {\"question\":\"q\"}\nanswer", map[string]string{}, true, nil},
+	{"bash-query", "[Bash] cd sub && shmem query deploy\n[1] a fact about deploys", map[string]string{"session_id": "S"}, true, nil},
+	{"bash-exe", "[Bash] C:\\tools\\SHMEM.EXE ask \"why\"\nbecause", nil, true, nil},
 	// Stored prose that starts with the command is a note about shmem:
 	// the hook skipped typed commands before reads were labelled.
-	{"prose", "shmem ask what is the plan", nil, false},
-	// A user's own kind is theirs: the label goes beside it.
-	{"user-kind", "[mcp__shmem__ask_memory] {\"question\":\"q\"}\na", map[string]string{"kind": "note"}, true},
+	{"prose", "shmem ask what is the plan", nil, false, nil},
+	// A user's own kind is theirs: the label does not replace it.
+	{"user-kind", "[mcp__shmem__ask_memory] {\"question\":\"q\"}\na", map[string]string{"kind": "note"}, false, nil},
 	// Cline records an MCP call by server and tool, with no bracket after
 	// the tool, and the server need not be named shmem.
-	{"cline-mcp", "[use_mcp_tool] memory/ask_memory", nil, true},
+	{"cline-mcp", "[use_mcp_tool] memory/ask_memory", nil, true, nil},
 	// Not reads.
-	{"bash-grep", "[Bash] grep -rn shmem src\nsrc/a.go: shmem ask", nil, false},
-	{"mention", "we should make shmem ask faster", nil, false},
-	{"other-tool", "[mcp__shmem__add_memory] {\"content\":\"x\"}", nil, false},
-	{"plain", "the deploy runs on Fridays", map[string]string{"session_id": "S"}, false},
+	{"bash-grep", "[Bash] grep -rn shmem src\nsrc/a.go: shmem ask", nil, false, nil},
+	{"mention", "we should make shmem ask faster", nil, false, nil},
+	{"other-tool", "[mcp__shmem__add_memory] {\"content\":\"x\"}", nil, false, nil},
+	{"plain", "the deploy runs on Fridays", map[string]string{"session_id": "S"}, false, nil},
+	// Labelled by a development build under the earlier key, with the
+	// keys it wrote beside the label under their old names: a read
+	// whatever the content (a typed `shmem ask` the hook labelled, a
+	// gateway read), the earlier key is taken off, and the old names
+	// move to the current ones (readfact.OldKeys).
+	{"old-typed", "shmem ask what is the deploy plan", map[string]string{oldReadKey: "read",
+		"shmem_read_tool": "shmem ask", "shmem_read_query": "what is the deploy plan"}, true, nil},
+	{"old-mcp", "[mcp__shmem__recall_memory] {\"query\":\"q\"}", map[string]string{oldReadKey: "read", "session_id": "S",
+		"shmem_read_tool": "recall_memory", "shmem_read_query": "q", "shmem_read_returned": "id1,id2"}, true, nil},
+	// A current name the fact holds already is kept; the old one goes.
+	{"old-both", "[mcp__shmem__ask_memory] {\"question\":\"o\"}", map[string]string{oldReadKey: "read",
+		"shmem_read_tool": "ask_memory", "read_tool": "mine"}, true, nil},
+	// The earlier key beside a caller's kind: the kind is kept, so the
+	// fact is not a read, and the earlier key goes. It is what a write of
+	// the same fact gives today (readfact.LabelCapture): only a caller
+	// sets kind, never a capture, so the caller's word on what the fact
+	// is stands, as it does for a read capture given a kind.
+	{"old-user-kind", "shmem ask about the reading list", map[string]string{oldReadKey: "read", "kind": "note"}, false, nil},
+	// Another value of the earlier key was never shmem's label, and the
+	// old names beside it are a caller's free keys.
+	{"old-other", "notes on shmem", map[string]string{oldReadKey: "note", "shmem_read_tool": "mine"}, false, nil},
+	// Metadata that is empty, or set but not a JSON object, in the same
+	// batch as the reads: it must not fail the batch. An empty one gets
+	// the label; one that is not an object is left as it was.
+	{"empty-meta", "[mcp__shmem__ask_memory] {\"question\":\"e\"}\ne", nil, true, ptr("")},
+	{"bad-meta", "[mcp__shmem__ask_memory] {\"question\":\"b\"}\nb", nil, false, ptr("not json")},
+	{"array-meta", "[mcp__shmem__recall_memory] {}\nr", nil, false, ptr(`["shmem_kind","read"]`)},
+	{"bad-meta-plain", "the deploy runs on Mondays", nil, false, ptr("{oops")},
+}
+
+func ptr(s string) *string { return &s }
+
+// relabelled returns the metadata a fact written with meta should hold
+// once the read label is moved off its earlier key, beside the label
+// itself: as written, or, where meta holds the earlier label, without it
+// and with the keys a development build wrote beside it under their
+// current names (readfact.OldKeys), a current name already set kept.
+func relabelled(meta map[string]string) map[string]string {
+	want := maps.Clone(meta)
+	if meta[oldReadKey] != readfact.Kind {
+		return want
+	}
+	delete(want, oldReadKey)
+	for _, k := range readfact.OldKeys {
+		if v, ok := want[k.Old]; ok {
+			if _, has := want[k.New]; !has {
+				want[k.New] = v
+			}
+			delete(want, k.Old)
+		}
+	}
+	return want
+}
+
+// checkRelabelled checks that got, the metadata of a fact written with
+// meta, holds what relabelled says, and none of the keys it takes off.
+func checkRelabelled(t *testing.T, id string, meta, got map[string]string) {
+	t.Helper()
+	want := relabelled(meta)
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s: metadata %s = %q, want %q (metadata %v)", id, k, got[k], v, got)
+		}
+	}
+	for k := range meta {
+		if _, kept := want[k]; !kept {
+			if _, ok := got[k]; ok {
+				t.Errorf("%s: metadata %v, want %s taken off", id, got, k)
+			}
+		}
+	}
+}
+
+// labelSQL is the condition that a fact in facts carries the read label
+// itself, under kind (readKindSQL holds for the earlier key too).
+var labelSQL = types.MetaKeyExpr("facts.metadata", readfact.Key) + ` = '` + readfact.Kind + `'`
+
+// unlabelReads takes the read label the writes put on off every fact in
+// s; a kind with any other value stays.
+func unlabelReads(t *testing.T, s *FactStore) {
+	t.Helper()
+	if _, err := s.db.Exec(`UPDATE facts SET metadata = NULLIF(json_remove(metadata, '$."` + readfact.Key + `"'), '{}')
+		WHERE ` + labelSQL); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // rescheduleReadKind closes s and makes the next open of dir run the
@@ -45,12 +136,9 @@ var readKindFacts = []struct {
 // takes off the labels the writes put on, then forgets the backfill.
 func rescheduleReadKind(t *testing.T, s *FactStore) {
 	t.Helper()
-	if _, err := s.db.Exec(`UPDATE facts SET metadata = NULLIF(json_remove(metadata, '$."` + readfact.Key + `"'), '{}')
-		WHERE json_valid(metadata) AND json_extract(metadata, '$."` + readfact.Key + `"') IS NOT NULL`); err != nil {
-		t.Fatal(err)
-	}
+	unlabelReads(t, s)
 	var labelled int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM facts WHERE ` + fmt.Sprintf(readKindSQL, "facts")).Scan(&labelled); err != nil || labelled != 0 {
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM facts WHERE ` + labelSQL).Scan(&labelled); err != nil || labelled != 0 {
 		t.Fatalf("%d facts still labelled after stripping (%v)", labelled, err)
 	}
 	if _, err := s.db.Exec(`DROP TABLE ` + readKindResumeTable); err != nil {
@@ -71,6 +159,21 @@ func storeWithUnlabelledReads(t *testing.T) string {
 			Timestamp: sessionBase.Add(time.Duration(i) * time.Minute), Metadata: f.meta}); err != nil {
 			t.Fatal(err)
 		}
+		raw := f.raw
+		if raw == nil && f.meta[oldReadKey] != "" {
+			// Stored as a development build wrote it, past the
+			// write's own labelling (readfact.LabelCapture).
+			b, err := json.Marshal(f.meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw = ptr(string(b))
+		}
+		if raw != nil {
+			if _, err := s.db.Exec(`UPDATE facts SET metadata = ? WHERE id = ?`, *raw, f.id); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	rescheduleReadKind(t, s)
 	return dir
@@ -85,10 +188,10 @@ func readKindPending(t *testing.T, s *FactStore) bool {
 	return pending
 }
 
-// The open after an upgrade labels earlier reads, MCP and shell alike, and
-// leaves every other fact as it was. The rest of a read's metadata,
-// a user's kind included, survives, it stays findable by keyword, and the
-// backfill is recorded as done.
+// The open after an upgrade labels earlier reads, MCP and shell alike,
+// moves the label off its earlier key, and leaves every other fact as it
+// was. The rest of a fact's metadata, a user's kind included, survives,
+// a read stays findable by keyword, and the backfill is recorded as done.
 func TestReadKindBackfill_LabelsReads(t *testing.T) {
 	dir := storeWithUnlabelledReads(t)
 	s, err := Open(dir)
@@ -104,13 +207,18 @@ func TestReadKindBackfill_LabelsReads(t *testing.T) {
 		if got := readfact.IsRead(f.Metadata); got != want.read {
 			t.Errorf("%s: labelled read = %v, want %v (metadata %v)", want.id, got, want.read, f.Metadata)
 		}
-		for k, v := range want.meta {
-			if f.Metadata[k] != v {
-				t.Errorf("%s: metadata %s = %q, want %q kept", want.id, k, f.Metadata[k], v)
-			}
-		}
+		checkRelabelled(t, want.id, want.meta, f.Metadata)
 		if f.Content != want.content {
 			t.Errorf("%s: content changed", want.id)
+		}
+		if want.raw != nil && !want.read {
+			var stored string
+			if err := s.db.QueryRow(`SELECT IFNULL(metadata, '') FROM facts WHERE id = ?`, want.id).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if stored != *want.raw {
+				t.Errorf("%s: metadata %q became %q, want it left as it was", want.id, *want.raw, stored)
+			}
 		}
 	}
 	if readKindPending(t, s) {
@@ -167,14 +275,220 @@ func TestReadKindBackfill_RunsOnce(t *testing.T) {
 	}
 }
 
+// A fact labelled under the earlier key that arrives after the store's
+// relabel has run (synced in or replicated from a machine still on a
+// development build) is labelled by the write itself, through Add and
+// AddBatch alike, whatever its content: a typed `shmem ask` is no read
+// capture by content. The earlier key goes, and a caller's kind is kept
+// as at the backfill.
+func TestReadKind_EarlierLabelAtTheWrite(t *testing.T) {
+	s := newTestStore(t)
+	if readKindPending(t, s) {
+		t.Fatal("a new store's backfill is pending")
+	}
+	typed := "shmem ask what is the deploy plan"
+	if readfact.IsReadCapture(typed) {
+		t.Fatal("the typed read is a read capture by content: the test proves nothing")
+	}
+	old := func() map[string]string {
+		return map[string]string{oldReadKey: readfact.Kind, "shmem_read_tool": "shmem ask",
+			"shmem_read_query": "what is the deploy plan", "session_id": "S"}
+	}
+	if err := s.Add(types.Fact{ID: "one", Content: typed, Source: types.SourceTool,
+		Timestamp: sessionBase, Metadata: old()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddBatch([]types.Fact{
+		{ID: "batch", Content: typed, Source: types.SourceTool, Timestamp: sessionBase.Add(time.Minute), Metadata: old()},
+		{ID: "batch-kind", Content: typed, Source: types.SourceTool, Timestamp: sessionBase.Add(2 * time.Minute),
+			Metadata: map[string]string{oldReadKey: readfact.Kind, "kind": "note"}},
+		{ID: "batch-other", Content: "notes on shmem", Source: types.SourceTool, Timestamp: sessionBase.Add(3 * time.Minute),
+			Metadata: map[string]string{oldReadKey: "note", "shmem_read_tool": "mine"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		id   string
+		read bool
+		kept map[string]string
+	}{
+		{"one", true, map[string]string{"read_tool": "shmem ask", "read_query": "what is the deploy plan", "session_id": "S"}},
+		{"batch", true, map[string]string{"read_tool": "shmem ask", "read_query": "what is the deploy plan", "session_id": "S"}},
+		{"batch-kind", false, map[string]string{"kind": "note"}},
+		{"batch-other", false, map[string]string{oldReadKey: "note", "shmem_read_tool": "mine"}},
+	} {
+		f, err := s.Get(types.FactID(c.id))
+		if err != nil || f == nil {
+			t.Fatalf("get %s: %v", c.id, err)
+		}
+		if readfact.IsRead(f.Metadata) != c.read || readfact.Shareable(f.Metadata) == c.read {
+			t.Errorf("%s: metadata %v, want read=%v and shareable=%v", c.id, f.Metadata, c.read, !c.read)
+		}
+		for k, v := range c.kept {
+			if f.Metadata[k] != v {
+				t.Errorf("%s: metadata %v, want %s=%q kept", c.id, f.Metadata, k, v)
+			}
+		}
+		if c.kept[oldReadKey] == "" {
+			for _, k := range []string{oldReadKey, "shmem_read_tool", "shmem_read_query"} {
+				if _, ok := f.Metadata[k]; ok {
+					t.Errorf("%s: metadata %v, want %s off with the earlier label", c.id, f.Metadata, k)
+				}
+			}
+		}
+	}
+	reads, err := s.ReadFactIDs([]types.FactID{"one", "batch", "batch-kind", "batch-other"})
+	if err != nil || len(reads) != 2 || !reads["one"] || !reads["batch"] {
+		t.Errorf("ReadFactIDs = %v, %v; want one and batch", reads, err)
+	}
+}
+
+// A read a process still on a development build writes straight to the
+// store after the backfill is done (its own sync pull or capture, which
+// label it under the earlier key only) is a read to every sharing check
+// at once, and the next writable open moves its label and keys, so it
+// drops out of recall. The open finds it through the earlier key's index.
+func TestReadKind_EarlierLabelWrittenAfterTheBackfill(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "facts")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{"work", "late"} {
+		if err := s.Add(types.Fact{ID: types.FactID(id), Content: "shmem ask what is the deploy plan " + id,
+			Source: types.SourceTool, Timestamp: sessionBase.Add(time.Duration(i) * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AddMembership(types.FactID(id), "team", "alice", time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if readKindPending(t, s) {
+		t.Fatal("backfill pending")
+	}
+	meta := map[string]string{oldReadKey: readfact.Kind, "session_id": "S",
+		"shmem_read_tool": "shmem ask", "shmem_read_query": "what is the deploy plan", "shmem_read_returned": "id1,id2"}
+	b, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As the older process stores it: past this build's write path.
+	if _, err := s.db.Exec(`UPDATE facts SET metadata = ? WHERE id = 'late'`, string(b)); err != nil {
+		t.Fatal(err)
+	}
+	f, err := s.Get("late")
+	if err != nil || f == nil {
+		t.Fatalf("get late: %v", err)
+	}
+	if readfact.Shareable(f.Metadata) {
+		t.Errorf("a read under the earlier key is shareable before the next open: %v", f.Metadata)
+	}
+	reads, err := s.ReadFactIDs([]types.FactID{"work", "late"})
+	if err != nil || len(reads) != 1 || !reads["late"] {
+		t.Errorf("ReadFactIDs = %v, %v; want late", reads, err)
+	}
+	if n, err := s.SharedMembershipCount("team"); err != nil || n != 1 {
+		t.Errorf("shared count = %d (%v), want 1: the late read left out", n, err)
+	}
+	s.Close()
+
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	f, err = s.Get("late")
+	if err != nil || f == nil {
+		t.Fatalf("get late: %v", err)
+	}
+	if !readfact.IsRead(f.Metadata) || readfact.Shareable(f.Metadata) {
+		t.Errorf("late read after the next open: metadata %v, want labelled kind=read", f.Metadata)
+	}
+	checkRelabelled(t, "late", meta, f.Metadata)
+	if f.Metadata[readfact.KeyReturned] != "id1,id2" {
+		t.Errorf("late read: metadata %v, want read_returned moved", f.Metadata)
+	}
+	ids, err := s.MetaIDs(readfact.Excluded(nil))
+	if err != nil || len(ids) != 1 || !ids["late"] {
+		t.Errorf("facts recall leaves out = %v, %v; want late", ids, err)
+	}
+	if w, _ := s.Get("work"); w == nil || readfact.IsRead(w.Metadata) {
+		t.Errorf("work: %v, want left alone (a typed command is no read capture by content)", w)
+	}
+	// The open's probe reads the earlier key's index, not every fact.
+	rows, err := s.db.Query(`EXPLAIN QUERY PLAN SELECT EXISTS (SELECT 1 FROM facts WHERE ` +
+		fmt.Sprintf(oldReadKindSQL, "facts") + `)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	rows.Close()
+	if p := strings.Join(plan, "; "); !strings.Contains(p, oldReadIndex) {
+		t.Errorf("relabel probe plan = %q, want it to use %s", p, oldReadIndex)
+	}
+}
+
+// Scheduling the backfill drops a development build's resume table, so
+// that build labels the reads again under its own key if it runs on the
+// store later, and keeps the earlier key's index, which that build reads.
+func TestReadKindBackfill_DropsTheEarlierResumeTable(t *testing.T) {
+	dir := storeWithUnlabelledReads(t)
+	raw, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.db.Exec(`DROP TABLE ` + readKindResumeTable); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.db.Exec(`CREATE TABLE ` + oldReadKindResumeTable + ` (done_rid INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var tables, indexes int
+	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`,
+		oldReadKindResumeTable).Scan(&tables); err != nil || tables != 0 {
+		t.Errorf("%s left in place (%d, %v)", oldReadKindResumeTable, tables, err)
+	}
+	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name IN (?, ?)`,
+		readIndex, oldReadIndex).Scan(&indexes); err != nil || indexes != 2 {
+		t.Errorf("%d of %s and %s (%v), want both", indexes, readIndex, oldReadIndex, err)
+	}
+}
+
 // interruptReadKind makes s look like a store whose read-label backfill
-// stopped after the fact with id mid (a busy store, a crash): every label
-// is off and the resume point is mid's rowid.
+// stopped after the fact with id mid (a busy store, a crash): every fact
+// holds the metadata it was written with, earlier labels and metadata
+// that is not a JSON object included, and
+// the resume point is mid's rowid.
 func interruptReadKind(t *testing.T, s *FactStore, mid string) {
 	t.Helper()
-	if _, err := s.db.Exec(`UPDATE facts SET metadata = NULLIF(json_remove(metadata, '$."` + readfact.Key + `"'), '{}')
-		WHERE json_valid(metadata) AND json_extract(metadata, '$."` + readfact.Key + `"') IS NOT NULL`); err != nil {
-		t.Fatal(err)
+	for _, f := range readKindFacts {
+		var meta any
+		if f.raw != nil {
+			meta = *f.raw
+		} else if f.meta != nil {
+			b, err := json.Marshal(f.meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta = string(b)
+		}
+		if _, err := s.db.Exec(`UPDATE facts SET metadata = ? WHERE id = ?`, meta, f.id); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := s.db.Exec(`INSERT INTO `+readKindResumeTable+`(done_rid) SELECT rowid FROM facts WHERE id = ?`, mid); err != nil {
 		t.Fatal(err)

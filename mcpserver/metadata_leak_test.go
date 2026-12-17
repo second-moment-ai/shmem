@@ -220,7 +220,7 @@ func TestCrossUserReplicationKeepsNoShmemKeys(t *testing.T) {
 	l := newTestLLM()
 	writer := RequestScope{Owner: "sam", User: "taylor", CrossUser: true, Project: "team"}
 	meta := func() map[string]string {
-		return map[string]string{"shmem_kind": "read", "shmem_read_tool": "ask_memory", "kind": "note"}
+		return map[string]string{"read_tool": "ask_memory", "read_query": "q", "kind": "note"}
 	}
 	single, batched := types.NewFactID(), types.NewFactID()
 	if _, err := AddMemoryFull(l, writer, "taylor's note in sam's project", "user", types.CallerIdentity{User: "taylor"},
@@ -236,7 +236,7 @@ func TestCrossUserReplicationKeepsNoShmemKeys(t *testing.T) {
 		t.Fatalf("get: %v %+v", err, got)
 	}
 	for _, f := range got.Facts {
-		if f.Metadata["shmem_kind"] != "" || f.Metadata["shmem_read_tool"] != "" {
+		if f.Metadata["read_tool"] != "" || f.Metadata["read_query"] != "" {
 			t.Errorf("%q landed in sam's root with %v; want no read key", f.Content, f.Metadata)
 		}
 		if f.Metadata["kind"] != "note" {
@@ -258,7 +258,7 @@ func TestCrossUserMembershipPayloadKeepsNoShmemKeys(t *testing.T) {
 		Content: "taylor's note", Source: "tool", CallerUser: "taylor",
 		// Not a read's label: reads are never shared, so that would be
 		// refused before the metadata filter is reached.
-		Metadata: map[string]string{"shmem_kind": "anything", "shmem_read_tool": "ask_memory", "kind": "note"},
+		Metadata: map[string]string{"read_tool": "ask_memory", "kind": "note"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestCrossUserMembershipPayloadKeepsNoShmemKeys(t *testing.T) {
 	if err != nil || len(got.Facts) != 1 {
 		t.Fatalf("get: %v %+v", err, got)
 	}
-	if m := got.Facts[0].Metadata; m["shmem_kind"] != "" || m["shmem_read_tool"] != "" || m["kind"] != "note" {
+	if m := got.Facts[0].Metadata; m["read_tool"] != "" || m["kind"] != "note" {
 		t.Errorf("landed in sam's root with %v; want kind kept and no read key", m)
 	}
 }
