@@ -217,3 +217,29 @@ func TestBaselineSchemaFrozen(t *testing.T) {
 			"add a step to schemaSteps instead.", got, want)
 	}
 }
+
+// A store is stamped with this binary's version as soon as its steps are
+// recorded, before the rest of the open: an older binary is shut out from
+// then on, since a recorded step's data migration never runs again.
+func TestStepsStampTheStoreBeforeOpenTasks(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	db := rawDB(t, dir)
+	if _, err := db.Exec(forgetSchemaSteps + `; PRAGMA user_version = 2`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applySchemaSteps(db, 2); err != nil {
+		t.Fatal(err)
+	}
+	var v int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v != CurrentSchemaVersion {
+		t.Fatalf("user_version once the steps are recorded = %d, %v; want %d", v, err, CurrentSchemaVersion)
+	}
+	if got := recordedSteps(t, db); len(got) == 0 {
+		t.Fatal("no step recorded")
+	}
+}

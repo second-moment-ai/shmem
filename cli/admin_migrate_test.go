@@ -415,6 +415,32 @@ func TestShareLogStaysInTheRootUnderDBPathOverride(t *testing.T) {
 	}
 }
 
+// A root whose facts have always been elsewhere has no database of its
+// own, but its share log still comes in: the root gets one to hold it.
+func TestRunMigrate_SideFilesWithoutARootStore(t *testing.T) {
+	root := olderRoot(t)
+	if err := os.RemoveAll(filepath.Join(root, "db")); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := filepath.Join(t.TempDir(), "corpus")
+	st, err := store.Open(filepath.Join(elsewhere, "facts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	t.Setenv("SHMEM_DB_PATH", elsewhere)
+	var out bytes.Buffer
+	if err := runMigrate(&out, projects.ActiveLocation(), false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "imported the share log") {
+		t.Errorf("output = %q; want the share log imported", out.String())
+	}
+	if got := countRows(t, filepath.Join(root, "db", "facts", "shmem.db"), "share_log"); got != 1 {
+		t.Errorf("share log rows in the root's database = %d, want 1", got)
+	}
+}
+
 func countRows(t *testing.T, path, from string) int {
 	t.Helper()
 	db, err := sql.Open("sqlite", path)
