@@ -175,7 +175,7 @@ func TestRunAddBatch_FreeAndStampedKeys(t *testing.T) {
 	dbPath := t.TempDir()
 	cleanup := withStdin(t, strings.Join([]string{
 		`{"content": "feedback", "metadata": {"kind": "feedback", "shmem_version": "0.3.52", "client": "cowork"}}`,
-		`{"content": "report", "metadata": {"kind": "unideal-report", "via": "wire", "dedup_key": "k", "import_key": "i", "replica": "1"}}`,
+		`{"content": "report", "metadata": {"kind": "bug-report", "via": "wire", "dedup_key": "k", "import_key": "i", "replica": "1"}}`,
 	}, "\n"))
 	defer cleanup()
 	if err := runAddBatch(dbPath, "user"); err != nil {
@@ -198,8 +198,8 @@ func TestRunAddBatch_FreeAndStampedKeys(t *testing.T) {
 				t.Errorf("free keys lost: %v", m)
 			}
 		case "report":
-			if m["kind"] != "unideal-report" {
-				t.Errorf("kind=unideal-report lost: %v", m)
+			if m["kind"] != "bug-report" {
+				t.Errorf("kind=bug-report lost: %v", m)
 			}
 			for _, k := range []string{"via", "dedup_key", "import_key", "replica"} {
 				if _, ok := m[k]; ok {

@@ -56,7 +56,7 @@ var refusedMeta = []struct {
 }
 
 // acceptedMeta are free keys (a free value of kind, a skill's
-// shmem_version, a capture plugin's client) beside stamped keys that
+// shmem_version, a capture integration's client) beside stamped keys that
 // shmem drops without an error.
 func acceptedMeta(kind string) map[string]any {
 	return map[string]any{
@@ -98,7 +98,7 @@ func factsByContent(t *testing.T) map[string]types.Fact {
 // reserved key or a reserved value of kind refuses the write with an
 // error naming it, a dedup_key or not, and stores nothing; stamped keys
 // are dropped without an error; free keys, kind=feedback and
-// kind=unideal-report among them, are kept.
+// kind=bug-report among them, are kept.
 func TestCallerWritesApplyMetaRegistry(t *testing.T) {
 	localInstall(t)
 	type write func(cs *mcp.ClientSession, content string, dedupKey string, meta map[string]any) (*mcp.CallToolResult, error)
@@ -152,7 +152,7 @@ func TestCallerWritesApplyMetaRegistry(t *testing.T) {
 				refused = append(refused, content, "an ordinary entry before "+content)
 			}
 		}
-		for _, kind := range []string{"feedback", "unideal-report"} {
+		for _, kind := range []string{"feedback", "bug-report"} {
 			content := c.name + " accepted " + kind
 			if res, err := c.w(cs, content, "", acceptedMeta(kind)); err != nil || res.IsError {
 				t.Fatalf("%s with %v: %v", c.name, acceptedMeta(kind), toolError(res, err))
@@ -164,7 +164,7 @@ func TestCallerWritesApplyMetaRegistry(t *testing.T) {
 				t.Errorf("%s: %q from a refused write was stored", c.name, content)
 			}
 		}
-		for _, kind := range []string{"feedback", "unideal-report"} {
+		for _, kind := range []string{"feedback", "bug-report"} {
 			content := c.name + " accepted " + kind
 			f, ok := got[content]
 			if !ok {
@@ -191,7 +191,7 @@ func TestHTTPAddAppliesMetaRegistry(t *testing.T) {
 			}
 		}
 	}
-	for _, kind := range []string{"feedback", "unideal-report"} {
+	for _, kind := range []string{"feedback", "bug-report"} {
 		body := fmt.Sprintf(`{"content":"an accepted %s","metadata":%s}`, kind, jsonOf(t, acceptedMeta(kind)))
 		if code, out := apiCall(t, "POST", w.srv+"/v1/memories", alice, body); code != 200 {
 			t.Fatalf("add %s: %d %v", body, code, out)

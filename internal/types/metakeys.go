@@ -33,7 +33,7 @@ import (
 //     filters). A caller that sets it is refused with an error naming it.
 //   - Reserved value (MetaReservedValue): the key is free, but some of
 //     its values are shmem's. kind=share-event and kind=read are refused;
-//     kind=feedback, kind=unideal-report and any other value are the
+//     kind=feedback, kind=bug-report and any other value are the
 //     caller's.
 //   - Free: any key not in the registry, and the entries with class
 //     MetaFree, which are here only to say that they travel.
@@ -55,9 +55,9 @@ import (
 // A key with no entry stays with its author unless it starts with
 // SharedKeyPrefix.
 //
-// Keys examined and left free: client (a Cowork capture plugin outside
-// this repo writes client=cowork; shmem never reads it), shmem_version
-// (written by a feedback skill), topic, and the capture bookkeeping that
+// Keys examined and left free: client (written by some capture
+// integrations; shmem never reads it), shmem_version (written by skills),
+// topic, and the capture bookkeeping that
 // shmem writes but neither acts on nor vouches for (turn_idx,
 // conversation_id, imported_from, …). A share event's companion keys
 // (event, fact_ids, count, actor, unsynced_project) need no reservation:

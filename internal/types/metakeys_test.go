@@ -8,12 +8,12 @@ import (
 )
 
 // Free keys and free values of kind pass unchanged, whoever wrote them: a
-// feedback skill's kind and shmem_version, a capture plugin's client.
+// skill's kind and shmem_version, a capture integration's client.
 func TestCheckClientMetaKeepsFreeKeys(t *testing.T) {
 	for _, in := range []map[string]string{
 		nil, {},
 		{"kind": "feedback", "shmem_version": "0.3.52", "topic": "sync"},
-		{"kind": "unideal-report", "client": "cowork", "shmem": "x", "my_shmem_key": "y"},
+		{"kind": "bug-report", "client": "cowork", "shmem": "x", "my_shmem_key": "y"},
 		{"title": "t", "shared.branch": "dev", "stamp": "not a stamp", "kindness": "read"},
 	} {
 		got, err := CheckClientMeta(in)
