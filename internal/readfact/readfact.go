@@ -88,8 +88,9 @@ func Excluded(meta types.MetaFilter) types.MetaFilter {
 // Metadata a capture path adds to a read fact beside the label, where it
 // knows them, so the fact says where it came from. Like session_id they
 // are capture bookkeeping: they sync to the owner's own account and stay
-// with the author when a fact is shared (internal/store's crossuser.go
-// lists what travels, and they are not on it).
+// with the author when a fact is shared (the metadata key registry,
+// internal/types/metakeys.go, says what travels, and these keys stay
+// home).
 const (
 	// KeyTool names the read: ask_memory, recall_memory, shmem ask or
 	// shmem query.

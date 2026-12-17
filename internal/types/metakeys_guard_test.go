@@ -48,19 +48,34 @@ import (
 // A metadata map's keys are the constant keys of its index expressions
 // (meta["k"], f.Metadata[types.MetaKind]), of delete calls on it, and of
 // its map literals; constants are resolved across the module's
-// packages, and so are + concatenations of them. Every string constant
-// in this package named Meta*, Stamp* or *Key counts as a key too.
+// packages, and so are + concatenations of them and string(...)
+// conversions. It also takes as keys:
+//
+//   - every string constant in this package named Meta*, Stamp* or *Key;
+//   - the keys of a package-level key table: a map literal keyed by
+//     string, of any value type, in a package-level variable named as
+//     above or ending in Keys (qa's structuralMeta, cli's
+//     snapshotLocalKeys), the sets in which shmem's code decides what to
+//     do with a key;
+//   - keys shmem's SQL reads: the key argument of types.MetaKeyExpr, and
+//     a JSON path into a column named metadata (json_extract(f.metadata,
+//     '$.kind')), written in one string literal or concatenated from a
+//     constant ('$.` + ViaKey + `').
 //
 // What it misses: keys computed at run time (meta[k] in a loop, a key
-// built with fmt.Sprintf), keys handed to a helper that takes the key
+// built with fmt.Sprintf, a JSON path filled in by a format string as
+// in store's messageMeta), keys handed to a helper that takes the key
 // as a string parameter (metaValue(f, "kind")), metadata held in a
-// variable with an unrelated name that no flow above reaches, map
-// literals in package-level variables, and keys written by code outside
-// this module (skills, scripts, other repos). It also cannot tell a
-// metadata map from another map[string]string that a shared helper
-// passes along, so a key may be reported that is not fact metadata;
-// such a key belongs in neither list, and the fix is to rename the
-// variable or helper, or to make the flow plainer, not to list it.
+// variable with an unrelated name that no flow above reaches, key
+// tables of another shape (readfact.OldKeys, a slice of pairs) or name,
+// a JSON path whose column is not plainly a metadata column
+// (json_remove over a patched value in store's readkind.go), and keys
+// written by code outside this module (skills, scripts, other repos).
+// It also cannot tell a metadata map from another map[string]string that
+// a shared helper passes along, so a key may be reported that is not
+// fact metadata; such a key belongs in neither list, and the fix is to
+// rename the variable or helper, or to make the flow plainer, not to
+// list it.
 
 // descriptiveMetaKeys are keys shmem's own code writes or reads that it
 // neither acts on nor vouches for, each with where it comes from. They
@@ -94,9 +109,15 @@ var descriptiveMetaKeys = map[string]string{
 	// Carriers of a fact's own fields through code that sees only its
 	// metadata: sync's push queue, where the sync layer sets them from
 	// the fact and remotedb lifts them out of the metadata it sends
-	// (cleanClientMetadata). Snapshot import drops them.
+	// (cleanClientMetadata). Snapshot import drops them, as it drops the
+	// two below.
 	"id":      "sync's push queue: the fact's id, sent as the write's own id",
 	"project": "sync's push queue: the fact's project, sent as the write's own project; a shmem add --batch record names its project here",
+	// A raw export's copies of a fact's own columns, which snapshot import
+	// drops (snapshotLocalKeys) so the importer's store decides them.
+	// shmem reads the columns, never these keys.
+	"owner_user": "snapshot import: an export's copy of the fact's owner column, dropped on import",
+	"remote_id":  "snapshot import: an export's copy of the fact's remote id column, dropped on import",
 	// A share event's companion. Every reader checks kind=share-event, a
 	// reserved value, first.
 	"unsynced_project": "unsync events (internal/sync/deletes.go): the project facts left",
@@ -184,10 +205,18 @@ func TestMetaKeyScannerShapes(t *testing.T) {
 		"keys/keys.go": `package keys
 const MetaThing = "k_const"
 const Prefix = "k_"
+const MetaConv = "k_conv"
+const SQLKey = "k_sql_concat"
+
+type MetaFilter map[string][]string
 `,
 		"internal/types/types.go": `package types
 const MetaDeclared = "k_types_const"
+const StampThing = "k_stamp_const"
+const ThingKey = "k_key_const"
 const SomethingElse = "not_meta_const"
+
+func MetaKeyExpr(col, k string) string { return col + k }
 `,
 		"a/a.go": `package a
 
@@ -195,6 +224,7 @@ import (
 	"encoding/json"
 	"maps"
 
+	"example.com/m/internal/types"
 	"example.com/m/keys"
 )
 
@@ -260,6 +290,51 @@ func marshals(f Fact) {
 	_, _ = json.Marshal(f.Metadata)
 	_, _ = json.Marshal(map[string]string{"not_meta_marshal": "v"})
 }
+
+// Metadata by its variable's name alone: it never reaches a Metadata
+// field.
+func nameOnly() {
+	meta := map[string]string{}
+	meta["k_name"] = "v"
+	_ = meta
+}
+
+type opts struct{ Exclude keys.MetaFilter }
+
+func filter() opts { return opts{Exclude: keys.MetaFilter{"k_filter": nil}} }
+
+func varSpec() Fact {
+	var x = map[string]string{"k_var": "v"}
+	return Fact{Metadata: x}
+}
+
+func two() (int, map[string]string) { return 0, map[string]string{"k_multi": "v"} }
+
+func multi() Fact {
+	_, m := two()
+	return Fact{Metadata: m}
+}
+
+func funcLit() Fact {
+	build := func(x map[string]string) Fact { return Fact{Metadata: x} }
+	return build(map[string]string{"k_funclit": "v"})
+}
+
+func conv(f Fact) string { return f.Metadata[string(keys.MetaConv)] }
+
+var structuralMeta = map[string]bool{"k_table": true}
+
+var localKeys = map[string]bool{"k_keys_table": true}
+
+var colors = map[string]bool{"not_meta_table": true}
+
+const sqlPath = "SELECT json_extract(f.metadata, '$.k_sql_path') FROM facts"
+
+const sqlConcat = "json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$." + keys.SQLKey + "')"
+
+const otherJSON = "json_extract(p.data, '$.not_meta_path')"
+
+func sqlExpr() string { return types.MetaKeyExpr("metadata", "k_key_expr") }
 `,
 	}
 	dir := t.TempDir()
@@ -287,6 +362,9 @@ func marshals(f Fact) {
 		"k_selector", "k_const", "k_literal", "k_index", "k_local", "k_concat",
 		"k_delete", "k_field", "k_param", "k_arg", "k_result", "k_alias",
 		"k_copy_loop", "k_maps_copy", "k_types_const",
+		"k_name", "k_filter", "k_var", "k_multi", "k_funclit", "k_conv",
+		"k_stamp_const", "k_key_const", "k_table", "k_keys_table",
+		"k_sql_path", "k_sql_concat", "k_key_expr",
 	} {
 		if !got[k] {
 			t.Errorf("scanner missed %q", k)
@@ -294,7 +372,7 @@ func marshals(f Fact) {
 	}
 	for _, k := range []string{
 		"NOT_META", "NOT_META_EITHER", "not_meta_any", "not_meta_marshal",
-		"not_meta_const", "k_",
+		"not_meta_const", "k_", "not_meta_table", "not_meta_path",
 	} {
 		if got[k] {
 			t.Errorf("scanner took %q for a metadata key", k)
@@ -370,6 +448,16 @@ type metaScanner struct {
 	mapResults map[string]map[int]bool
 	metaLits   map[*ast.CompositeLit]bool
 	changed    bool
+	// tables are package-level map literals named as key tables
+	// (structuralMeta, snapshotLocalKeys): the sets in which shmem's code
+	// decides what to do with a key.
+	tables []tableLit
+}
+
+// tableLit is a package-level key table and the file it is in.
+type tableLit struct {
+	f   *scanFile
+	lit *ast.CompositeLit
 }
 
 // scanModuleMetaKeys returns every constant metadata key the non-test
@@ -455,6 +543,10 @@ func scanModuleMetaKeys(root string) ([]metaKeySite, error) {
 		for _, d := range sf.file.Decls {
 			switch d := d.(type) {
 			case *ast.GenDecl:
+				if d.Tok == token.VAR {
+					s.collectTables(sf, d)
+					continue
+				}
 				if d.Tok != token.CONST {
 					continue
 				}
@@ -514,6 +606,16 @@ func scanModuleMetaKeys(root string) ([]metaKeySite, error) {
 			return true
 		})
 	}
+	for _, t := range s.tables {
+		for _, el := range t.lit.Elts {
+			if kv, ok := el.(*ast.KeyValueExpr); ok {
+				add(t.f, kv.Key)
+			}
+		}
+	}
+	for _, sf := range s.files {
+		s.sqlKeys(sf, add)
+	}
 	typesPkg := mod + "/internal/types"
 	for key, c := range s.consts {
 		if c.f.pkg != typesPkg {
@@ -528,6 +630,100 @@ func scanModuleMetaKeys(root string) ([]metaKeySite, error) {
 		}
 	}
 	return sites, nil
+}
+
+// tableName matches the names of package-level key tables.
+var tableName = regexp.MustCompile(`^(meta|metadata|md)$|[a-z0-9](Meta|Metadata|Keys)$`)
+
+// collectTables records the package-level map literals of a var
+// declaration that are key tables: a map keyed by string, with any value
+// type, held in a variable whose name says it is one.
+func (s *metaScanner) collectTables(sf *scanFile, d *ast.GenDecl) {
+	for _, sp := range d.Specs {
+		vs := sp.(*ast.ValueSpec)
+		for i, n := range vs.Names {
+			if i >= len(vs.Values) || !tableName.MatchString(n.Name) {
+				continue
+			}
+			lit, ok := ast.Unparen(vs.Values[i]).(*ast.CompositeLit)
+			if !ok {
+				continue
+			}
+			if m, ok := lit.Type.(*ast.MapType); ok && isIdent(m.Key, "string") {
+				s.tables = append(s.tables, tableLit{sf, lit})
+			}
+		}
+	}
+}
+
+// sqlPathIn matches a JSON path into a metadata column inside one string
+// literal: json_extract(f.metadata, '$.kind'). sqlPathEnd matches a
+// literal that ends where a concatenated key begins:
+// json_extract(metadata, '$.` + ViaKey + `').
+var (
+	sqlPathIn  = regexp.MustCompile(`metadata(?:\s+END)?\s*,\s*'\$\.([A-Za-z_][A-Za-z0-9_]*)'`)
+	sqlPathEnd = regexp.MustCompile(`metadata(?:\s+END)?\s*,\s*'\$\.$`)
+)
+
+// sqlKeys passes add the metadata keys sf names in SQL: the key argument
+// of types.MetaKeyExpr calls, and the keys of JSON paths into a metadata
+// column, written out or concatenated from constants.
+func (s *metaScanner) sqlKeys(sf *scanFile, add func(*scanFile, ast.Expr)) {
+	inChain := map[*ast.BinaryExpr]bool{}
+	ast.Inspect(sf.file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			var name string
+			switch f := n.Fun.(type) {
+			case *ast.Ident:
+				name = f.Name
+			case *ast.SelectorExpr:
+				name = f.Sel.Name
+			}
+			if name == "MetaKeyExpr" && len(n.Args) == 2 {
+				add(sf, n.Args[1])
+			}
+		case *ast.BasicLit:
+			if v, ok := stringLit(n); ok {
+				for _, m := range sqlPathIn.FindAllStringSubmatch(v, -1) {
+					add(sf, &ast.BasicLit{ValuePos: n.Pos(), Kind: token.STRING, Value: strconv.Quote(m[1])})
+				}
+			}
+		case *ast.BinaryExpr:
+			if n.Op != token.ADD || inChain[n] {
+				return true
+			}
+			var ops []ast.Expr
+			var flatten func(e ast.Expr)
+			flatten = func(e ast.Expr) {
+				if b, ok := ast.Unparen(e).(*ast.BinaryExpr); ok && b.Op == token.ADD {
+					inChain[b] = true
+					flatten(b.X)
+					flatten(b.Y)
+					return
+				}
+				ops = append(ops, e)
+			}
+			flatten(n)
+			for i := 0; i+1 < len(ops); i++ {
+				if lit, ok := ast.Unparen(ops[i]).(*ast.BasicLit); ok {
+					if v, ok := stringLit(lit); ok && sqlPathEnd.MatchString(v) {
+						add(sf, ops[i+1])
+					}
+				}
+			}
+		}
+		return true
+	})
+}
+
+// stringLit returns the value of a string literal.
+func stringLit(l *ast.BasicLit) (string, bool) {
+	if l.Kind != token.STRING {
+		return "", false
+	}
+	v, err := strconv.Unquote(l.Value)
+	return v, err == nil
 }
 
 func (s *metaScanner) newScope(sf *scanFile, d *ast.FuncDecl) *funcScope {
