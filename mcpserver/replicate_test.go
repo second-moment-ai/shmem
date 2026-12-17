@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +17,7 @@ import (
 )
 
 // Sync carries the read label end to end over HTTP, now that the
-// agent-facing tools refuse shmem_ keys: a read queued on one machine
+// agent-facing tools refuse reserved keys: a read queued on one machine
 // (the queue drain, one fact per call) and one uploaded in bulk (a first
 // upload or shmem push --all) both reach the account's server labelled,
 // and another machine pulls them back labelled. The client names itself
@@ -96,10 +95,10 @@ func TestSyncCarriesReadLabel(t *testing.T) {
 
 // replicate_memory writes into another account's project, through a
 // write grant on it, as add_memory does: keeping only metadata that may
-// cross accounts. A teammate who calls it with shmem_ keys (a read label
-// among them) leaves none in the owner's root; the fact and its
-// travelling kind land. So does add_membership's fact payload, which a
-// hosted server takes with its shmem_ keys. replicate_memory_batch, like add_memory_batch,
+// cross accounts. A teammate who calls it with shmem's reserved keys (a
+// read label among them) leaves none in the owner's root; the fact and
+// its travelling kind land. So does add_membership's fact payload, which
+// a hosted server takes with its reserved keys. replicate_memory_batch, like add_memory_batch,
 // writes only into the caller's own root: an entry naming the owner's
 // project stays in the teammate's, so nothing of it reaches the owner.
 func TestCrossUserSyncWritesOverHTTPKeepNoShmemKeys(t *testing.T) {
@@ -111,7 +110,7 @@ func TestCrossUserSyncWritesOverHTTPKeepNoShmemKeys(t *testing.T) {
 	call(t, bob, "accept_invitation", map[string]any{"group": "alice/crew"})
 	call(t, alice, "share_project", map[string]any{"project": "team", "group": "alice/crew", "permission": "rw"})
 
-	meta := map[string]any{"shmem_kind": "read", "shmem_read_tool": "ask_memory", "kind": "note"}
+	meta := map[string]any{"shmem_kind": "read", "shmem_read_tool": "ask_memory", "capture": "hook", "session_id": "s1", "kind": "note"}
 	single, batched, member := types.NewFactID(), types.NewFactID(), types.NewFactID()
 	call(t, bob, "replicate_memory", map[string]any{
 		"id": string(single), "content": "bob's replicated note", "source": "user",
@@ -148,8 +147,8 @@ func TestCrossUserSyncWritesOverHTTPKeepNoShmemKeys(t *testing.T) {
 			t.Errorf("bob's write %s did not land in alice's root", id)
 			continue
 		}
-		for k := range f.Metadata {
-			if strings.HasPrefix(k, types.ReservedMetaPrefix) {
+		for _, k := range []string{"shmem_kind", "shmem_read_tool", "capture", "session_id"} {
+			if _, ok := f.Metadata[k]; ok {
 				t.Errorf("%q landed in alice's root with %s: %v", f.Content, k, f.Metadata)
 			}
 		}

@@ -23,8 +23,8 @@ func TestHTTPMemoryOperations(t *testing.T) {
 	if res, _ := out["result"].(string); code != 200 || !strings.Contains(res, "Memory stored") {
 		t.Fatalf("add: %d %v", code, out)
 	}
-	// Keys under shmem_ are shmem's own: the API refuses them, a
-	// dedup_key or not (sync replicates through its own MCP tools).
+	// Reserved keys are shmem's own: the API refuses them, a dedup_key
+	// or not (sync replicates through its own MCP tools).
 	for _, body := range []string{
 		`{"content":"a spoofed read","metadata":{"shmem_kind":"read"}}`,
 		`{"content":"a spoofed read","dedup_key":"k1","metadata":{"shmem_kind":"read"}}`,

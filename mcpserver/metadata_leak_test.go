@@ -129,7 +129,7 @@ func TestListFactsSinceCrossUserFencesMetadata(t *testing.T) {
 	}
 }
 
-// A reader in another account filters only on keys it can see; any
+// A reader in another account filters only on metadata it can see; any
 // other key matches nothing.
 func TestFenceMetaFilter(t *testing.T) {
 	m := types.MetaFilter{"shared.branch": {"dev"}, "kind": {"decision"}, "stamp_repo": {"github.com/acme/x"}}
@@ -211,7 +211,7 @@ func TestCrossUserWriteKeepsOnlyTravellingMetadata(t *testing.T) {
 
 // A write into another account's project (a write grant on it) keeps
 // only metadata that may cross accounts, as any write there does: no
-// shmem_ key is among it, so a teammate can't set a read label in the
+// read key is among it, so a teammate can't set a read label in the
 // owner's root. Single and batch writes alike, at the functions the
 // tools call; TestCrossUserSyncWritesOverHTTPKeepNoShmemKeys covers the
 // replication tools themselves.
@@ -237,7 +237,7 @@ func TestCrossUserReplicationKeepsNoShmemKeys(t *testing.T) {
 	}
 	for _, f := range got.Facts {
 		if f.Metadata["shmem_kind"] != "" || f.Metadata["shmem_read_tool"] != "" {
-			t.Errorf("%q landed in sam's root with %v; want no shmem_ key", f.Content, f.Metadata)
+			t.Errorf("%q landed in sam's root with %v; want no read key", f.Content, f.Metadata)
 		}
 		if f.Metadata["kind"] != "note" {
 			t.Errorf("%q lost the writer's travelling kind: %v", f.Content, f.Metadata)
@@ -246,7 +246,7 @@ func TestCrossUserReplicationKeepsNoShmemKeys(t *testing.T) {
 }
 
 // A fact pushed with its membership into another account's project keeps
-// only metadata that may cross accounts: no shmem_ key reaches the
+// only metadata that may cross accounts: no read key reaches the
 // owner's root. TestCrossUserSyncWritesOverHTTPKeepNoShmemKeys covers
 // the add_membership tool on a hosted server.
 func TestCrossUserMembershipPayloadKeepsNoShmemKeys(t *testing.T) {
@@ -267,6 +267,6 @@ func TestCrossUserMembershipPayloadKeepsNoShmemKeys(t *testing.T) {
 		t.Fatalf("get: %v %+v", err, got)
 	}
 	if m := got.Facts[0].Metadata; m["shmem_kind"] != "" || m["shmem_read_tool"] != "" || m["kind"] != "note" {
-		t.Errorf("landed in sam's root with %v; want kind kept and no shmem_ key", m)
+		t.Errorf("landed in sam's root with %v; want kind kept and no read key", m)
 	}
 }

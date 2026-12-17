@@ -94,10 +94,10 @@ func storedKinds(t *testing.T) map[string]string {
 	return got
 }
 
-// Metadata keys under shmem_ are shmem's own: add_memory refuses an
-// agent's write that sets one and stores nothing, with or without a
-// dedup_key, while replicate_memory (sync pushing a stored fact) carries
-// them. A sync push through add_memory from a client older than
+// Reserved metadata keys are shmem's own (types/metakeys.go): add_memory
+// refuses an agent's write that sets one and stores nothing, with or
+// without a dedup_key, while replicate_memory (sync pushing a stored
+// fact) carries them. A sync push through add_memory from a client older than
 // replicate_memory still goes through (legacySyncPush), but only with a
 // dedup_key: a write without one from a session with that client's name
 // is refused like an agent's.
@@ -148,7 +148,7 @@ func TestAddMemoryRejectsReservedMetaKey(t *testing.T) {
 }
 
 // add_memory_batch holds the same line: an agent's entry that sets a
-// shmem_ key refuses the whole call, dedup_key or not, so nothing in it
+// reserved key refuses the whole call, dedup_key or not, so nothing in it
 // is stored, while replicate_memory_batch (a first upload or shmem push
 // --all) carries them, as add_memory_batch does for an older client's
 // sync push, whose entries carry a dedup_key; an entry without one is
@@ -207,7 +207,7 @@ func TestAddMemoryBatchRejectsReservedMetaKey(t *testing.T) {
 
 // Sync reaches a server only over HTTP: a local stdio server's agents
 // don't see the replication tools, and its add_memory and
-// add_memory_batch refuse shmem_ keys even from a session named as an
+// add_memory_batch refuse reserved keys even from a session named as an
 // older client's sync session.
 func TestReplicationToolsAreHostedOnly(t *testing.T) {
 	localInstall(t)
@@ -238,8 +238,8 @@ func TestReplicationToolsAreHostedOnly(t *testing.T) {
 }
 
 // add_membership's fact payload replicates a fact its sender stores, so
-// a hosted server takes the payload's shmem_ keys (a read's label among
-// them). Nothing replicates to a local stdio server: there an agent's
+// a hosted server takes the payload's reserved keys (a read's label
+// among them). Nothing replicates to a local stdio server: there an agent's
 // payload may not set them.
 func TestAddMembershipPayloadReservedMetaKey(t *testing.T) {
 	localInstall(t)
@@ -255,7 +255,7 @@ func TestAddMembershipPayloadReservedMetaKey(t *testing.T) {
 		t.Errorf("stdio add_membership with shmem_kind: %+v %v, want a reserved-key error", res, err)
 	}
 	if res, err := call(stdio, "a plain payload", map[string]any{"branch": "dev"}); err != nil || res.IsError {
-		t.Errorf("stdio add_membership without shmem_ keys: %+v %v", res, err)
+		t.Errorf("stdio add_membership without reserved keys: %+v %v", res, err)
 	}
 	if res, err := call(hostedSessionAs(t, "agent"), "a replicated read", map[string]any{"shmem_kind": "read"}); err != nil || res.IsError {
 		t.Errorf("hosted add_membership with shmem_kind: %+v %v", res, err)

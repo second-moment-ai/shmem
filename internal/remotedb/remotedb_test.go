@@ -869,3 +869,65 @@ func TestNewReportsBuildVersion(t *testing.T) {
 		ts.Close()
 	}
 }
+
+// A push carries a fact's provenance stamps to the owner's server as
+// they are, single (Insert, InsertFact) or batched (BatchInsert's
+// entries): only identity, project, dedup key, id and via are the
+// server's to set.
+func TestPushKeepsProvenanceStamps(t *testing.T) {
+	stampsIn := map[string]string{
+		types.StampRepo: "github.com/acme/billing", types.StampBranch: "main", types.StampDir: "~/src/billing",
+		types.StampHost: "laptop", types.StampCloud: "codespaces", types.StampProjectSource: "marker",
+		types.StampAppProject: "Q3 planning",
+	}
+	meta := func() map[string]string {
+		m := map[string]string{"caller_user": "alice", "caller_agent": "codex", "project": "billing",
+			"dedup_key": "k", "id": "x", "via": "pull", "kind": "note"}
+		for k, v := range stampsIn {
+			m[k] = v
+		}
+		return m
+	}
+	check := func(where string, got map[string]string) {
+		t.Helper()
+		for k, v := range stampsIn {
+			if got[k] != v {
+				t.Errorf("%s: %s = %q on the wire, want %q (%v)", where, k, got[k], v, got)
+			}
+		}
+		if got["kind"] != "note" {
+			t.Errorf("%s: free metadata lost: %v", where, got)
+		}
+		for _, k := range []string{"caller_user", "caller_agent", "project", "dedup_key", "id", "via"} {
+			if _, ok := got[k]; ok {
+				t.Errorf("%s: %s should not ride in metadata: %v", where, k, got)
+			}
+		}
+	}
+
+	ts, calls := stubServer(t, "sk-test")
+	r, err := New(context.Background(), Config{URL: ts.URL, Token: "sk-test"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer r.Close()
+	if _, err := r.Insert("via Insert", types.SourceUser, time.Now(), meta()); err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+	if _, err := r.InsertFact(types.Fact{Content: "via InsertFact", Source: types.SourceUser, Metadata: meta()}); err != nil {
+		t.Fatalf("InsertFact: %v", err)
+	}
+	if len(*calls) != 2 {
+		t.Fatalf("got %d calls, want 2", len(*calls))
+	}
+	for _, c := range *calls {
+		check(c.Content, c.Metadata)
+	}
+
+	entry := batchEntry(types.Fact{Content: "via BatchInsert", Source: types.SourceUser, Metadata: meta()})
+	m, ok := entry["metadata"].(map[string]string)
+	if !ok {
+		t.Fatalf("batch entry has no metadata: %v", entry)
+	}
+	check("batch entry", m)
+}

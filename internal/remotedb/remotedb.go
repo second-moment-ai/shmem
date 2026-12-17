@@ -58,9 +58,9 @@ const DefaultClientName = "shmem-remotedb"
 
 // Replication tools: the server's write path for facts already stored
 // on some machine (a queued push, a first upload, shmem push --all). They
-// carry a fact's metadata as stored, keys under types.ReservedMetaPrefix
-// included, which the agent-facing add_memory and add_memory_batch
-// refuse. Servers from before them replicate through those two tools
+// carry a fact's metadata as stored, including the keys and values the
+// metadata key registry reserves (types/metakeys.go), which the
+// agent-facing add_memory and add_memory_batch refuse. Servers from before them replicate through those two tools
 // instead (callReplicate falls back).
 const (
 	replicateTool      = "replicate_memory"
