@@ -770,6 +770,65 @@ func TestPushUsesReplicationTools(t *testing.T) {
 	}
 }
 
+// A refused push names the tool actually called, so a sync failure on
+// a new server reads as replicate_memory's and on an older one (after
+// the fallback) as add_memory's, both for a tool's error result and for
+// a call the server fails outright.
+func TestPushErrorsNameToolCalled(t *testing.T) {
+	for _, c := range []struct {
+		newServer, outright bool
+		insert, batch       string
+	}{
+		{true, false, replicateTool, replicateBatchTool},
+		{true, true, replicateTool, replicateBatchTool},
+		{false, false, "add_memory", "add_memory_batch"},
+		{false, true, "add_memory", "add_memory_batch"},
+	} {
+		srv := mcp.NewServer(&mcp.Implementation{Name: "stub-shmem", Version: "test"}, nil)
+		tools := []string{"add_memory", "add_memory_batch"}
+		if c.newServer {
+			tools = append(tools, replicateTool, replicateBatchTool)
+		}
+		if c.outright {
+			// A failure other than an unknown tool: no fallback.
+			srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+				return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+					if p, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok && method == "tools/call" && slices.Contains(tools, p.Name) {
+						return nil, errors.New("server busy")
+					}
+					return next(ctx, method, req)
+				}
+			})
+		}
+		for _, name := range tools {
+			mcp.AddTool(srv, &mcp.Tool{Name: name}, func(_ context.Context, _ *mcp.CallToolRequest, _ map[string]any) (*mcp.CallToolResult, any, error) {
+				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "refused"}}}, nil, nil
+			})
+		}
+		ts := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil))
+		r, err := New(context.Background(), Config{URL: ts.URL, Token: "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fact := types.Fact{Content: "a fact", Source: types.SourceUser, DedupKey: "k1"}
+		// "remotedb: <tool>: " for an outright failure, "remotedb: <tool>
+		// returned error" for an error result: either way the tool's name
+		// is followed by one of these, which add_memory_batch's isn't
+		// after "add_memory".
+		named := func(err error, tool string) bool {
+			return err != nil && (strings.Contains(err.Error(), "remotedb: "+tool+": ") || strings.Contains(err.Error(), "remotedb: "+tool+" returned error"))
+		}
+		if _, err := r.InsertFact(fact); !named(err, c.insert) {
+			t.Errorf("new server %v, outright %v: insert error %v, want it to name %s", c.newServer, c.outright, err, c.insert)
+		}
+		if _, err := r.BatchInsert(context.Background(), []types.Fact{fact}); !named(err, c.batch) {
+			t.Errorf("new server %v, outright %v: batch insert error %v, want it to name %s", c.newServer, c.outright, err, c.batch)
+		}
+		r.Close()
+		ts.Close()
+	}
+}
+
 // A session reports the running binary's build version in its
 // handshake, not a placeholder, so a server can tell which release a
 // client runs. An explicit ClientVersion wins; a build that sets no
