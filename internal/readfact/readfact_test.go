@@ -145,13 +145,22 @@ func TestIsReadCapture(t *testing.T) {
 }
 
 // Sharing reads the label; LabelCapture puts it on a read capture at the
-// write, without changing the caller's map.
+// write, without changing the caller's map, and never over a kind the
+// caller gave the fact.
 func TestShareableAndLabelCapture(t *testing.T) {
 	if Shareable(Label(nil)) {
 		t.Error("a labelled read is shareable")
 	}
-	if !Shareable(map[string]string{"kind": "read"}) {
-		t.Error("a user's kind=read is not shareable")
+	if Shareable(map[string]string{"kind": "read"}) {
+		t.Error("kind=read is shareable")
+	}
+	if !Shareable(map[string]string{"kind": "feedback"}) || !Shareable(map[string]string{"shmem_kind": "note"}) {
+		t.Error("a fact of another kind, or with another value of the label's earlier key, is not shareable")
+	}
+	// A read a development build labelled, written straight to the store
+	// after its relabel, is not shareable before the next open moves it.
+	if Shareable(map[string]string{"shmem_kind": "read"}) || Shareable(map[string]string{"shmem_kind": "read", "kind": "note"}) {
+		t.Error("a fact with the label's earlier key is shareable")
 	}
 	meta := map[string]string{"session_id": "s"}
 	got := LabelCapture(meta, `[mcp__shmem__ask_memory] {"question":"q"}`)
@@ -164,32 +173,123 @@ func TestShareableAndLabelCapture(t *testing.T) {
 	if got := LabelCapture(meta, "shmem query results are sorted by score"); IsRead(got) {
 		t.Errorf("LabelCapture labelled a note: %v", got)
 	}
+	for _, kind := range []string{"feedback", "share-event"} {
+		if got := LabelCapture(map[string]string{"kind": kind}, `[mcp__shmem__ask_memory] {"question":"q"}`); got["kind"] != kind {
+			t.Errorf("LabelCapture over kind=%s = %v, want the kind kept", kind, got)
+		}
+	}
+}
+
+// The label's earlier key, written by a development build, becomes the
+// label at the write whatever the content, and goes; a caller's kind is
+// still kept, and another value of the earlier key is the caller's.
+func TestLabelCaptureMovesTheEarlierLabel(t *testing.T) {
+	typed := "shmem ask what is the deploy plan"
+	if IsReadCapture(typed) {
+		t.Fatal("the typed read is a read capture by content: the test proves nothing")
+	}
+	meta := map[string]string{OldKey: Kind, "shmem_read_tool": "shmem ask", "shmem_read_query": "deploy plan",
+		"shmem_read_returned": "a,b", "session_id": "s"}
+	got := LabelCapture(meta, typed)
+	if !IsRead(got) || Shareable(got) || got["session_id"] != "s" {
+		t.Errorf("LabelCapture of an earlier label = %v, want a read with the rest kept", got)
+	}
+	// The keys beside the earlier label move to their current names.
+	for k, v := range map[string]string{KeyTool: "shmem ask", KeyQuery: "deploy plan", KeyReturned: "a,b"} {
+		if got[k] != v {
+			t.Errorf("LabelCapture of an earlier label: %s = %q, want %q (metadata %v)", k, got[k], v, got)
+		}
+	}
+	for _, k := range append([]string{OldKey}, "shmem_read_tool", "shmem_read_query", "shmem_read_returned") {
+		if _, ok := got[k]; ok {
+			t.Errorf("LabelCapture left %s on: %v", k, got)
+		}
+	}
+	// A current name the fact holds already is kept over the old one's
+	// value, and the old one still goes.
+	got = LabelCapture(map[string]string{OldKey: Kind, "shmem_read_tool": "old", KeyTool: "ask_memory"}, typed)
+	if got[KeyTool] != "ask_memory" || got["shmem_read_tool"] != "" {
+		t.Errorf("LabelCapture with both names = %v, want read_tool kept and shmem_read_tool off", got)
+	}
+	// Off the earlier label, the old names are a caller's free keys.
+	got = LabelCapture(map[string]string{"shmem_read_tool": "mine"}, `[mcp__shmem__ask_memory] {"question":"q"}`)
+	if !IsRead(got) || got["shmem_read_tool"] != "mine" || got[KeyTool] != "" {
+		t.Errorf("LabelCapture of a read capture with a caller's shmem_read_tool = %v, want it left as it is", got)
+	}
+	if meta[OldKey] != Kind || IsRead(meta) {
+		t.Errorf("LabelCapture changed the caller's map: %v", meta)
+	}
+	if !IsReadFact(meta, typed) {
+		t.Error("IsReadFact of an earlier label = false")
+	}
+	got = LabelCapture(map[string]string{OldKey: Kind, Key: "note"}, typed)
+	if got[Key] != "note" || IsRead(got) {
+		t.Errorf("LabelCapture over kind=note with the earlier label = %v, want note kept", got)
+	}
+	if _, ok := got[OldKey]; ok {
+		t.Errorf("LabelCapture left the earlier key beside kind=note: %v", got)
+	}
+	other := map[string]string{OldKey: "note", "shmem_read_tool": "mine"}
+	if got := LabelCapture(other, typed); IsRead(got) || got[OldKey] != "note" || got["shmem_read_tool"] != "mine" {
+		t.Errorf("LabelCapture of shmem_kind=note = %v, want it left alone", got)
+	}
+}
+
+// IsReadFact is what the store would label: the label, or a read capture
+// with no kind of its own.
+func TestIsReadFact(t *testing.T) {
+	capture := `[mcp__shmem__ask_memory] {"question":"q"}`
+	for _, c := range []struct {
+		meta    map[string]string
+		content string
+		want    bool
+	}{
+		{nil, capture, true},
+		{map[string]string{Key: Kind}, "anything", true},
+		{map[string]string{OldKey: Kind}, "anything", true},
+		{nil, "shmem ask what is the plan", false},
+		{map[string]string{Key: "note"}, capture, false},
+		{map[string]string{OldKey: Kind, Key: "note"}, capture, false},
+	} {
+		if got := IsReadFact(c.meta, c.content); got != c.want {
+			t.Errorf("IsReadFact(%v, %q) = %v, want %v", c.meta, c.content, got, c.want)
+		}
+	}
 }
 
 func TestLabel(t *testing.T) {
 	m := Label(nil)
-	if !IsRead(m) || m["shmem_kind"] != "read" {
+	if !IsRead(m) || m["kind"] != "read" {
 		t.Fatalf("Label(nil) = %v, not a read", m)
 	}
-	// kind is the user's key: a fact a user tagged kind=read is not a read.
-	if IsRead(map[string]string{"kind": "read"}) {
-		t.Fatal("a user's kind=read is not a read")
+	if m := Label(map[string]string{"kind": ""}); !IsRead(m) {
+		t.Fatalf("Label over an empty kind = %v, not a read", m)
+	}
+	// kind holds a caller's value: the label does not replace it.
+	if m := Label(map[string]string{"kind": "note"}); IsRead(m) || m["kind"] != "note" {
+		t.Fatalf("Label over kind=note = %v, want note kept", m)
 	}
 	if IsRead(map[string]string{"kind": "share-event"}) {
-		t.Fatal("a share event is not a read")
+		t.Fatal("a share event is a read")
+	}
+	if IsRead(map[string]string{"shmem_kind": "read"}) {
+		t.Fatal("the label's earlier key is read as the label")
 	}
 }
 
-// Only a filter on the label's own key turns the default exclusion off.
+// Only a filter on the label's own key, kind, turns the default exclusion
+// off: the filter then decides which kinds come back.
 func TestExcluded(t *testing.T) {
 	for _, tc := range []struct {
 		meta types.MetaFilter
 		off  bool
 	}{
 		{nil, false},
-		{types.MetaFilter{"kind": {"read"}}, false},
+		{types.MetaFilter{"kind": {"read"}}, true},
+		{types.MetaFilter{"kind": {"feedback"}}, true},
+		{types.MetaFilter{"kind": {"read"}, "branch": {"dev"}}, true},
 		{types.MetaFilter{"branch": {"dev"}}, false},
-		{types.MetaFilter{"shmem_kind": {"read"}}, true},
+		{types.MetaFilter{"shmem_kind": {"read"}}, false},
 	} {
 		got := Excluded(tc.meta)
 		if off := got.IsZero(); off != tc.off {

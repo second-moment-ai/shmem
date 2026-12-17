@@ -10,12 +10,12 @@ import (
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
-var excludeReads = types.MetaFilter{"shmem_kind": {"read"}}
+var excludeReads = types.MetaFilter{"kind": {"read"}}
 
-// seedReadStore holds facts that all mention "deploy": reads
-// (shmem_kind=read) that match it best and are newest, a share event, a
-// user's own fact tagged kind=read (not a read), a fact whose metadata is
-// not valid JSON, and plain facts.
+// seedReadStore holds facts that all mention "deploy": reads (kind=read)
+// that match it best and are newest, a share event, a user's own fact
+// tagged with another kind (user-kind), a fact whose metadata is not valid
+// JSON, and plain facts.
 func seedReadStore(t *testing.T) (*FactStore, time.Time) {
 	t.Helper()
 	s := openTestStore(t)
@@ -23,11 +23,11 @@ func seedReadStore(t *testing.T) (*FactStore, time.Time) {
 	for i := 0; i < 5; i++ {
 		addFactAt(t, s, fmt.Sprintf("plain-%d", i), "notes on the deploy", base.Add(time.Duration(i)*time.Minute))
 	}
-	addFactMeta(t, s, "user-read", "deploy reading list", base.Add(30*time.Minute), map[string]string{"kind": "read"})
+	addFactMeta(t, s, "user-kind", "deploy reading list", base.Add(30*time.Minute), map[string]string{"kind": "feedback"})
 	addFactMeta(t, s, "share", "deploy", base.Add(time.Hour), map[string]string{"kind": "share-event"})
 	for i := 0; i < 5; i++ {
 		addFactMeta(t, s, fmt.Sprintf("read-%d", i), "deploy deploy deploy", base.Add(2*time.Hour+time.Duration(i)*time.Minute),
-			map[string]string{"shmem_kind": "read"})
+			map[string]string{"kind": "read"})
 	}
 	if _, err := s.db.Exec(`UPDATE facts SET metadata = 'not json' WHERE id = 'plain-0'`); err != nil {
 		t.Fatal(err)
@@ -72,7 +72,7 @@ func TestKeywordSearchIn_ExcludeAppliesBeforeLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprint(sortedIDs(idsOf(all, func(h KeywordHit) types.FactID { return h.ID }))); got != "[plain-0 plain-1 plain-2 plain-3 plain-4 share user-read]" {
+	if got := fmt.Sprint(sortedIDs(idsOf(all, func(h KeywordHit) types.FactID { return h.ID }))); got != "[plain-0 plain-1 plain-2 plain-3 plain-4 share user-kind]" {
 		t.Errorf("got %s", got)
 	}
 }
@@ -85,8 +85,8 @@ func TestRecentIDs_Exclude(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprint(ids); got != "[share user-read]" {
-		t.Errorf("got %s, want [share user-read]", got)
+	if got := fmt.Sprint(ids); got != "[share user-kind]" {
+		t.Errorf("got %s, want [share user-kind]", got)
 	}
 }
 
@@ -98,7 +98,7 @@ func TestNearestVectors_ExcludeWidensKNN(t *testing.T) {
 	vecs := map[types.FactID][]float32{}
 	for i := 0; i < 40; i++ {
 		id := fmt.Sprintf("read-%02d", i)
-		addFactMeta(t, s, id, "r", base.Add(time.Duration(i)*time.Second), map[string]string{"shmem_kind": "read"})
+		addFactMeta(t, s, id, "r", base.Add(time.Duration(i)*time.Second), map[string]string{"kind": "read"})
 		vecs[types.FactID(id)] = []float32{1, 0.01}
 	}
 	for i, v := range [][]float32{{1, 0.5}, {1, 1}, {0.2, 1}} {
@@ -123,7 +123,7 @@ func TestNearestVectors_ExcludeWidensKNN(t *testing.T) {
 	}
 	for _, h := range hits {
 		if !strings.HasPrefix(string(h.FactID), "read-") {
-			t.Errorf("meta {shmem_kind: read} returned %s", h.FactID)
+			t.Errorf("meta {kind: read} returned %s", h.FactID)
 		}
 	}
 }
@@ -134,13 +134,13 @@ func TestAllMatchingMeta_Exclude(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprint(sortedIDs(idsOf(facts, func(f types.Fact) types.FactID { return f.ID }))); got != "[plain-0 plain-1 plain-2 plain-3 plain-4 share user-read]" {
+	if got := fmt.Sprint(sortedIDs(idsOf(facts, func(f types.Fact) types.FactID { return f.ID }))); got != "[plain-0 plain-1 plain-2 plain-3 plain-4 share user-kind]" {
 		t.Errorf("got %s", got)
 	}
 }
 
-// The excluded set is found through the index on the shmem_kind key, not
-// by reading every fact row: recall looks it up on every query.
+// The excluded set is found through the index on the kind key, not by
+// reading every fact row: recall looks it up on every query.
 func TestExcludeUsesKindIndex(t *testing.T) {
 	s, _ := seedReadStore(t)
 	cond, args := excludeReads.SQL("metadata")
@@ -177,7 +177,7 @@ func TestPreCut_ReadOnlyStoreWithoutReadIndex(t *testing.T) {
 	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	dir := makeReadOnlyStore(t, func(st *FactStore) {
 		addFactAt(t, st, "plain", "notes on the deploy", base)
-		addFactMeta(t, st, "read", "deploy deploy", base.Add(time.Minute), map[string]string{"shmem_kind": "read"})
+		addFactMeta(t, st, "read", "deploy deploy", base.Add(time.Minute), map[string]string{"kind": "read"})
 		if _, err := st.db.Exec(`DROP INDEX ` + readIndex); err != nil {
 			t.Fatal(err)
 		}

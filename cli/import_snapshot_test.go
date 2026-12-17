@@ -100,7 +100,7 @@ func TestParseSnapshotDropsOnlyStampedKeys(t *testing.T) {
 	line := `{"id":"c1","content":"a captured read","metadata":{` +
 		`"via":"pull","replica":"1","author_stamp":"a@b","stamp_repo":"github.com/acme/x","stamp_host":"box",` +
 		`"dedup_key":"d","import_key":"old","caller_user":"someone","caller_agent":"x",` +
-		`"capture":"hook","session_id":"s1","distilled_from":"a,b","shmem_kind":"read","kind":"read",` +
+		`"capture":"hook","session_id":"s1","distilled_from":"a,b","read_tool":"ask_memory","kind":"read",` +
 		`"shmem_version":"0.3.52","topic":"sync"}}`
 	facts, _, err := parseSnapshot(strings.NewReader(line), time.Now())
 	if err != nil || len(facts) != 1 {
@@ -117,7 +117,7 @@ func TestParseSnapshotDropsOnlyStampedKeys(t *testing.T) {
 	}
 	for k, want := range map[string]string{"stamp_repo": "github.com/acme/x", "stamp_host": "box",
 		"capture": "hook", "session_id": "s1", "distilled_from": "a,b",
-		"shmem_kind": "read", "kind": "read", "shmem_version": "0.3.52", "topic": "sync"} {
+		"read_tool": "ask_memory", "kind": "read", "shmem_version": "0.3.52", "topic": "sync"} {
 		if m[k] != want {
 			t.Errorf("metadata[%q] = %q, want %q kept", k, m[k], want)
 		}

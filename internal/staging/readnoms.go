@@ -63,10 +63,12 @@ const rewriteNote = "being rewritten without reads (an agent asking shmem for me
 
 // FixReadNominations takes the reads out of the nominations awaiting
 // review in pub's staging, once: the pass is recorded as done in
-// staging.db and does nothing after that. A fact is a read when its
-// metadata says so or its content records one (readfact.IsReadCapture),
-// so it need not wait for the store to label older reads. A source fact
-// missing from the store is left where it is.
+// staging.db and does nothing after that. A fact is a read when the
+// store labels it one or would at the write (readfact.IsReadFact): the
+// label, or a read capture's content with no kind of its own, so the pass
+// need not wait for the store to label older reads, and agrees with the
+// scan and with sharing, which read the label, about a fact whose kind a
+// caller set. A source fact missing from the store is left where it is.
 //
 //   - A nomination shipping its span as is loses the reads from its
 //     span; one that held only reads is discarded with a note, and one
@@ -125,7 +127,7 @@ func FixReadNominations(pub sharing.Publisher) (ReadNominationFix, error) {
 	}
 	isRead := func(id string) bool {
 		f, ok := facts[id]
-		return ok && (readfact.IsRead(f.Metadata) || readfact.IsReadCapture(f.Content))
+		return ok && readfact.IsReadFact(f.Metadata, f.Content)
 	}
 
 	var stale []string // text written for nominations from their reads
@@ -300,7 +302,7 @@ func RefuseReadNomination(pub sharing.Publisher, id string) error {
 		return err
 	}
 	for _, f := range facts {
-		if readfact.IsRead(f.Metadata) || readfact.IsReadCapture(f.Content) {
+		if readfact.IsReadFact(f.Metadata, f.Content) {
 			return mark(ErrNotStaged, "%s was written in part from reads (an agent asking shmem for memory), which are never shared; it can be shared once it is rewritten without them", id)
 		}
 	}

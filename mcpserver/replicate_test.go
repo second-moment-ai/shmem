@@ -110,7 +110,7 @@ func TestCrossUserSyncWritesOverHTTPKeepNoShmemKeys(t *testing.T) {
 	call(t, bob, "accept_invitation", map[string]any{"group": "alice/crew"})
 	call(t, alice, "share_project", map[string]any{"project": "team", "group": "alice/crew", "permission": "rw"})
 
-	meta := map[string]any{"shmem_kind": "read", "shmem_read_tool": "ask_memory", "capture": "hook", "session_id": "s1", "kind": "note"}
+	meta := map[string]any{"read_tool": "ask_memory", "read_query": "q", "capture": "hook", "session_id": "s1", "kind": "note"}
 	single, batched, member := types.NewFactID(), types.NewFactID(), types.NewFactID()
 	call(t, bob, "replicate_memory", map[string]any{
 		"id": string(single), "content": "bob's replicated note", "source": "user",
@@ -125,7 +125,7 @@ func TestCrossUserSyncWritesOverHTTPKeepNoShmemKeys(t *testing.T) {
 	call(t, bob, "add_membership", map[string]any{
 		"fact_id": string(member), "project": "alice/team",
 		"fact": map[string]any{"content": "bob's shared note", "source": "tool", "caller_user": "bob",
-			"metadata": map[string]any{"shmem_kind": "anything", "shmem_read_tool": "ask_memory", "kind": "note"}},
+			"metadata": map[string]any{"read_tool": "ask_memory", "kind": "note"}},
 	})
 
 	ctx := context.Background()
@@ -147,7 +147,7 @@ func TestCrossUserSyncWritesOverHTTPKeepNoShmemKeys(t *testing.T) {
 			t.Errorf("bob's write %s did not land in alice's root", id)
 			continue
 		}
-		for _, k := range []string{"shmem_kind", "shmem_read_tool", "capture", "session_id"} {
+		for _, k := range []string{"read_tool", "read_query", "capture", "session_id"} {
 			if _, ok := f.Metadata[k]; ok {
 				t.Errorf("%q landed in alice's root with %s: %v", f.Content, k, f.Metadata)
 			}
