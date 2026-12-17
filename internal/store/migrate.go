@@ -58,10 +58,27 @@ func baselineSchema(db *sql.DB, onDiskVersion int) error {
 // migrateSchema runs the steps the store has not recorded, then the work
 // every open checks.
 func migrateSchema(db *sql.DB, onDiskVersion int, p *openPace) error {
-	if err := runSchemaSteps(db, onDiskVersion, schemaSteps); err != nil {
+	if err := applySchemaSteps(db, onDiskVersion); err != nil {
 		return err
 	}
 	return openTasks(db, p)
+}
+
+// applySchemaSteps runs the unrecorded steps and then stamps the store
+// with this binary's version, before the open's longer work. A recorded
+// step never runs again, so an older binary must be shut out from the
+// moment one is recorded: writing to a store that still carried its old
+// stamp, it could leave rows a step's data migration was there to
+// remove.
+func applySchemaSteps(db *sql.DB, onDiskVersion int) error {
+	if err := runSchemaSteps(db, onDiskVersion, schemaSteps); err != nil {
+		return err
+	}
+	if onDiskVersion >= CurrentSchemaVersion {
+		return nil
+	}
+	_, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", CurrentSchemaVersion))
+	return err
 }
 
 func runSchemaSteps(db *sql.DB, onDiskVersion int, steps []schemaStep) error {

@@ -243,13 +243,17 @@ func Run(w io.Writer, loc storeloc.Location, quiet bool) error {
 	if err != nil {
 		return err
 	}
-	if !ok {
+	if !ok && !anyLegacy(loc) {
 		// A root with no memory of its own, such as a server's.
 		if !quiet {
 			fmt.Fprintf(w, "No memory store at %s yet; nothing to migrate.\n", tildePath(loc.StoreFile()))
 		}
 		return nil
 	}
+
+	// With the facts elsewhere from the start (SHMEM_DB_PATH), the root
+	// has no database yet and gets one here, to hold what its own files
+	// held.
 
 	// Asking for the migration is what lifts a revert.
 	if err := store.ClearReverted(dir); err != nil {
@@ -261,13 +265,13 @@ func Run(w io.Writer, loc storeloc.Location, quiet bool) error {
 		return err
 	}
 	st.Close()
-	if before < store.CurrentSchemaVersion {
+	if ok && before < store.CurrentSchemaVersion {
 		did = append(did, "brought the database up to date")
 	}
 
 	// Opening each store brings in the file an older version kept for it.
 	for _, s := range sideStores(loc) {
-		if !isLegacyData(s.legacy) {
+		if !hasLegacy(s.legacy) {
 			continue
 		}
 		if err := s.open(); err != nil {
@@ -392,6 +396,23 @@ func joinAnd(items []string) string {
 		return items[0]
 	}
 	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
+}
+
+// hasLegacy reports whether there are rows for path's store outside the
+// database: the file an older version kept, or the one a revert built
+// and could not put in its place.
+func hasLegacy(path string) bool {
+	return isLegacyData(path) || accountdb.HasRevertFile(path)
+}
+
+// anyLegacy reports whether any side store of loc has rows to bring in.
+func anyLegacy(loc storeloc.Location) bool {
+	for _, s := range sideStores(loc) {
+		if hasLegacy(s.legacy) {
+			return true
+		}
+	}
+	return false
 }
 
 // isLegacyData reports whether path is a side database an older version

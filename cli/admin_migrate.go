@@ -36,12 +36,21 @@ version afterwards; until you do, this version refuses the database
 rather than migrate it again. Running 'shmem admin migrate' without the
 flag, or upgrading to a newer version, brings it back.
 
-On a server, --all does every account under the root (users/<account>)
-and the root itself, when it has memory of its own, and reports the
-accounts that failed. Each account also migrates when it is first used; --all
+On a server, --all does every account: those under the root
+(users/<account>), any whose keys.json entry or sign-in names a root of
+its own, and the root itself when it has memory of its own. It reports
+the accounts that failed. Each account also migrates when it is first used; --all
 finishes the rest. Stop the server before --revert --all.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			// Run by another user (root, under sudo shmem upgrade), this
+			// would leave files in the store its owner cannot open. The
+			// owner's next command does the same work. --all has its own
+			// check, on the accounts it writes to.
+			if owner, other := ownedByOther(projects.GetShmemRoot()); other && !all {
+				fmt.Fprintf(cmd.OutOrStdout(), "Migration skipped: this memory belongs to %s, not the user running this. As that user, run: shmem admin migrate\n", owner)
+				return nil
+			}
 			if all {
 				return migrate.All(cmd.OutOrStdout(), projects.GetShmemRoot(), revert)
 			}

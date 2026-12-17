@@ -296,12 +296,12 @@ func Revert(loc storeloc.Location) (bool, error) {
 		// names.
 		Schema: legacyNames.Replace(schema),
 		Table:  "staging_items",
+		// The passes go with the items.
+		Also: []string{"staging_passes"},
 		Copy: func(ctx context.Context, c *sql.Conn) error {
-			// The passes go with the items, in the same transaction.
 			for _, stmt := range []string{
 				`INSERT INTO legacy.items (` + list + `) SELECT ` + list + ` FROM main.staging_items`,
 				`INSERT INTO legacy.passes (name, done) SELECT name, done FROM main.staging_passes`,
-				`DROP TABLE main.staging_passes`,
 			} {
 				if _, err := c.ExecContext(ctx, stmt); err != nil {
 					return err

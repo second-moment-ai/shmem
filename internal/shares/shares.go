@@ -151,6 +151,11 @@ func OpenAt(loc storeloc.Location) (*Ledger, error) {
 		Path:       loc.LedgerPath(),
 		MaxVersion: legacySchemaVersion,
 		Copy: func(ctx context.Context, c *sql.Conn, _ int) error {
+			// A shares.db that never got its table has nothing to bring.
+			var has int
+			if err := c.QueryRowContext(ctx, `SELECT count(*) FROM legacy.sqlite_master WHERE type = 'table' AND name = 'share_log'`).Scan(&has); err != nil || has == 0 {
+				return err
+			}
 			_, err := c.ExecContext(ctx, `INSERT OR IGNORE INTO main.share_log
 				(id, ts, actor_user, actor_agent, action, unit, selector, target, source_ids, refs, note)
 				SELECT id, ts, actor_user, actor_agent, action, unit, selector, target, source_ids, refs, note

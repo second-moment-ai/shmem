@@ -240,7 +240,9 @@ forward again. Nothing written since the migration is lost either way.
 own) and the root itself, when it has memory of its own, and lists any
 account that failed. `shmem-mcp migrate` is the same sweep in the server binary.
 Run it as the user the server runs as; it refuses anyone else, whose
-files the server could not open. Accounts also migrate when they are
+files the server could not open. `SHMEM_ROOT` decides which root is
+swept; `--root` applies only when it is unset, and a `--root` that names
+another directory is refused. Accounts also migrate when they are
 first used, so the sweep only finishes the rest. Stop the server before
 `--revert --all`.
 

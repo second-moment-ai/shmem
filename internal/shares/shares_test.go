@@ -11,6 +11,7 @@ import (
 
 	_ "github.com/second-moment-ai/shmem/internal/sqlitedrv"
 	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/storeloc"
 )
 
 func TestAppendAndList(t *testing.T) {
@@ -339,5 +340,53 @@ func setUserVersion(t *testing.T, path string, v int) {
 	defer db.Close()
 	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", v)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A shares.db that never got its table (an open that stopped before the
+// schema) has nothing to import, and is set aside like any other.
+func TestLedgerImportsAFileWithoutItsTable(t *testing.T) {
+	root := t.TempDir()
+	db, err := sql.Open("sqlite", Path(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA user_version = 0; CREATE TABLE other (x)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if got := ledgerIDs(t, root); len(got) != 0 {
+		t.Fatalf("entries = %v, want none", got)
+	}
+	if got := readUserVersion(t, Path(root)); got <= legacySchemaVersion {
+		t.Errorf("shares.db user_version = %d, want a tombstone", got)
+	}
+}
+
+// A revert that dropped the table and then could not put its file in
+// place left the rows only in that file. Coming forward again brings
+// them back.
+func TestLedgerComesBackFromAStrandedRevertFile(t *testing.T) {
+	root := t.TempDir()
+	legacyLedger(t, root, "old-entry")
+	if got := ledgerIDs(t, root); len(got) != 1 {
+		t.Fatalf("entries after import = %v", got)
+	}
+	loc := storeloc.Location{Root: root}
+	if wrote, err := Revert(loc); err != nil || !wrote {
+		t.Fatalf("revert = %v, %v", wrote, err)
+	}
+	// As the revert leaves things when its last rename fails.
+	if err := os.Rename(Path(root), Path(root)+".revert.tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteTombstone(Path(root), filepath.Join(root, "legacy", "shares.db")); err != nil {
+		t.Fatal(err)
+	}
+	if got := ledgerIDs(t, root); len(got) != 1 || got[0] != "old-entry" {
+		t.Fatalf("entries after coming forward = %v, want [old-entry]", got)
+	}
+	if _, err := os.Stat(Path(root) + ".revert.tmp"); err == nil {
+		t.Error("the revert's file is still beside shares.db")
 	}
 }
