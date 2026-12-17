@@ -1,10 +1,6 @@
 package cli
 
-import (
-	"strings"
-
-	"github.com/second-moment-ai/shmem/internal/agentnote"
-)
+import "strings"
 
 // Grok Build's tool results. Each is a JSON object tagged by "type" with
 // the tool's kind ("Bash", "ReadFile", "MCP", ...). A kind with several
@@ -246,8 +242,7 @@ func formatGrokEdits(edits map[string]any) (string, bool) {
 }
 
 // formatGrokMCP renders an MCP tool's result as its text, or its error
-// under a marker. An ask_memory answer loses its notes to the agent, as it
-// does when Claude Code reports it.
+// under a marker.
 func formatGrokMCP(obj map[string]any) (string, bool) {
 	output, ok := obj["output"].(map[string]any)
 	if !ok {
@@ -259,12 +254,5 @@ func formatGrokMCP(obj map[string]any) (string, bool) {
 		}
 		return "[error] " + msg, true
 	}
-	text, ok := stringField(output, "OkayOutput")
-	if !ok {
-		return "", false
-	}
-	if tool, _ := stringField(obj, "tool_name"); tool == "ask_memory" {
-		text = agentnote.Strip(text)
-	}
-	return text, true
+	return stringField(output, "OkayOutput")
 }
