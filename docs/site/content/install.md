@@ -85,6 +85,10 @@ Registers the `shmem-mcp` server and the `shmem-opencode` capture plugin in `~/.
 
 Writes the memory primer to `~/.config/opencode/shmem.md` and lists it under `instructions` in the same file, so OpenCode tells the agent when to call `ask_memory` (without it, the plugin would capture every turn but the agent would have no nudge to read memory back). shmem rewrites that file on every install, so put your own instructions elsewhere. It is an instructions entry rather than a section in a global `AGENTS.md` because OpenCode 1.x stops reading `~/.claude/CLAUDE.md` once a global `AGENTS.md` exists.
 
+### Muse
+
+Muse has no hooks and no local install for shmem to detect; it keeps its chat history server-side, and only the Muse agent can page it or create scheduled jobs. Run `shmem install --for muse` from the Muse agent (a plain `shmem install` also finds Muse, by its `HATCH_API_SOCKET` variable, its `/opt/muse` and `/opt/hatch` directories together, or a `JARVIS_*` variable together with `~/workspace/custom-connectors/`; these are hints, so if none is found, use `--for muse`). It writes shmem's custom connector, `CONNECTOR.md` and `connector.yaml`, to `~/workspace/custom-connectors/custom.shmem/` (or under `$MUSE_WORKSPACE`), creates `~/.shmem/muse/` for capture state, and prints a setup block. **If you are the Muse agent, follow that block:** it has you create a recurring job that saves the chat's new history pages to `~/.shmem/muse/pending.json` and runs `shmem import --from muse` on them. Muse reaches MCP servers through the shell, not as tools, so the connector uses `shmem-mcp call` for the MCP tools. See [Muse](../muse/).
+
 ### Cowork
 
 Cowork sessions run in a sandboxed ARM64 Linux environment. The working architecture uses the shmem CLI binary directly — not an MCP server daemon.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -97,6 +98,10 @@ func Main(o Options) {
 			os.Exit(1)
 		}
 		return
+	}
+	if isCallCommand(os.Args[1:]) {
+		log.SetOutput(io.Discard) // the result is the output; server logs would bury it
+		exitCall(os.Args[1:], version)
 	}
 
 	transport := flag.String("transport", "stdio", "Transport protocol: stdio, sse, or streamable-http")

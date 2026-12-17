@@ -44,6 +44,10 @@ type installHost struct {
 	wiring  string // what install puts in place, for the ✓ line
 	present func() bool
 	wire    func(shmemCmd, shmemMCP string) error
+
+	// next, when set, prints what's left for the agent to do once
+	// install has wired the host (Muse: create its capture job).
+	next func(shmemCmd, shmemMCP string)
 }
 
 func installHosts() []installHost {
@@ -117,6 +121,14 @@ func installHosts() []installHost {
 			wire: func(_, shmemMCP string) error {
 				return writeOpenCodeMCPConfig(filepath.Join(openCodeConfigDir(), "opencode.json"), shmemMCP, true)
 			},
+		},
+		{
+			name:    "muse",
+			label:   "Muse",
+			wiring:  "the shmem connector and capture state",
+			present: musePresent,
+			wire:    wireMuse,
+			next:    printMuseSetup,
 		},
 	}
 }
@@ -213,6 +225,9 @@ func runInstall(opts installOpts) error {
 		if h.name == "codex-cli" {
 			fmt.Println(dim("    Codex asks once to trust shmem's hooks; choose Trust."))
 		}
+		if h.next != nil {
+			h.next(shmemCmd, shmemMCP)
+		}
 		wired++
 		wiredNames[h.name] = true
 	}
@@ -226,8 +241,10 @@ func runInstall(opts installOpts) error {
 	// that failed here.
 	recordPresentAgents(opts.noImport, failed)
 	if wired == 0 && len(failed) == 0 {
-		fmt.Printf("  %s no supported agents found (Claude Code, Codex, Antigravity, OpenCode).\n", markNote())
+		fmt.Printf("  %s no supported agents found (Claude Code, Codex, Antigravity, OpenCode, Muse).\n", markNote())
 		fmt.Println(dim("    Install one and shmem connects it the next time it runs."))
+	} else if wired == 1 && wiredNames["muse"] {
+		fmt.Println(dim("    Muse's chat is saved to memory once its agent creates the capture job above."))
 	} else {
 		fmt.Println(dim("    From now on, their sessions are saved to memory automatically."))
 	}
