@@ -481,13 +481,18 @@ func TestImportSnapshot_CallerCannotClaimSnapshotID(t *testing.T) {
 	if planted == "" {
 		t.Fatal("the caller's fact was not stored")
 	}
+	foundChild := false
 	for _, f := range all {
 		if f.Metadata[types.MetaSnapshotID] != childOld {
 			continue
 		}
+		foundChild = true
 		if got, ok := f.Metadata[types.MetaParentFactID]; ok {
 			t.Errorf("child parent_fact_id = %q (the caller's fact is %q), want the unresolved link dropped", got, planted)
 		}
+	}
+	if !foundChild {
+		t.Fatal("the snapshot's child was not stored with its snapshot_id")
 	}
 }
 
