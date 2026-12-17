@@ -182,14 +182,18 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 			}
 			// Replica marker: bytes that are someone else's fact are
 			// refcounted by membership in this root. Stamped
-			// server-side; a client-sent "via" is discarded.
+			// server-side: the keys the server storing a fact sets
+			// itself (types.ServerOnlyMetaKey: "via", and the identity
+			// keys, which a sharing client never puts in metadata) are
+			// dropped from the payload, as on every other write, and so
+			// is the replica claim once ownFactPayload has read it.
 			// Someone else's fact keeps only what may cross accounts
 			// (store.TravelsEntry); the sharing client sends no more, and
 			// this covers clients that predate the allowlist.
 			own := ownFactPayload(scope, payload)
 			meta := make(map[string]string, len(payload.Metadata)+1)
 			for k, v := range payload.Metadata {
-				if k == store.ViaKey || k == store.ReplicaClaimKey || (!own && !store.TravelsEntry(k, v)) {
+				if types.ServerOnlyMetaKey(k) || k == store.ReplicaClaimKey || (!own && !store.TravelsEntry(k, v)) {
 					continue
 				}
 				meta[k] = v

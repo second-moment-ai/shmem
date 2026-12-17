@@ -280,15 +280,10 @@ func TestReplicationKeepsReservedMetadata(t *testing.T) {
 			t.Errorf("%q was not stored", content)
 			continue
 		}
-		// The replicate tools stamp who wrote the fact from the token.
-		// add_membership keeps the author its payload names, as it
-		// always has (its owner is checked against the token), but
-		// marks arrival itself.
-		if strings.Contains(content, "add_membership") {
-			if f.Metadata["via"] == "wire" {
-				t.Errorf("%q: arrival taken from the write: %v", content, f.Metadata)
-			}
-		} else if f.Metadata["caller_user"] == "mallory" || f.Metadata["caller_agent"] == "x" || f.Metadata["via"] == "wire" {
+		// Who wrote the fact and how it arrived are the server's own on
+		// every write, add_membership's payload included
+		// (types.ServerOnlyMetaKey).
+		if f.Metadata["caller_user"] == "mallory" || f.Metadata["caller_agent"] == "x" || f.Metadata["via"] == "wire" {
 			t.Errorf("%q: the server's own keys were taken from the write: %v", content, f.Metadata)
 		}
 		for k, v := range stored {
