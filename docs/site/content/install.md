@@ -45,7 +45,7 @@ Each step is idempotent; re-running picks up a newly installed agent or a newly 
 Flags, for when you need them:
 
 ```bash
-shmem install --for codex-cli        # wire one agent only: claude-code | codex-cli | antigravity | opencode
+shmem install --for codex-cli        # wire one agent only: claude-code | codex-cli | antigravity | grok | opencode
 shmem install --provider anthropic   # skip LLM detection
 shmem install --no-import            # skip importing past sessions
 shmem install --allow-memory-tools   # Claude Code: let auto mode run the memory tools (=no removes the rules)
@@ -78,6 +78,14 @@ Writes the same three hooks to `~/.codex/hooks.json` (or `$CODEX_HOME/hooks.json
 ### Antigravity
 
 Covers the `agy` CLI and the Antigravity app and IDE, which share `~/.gemini/config/`. Adds a `shmem` entry to `~/.gemini/config/hooks.json` with one `Stop` hook. Antigravity has no prompt-submit or after-agent event, so at the end of each turn the hook reads the conversation transcript Antigravity points it at and saves both the prompt and the reply. Install also registers `shmem-mcp` under `mcpServers` in `~/.gemini/config/mcp_config.json` and appends the memory section to `~/.gemini/AGENTS.md`, a global rules file every Antigravity surface loads. `--for agy` works as an alias.
+
+### Grok Build
+
+Writes the same three hooks to `~/.grok/hooks/shmem.json` (or `$GROK_HOME/hooks/shmem.json`), each tagged `--caller-agent grok`, registers `shmem-mcp` under `[mcp_servers.shmem]` in `config.toml` there, and writes the memory section to `rules/shmem.md`, a global rule Grok loads in every project. `--for grok-build` works as an alias.
+
+Grok also runs the hooks and MCP servers in Claude Code's and Cursor's user config. With shmem wired for Claude Code on the same machine, Grok sessions were already being captured through those; shmem saves each event once whichever hook reports it, and labels it `grok` either way. A subagent's opening prompt is saved as the agent's words, not yours. In the interactive TUI Grok asks before running each memory tool until you choose "Always allow".
+
+Grok ignores what a hook prints when you send a prompt, so shmem's notes to the agent (a share nomination to offer, an auto-share to announce, a reminder to sign in) reach it with the result of the turn's first tool call instead. A turn with no tool call carries none; the note waits for the next one.
 
 ### OpenCode
 

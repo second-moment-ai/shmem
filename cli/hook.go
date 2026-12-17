@@ -62,7 +62,7 @@ func newHookCmd() *cobra.Command {
 // SHMEM_CALLER_AGENT, then the agent detected from the environment.
 func resolveCallerAgent(cmd *cobra.Command) string {
 	flag, _ := cmd.Flags().GetString("caller-agent")
-	a, _ := caller.Resolve(flag, os.Getenv)
+	a, _ := caller.ResolveHook(flag, os.Getenv)
 	return a
 }
 
@@ -71,6 +71,9 @@ type hookUserMessageInput struct {
 	Prompt    string `json:"prompt"`
 	SessionID string `json:"session_id"`
 	Cwd       string `json:"cwd"`
+	// SubagentType is set by Grok Build when the prompt opens a subagent's
+	// session: the parent model wrote it, not the user.
+	SubagentType string `json:"subagentType"`
 }
 
 func newHookUserMessageCmd() *cobra.Command {
@@ -107,6 +110,9 @@ func newHookUserMessageCmd() *cobra.Command {
 			origin, prompt := classifyUserTurn(raw)
 			source := types.SourceUser
 			var extra map[string]string
+			if origin == injected.Human && payload.SubagentType != "" {
+				origin = injected.Agent
+			}
 			if origin == injected.Agent {
 				source = types.SourceLLM
 				extra = map[string]string{"origin": origin.String()}
@@ -119,8 +125,12 @@ func newHookUserMessageCmd() *cobra.Command {
 			// A nudge to sign in and the scan delta (new nominations,
 			// auto-shares) ride into the conversation as
 			// additionalContext with this prompt, even one that leaves
-			// nothing to save once system blocks are stripped.
-			deliverHookContext(payload.Cwd, resolveCallerAgent(cmd))
+			// nothing to save once system blocks are stripped. Not under
+			// Grok Build, which discards an allowing prompt hook's
+			// output: the tool-use hook delivers them there.
+			if agent := resolveCallerAgent(cmd); agent != caller.Grok {
+				deliverHookContext("UserPromptSubmit", payload.Cwd, agent)
+			}
 
 			// Keep a claude.ai shmem connector's rules current for one
 			// listed since login: off while signed in. Once a day; a
@@ -232,6 +242,8 @@ type hookToolUseInput struct {
 	ToolUseID    string          `json:"tool_use_id"`
 	SessionID    string          `json:"session_id"`
 	Cwd          string          `json:"cwd"`
+	// SubagentType is set by Grok Build in a subagent's session.
+	SubagentType string `json:"subagentType"`
 }
 
 func newHookToolUseCmd() *cobra.Command {
@@ -259,6 +271,16 @@ func newHookToolUseCmd() *cobra.Command {
 			// not opened for this.
 			joinReadToolUse(payload.ToolName, payload.ToolUseID, payload.SessionID)
 			joinBashRead(payload.ToolName, payload.ToolInput, payload.ToolUseID, payload.SessionID, payload.Cwd)
+
+			// Grok Build reads a hook's additionalContext only after a
+			// tool call, so the sign-in nudge and the scan delta ride
+			// with this result rather than with the prompt. Whether or
+			// not the call itself is worth saving; not in a subagent's
+			// session, which does not talk to the user.
+			agent := resolveCallerAgent(cmd)
+			if agent == caller.Grok && payload.SubagentType == "" {
+				deliverHookContext("PostToolUse", payload.Cwd, agent)
+			}
 
 			// The answer to an AskUserQuestion is the user's pick: keep
 			// it as their words, the way the importer does, not as tool
@@ -293,7 +315,6 @@ func newHookToolUseCmd() *cobra.Command {
 				return nil
 			}
 
-			agent := resolveCallerAgent(cmd)
 			meta := messageFields(msgHookTool, agent, input, sessionFields(input, extra))
 			if readfact.IsReadCapture(content) {
 				meta = toolReadMeta(payload, meta)

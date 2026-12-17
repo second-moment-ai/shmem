@@ -40,7 +40,7 @@ func toolReadMeta(p hookToolUseInput, extra map[string]string) map[string]string
 	str := func(k string) string { s, _ := input[k].(string); return s }
 
 	mcpTool := ""
-	if p.ToolName == "Bash" {
+	if isHookShellTool(p.ToolName) {
 		// The first read on the line whose query is known, else the
 		// first read.
 		var first bashRead

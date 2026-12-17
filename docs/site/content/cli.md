@@ -4,7 +4,7 @@ All commands below are invoked as `shmem <subcommand>` unless noted. Run any com
 
 ## shmem install
 
-Set up shmem on this machine in one non-interactive step: create the memory store, wire every detected agent (Claude Code, Codex, Antigravity, OpenCode), import their past sessions (Claude Code, Codex, Cursor, Cline, OpenCode), and find an LLM to answer with. Never prompts; safe to re-run. The [install script](../get-started/#install) runs it for you.
+Set up shmem on this machine in one non-interactive step: create the memory store, wire every detected agent (Claude Code, Codex, Antigravity, Grok Build, OpenCode), import their past sessions (Claude Code, Codex, Cursor, Cline, OpenCode), and find an LLM to answer with. Never prompts; safe to re-run. The [install script](../get-started/#install) runs it for you.
 
 ```bash
 shmem install
@@ -12,7 +12,7 @@ shmem install
 
 | Flag | What it does |
 |------|--------------|
-| `--for <host>` | Wire only this agent: `claude-code`, `codex-cli`, `antigravity`, or `opencode`. Cursor, Cowork, nanoclaw and OpenClaw need manual wiring; the error links to the steps. |
+| `--for <host>` | Wire only this agent: `claude-code`, `codex-cli`, `antigravity`, `grok`, or `opencode`. Cursor, Cowork, nanoclaw and OpenClaw need manual wiring; the error links to the steps. |
 | `--provider <name>` | Skip LLM detection and use this provider (`anthropic`, `openai`, `gemini`, `openrouter`, `ollama`, `claude-cli`, `codex-cli`, `mock`). |
 | `--no-import` | Skip importing past sessions. |
 | `--statusline` | Show this session's memory in Claude Code's status line, with [`shmem statusline`](#shmem-statusline). Off unless you pass it. |

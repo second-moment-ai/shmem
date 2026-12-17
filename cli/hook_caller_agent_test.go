@@ -71,6 +71,23 @@ func TestResolveCallerAgent_DetectsAgent(t *testing.T) {
 	}
 }
 
+// Grok Build runs Claude Code's hooks too, so a hook command tagged for
+// Claude can be running under Grok. Grok's hook marker decides.
+func TestResolveCallerAgent_GrokHookBeatsFlag(t *testing.T) {
+	clearAgentEnv(t)
+	t.Setenv("GROK_HOOK_EVENT", "stop")
+
+	cmd := &cobra.Command{}
+	cmd.Flags().String("caller-agent", "", "")
+	if err := cmd.Flags().Set("caller-agent", "claude-code"); err != nil {
+		t.Fatalf("set flag: %v", err)
+	}
+
+	if got := resolveCallerAgent(cmd); got != "grok" {
+		t.Errorf("a hook run by Grok should be labeled grok, got %q", got)
+	}
+}
+
 // Sanity: passing "" to mergeHooksIntoSettings produces hook commands
 // with no --caller-agent suffix. This is the legacy/back-compat path
 // for callers that don't yet know the agent label.

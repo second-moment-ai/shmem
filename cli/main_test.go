@@ -90,7 +90,7 @@ func stubClaudeAppConnectors() {
 
 // agentHomeEnv are the agents' config-dir overrides that cli reads in
 // place of a directory under $HOME.
-var agentHomeEnv = []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME"}
+var agentHomeEnv = []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "GROK_HOME"}
 
 // unsetAgentEnv clears the agent session's variables for the whole test
 // binary: the config-dir overrides, the caller-agent label, and the

@@ -36,12 +36,14 @@ func normalizeHost(in string) (string, error) {
 		// Still accepted for existing setups, but no longer advertised:
 		// Gemini CLI is deprecated in favor of Antigravity.
 		return "gemini-cli", nil
+	case "grok", "grok-build":
+		return "grok", nil
 	case "opencode", "open-code":
 		return "opencode", nil
 	case "muse":
 		return "muse", nil
 	default:
-		return "", fmt.Errorf("unknown host %q (supported: claude-code, codex-cli, antigravity, opencode, muse)", in)
+		return "", fmt.Errorf("unknown host %q (supported: claude-code, codex-cli, antigravity, grok, opencode, muse)", in)
 	}
 }
 

@@ -5,6 +5,8 @@
 package usagerec
 
 import (
+	"strings"
+
 	"github.com/second-moment-ai/shmem/internal/caller"
 	"github.com/second-moment-ai/shmem/internal/qa"
 	"github.com/second-moment-ai/shmem/internal/stamps"
@@ -28,6 +30,11 @@ var clientAgents = map[string]string{
 func AgentLabel(clientName, fallback string) string {
 	if a, ok := clientAgents[clientName]; ok {
 		return a
+	}
+	// Grok Build names its client after the server it connects to
+	// ("grok-shell-shmem").
+	if strings.HasPrefix(clientName, "grok-shell-") {
+		return caller.Grok
 	}
 	if fallback != "" {
 		return fallback

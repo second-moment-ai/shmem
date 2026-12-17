@@ -331,8 +331,8 @@ func anyShmemRead(line string, depth int) bool {
 // shellTools are the bracketed tool names under which captures and
 // imports record a shell command: Claude Code's Bash, Cursor's
 // run_terminal_cmd and terminal, Cline's execute_command and
-// run_commands, and Codex's shell.
-var shellTools = []string{"Bash", "run_terminal_cmd", "terminal", "execute_command", "run_commands", "shell"}
+// run_commands, Codex's shell, and Grok Build's run_terminal_command.
+var shellTools = []string{"Bash", "run_terminal_cmd", "run_terminal_command", "terminal", "execute_command", "run_commands", "shell"}
 
 // cutShellTool returns the command line of a shell capture ("[Bash] cmd"
 // and the like; see shellTools) and true, or false for other content.

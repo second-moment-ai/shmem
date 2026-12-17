@@ -15,6 +15,13 @@ import (
 // `shmem query`, bare, by path, or after other commands.
 var shmemReadCmd = regexp.MustCompile(`(^|[\s;&|(/])shmem\s+(ask|query)\b`)
 
+// isHookShellTool reports whether a PostToolUse payload's tool is an
+// agent's shell, with the command line in its input's "command": Claude
+// Code's Bash, or Grok Build's run_terminal_command.
+func isHookShellTool(name string) bool {
+	return name == "Bash" || name == "run_terminal_command"
+}
+
 // joinBashRead attributes a `shmem ask` / `shmem query` an agent ran
 // through its Bash tool to that tool call. The CLI read recorded its
 // activity_log row with no tool-use id but with a hash of its question;
@@ -23,7 +30,7 @@ var shmemReadCmd = regexp.MustCompile(`(^|[\s;&|(/])shmem\s+(ask|query)\b`)
 // row is updated directly (usage.RecordCLIReadJoin); the store is not
 // opened.
 func joinBashRead(toolName string, toolInput json.RawMessage, toolUseID, sessionID, cwd string) {
-	if toolName != "Bash" || toolUseID == "" {
+	if !isHookShellTool(toolName) || toolUseID == "" {
 		return
 	}
 	var in struct {

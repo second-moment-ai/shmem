@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -154,5 +155,99 @@ func TestHookUserMessage_ShortPromptStillGetsContext(t *testing.T) {
 	})
 	if !strings.Contains(out, "shmem is signed out of 127.0.0.1:1") {
 		t.Errorf("short prompt got no signed-out reminder; stdout = %q", out)
+	}
+}
+
+// Grok Build discards what an allowing prompt hook prints, so a hook run
+// by Grok leaves the reminder for an agent that will show it.
+func TestHookUserMessage_GrokLeavesContextForOtherAgents(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	t.Setenv("SHMEM_DB_PATH", "")
+	t.Setenv("SHMEM_TREE_PATH", "")
+	t.Setenv(hookDedupDisableEnv, "off")
+	recordSpawns(t)
+	remotesJSON := `{"version": 1, "default": "r", "remotes": {"r": {"url": "http://127.0.0.1:1", "token": "",
+  "added_at": "2026-01-01T00:00:00Z", "session": {"token_url": "http://127.0.0.1:1/token",
+  "client_id": "c", "resource": "http://127.0.0.1:1", "expiry": "2026-01-01T00:00:00Z"}}}}`
+	if err := os.WriteFile(filepath.Join(root, "remotes.json"), []byte(remotesJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	run := func() string {
+		restore := withStdin(t, `{"prompt":"ok go","session_id":"s1","cwd":"`+cwd+`"}`)
+		defer restore()
+		return captureStdout(t, func() {
+			cmd := newHookUserMessageCmd()
+			cmd.SetArgs(nil)
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("hook user-message: %v", err)
+			}
+		})
+	}
+
+	t.Setenv("GROK_HOOK_EVENT", "user_prompt_submit")
+	if out := run(); strings.Contains(out, "signed out") {
+		t.Errorf("a hook run by Grok printed the reminder Grok would discard; stdout = %q", out)
+	}
+	t.Setenv("GROK_HOOK_EVENT", "")
+	if out := run(); !strings.Contains(out, "shmem is signed out of 127.0.0.1:1") {
+		t.Errorf("the reminder was spent on the Grok run; stdout = %q", out)
+	}
+}
+
+// Grok Build reads a hook's additionalContext only after a tool call, so
+// the tool-use hook delivers there what the prompt hook left alone: as a
+// PostToolUse output, once, in the main session only, and only under Grok.
+func TestHookToolUse_GrokDeliversContext(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	t.Setenv("SHMEM_DB_PATH", "")
+	t.Setenv("SHMEM_TREE_PATH", "")
+	t.Setenv(hookDedupDisableEnv, "off")
+	recordSpawns(t)
+	remotesJSON := `{"version": 1, "default": "r", "remotes": {"r": {"url": "http://127.0.0.1:1", "token": "",
+  "added_at": "2026-01-01T00:00:00Z", "session": {"token_url": "http://127.0.0.1:1/token",
+  "client_id": "c", "resource": "http://127.0.0.1:1", "expiry": "2026-01-01T00:00:00Z"}}}}`
+	if err := os.WriteFile(filepath.Join(root, "remotes.json"), []byte(remotesJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	run := func(id, extra string) string {
+		restore := withStdin(t, `{"tool_name":"run_terminal_command","tool_use_id":"`+id+`","session_id":"s1","cwd":"`+cwd+`",`+extra+
+			`"tool_input":{"command":"ls -la /tmp","description":"list"},"tool_response":{"type":"Bash","output_for_prompt":"total 0 files here"}}`)
+		defer restore()
+		return captureStdout(t, func() {
+			cmd := newHookToolUseCmd()
+			cmd.SetArgs(nil)
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("hook tool-use: %v", err)
+			}
+		})
+	}
+
+	const reminder = "shmem is signed out of 127.0.0.1:1"
+	if out := run("t0", ""); strings.Contains(out, reminder) {
+		t.Errorf("the tool-use hook printed the reminder outside Grok; stdout = %q", out)
+	}
+	t.Setenv("GROK_HOOK_EVENT", "post_tool_use")
+	if out := run("t1", `"subagentType":"general",`); strings.Contains(out, reminder) {
+		t.Errorf("the reminder went to a subagent's session; stdout = %q", out)
+	}
+	out := run("t2", "")
+	var got struct {
+		HookSpecificOutput struct {
+			HookEventName     string `json:"hookEventName"`
+			AdditionalContext string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("stdout is not one JSON object: %v; stdout = %q", err, out)
+	}
+	if got.HookSpecificOutput.HookEventName != "PostToolUse" || !strings.Contains(got.HookSpecificOutput.AdditionalContext, reminder) {
+		t.Errorf("hook output = %+v, want a PostToolUse additionalContext carrying the reminder", got.HookSpecificOutput)
+	}
+	if out := run("t3", ""); out != "" {
+		t.Errorf("the reminder was delivered twice; stdout = %q", out)
 	}
 }

@@ -112,6 +112,13 @@ func installHosts() []installHost {
 			},
 		},
 		{
+			name:    "grok",
+			label:   "Grok Build",
+			wiring:  "capture hooks, memory tools (MCP) and a recall note in rules/shmem.md",
+			present: grokBuildPresent,
+			wire:    wireGrok,
+		},
+		{
 			name:   "opencode",
 			label:  "OpenCode",
 			wiring: "memory tools (MCP), a capture plugin and a recall note in shmem.md",
@@ -241,7 +248,7 @@ func runInstall(opts installOpts) error {
 	// that failed here.
 	recordPresentAgents(opts.noImport, failed)
 	if wired == 0 && len(failed) == 0 {
-		fmt.Printf("  %s no supported agents found (Claude Code, Codex, Antigravity, OpenCode, Muse).\n", markNote())
+		fmt.Printf("  %s no supported agents found (Claude Code, Codex, Antigravity, Grok Build, OpenCode, Muse).\n", markNote())
 		fmt.Println(dim("    Install one and shmem connects it the next time it runs."))
 	} else if wired == 1 && wiredNames["muse"] {
 		fmt.Println(dim("    Muse's chat is saved to memory once its agent creates the capture job above."))
