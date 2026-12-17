@@ -4,7 +4,10 @@
 // building file paths themselves, so the layout is decided in one place.
 package storeloc
 
-import "path/filepath"
+import (
+	"os"
+	"path/filepath"
+)
 
 // Location is one account's data: its root directory and its fact
 // database directory. The two differ when SHMEM_DB_PATH points the fact
@@ -42,7 +45,18 @@ func (l Location) StoreFile() string {
 // FactsElsewhere reports whether the facts are in a database other than
 // the account's own (see StoreFile).
 func (l Location) FactsElsewhere() bool {
-	return l.Root != "" && filepath.Clean(l.FactDBPath()) != filepath.Join(filepath.Clean(l.Root), "db")
+	if l.Root == "" {
+		return false
+	}
+	facts, own := filepath.Clean(l.FactDBPath()), filepath.Join(filepath.Clean(l.Root), "db")
+	if facts == own {
+		return false
+	}
+	// The same directory under another spelling (a symlink, a relative
+	// path) is still the account's own.
+	a, errA := os.Stat(facts)
+	b, errB := os.Stat(own)
+	return errA != nil || errB != nil || !os.SameFile(a, b)
 }
 
 // LedgerPath returns the database file the share ledger had to itself

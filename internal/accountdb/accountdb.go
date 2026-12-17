@@ -95,6 +95,9 @@ type Legacy struct {
 // is left in its place, which an older shmem refuses instead of writing
 // to a file nothing reads any more. Export undoes all of it.
 func Import(db *sql.DB, loc storeloc.Location, l Legacy) error {
+	if err := placeRevertFile(db, l); err != nil {
+		return err
+	}
 	if _, err := os.Stat(l.Path); err != nil {
 		return nil
 	}
@@ -236,9 +239,49 @@ type Export struct {
 	Schema string
 	// Table is the table of db that holds the rows.
 	Table string
+	// Also lists further tables of db that go back with Table.
+	Also []string
 	// Copy runs with the new file attached as "legacy" and fills it from
-	// main.
+	// main. It only reads main: the tables are dropped afterwards.
 	Copy func(ctx context.Context, c *sql.Conn) error
+}
+
+// revertFile is where Revert builds the older file before it takes the
+// place of the tombstone at path.
+func revertFile(path string) string { return path + ".revert.tmp" }
+
+// HasRevertFile reports whether a revert left the file it built for path
+// beside it: one that stopped before the file could take its place.
+func HasRevertFile(path string) bool {
+	_, err := os.Stat(revertFile(path))
+	return err == nil
+}
+
+// placeRevertFile finishes a revert that stopped after dropping its
+// table and before its file took the place of the tombstone: the file is
+// then the only copy of the rows, and coming forward again has to bring
+// them in. A file left by a revert that stopped earlier holds rows the
+// table still has, so bringing it in changes nothing.
+func placeRevertFile(db *sql.DB, l Legacy) error {
+	tmp := revertFile(l.Path)
+	if _, err := os.Stat(tmp); err != nil {
+		return nil
+	}
+	if done, err := imported(db, l.Name); err != nil || done {
+		// Still recorded as imported: that revert never committed, and
+		// the table has every row.
+		return err
+	}
+	if _, err := os.Stat(l.Path); err == nil && !store.IsTombstone(l.Path) {
+		return nil // a file an older release owns; the leftover is not it
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		_ = os.Remove(l.Path + suffix)
+	}
+	if err := os.Rename(tmp, l.Path); err != nil {
+		return fmt.Errorf("import %s: a revert left its rows in %s, which could not be moved to %s: %w", l.Name, tmp, l.Path, err)
+	}
+	return nil
 }
 
 // Revert writes a table of db back to the file an older release reads,
@@ -247,7 +290,7 @@ type Export struct {
 // renamed over the tombstone once the drop has committed; a revert that
 // stops anywhere can be run again.
 func Revert(db *sql.DB, e Export) (bool, error) {
-	tmp := e.Path + ".revert.tmp"
+	tmp := revertFile(e.Path)
 	place := func() error {
 		for _, suffix := range []string{"-wal", "-shm"} {
 			_ = os.Remove(e.Path + suffix)
@@ -314,25 +357,18 @@ func Revert(db *sql.DB, e Export) (bool, error) {
 	}
 	_ = os.Chmod(tmp, 0600)
 
+	// The write lock on the database is held from before the copy until
+	// the tables are dropped, so no row written in between is left out
+	// of the file and then dropped. The copy itself runs on a second
+	// connection and commits first: SQLite does not commit a database
+	// and a file attached to it as one, so the file has to be whole and
+	// on disk before the tables go.
 	ctx := context.Background()
 	c, err := db.Conn(ctx)
 	if err != nil {
 		return false, fmt.Errorf("revert %s: %w", e.Name, err)
 	}
 	defer c.Close()
-	if _, err := c.ExecContext(ctx, `ATTACH DATABASE ? AS legacy`, tmp); err != nil {
-		return false, fmt.Errorf("revert %s: attach: %w", e.Name, err)
-	}
-	attached := true
-	detach := func() {
-		if attached {
-			_, _ = c.ExecContext(ctx, `DETACH DATABASE legacy`)
-			attached = false
-		}
-	}
-	defer detach()
-	// One transaction from the copy to the drop, so no row written in
-	// between is left out of the file and then dropped.
 	if _, err := c.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
 		return false, fmt.Errorf("revert %s: %w", e.Name, err)
 	}
@@ -340,11 +376,13 @@ func Revert(db *sql.DB, e Export) (bool, error) {
 		_, _ = c.ExecContext(ctx, `ROLLBACK`)
 		return false, fmt.Errorf("revert %s: %w", e.Name, err)
 	}
-	if err := e.Copy(ctx, c); err != nil {
+	if err := fillRevertFile(ctx, db, tmp, e); err != nil {
 		return rollback(err)
 	}
-	if _, err := c.ExecContext(ctx, `DROP TABLE main.`+e.Table); err != nil {
-		return rollback(err)
+	for _, table := range append([]string{e.Table}, e.Also...) {
+		if _, err := c.ExecContext(ctx, `DROP TABLE IF EXISTS main.`+table); err != nil {
+			return rollback(err)
+		}
 	}
 	if _, err := c.ExecContext(ctx, importsTable); err != nil {
 		return rollback(err)
@@ -356,8 +394,31 @@ func Revert(db *sql.DB, e Export) (bool, error) {
 		return rollback(err)
 	}
 	committed = true
-	detach()
 	return true, place()
+}
+
+// fillRevertFile copies e's rows into the file at tmp and commits it,
+// on a connection of its own. The caller holds the database's write
+// lock, so what this reads cannot change.
+func fillRevertFile(ctx context.Context, db *sql.DB, tmp string, e Export) error {
+	c, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if _, err := c.ExecContext(ctx, `ATTACH DATABASE ? AS legacy`, tmp); err != nil {
+		return fmt.Errorf("attach: %w", err)
+	}
+	defer func() { _, _ = c.ExecContext(ctx, `DETACH DATABASE legacy`) }()
+	if _, err := c.ExecContext(ctx, `BEGIN`); err != nil {
+		return err
+	}
+	if err := e.Copy(ctx, c); err != nil {
+		_, _ = c.ExecContext(ctx, `ROLLBACK`)
+		return err
+	}
+	_, err = c.ExecContext(ctx, `COMMIT`)
+	return err
 }
 
 // OpenAsIs opens the account database of loc without bringing it up to

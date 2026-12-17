@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/accountdb"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/staging"
@@ -38,6 +39,13 @@ rather than migrate it again. Running 'shmem admin migrate' without the
 flag, or upgrading to a newer version, brings it back.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			// Run by another user (root, under sudo shmem upgrade), this
+			// would leave files in the store its owner cannot open. The
+			// owner's next command does the same work.
+			if owner, other := ownedByOther(projects.GetShmemRoot()); other {
+				fmt.Fprintf(cmd.OutOrStdout(), "Migration skipped: this memory belongs to %s, not the user running this. As that user, run: shmem admin migrate\n", owner)
+				return nil
+			}
 			if revert {
 				return runMigrateRevert(cmd.OutOrStdout(), projects.ActiveLocation())
 			}
@@ -110,12 +118,15 @@ func runMigrate(w io.Writer, loc storeloc.Location, quiet bool) error {
 	if err != nil {
 		return err
 	}
-	if !ok {
+	if !ok && !anyLegacy(loc) {
 		if !quiet {
 			fmt.Fprintf(w, "No memory store at %s yet; nothing to migrate.\n", tildePath(loc.StoreFile()))
 		}
 		return nil
 	}
+	// With the facts elsewhere from the start (SHMEM_DB_PATH), the root
+	// has no database yet and gets one here, to hold what its own files
+	// held.
 
 	// Asking for the migration is what lifts a revert.
 	if err := store.ClearReverted(dir); err != nil {
@@ -127,13 +138,13 @@ func runMigrate(w io.Writer, loc storeloc.Location, quiet bool) error {
 		return err
 	}
 	st.Close()
-	if before < store.CurrentSchemaVersion {
+	if ok && before < store.CurrentSchemaVersion {
 		did = append(did, "brought the database up to date")
 	}
 
 	// Opening each store brings in the file an older version kept for it.
 	for _, s := range sideStores(loc) {
-		if !isLegacyData(s.legacy) {
+		if !hasLegacy(s.legacy) {
 			continue
 		}
 		if err := s.open(); err != nil {
@@ -245,6 +256,23 @@ func isLegacyData(path string) bool {
 		return false
 	}
 	return !store.IsTombstone(path)
+}
+
+// hasLegacy reports whether there are rows for path's store outside the
+// database: the file an older version kept, or the one a revert built
+// and could not put in its place.
+func hasLegacy(path string) bool {
+	return isLegacyData(path) || accountdb.HasRevertFile(path)
+}
+
+// anyLegacy reports whether any side store of loc has rows to bring in.
+func anyLegacy(loc storeloc.Location) bool {
+	for _, s := range sideStores(loc) {
+		if hasLegacy(s.legacy) {
+			return true
+		}
+	}
+	return false
 }
 
 // postUpgradeMigrate runs the new binary's migration once an upgrade has
