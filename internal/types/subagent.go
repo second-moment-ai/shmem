@@ -60,6 +60,12 @@ const (
 	MetaToolUseID       = "tool_use_id"
 	MetaParentToolUseID = "parent_tool_use_id"
 
+	// MetaResponseID is the id of the model response the fact's transcript
+	// entry belongs to (the entry's message.id). Claude Code writes one
+	// entry per content block, each with its own uuid, so the tool calls
+	// and text of one response have different message_ids but share this.
+	MetaResponseID = "response_id"
+
 	// MetaPromptHash is a hash of a captured prompt's text. With the
 	// parent message it identifies a prompt whose own transcript entry was
 	// not yet written, so a re-delivered prompt is still recognised.

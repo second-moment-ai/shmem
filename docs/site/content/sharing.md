@@ -89,15 +89,19 @@ Your **private ledger** (`shares.db`, in your account on the server and
 never replicated) keeps snippets, provenance, and your discard and
 forget decisions.
 
-A shared fact carries only the metadata that says what it is: the
-space log's ids and counts, a title, and an imported record's own
-fields (repository, number, type, url, state, author, labels,
-reviewers), plus any key whose name starts with `shared.`. How you
-captured it stays with you: session and import bookkeeping, capture
+A shared fact carries only the metadata that says what it is: its
+`kind`, the space log's ids and counts, a title, and an imported
+record's own fields (repository, number, type, url, state, author,
+labels, reviewers), plus any key whose name starts with `shared.`. How
+you captured it stays with you: session and import bookkeeping, capture
 stamps (`stamp_*`), what a distilled fact was made from, the share
-filters' redaction mark, local markers, and any other key you set. The
-same allowlist applies to a fact written straight into someone else's
-project and to what a reader in another account sees.
+filters' redaction mark, local markers, and any other key you set.
+`kind: read`, which shmem reserves for its own reads, never leaves your
+account: a fact carrying it travels without its `kind`. The same allowlist applies to a fact written straight
+into someone else's project and to what a reader in another account
+sees. shmem keeps the list in one registry of the metadata keys it uses
+(see [Metadata filters](../mcp-server/#metadata-filters) for which keys
+a write may set).
 
 To give your audience a key of your own, name it under `shared.`: a
 fact written with `{"shared.branch": "release-2"}` carries it to every

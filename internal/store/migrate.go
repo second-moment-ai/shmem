@@ -57,11 +57,11 @@ func baselineSchema(db *sql.DB, onDiskVersion int) error {
 
 // migrateSchema runs the steps the store has not recorded, then the work
 // every open checks.
-func migrateSchema(db *sql.DB, onDiskVersion int) error {
+func migrateSchema(db *sql.DB, onDiskVersion int, p *openPace) error {
 	if err := runSchemaSteps(db, onDiskVersion, schemaSteps); err != nil {
 		return err
 	}
-	return openTasks(db)
+	return openTasks(db, p)
 }
 
 func runSchemaSteps(db *sql.DB, onDiskVersion int, steps []schemaStep) error {

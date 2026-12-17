@@ -1,22 +1,28 @@
 package readfact
 
-// IsReadFact reports whether a fact is a read: it carries the label, or
-// its content records a read (IsReadCapture). The content check finds
-// reads stored before capture labelled them, and reads in imported
-// transcripts, which no importer labels.
-func IsReadFact(meta map[string]string, content string) bool {
-	return IsRead(meta) || IsReadCapture(content)
+import "maps"
+
+// Shareable reports whether a fact with this metadata may reach another
+// account: be shared into a project, be nominated for sharing, or be read
+// by someone else through a project shared with them. A read never may
+// (see the package comment); its owner's own account and machines still
+// get it through sync. Every sharing path asks this one question, so the
+// rule lives here.
+//
+// It reads the label alone. Every read carries it: the store labels a
+// read capture as it is written (LabelCapture), and labelled the reads
+// written before the label existed once, on upgrade.
+func Shareable(meta map[string]string) bool { return !IsRead(meta) }
+
+// LabelCapture returns meta with the read label added when content is a
+// read capture (IsReadCapture) that lacks it, on a copy of meta rather
+// than the caller's map; otherwise meta itself. The store applies it
+// to every fact it writes, whatever wrote it (a capture, an import,
+// sync from an older client, add_memory), so detection from content
+// happens once, at the write, and every later check reads the label.
+func LabelCapture(meta map[string]string, content string) map[string]string {
+	if IsRead(meta) || !IsReadCapture(content) {
+		return meta
+	}
+	return Label(maps.Clone(meta))
 }
-
-// Shareable reports whether a fact may reach another account: be shared
-// into a project, be nominated for sharing, or be read by someone else
-// through a project shared with them. A read never may (see the package
-// comment); its owner's own account and machines still get it through
-// sync. Every sharing path asks this one question, so the rule lives here.
-func Shareable(meta map[string]string, content string) bool { return !IsReadFact(meta, content) }
-
-// CandidateSQL is a cheap SQL condition, over the content column of the
-// row aliased %[1]s, that every read capture meets (IsReadCapture needs
-// the word shmem or a read tool's name). Store queries use it to pick
-// out the few rows worth checking in Go.
-const CandidateSQL = `(instr(%[1]s.content, 'ask_memory') > 0 OR instr(%[1]s.content, 'recall_memory') > 0 OR instr(lower(%[1]s.content), 'shmem') > 0)`

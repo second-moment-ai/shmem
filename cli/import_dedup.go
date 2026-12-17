@@ -11,7 +11,7 @@ import (
 // importKeyMeta is the metadata key holding an importer's stable id for a
 // record. It lives in metadata rather than the fact's dedup_key, which the
 // sync layer reads as already queued for push.
-const importKeyMeta = "import_key"
+const importKeyMeta = types.MetaImportKey
 
 // sameTurnWindow bounds how far apart in time a stored fact and an
 // imported fact can be and still be the same turn. A hook stamps a fact
