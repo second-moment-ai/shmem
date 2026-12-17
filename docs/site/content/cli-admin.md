@@ -2,7 +2,7 @@
 
 Administrative commands.
 
-**Hosted vs local routing.** When a default remote is configured in `~/.shmem/remotes.json`, every `shmem admin group …` and `shmem admin project …` command transparently routes to the server's authoritative state via the matching MCP tool (`create_group`, `share_project`, etc.) — the local `~/.shmem/groups.json` and `~/.shmem/projects/` are not touched. Without a configured remote, the same commands run against local files as before. This is the only correct behavior for a multi-machine team: pre-routing, `shmem admin group create` on a hosted client silently updated only the local file, and the server never saw the group.
+**Hosted vs local routing.** When a default remote is configured in `~/.shmem/remotes.json`, every `shmem admin group …` and `shmem admin project …` command transparently routes to the server's authoritative state via the matching MCP tool (`create_group`, `share_project`, etc.) — this machine's own groups and `~/.shmem/projects/` are not touched. Without a configured remote, the same commands run against this machine's own. This is the only correct behavior for a multi-machine team: pre-routing, `shmem admin group create` on a hosted client silently updated only the local file, and the server never saw the group.
 
 ## shmem admin status
 
@@ -202,6 +202,54 @@ Manage groups for project sharing. Groups use `owner/name` namespacing (e.g. `al
 | `accept <owner/name>` | Accept a pending invitation |
 | `list` | List groups you own, belong to, and pending invitations |
 | `members <[owner/]name>` | Show members of a group |
+
+## shmem admin migrate
+
+Brings what an older version of shmem left on disk into the database,
+now. You don't need to run it: every shmem command does the same work
+when it first opens your memory, and `shmem upgrade` runs it for you.
+
+```bash
+shmem admin migrate            # migrate this machine's memory
+shmem admin migrate --revert   # hand it back to the older version
+```
+
+Older versions kept the share log, staged nominations, your share rules,
+project list and grants in separate files under `~/.shmem`. This version
+keeps them in the database that holds your memory,
+`~/.shmem/db/facts/shmem.db`.
+
+What belongs to one machine alone stays in the files it has always been
+in: the queue of unsent writes (`pending/queue.db`), sync state
+(`.sync/`), and the small records of what this machine has seen or set
+up. Groups stay in `groups.json`, which on a server holds every
+account's groups. `.env` and `.shmemignore` stay files you edit. The files a migration
+replaces are kept in `~/.shmem/legacy/`; once migrated, a file put back
+in its old place is ignored.
+
+**Going back.** A migrated store is refused by older versions of shmem,
+which say to upgrade. `--revert` undoes the migration: it writes
+everything back to the files older versions read and hands the database
+back to them. Install the older version afterwards. Until you do, this
+version refuses the database rather than migrate it again; running
+`shmem admin migrate`, or upgrading to a newer version, brings it
+forward again. Nothing written since the migration is lost either way.
+
+**Servers.** `--all` does every account of a server (those under
+`users/`, and any whose `keys.json` entry or sign-in names a root of its
+own) and the root itself, when it has memory of its own, and lists any
+account that failed. `shmem-mcp migrate` is the same sweep in the server binary.
+Run it as the user the server runs as; it refuses anyone else, whose
+files the server could not open. `SHMEM_ROOT` decides which root is
+swept; `--root` applies only when it is unset, and a `--root` that names
+another directory is refused. Accounts also migrate when they are
+first used, so the sweep only finishes the rest. Stop the server before
+`--revert --all`.
+
+**`SHMEM_DB_PATH`.** The variable moves the facts only. The share log,
+staging, and your settings stay in the database of your shmem directory
+(`db/facts/shmem.db`), so they are not written into the database the
+variable names.
 
 ## shmem admin migrate-owner-identity
 

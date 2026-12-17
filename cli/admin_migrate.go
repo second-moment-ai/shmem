@@ -2,24 +2,18 @@ package cli
 
 import (
 	"fmt"
-	"io"
+	"github.com/second-moment-ai/shmem/internal/migrate"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
 
-	"github.com/second-moment-ai/shmem/internal/accountdb"
 	"github.com/second-moment-ai/shmem/internal/projects"
-	"github.com/second-moment-ai/shmem/internal/shares"
-	"github.com/second-moment-ai/shmem/internal/staging"
-	"github.com/second-moment-ai/shmem/internal/store"
-	"github.com/second-moment-ai/shmem/internal/storeloc"
 )
 
 func newMigrateCmd() *cobra.Command {
-	var quiet, revert bool
+	var quiet, revert, all bool
 	cmd := &cobra.Command{
 		Use:   "migrate",
 		Short: "Bring this machine's memory up to the layout this version uses, now",
@@ -40,280 +34,36 @@ Once migrated, older versions of shmem refuse to open your memory.
 versions read and hands the database back to them. Install the older
 version afterwards; until you do, this version refuses the database
 rather than migrate it again. Running 'shmem admin migrate' without the
-flag, or upgrading to a newer version, brings it back.`,
+flag, or upgrading to a newer version, brings it back.
+
+On a server, --all does every account: those under the root
+(users/<account>), any whose keys.json entry or sign-in names a root of
+its own, and the root itself when it has memory of its own. It reports
+the accounts that failed. Each account also migrates when it is first used; --all
+finishes the rest. Stop the server before --revert --all.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// Run by another user (root, under sudo shmem upgrade), this
 			// would leave files in the store its owner cannot open. The
-			// owner's next command does the same work.
-			if owner, other := ownedByOther(projects.GetShmemRoot()); other {
+			// owner's next command does the same work. --all has its own
+			// check, on the accounts it writes to.
+			if owner, other := ownedByOther(projects.GetShmemRoot()); other && !all {
 				fmt.Fprintf(cmd.OutOrStdout(), "Migration skipped: this memory belongs to %s, not the user running this. As that user, run: shmem admin migrate\n", owner)
 				return nil
 			}
-			if revert {
-				return runMigrateRevert(cmd.OutOrStdout(), projects.ActiveLocation())
+			if all {
+				return migrate.All(cmd.OutOrStdout(), projects.GetShmemRoot(), revert)
 			}
-			return runMigrate(cmd.OutOrStdout(), projects.ActiveLocation(), quiet)
+			if revert {
+				return migrate.Revert(cmd.OutOrStdout(), projects.ActiveLocation())
+			}
+			return migrate.Run(cmd.OutOrStdout(), projects.ActiveLocation(), quiet)
 		},
 	}
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "Print nothing when there is nothing to do")
+	cmd.Flags().BoolVar(&all, "all", false, "On a server's root: every account under it, and the root itself")
 	cmd.Flags().BoolVar(&revert, "revert", false, "Hand your memory back to the version of shmem before this layout")
 	return cmd
-}
-
-// sideStore is a store an older version kept in a file of its own.
-type sideStore struct {
-	name, legacy string
-	open         func() error
-	revert       func() (bool, error)
-}
-
-func sideStores(loc storeloc.Location) []sideStore {
-	return []sideStore{
-		{"the share log", loc.LedgerPath(), func() error {
-			l, err := shares.OpenAt(loc)
-			if err == nil {
-				l.Close()
-			}
-			return err
-		}, func() (bool, error) { return shares.Revert(loc) }},
-		{"staged nominations", loc.StagingPath(), func() error {
-			d, err := staging.OpenAt(loc)
-			if err == nil {
-				d.Close()
-			}
-			return err
-		}, func() (bool, error) { return staging.Revert(loc) }},
-	}
-}
-
-// accountStateNames are the small files older versions kept in the shmem
-// root for the account, now rows of its database (see
-// accountdb.ReadState). Each is brought in when it is
-// first read; migrate brings them all in at once.
-func accountStateNames(loc storeloc.Location) []string {
-	names := append([]string{}, staging.StateNames...)
-	names = append(names, projects.RegistryState, projects.LocalOnlyState, accountdb.StoreMetaState)
-	// Each project's grants.
-	grants, _ := filepath.Glob(filepath.Join(loc.Root, "projects", "*", ".permissions.json"))
-	for _, path := range grants {
-		names = append(names, "projects/"+filepath.Base(filepath.Dir(path))+"/.permissions.json")
-	}
-	return names
-}
-
-// factsElsewhere returns the directory of the fact store SHMEM_DB_PATH
-// names, when that is not the account's own database (see
-// storeloc.Location.StoreFile), and the schema version it has. The
-// account's tables never go there; only its version is this command's
-// business.
-func factsElsewhere(loc storeloc.Location) (dir string, version int, ok bool, err error) {
-	if !loc.FactsElsewhere() {
-		return "", 0, false, nil
-	}
-	dir = filepath.Join(loc.FactDBPath(), "facts")
-	version, ok, err = store.SchemaVersionOf(dir)
-	return dir, version, ok, err
-}
-
-func runMigrate(w io.Writer, loc storeloc.Location, quiet bool) error {
-	if dir, v, ok, err := factsElsewhere(loc); err != nil {
-		return err
-	} else if ok && v <= store.CurrentSchemaVersion {
-		if err := store.ClearReverted(dir); err != nil {
-			return err
-		}
-		st, err := store.Open(dir)
-		if err != nil {
-			return err
-		}
-		st.Close()
-		if v < store.CurrentSchemaVersion {
-			fmt.Fprintf(w, "Migrated: brought the database at %s up to date.\n", tildePath(dir))
-		}
-	}
-	dir := filepath.Dir(loc.StoreFile())
-	before, ok, err := store.SchemaVersionOf(dir)
-	if err != nil {
-		return err
-	}
-	if !ok && !anyLegacy(loc) {
-		if !quiet {
-			fmt.Fprintf(w, "No memory store at %s yet; nothing to migrate.\n", tildePath(loc.StoreFile()))
-		}
-		return nil
-	}
-	// With the facts elsewhere from the start (SHMEM_DB_PATH), the root
-	// has no database yet and gets one here, to hold what its own files
-	// held.
-
-	// Asking for the migration is what lifts a revert.
-	if err := store.ClearReverted(dir); err != nil {
-		return err
-	}
-	var did []string
-	st, err := store.Open(dir)
-	if err != nil {
-		return err
-	}
-	st.Close()
-	if ok && before < store.CurrentSchemaVersion {
-		did = append(did, "brought the database up to date")
-	}
-
-	// Opening each store brings in the file an older version kept for it.
-	for _, s := range sideStores(loc) {
-		if !hasLegacy(s.legacy) {
-			continue
-		}
-		if err := s.open(); err != nil {
-			return fmt.Errorf("migrate %s: %w", s.name, err)
-		}
-		if !isLegacyData(s.legacy) {
-			did = append(did, "imported "+s.name)
-		}
-	}
-
-	files, err := accountdb.ImportState(loc, accountStateNames(loc)...)
-	if err != nil {
-		return fmt.Errorf("migrate settings and state: %w", err)
-	}
-	if len(files) > 0 {
-		did = append(did, "imported "+stateFiles(len(files)))
-	}
-
-	if len(did) == 0 {
-		if !quiet {
-			fmt.Fprintln(w, "Already up to date; nothing to migrate.")
-		}
-		return nil
-	}
-	fmt.Fprintf(w, "Migrated: %s.\n", strings.Join(did, "; "))
-	if len(did) > 1 || before >= store.CurrentSchemaVersion {
-		fmt.Fprintf(w, "The files this replaced are in %s.\n", tildePath(filepath.Join(loc.Root, "legacy")))
-	}
-	return nil
-}
-
-// runMigrateRevert hands the account at loc back to the version before
-// the single-database layout: every imported table goes back to the file
-// that version reads, then the database is stamped with that version's
-// schema and marked, so this build leaves it alone.
-func runMigrateRevert(w io.Writer, loc storeloc.Location) error {
-	if dir, v, ok, err := factsElsewhere(loc); err != nil {
-		return err
-	} else if ok && v == store.CurrentSchemaVersion {
-		if err := store.MarkReverted(dir); err != nil {
-			return fmt.Errorf("revert the database at %s: %w", tildePath(dir), err)
-		}
-		fmt.Fprintf(w, "Reverted: handed the database at %s back to the older version.\n", tildePath(dir))
-	}
-	dir := filepath.Dir(loc.StoreFile())
-	v, ok, err := store.SchemaVersionOf(dir)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		fmt.Fprintf(w, "No memory store at %s; nothing to revert.\n", tildePath(loc.StoreFile()))
-		return nil
-	}
-	if v > store.CurrentSchemaVersion {
-		return fmt.Errorf("the database at %s was written by a newer version of shmem (schema v%d); revert it with that version", tildePath(loc.StoreFile()), v)
-	}
-	// A mark on a store that still has the current version is a revert
-	// that stopped part-way; this run finishes it.
-	if already, err := store.Reverted(dir); err != nil {
-		return err
-	} else if already && v < store.CurrentSchemaVersion {
-		fmt.Fprintln(w, "This memory store is already reverted; nothing to revert.")
-		fmt.Fprintln(w, "Install the older version of shmem, or run 'shmem admin migrate' to come back to this one.")
-		return nil
-	}
-	// Mark first: a hook or an MCP server that opens a side store while
-	// the tables go back to files is refused, where it would otherwise
-	// bring a file just written back in again.
-	if v == store.CurrentSchemaVersion {
-		if err := store.BeginRevert(dir); err != nil {
-			return err
-		}
-	}
-	var did []string
-	for _, s := range sideStores(loc) {
-		wrote, err := s.revert()
-		if err != nil {
-			return fmt.Errorf("revert %s: %w (run 'shmem admin migrate --revert' again to finish, or 'shmem admin migrate' to undo it)", s.name, err)
-		}
-		if wrote {
-			did = append(did, s.name)
-		}
-	}
-	wrote, err := accountdb.RevertState(loc)
-	if err != nil {
-		return fmt.Errorf("revert settings and state: %w", err)
-	}
-	if len(wrote) > 0 {
-		did = append(did, stateFiles(len(wrote)))
-	}
-	if v < store.CurrentSchemaVersion && len(did) == 0 {
-		fmt.Fprintln(w, "This memory store is already in the older layout; nothing to revert.")
-		return nil
-	}
-	if err := store.MarkReverted(dir); err != nil {
-		return err
-	}
-	if len(did) > 0 {
-		fmt.Fprintf(w, "Reverted: wrote %s back to the files older versions read.\n", joinAnd(did))
-	} else {
-		fmt.Fprintln(w, "Reverted.")
-	}
-	fmt.Fprintln(w, "The database is handed back to the older version of shmem. Install it now:")
-	fmt.Fprintln(w, "until you do, this version refuses the database rather than migrate it again.")
-	fmt.Fprintln(w, "To come back to this version instead, run 'shmem admin migrate'.")
-	return nil
-}
-
-func stateFiles(n int) string {
-	if n == 1 {
-		return "1 settings or state file"
-	}
-	return fmt.Sprintf("%d settings and state files", n)
-}
-
-func joinAnd(items []string) string {
-	switch len(items) {
-	case 0:
-		return ""
-	case 1:
-		return items[0]
-	}
-	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
-}
-
-// isLegacyData reports whether path is a side database an older version
-// wrote and this one has not imported: present, and not the tombstone an
-// import leaves (a few kilobytes, stamped newer than any version reads).
-func isLegacyData(path string) bool {
-	if _, err := os.Stat(path); err != nil {
-		return false
-	}
-	return !store.IsTombstone(path)
-}
-
-// hasLegacy reports whether there are rows for path's store outside the
-// database: the file an older version kept, or the one a revert built
-// and could not put in its place.
-func hasLegacy(path string) bool {
-	return isLegacyData(path) || accountdb.HasRevertFile(path)
-}
-
-// anyLegacy reports whether any side store of loc has rows to bring in.
-func anyLegacy(loc storeloc.Location) bool {
-	for _, s := range sideStores(loc) {
-		if hasLegacy(s.legacy) {
-			return true
-		}
-	}
-	return false
 }
 
 // postUpgradeMigrate runs the new binary's migration once an upgrade has

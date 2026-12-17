@@ -7,6 +7,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/second-moment-ai/shmem/internal/migrate"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -94,6 +96,36 @@ func Main(o Options) {
 
 	if len(os.Args) > 1 && os.Args[1] == "accounts" {
 		if err := runAccounts(os.Stdout, shmemRoot(), os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	// migrate [--revert]: bring every account under the root, and the
+	// root itself, up to the layout this build uses (or hand them back).
+	// Accounts also migrate when first used; this finishes the rest and
+	// reports the ones that fail.
+	if len(os.Args) > 1 && os.Args[1] == "migrate" {
+		// --root is read by ApplyRootFlag before this; the flag set
+		// is here to accept exactly the forms that honours, and to
+		// refuse anything else rather than sweep a root nobody named.
+		fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		revert := fs.Bool("revert", false, "")
+		fs.Bool("all", false, "")
+		named := fs.String("root", "", "")
+		if err := fs.Parse(os.Args[2:]); err != nil || fs.NArg() > 0 {
+			fmt.Fprintln(os.Stderr, "usage: shmem-mcp migrate [--revert] [--all] [--root DIR]")
+			os.Exit(2)
+		}
+		// SHMEM_ROOT wins over --root everywhere; here that would sweep
+		// a root other than the one named, so refuse instead.
+		if *named != "" && !sameDir(*named, shmemRoot()) {
+			fmt.Fprintf(os.Stderr, "shmem-mcp migrate: --root %s is not the root in use: SHMEM_ROOT is set to %s. Unset SHMEM_ROOT, or drop --root.\n", *named, shmemRoot())
+			os.Exit(2)
+		}
+		if err := migrate.All(os.Stdout, shmemRoot(), *revert); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -335,4 +367,20 @@ func applyRankBuilds() {
 		return
 	}
 	store.SetRankBackgroundBuilds(n)
+}
+
+// sameDir reports whether a and b name one directory.
+func sameDir(a, b string) bool {
+	if aa, err := filepath.Abs(a); err == nil {
+		a = aa
+	}
+	if bb, err := filepath.Abs(b); err == nil {
+		b = bb
+	}
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	ai, errA := os.Stat(a)
+	bi, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ai, bi)
 }
