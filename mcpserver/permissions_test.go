@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"encoding/json"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"os"
 	"path/filepath"
 	"strings"
@@ -261,7 +262,7 @@ func TestSharedProjectLinesCountsUnreadableProjects(t *testing.T) {
 	_ = permissions.SaveProjectPermissions(filepath.Join(aliceRoot, "projects", "good"), &permissions.ProjectPermissions{
 		Owner: "alice", Grants: []permissions.Grant{{Group: "alice/team", Perms: permissions.PermRead}},
 	})
-	if err := os.WriteFile(filepath.Join(aliceRoot, "projects", "broken", ".permissions.json"), []byte("{not json"), 0600); err != nil {
+	if err := projects.WriteAccountStateAt(aliceRoot, "projects/broken/.permissions.json", []byte("{not json")); err != nil {
 		t.Fatal(err)
 	}
 

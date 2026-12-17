@@ -2,7 +2,6 @@ package staging
 
 import (
 	"github.com/second-moment-ai/shmem/internal/shares"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -10,7 +9,7 @@ import (
 
 func writeRules(t *testing.T, root, content string) {
 	t.Helper()
-	if err := os.WriteFile(RulesPath(root), []byte(content), 0600); err != nil {
+	if err := writeState(root, rulesState, []byte(content)); err != nil {
 		t.Fatal(err)
 	}
 }

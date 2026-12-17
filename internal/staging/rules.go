@@ -2,7 +2,6 @@ package staging
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -180,11 +179,8 @@ func (c RulesConfig) OwnTargets(own func(string) string) RulesConfig {
 // empty config, which nominates nothing.
 func LoadRulesConfig(root string) (RulesConfig, error) {
 	var cfg RulesConfig
-	data, err := os.ReadFile(RulesPath(root))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return cfg, nil
-		}
+	data, ok, err := readState(root, rulesState)
+	if err != nil || !ok {
 		return cfg, err
 	}
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
@@ -195,13 +191,10 @@ func LoadRulesConfig(root string) (RulesConfig, error) {
 
 // EnsureRulesFile writes the template if no rules file exists yet.
 func EnsureRulesFile(root string) error {
-	if _, err := os.Stat(RulesPath(root)); err == nil {
-		return nil
-	}
-	if err := os.MkdirAll(root, 0700); err != nil {
+	if _, ok, err := readState(root, rulesState); err != nil || ok {
 		return err
 	}
-	return os.WriteFile(RulesPath(root), []byte(DefaultRulesTemplate), 0600)
+	return writeState(root, rulesState, []byte(DefaultRulesTemplate))
 }
 
 // RulesFor returns the rules the evaluator should apply for a given

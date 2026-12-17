@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/second-moment-ai/shmem/internal/accountdb"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -474,8 +475,7 @@ func TestSweep_RevokedAccessKeepsOwnFacts(t *testing.T) {
 func TestSweep_IncompleteListingDropsNothing(t *testing.T) {
 	w := newE2EWorld(t, permissions.PermRead)
 
-	perms := filepath.Join(w.aliceServerRoot, "projects", "team", ".permissions.json")
-	if err := os.WriteFile(perms, []byte("{not json"), 0600); err != nil {
+	if err := projects.WriteAccountStateAt(w.aliceServerRoot, "projects/team/.permissions.json", []byte("{not json")); err != nil {
 		t.Fatal(err)
 	}
 	w.bob.sweep(t)
@@ -518,11 +518,12 @@ func (w e2eWorld) capturedInto(t *testing.T, project string) types.FactID {
 func (w e2eWorld) dropLocalGrantMirror(t *testing.T) {
 	t.Helper()
 	w.alice.use(t)
-	localTeam, err := projects.GetProjectPath("team")
-	if err != nil {
-		t.Fatal(err)
+	root := projects.GetShmemRoot()
+	const grants = "projects/team/.permissions.json"
+	if _, ok, err := projects.ReadAccountStateAt(root, grants); err != nil || !ok {
+		t.Fatalf("setup: no local grant mirror to drop: %v, %v", ok, err)
 	}
-	if err := os.Remove(filepath.Join(localTeam, ".permissions.json")); err != nil {
+	if err := accountdb.DeleteState(projects.LocationOf(root), grants); err != nil {
 		t.Fatal(err)
 	}
 }

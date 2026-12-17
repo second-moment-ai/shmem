@@ -500,7 +500,13 @@ var opProjectsRename = &ops.Op[projectsRenameIn, ProjectRenamed]{
 			if _, err := os.Stat(oldPath); err == nil {
 				newPath := filepath.Join(scope.Root, "projects", in.To)
 				if _, err := os.Stat(newPath); os.IsNotExist(err) {
-					_ = os.Rename(oldPath, newPath)
+					if os.Rename(oldPath, newPath) == nil {
+						// The grants are named for the project, not kept
+						// in its directory.
+						if err := permissions.MoveProjectPermissions(oldPath, newPath); err != nil {
+							return ProjectRenamed{}, err
+						}
+					}
 				}
 			}
 		}
