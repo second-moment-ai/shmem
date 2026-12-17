@@ -2153,7 +2153,7 @@ type AddInput struct {
 	// dropped, and keys and values it reserves are refused. Identity is
 	// always the server's — it stamps caller_user/caller_agent from the
 	// bearer token.
-	Metadata map[string]string `json:"metadata,omitempty" jsonschema:"Fact metadata: string key/value pairs. Keys shmem stamps itself (caller_user, caller_agent, via, stamp_*, dedup_key, …) are ignored; keys and values shmem reserves (capture, session_id, distilled_from, kind=read, kind=share-event, …) are refused"`
+	Metadata map[string]string `json:"metadata,omitempty" jsonschema:"Fact metadata: string key/value pairs. Keys shmem stamps itself (caller_user, caller_agent, via, dedup_key, …) are ignored; provenance stamps (stamp_*) you send are kept and shmem fills in the rest; keys and values shmem reserves (capture, session_id, distilled_from, kind=read, kind=share-event, …) are refused"`
 
 	// AppProject is the Claude app project the agent is working in, as
 	// the agent reports it; recorded as stamp_app_project.

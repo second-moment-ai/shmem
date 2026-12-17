@@ -16,7 +16,7 @@ import (
 // its account's server, and from there the account's other machines,
 // with its metadata as stored, including the keys and values shmem
 // stamps or reserves for itself (types/metakeys.go: the read label, a
-// distilled fact's sources, the provenance stamps, among others). Agents
+// distilled fact's sources, dedup_key, among others). Agents
 // write through add_memory and add_memory_batch, where the metadata key
 // registry applies (types.CheckClientMeta); sync writes through the two
 // tools here, which carry the metadata unchanged. Clients reach them

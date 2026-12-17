@@ -64,8 +64,10 @@ source/timestamp/metadata are optional. The --source flag provides the default
 source. The author is SHMEM_CALLER_USER and the agent label SHMEM_CALLER_AGENT
 if set, otherwise the agent running the command (Claude Code, Codex, Gemini CLI,
 Pi) or "cli". Metadata keys shmem sets itself (caller_user, caller_agent, via,
-stamp_*, dedup_key, ...) are dropped from a record; a key or value shmem
-reserves (capture, session_id, kind=read, ...) fails the batch. This is roughly
+dedup_key, ...) are dropped from a record; a key or value shmem reserves
+(capture, session_id, kind=read, ...) fails the batch. A record's provenance
+stamps (stamp_*) are kept; shmem fills in stamp_host, stamp_cloud and
+stamp_project_source when a record leaves them out. This is roughly
 1000x faster than many serial 'shmem add' calls — the per-process overhead is paid once.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if batch {
@@ -281,9 +283,9 @@ func runAddBatch(treePath, defaultSource string) error {
 		}
 
 		// Merge env-var caller identity and the process stamps with
-		// per-record metadata. Identity and stamps are shmem's (stamped
-		// keys, dropped from the record above); any other per-record key
-		// wins over a default.
+		// per-record metadata. Identity is shmem's (stamped keys, dropped
+		// from the record above). The process stamps are defaults: a
+		// record's own stamp_* keys, like any other per-record key, win.
 		meta := make(map[string]string, len(rec.Metadata)+len(processStamps)+3)
 		for k, v := range processStamps {
 			meta[k] = v
