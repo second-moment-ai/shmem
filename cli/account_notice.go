@@ -127,8 +127,10 @@ func agentHasShmemMCP(agent, cwd string) bool {
 		dir := geminiConfigDir()
 		return dir != "" && fileMentions(filepath.Join(dir, "settings.json"), "shmem-mcp")
 	case "grok":
+		// Grok's own config, or Claude Code's, whose MCP servers Grok
+		// loads too.
 		dir := grokConfigDir()
-		return dir != "" && fileMentions(filepath.Join(dir, "config.toml"), "shmem-mcp")
+		return (dir != "" && fileMentions(filepath.Join(dir, "config.toml"), "shmem-mcp")) || checkMCP(cwd)
 	case "opencode":
 		dir := openCodeConfigDir()
 		return dir != "" && fileMentions(filepath.Join(dir, "opencode.json"), "shmem-mcp")
