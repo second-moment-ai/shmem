@@ -15,13 +15,14 @@ import "maps"
 func Shareable(meta map[string]string) bool { return !IsRead(meta) }
 
 // LabelCapture returns meta with the read label added when content is a
-// read capture (IsReadCapture) that lacks it, on a copy of meta rather
-// than the caller's map; otherwise meta itself. The store applies it
+// read capture (IsReadCapture) that lacks it and holds no other kind
+// (see Label), on a copy of meta rather than the caller's map; otherwise
+// meta itself. The store applies it
 // to every fact it writes, whatever wrote it (a capture, an import,
 // sync from an older client, add_memory), so detection from content
 // happens once, at the write, and every later check reads the label.
 func LabelCapture(meta map[string]string, content string) map[string]string {
-	if IsRead(meta) || !IsReadCapture(content) {
+	if meta[Key] != "" || !IsReadCapture(content) {
 		return meta
 	}
 	return Label(maps.Clone(meta))

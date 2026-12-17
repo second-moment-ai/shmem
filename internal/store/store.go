@@ -569,13 +569,19 @@ func createTables(db *sql.DB, p *openPace) error {
 		-- isShareEvent exactly for SQLite to use it.
 		CREATE INDEX IF NOT EXISTS idx_facts_share_events ON facts(source, timestamp, id)
 			WHERE json_valid(metadata) AND json_extract(metadata, '$.kind') = 'share-event';
-		-- The "shmem_kind" metadata key, as types.MetaFilter.SQL writes it
-		-- (the text must match for SQLite to use the index). Recall leaves
-		-- out read facts (shmem_kind=read) by default, so every recall
-		-- looks them up; with this index that reads the index, not every
-		-- fact row. A store opened read-only may lack it (readIndexMissing).
-		CREATE INDEX IF NOT EXISTS ` + readIndex + ` ON facts(
-			json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$."shmem_kind"'));
+		-- The "kind" metadata key, as types.MetaFilter.SQL writes it (the
+		-- text must match for SQLite to use the index). Recall leaves out
+		-- read facts (kind=read) by default, so every recall looks them
+		-- up; with this index that reads the index, not every fact row.
+		-- It serves a caller's filter on kind too. It is a whole index,
+		-- not a partial one on kind = 'read' like the share events' above:
+		-- the filter binds its value, and SQLite uses a partial index only
+		-- for a query whose own text implies the index's WHERE. A store
+		-- opened read-only may lack it (readIndexMissing).
+		CREATE INDEX IF NOT EXISTS ` + readIndex + ` ON facts(` + types.MetaKeyExpr("metadata", readfact.Key) + `);
+		-- The index of the read label's earlier key, which nothing reads
+		-- any more (migrateReadKind moves the label to kind).
+		DROP INDEX IF EXISTS ` + oldReadIndex + `;
 
 		-- Memberships: which projects a fact belongs to. Projects are
 		-- SETS of facts; the fact table carries no project column. A
@@ -933,9 +939,14 @@ func (s *FactStore) Neighbors(id types.FactID, window int) ([]types.FactID, erro
 	return scanIDs(rows)
 }
 
-// readIndex is the index on the "shmem_kind" metadata key that recall's
+// readIndex is the index on the "kind" metadata key that recall's
 // default exclusion of read facts reads (see createTables).
-const readIndex = "idx_facts_meta_shmem_kind"
+const readIndex = "idx_facts_meta_kind"
+
+// oldReadIndex indexed the read label's earlier key, shmem_kind. A store
+// a development build labelled that way has it until its next writable
+// open drops it.
+const oldReadIndex = "idx_facts_meta_shmem_kind"
 
 // readIndexMissing reports whether readIndex is missing, reading only.
 func readIndexMissing(db *sql.DB) (bool, error) {
@@ -961,8 +972,8 @@ func (s *FactStore) PreCut(exclude types.MetaFilter) types.MetaFilter {
 }
 
 // MetaIDs returns the ids of every fact whose metadata matches m, which
-// must not be empty. For a filter on the indexed "shmem_kind" key it reads
-// the index, not the facts.
+// must not be empty. For a filter on the indexed "kind" key it reads the
+// index, not the facts.
 func (s *FactStore) MetaIDs(m types.MetaFilter) (map[types.FactID]bool, error) {
 	return s.metaIDSet(m)
 }

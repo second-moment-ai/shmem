@@ -14,23 +14,31 @@ import (
 )
 
 // Read facts (see the readfact package comment): captures of an agent
-// asking shmem for memory, labelled shmem_kind=read. Captures label them
-// as they are written; facts captured before the label existed are
-// labelled once, by backfillReadKind.
+// asking shmem for memory, labelled kind=read. Captures label them as
+// they are written; facts captured before the label existed, and those a
+// development build labelled under the label's earlier key, are labelled
+// once, by backfillReadKind.
 
 // readKindResumeTable holds the read-label backfill's resume point: the
 // highest rowid it has covered. The table existing means the backfill
 // was scheduled; a row in it means it is unfinished; an empty table
 // means it is done. A store that ran the backfill under an earlier name
-// of the label is labelled again under this one.
-const readKindResumeTable = "read_label_backfill"
+// of the label is labelled again under this one: the backfill first ran
+// under read_label_backfill, which labelled reads shmem_kind=read
+// (oldReadKey), and is left in place so that an older binary does not
+// run its own backfill again.
+const readKindResumeTable = "read_kind_backfill"
+
+// oldReadKey is the key the read label lived under before it moved to
+// kind, in development builds only: shmem_kind=read. The backfill moves
+// the label off it; nothing else reads it.
+const oldReadKey = "shmem_kind"
 
 // readKindSQL is the condition, over the metadata column of the row
 // aliased %[1]s, that a fact carries the read label. It is the
 // expression of the label's index (readIndex), so a query over it reads
 // the index rather than each fact's metadata.
-var readKindSQL = `json_extract(CASE WHEN json_valid(%[1]s.metadata) THEN %[1]s.metadata END, '$."` +
-	readfact.Key + `"') = '` + readfact.Kind + `'`
+var readKindSQL = types.MetaKeyExpr("%[1]s.metadata", readfact.Key) + ` = '` + readfact.Kind + `'`
 
 // migrateReadKind schedules the read-label backfill on a store that has
 // not had it, then runs it to the end (see backfillReadKind). Like the
@@ -129,30 +137,46 @@ func backfillReadKind(db *sql.DB) error {
 	}
 }
 
-// readKindCandidates selects, in a rowid range, the facts not labelled
-// yet that might be reads: a superset of what readfact.IsReadCapture
+// readKindCandidates selects, in a rowid range, the facts the backfill
+// may label, and whether each carries the label's earlier key
+// (oldReadKey). Those are labelled whatever their content: a development
+// build decided they were reads. The others are facts not labelled yet
+// that might be reads: a superset of what readfact.IsReadCapture
 // accepts, so the Go check reads only these. Every read capture names
 // one of the read tools (bracketed, or after a server name as in Cline's
 // "[use_mcp_tool] server/ask_memory"), or the shmem program (LIKE is
 // case-insensitive for ASCII, matching SHMEM.EXE too).
-// The label's key is shmem's own, so a fact's other metadata (a user's
-// kind included) does not matter; one already labelled needs no write.
+// A fact whose kind holds a value is left alone unless it carries the
+// earlier key: kind=read needs no write, and any other kind is the
+// caller's, which the label does not replace (readfact.Label).
 // Metadata that is set but not a JSON object is left alone: the label
 // could not be added to it without losing what it holds.
-const readKindCandidates = `SELECT rowid, content FROM facts
-	WHERE rowid > ? AND rowid <= ?
-	AND (metadata IS NULL OR metadata = '' OR (json_valid(metadata) AND json_type(metadata) = 'object'
-		AND IFNULL(json_extract(metadata, '$.` + readfact.Key + `'), '') <> '` + readfact.Kind + `'))
+const readKindCandidates = `SELECT rowid, content, old FROM (
+	SELECT rowid, content, metadata, IFNULL(json_valid(metadata) AND json_type(metadata) = 'object'
+		AND json_extract(metadata, '$.` + oldReadKey + `') = '` + readfact.Kind + `', 0) AS old
+	FROM facts WHERE rowid > ? AND rowid <= ?)
+	WHERE old OR ((metadata IS NULL OR metadata = '' OR (json_valid(metadata) AND json_type(metadata) = 'object'
+		AND IFNULL(json_extract(metadata, '$.` + readfact.Key + `'), '') = ''))
 	AND (content LIKE '%ask\_memory%' ESCAPE '\' OR content LIKE '%recall\_memory%' ESCAPE '\'
-		OR content LIKE '%shmem%')`
+		OR content LIKE '%shmem%'))`
 
-// readKindLabel puts the read label on one fact's metadata.
+// readKindLabel puts the read label on one fact's metadata unless its
+// kind holds a value already, and takes the label's earlier key off. Only
+// that key's value "read" is shmem's label; any other value is left.
 const readKindLabel = `UPDATE facts SET metadata =
 	CASE WHEN metadata IS NULL OR metadata = '' THEN json_object('` + readfact.Key + `', '` + readfact.Kind + `')
-		ELSE json_set(metadata, '$.` + readfact.Key + `', '` + readfact.Kind + `') END
+	WHEN json_extract(metadata, '$.` + oldReadKey + `') = '` + readfact.Kind + `'
+		THEN json_remove(` + readKindSet + `, '$.` + oldReadKey + `')
+	ELSE ` + readKindSet + ` END
 	WHERE rowid = ?`
 
-// fillReadKind labels the reads among facts with rowid in (from, to].
+// readKindSet is metadata with the read label set, unless its kind holds
+// a value already.
+const readKindSet = `CASE WHEN IFNULL(json_extract(metadata, '$.` + readfact.Key + `'), '') = ''
+		THEN json_set(metadata, '$.` + readfact.Key + `', '` + readfact.Kind + `') ELSE metadata END`
+
+// fillReadKind labels the reads among facts with rowid in (from, to],
+// and moves the label off its earlier key.
 //
 // Only metadata changes. facts_fts_au fires on any update, so each
 // labelled read is re-indexed in the full-text index with the same
@@ -169,11 +193,12 @@ func fillReadKind(ctx context.Context, c *sql.Conn, from, to int64) error {
 	for rows.Next() {
 		var rid int64
 		var content string
-		if err := rows.Scan(&rid, &content); err != nil {
+		var old bool
+		if err := rows.Scan(&rid, &content, &old); err != nil {
 			rows.Close()
 			return err
 		}
-		if readfact.IsReadCapture(content) {
+		if old || readfact.IsReadCapture(content) {
 			reads = append(reads, rid)
 		}
 	}

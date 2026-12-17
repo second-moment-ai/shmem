@@ -137,7 +137,9 @@ const (
 	// KindShareEvent is kind's value on a share event (a share, an
 	// unshare, a delete or unsync event), which sync pulls act on.
 	KindShareEvent = "share-event"
-	// KindRead is kind's value reserved for shmem's own reads.
+	// KindRead is kind's value on a read: a capture of an agent asking
+	// shmem for memory (internal/readfact). Recall and ask leave reads
+	// out by default, and they never leave their owner's account.
 	KindRead = "read"
 )
 
@@ -189,11 +191,12 @@ var metaRegistry = []MetaKey{
 	{Key: "narrated_from", Class: MetaReservedKey},
 	{Key: "narration_title", Class: MetaReservedKey},
 	{Key: "redacted_by", Class: MetaReservedKey},
-	// The read label and its keys (internal/readfact).
-	{Key: "shmem_kind", Class: MetaReservedKey},
-	{Key: "shmem_read_tool", Class: MetaReservedKey},
-	{Key: "shmem_read_query", Class: MetaReservedKey},
-	{Key: "shmem_read_returned", Class: MetaReservedKey},
+	// The keys beside the read label (internal/readfact): which read it
+	// was, its query, and what it returned. The label itself is kind=read,
+	// below.
+	{Key: "read_tool", Class: MetaReservedKey},
+	{Key: "read_query", Class: MetaReservedKey},
+	{Key: "read_returned", Class: MetaReservedKey},
 
 	// Reserved values. A share event travels with the space log it
 	// belongs to; a read never leaves its owner's account.

@@ -310,7 +310,7 @@ func TestGatewayReadIsStoredLabelled(t *testing.T) {
 			t.Errorf("%s metadata = %v", c.tool, m)
 		}
 		if _, ok := m[readfact.KeyQuery]; ok {
-			t.Errorf("%s: shmem_read_query in metadata would bypass .shmemignore", c.tool)
+			t.Errorf("%s: read_query in metadata would bypass .shmemignore", c.tool)
 		}
 	}
 }

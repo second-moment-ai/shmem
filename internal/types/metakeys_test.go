@@ -8,13 +8,16 @@ import (
 )
 
 // Free keys and free values of kind pass unchanged, whoever wrote them: a
-// skill's kind and shmem_version, a capture integration's client.
+// skill's kind and shmem_version, a capture integration's client. The
+// read label's earlier key, shmem_kind, is no longer shmem's: nothing
+// reads it.
 func TestCheckClientMetaKeepsFreeKeys(t *testing.T) {
 	for _, in := range []map[string]string{
 		nil, {},
 		{"kind": "feedback", "shmem_version": "0.3.52", "topic": "sync"},
 		{"kind": "bug-report", "client": "cowork", "shmem": "x", "my_shmem_key": "y"},
 		{"title": "t", "shared.branch": "dev", "stamp": "not a stamp", "kindness": "read"},
+		{"shmem_kind": "read", "shmem_read_tool": "ask_memory"},
 	} {
 		got, err := CheckClientMeta(in)
 		if err != nil {
@@ -58,7 +61,8 @@ func TestCheckClientMetaRefusesReserved(t *testing.T) {
 		{map[string]string{"capture": "add_memory"}, []string{`key "capture"`}},
 		{map[string]string{"session_id": "s", "branch": "dev"}, []string{`key "session_id"`}},
 		{map[string]string{"distilled_from": "a,b", "edited_from": "c"}, []string{`key "distilled_from"`, `key "edited_from"`}},
-		{map[string]string{"shmem_kind": "read", "shmem_read_tool": "ask_memory"}, []string{`key "shmem_kind"`, `key "shmem_read_tool"`}},
+		{map[string]string{"kind": "read", "read_tool": "ask_memory"}, []string{`kind="read"`, `key "read_tool"`}},
+		{map[string]string{"read_query": "q", "read_returned": "a,b"}, []string{`key "read_query"`, `key "read_returned"`}},
 		{map[string]string{"kind": "read"}, []string{`kind="read"`}},
 		{map[string]string{"kind": "share-event", "event": "share"}, []string{`kind="share-event"`}},
 		{map[string]string{"parent_fact_id": "x", "caller_user": "m"}, []string{`key "parent_fact_id"`}},
@@ -134,7 +138,7 @@ func TestMetaTravel(t *testing.T) {
 		{"replica", "1", TravelWire},
 		{"session_id", "s", TravelHome},
 		{"stamp_repo", "r", TravelHome},
-		{"shmem_kind", "read", TravelHome},
+		{"read_tool", "ask_memory", TravelHome},
 		{"client", "cowork", TravelHome},
 	} {
 		if got := MetaTravelOf(c.k, c.v); got != c.want {

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,8 +14,9 @@ import (
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
-// readKindFacts are captures from before reads were labelled: which are
-// reads, and the metadata each was written with.
+// readKindFacts are captures from before reads were labelled, or from a
+// development build that labelled them under the label's earlier key
+// (oldReadKey): which are reads, and the metadata each was written with.
 var readKindFacts = []struct {
 	id, content string
 	meta        map[string]string
@@ -28,8 +30,8 @@ var readKindFacts = []struct {
 	// Stored prose that starts with the command is a note about shmem:
 	// the hook skipped typed commands before reads were labelled.
 	{"prose", "shmem ask what is the plan", nil, false},
-	// A user's own kind is theirs: the label goes beside it.
-	{"user-kind", "[mcp__shmem__ask_memory] {\"question\":\"q\"}\na", map[string]string{"kind": "note"}, true},
+	// A user's own kind is theirs: the label does not replace it.
+	{"user-kind", "[mcp__shmem__ask_memory] {\"question\":\"q\"}\na", map[string]string{"kind": "note"}, false},
 	// Cline records an MCP call by server and tool, with no bracket after
 	// the tool, and the server need not be named shmem.
 	{"cline-mcp", "[use_mcp_tool] memory/ask_memory", nil, true},
@@ -38,6 +40,37 @@ var readKindFacts = []struct {
 	{"mention", "we should make shmem ask faster", nil, false},
 	{"other-tool", "[mcp__shmem__add_memory] {\"content\":\"x\"}", nil, false},
 	{"plain", "the deploy runs on Fridays", map[string]string{"session_id": "S"}, false},
+	// Labelled by a development build under the earlier key: a read
+	// whatever the content (a typed `shmem ask` the hook labelled, a
+	// gateway read), and the earlier key is taken off.
+	{"old-typed", "shmem ask what is the deploy plan", map[string]string{oldReadKey: "read", "read_tool": "shmem ask"}, true},
+	{"old-mcp", "[mcp__shmem__recall_memory] {\"query\":\"q\"}", map[string]string{oldReadKey: "read", "session_id": "S"}, true},
+	// The earlier key beside a user's kind: the kind is kept, so the fact
+	// is not a read, and the earlier key, which nothing reads, goes.
+	{"old-user-kind", "shmem ask about the reading list", map[string]string{oldReadKey: "read", "kind": "note"}, false},
+	// Another value of the earlier key was never shmem's label.
+	{"old-other", "notes on shmem", map[string]string{oldReadKey: "note"}, false},
+}
+
+// oldLabelGone reports whether the backfill took the earlier key off
+// fact f, as it should whenever it held the label: want is the metadata
+// the fact was written with.
+func oldLabelGone(want, got map[string]string) bool {
+	if want[oldReadKey] != readfact.Kind {
+		return got[oldReadKey] == want[oldReadKey]
+	}
+	_, ok := got[oldReadKey]
+	return !ok
+}
+
+// unlabelReads takes the read label the writes put on off every fact in
+// s; a kind with any other value stays.
+func unlabelReads(t *testing.T, s *FactStore) {
+	t.Helper()
+	if _, err := s.db.Exec(`UPDATE facts SET metadata = NULLIF(json_remove(metadata, '$."` + readfact.Key + `"'), '{}')
+		WHERE ` + fmt.Sprintf(readKindSQL, "facts")); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // rescheduleReadKind closes s and makes the next open of dir run the
@@ -45,10 +78,7 @@ var readKindFacts = []struct {
 // takes off the labels the writes put on, then forgets the backfill.
 func rescheduleReadKind(t *testing.T, s *FactStore) {
 	t.Helper()
-	if _, err := s.db.Exec(`UPDATE facts SET metadata = NULLIF(json_remove(metadata, '$."` + readfact.Key + `"'), '{}')
-		WHERE json_valid(metadata) AND json_extract(metadata, '$."` + readfact.Key + `"') IS NOT NULL`); err != nil {
-		t.Fatal(err)
-	}
+	unlabelReads(t, s)
 	var labelled int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM facts WHERE ` + fmt.Sprintf(readKindSQL, "facts")).Scan(&labelled); err != nil || labelled != 0 {
 		t.Fatalf("%d facts still labelled after stripping (%v)", labelled, err)
@@ -85,10 +115,10 @@ func readKindPending(t *testing.T, s *FactStore) bool {
 	return pending
 }
 
-// The open after an upgrade labels earlier reads, MCP and shell alike, and
-// leaves every other fact as it was. The rest of a read's metadata,
-// a user's kind included, survives, it stays findable by keyword, and the
-// backfill is recorded as done.
+// The open after an upgrade labels earlier reads, MCP and shell alike,
+// moves the label off its earlier key, and leaves every other fact as it
+// was. The rest of a fact's metadata, a user's kind included, survives,
+// a read stays findable by keyword, and the backfill is recorded as done.
 func TestReadKindBackfill_LabelsReads(t *testing.T) {
 	dir := storeWithUnlabelledReads(t)
 	s, err := Open(dir)
@@ -105,9 +135,12 @@ func TestReadKindBackfill_LabelsReads(t *testing.T) {
 			t.Errorf("%s: labelled read = %v, want %v (metadata %v)", want.id, got, want.read, f.Metadata)
 		}
 		for k, v := range want.meta {
-			if f.Metadata[k] != v {
+			if k != oldReadKey && f.Metadata[k] != v {
 				t.Errorf("%s: metadata %s = %q, want %q kept", want.id, k, f.Metadata[k], v)
 			}
+		}
+		if !oldLabelGone(want.meta, f.Metadata) {
+			t.Errorf("%s: metadata %v, want the earlier key off only where it held the label", want.id, f.Metadata)
 		}
 		if f.Content != want.content {
 			t.Errorf("%s: content changed", want.id)
@@ -168,13 +201,23 @@ func TestReadKindBackfill_RunsOnce(t *testing.T) {
 }
 
 // interruptReadKind makes s look like a store whose read-label backfill
-// stopped after the fact with id mid (a busy store, a crash): every label
-// is off and the resume point is mid's rowid.
+// stopped after the fact with id mid (a busy store, a crash): every fact
+// holds the metadata it was written with, earlier labels included, and
+// the resume point is mid's rowid.
 func interruptReadKind(t *testing.T, s *FactStore, mid string) {
 	t.Helper()
-	if _, err := s.db.Exec(`UPDATE facts SET metadata = NULLIF(json_remove(metadata, '$."` + readfact.Key + `"'), '{}')
-		WHERE json_valid(metadata) AND json_extract(metadata, '$."` + readfact.Key + `"') IS NOT NULL`); err != nil {
-		t.Fatal(err)
+	for _, f := range readKindFacts {
+		var meta any
+		if f.meta != nil {
+			b, err := json.Marshal(f.meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta = string(b)
+		}
+		if _, err := s.db.Exec(`UPDATE facts SET metadata = ? WHERE id = ?`, meta, f.id); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := s.db.Exec(`INSERT INTO `+readKindResumeTable+`(done_rid) SELECT rowid FROM facts WHERE id = ?`, mid); err != nil {
 		t.Fatal(err)

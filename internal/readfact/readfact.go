@@ -5,11 +5,11 @@
 //
 // # The rule
 //
-// A read is stored like any other capture, labelled shmem_kind=read. It
-// is never skipped. Recall and ask leave out facts labelled
-// shmem_kind=read unless the caller filters for them (metadata
-// {"shmem_kind": "read"}), so a read never competes with the facts it was
-// answered from.
+// A read is stored like any other capture, labelled kind=read. It is
+// never skipped. Recall and ask leave out facts labelled kind=read unless
+// the caller's metadata filter names kind (metadata {"kind": "read"} for
+// the reads), so a read never competes with the facts it was answered
+// from.
 //
 // Why: stored unlabelled, reads rank highly for later questions on the same
 // topic, and recall answers "the user asked about X" or returns an answer
@@ -21,12 +21,15 @@
 // A read captured from Claude Code also sits in its session's message tree
 // (types.MetaToolUseID, types.MetaParentFactID): following parent_fact_id
 // up to the nearest user fact gives the prompt the read served. With
-// shmem_read_query and shmem_read_returned below, that links the prompt,
+// read_query and read_returned below, that links the prompt,
 // the query shmem was given, and what it returned, with no key of the
 // read's own.
 //
-// The label and the keys beside it are reserved in the metadata key
-// registry (types/metakeys.go), so a user or agent may not write them.
+// The label's value and the keys beside it are reserved in the metadata
+// key registry (types/metakeys.go), so a user or agent may not write
+// them. kind itself is the caller's for every other value, and a fact
+// whose kind holds one keeps it: shmem does not put the label on it (see
+// Label).
 //
 // Read facts sync to their owner's own account but are never shared to a
 // team: a read's result can quote facts that were shared with the reader,
@@ -44,16 +47,17 @@ import (
 // Key is the metadata key the label lives under; Kind is its value on a
 // read fact.
 const (
-	Key  = "shmem_kind"
-	Kind = "read"
+	Key  = types.MetaKind
+	Kind = types.KindRead
 )
 
 // Excluded returns the facts a read with metadata filter meta leaves out
 // by default: the read facts, unless meta filters on Key itself, in which
-// case the caller has said which kinds it wants ({"shmem_kind": "read"}
-// for reads only) and nothing is left out. A filter on any other key,
-// kind included, keeps the default. It is the one place recall and ask
-// decide the default; nil means exclude nothing.
+// case the caller has said which kinds it wants ({"kind": "read"} for
+// reads only, {"kind": "feedback"} for no reads) and the filter decides,
+// so nothing more is left out. A filter on any other key keeps the
+// default. It is the one place recall and ask decide the default; nil
+// means exclude nothing.
 func Excluded(meta types.MetaFilter) types.MetaFilter {
 	if _, ok := meta[Key]; ok {
 		return nil
@@ -69,12 +73,12 @@ func Excluded(meta types.MetaFilter) types.MetaFilter {
 const (
 	// KeyTool names the read: ask_memory, recall_memory, shmem ask or
 	// shmem query.
-	KeyTool = "shmem_read_tool"
+	KeyTool = "read_tool"
 	// KeyQuery is the question or query the read was given.
-	KeyQuery = "shmem_read_query"
+	KeyQuery = "read_query"
 	// KeyReturned lists the ids of the facts the read returned, comma
 	// separated, at most MaxReturned of them.
-	KeyReturned = "shmem_read_returned"
+	KeyReturned = "read_returned"
 )
 
 // MaxReturned caps the ids KeyReturned lists. An ask can consult a few
@@ -133,11 +137,18 @@ func JoinIDs(ids []string) string {
 func IsRead(meta map[string]string) bool { return meta[Key] == Kind }
 
 // Label puts the read label on meta, allocating it if nil, and returns it.
+// A kind meta already holds is kept: kind is the caller's key for every
+// value but shmem's own (a share event's, a read's), and shmem never
+// writes over a caller's value. Captures write no kind of their own, so
+// every read they record is labelled; a fact a caller gave another kind
+// is what the caller says it is.
 func Label(meta map[string]string) map[string]string {
 	if meta == nil {
 		meta = map[string]string{}
 	}
-	meta[Key] = Kind
+	if meta[Key] == "" {
+		meta[Key] = Kind
+	}
 	return meta
 }
 

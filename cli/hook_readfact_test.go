@@ -221,7 +221,7 @@ func TestHookReadQueryFollowsShmemignore(t *testing.T) {
 	}
 	f := findFact(t, hookFactsByContent(t, dbPath), "[mcp__shmem__recall_memory]")
 	if q := f.Metadata[readfact.KeyQuery]; q != "password " {
-		t.Errorf("shmem_read_query = %q, want the redacted query", q)
+		t.Errorf("read_query = %q, want the redacted query", q)
 	}
 	if strings.Contains(f.Content, "hunter2") {
 		t.Errorf("content not redacted: %q", f.Content)

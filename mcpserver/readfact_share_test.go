@@ -1,7 +1,9 @@
 package mcpserver
 
 import (
+	"database/sql"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +15,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
-// sharedProjectWithRead puts a work fact and a read (shmem_kind=read) about the
+// sharedProjectWithRead puts a work fact and a read (kind=read) about the
 // same thing in the owner's team-memories project, as a capture in a
 // shared project's directory would, and returns their ids.
 func sharedProjectWithRead(t *testing.T) (work, read types.FactID) {
@@ -249,5 +251,77 @@ func TestAddMembershipReadRefusalAfterPossession(t *testing.T) {
 	_, err := AddMembershipSrv(l, writer, string(read), "team-memories", nil)
 	if err == nil || strings.Contains(err.Error(), "is a read") {
 		t.Fatalf("bare-id attach of another's read = %v, want the possession refusal", err)
+	}
+}
+
+// A read a development build labelled under the label's earlier key
+// (shmem_kind=read), in a project shared with a teammate, is relabelled
+// kind=read at the store's next open and stays out of every read the
+// teammate makes; a share of it is refused. Its content is a typed
+// `shmem ask`, which content alone would not mark as a read.
+func TestDevBuildReadStaysUnshared(t *testing.T) {
+	isolateProjectEnv(t)
+	l := newTestLLM()
+	owner := RequestScope{Owner: "dan"}
+	reader := RequestScope{Owner: "dan", User: "taylor", CrossUser: true, Project: "team-memories"}
+	work := addTestFact(t, owner, "the burst clamp used Refill instead of Burst", "dan")
+	read := types.NewFactID()
+	if _, err := AddMemoryFull(l, owner, "shmem ask why was the burst clamp fixed by taylor", "user",
+		types.CallerIdentity{User: "dan"}, readfact.Label(nil), string(read), "", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []types.FactID{work, read} {
+		if _, err := AddMembershipSrv(l, owner, string(id), "team-memories", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// What a development build left: the label under the earlier key, its
+	// backfill done under the earlier resume table, and no backfill of
+	// this build's yet.
+	path, err := GetDBPathScoped(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", filepath.Join(path, "facts", "shmem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`UPDATE facts SET metadata = json_set(json_remove(metadata, '$.kind'), '$.shmem_kind', 'read')
+			WHERE json_extract(metadata, '$.kind') = 'read'`,
+		`DROP TABLE read_kind_backfill`,
+		`CREATE TABLE read_label_backfill (done_rid INTEGER NOT NULL)`,
+	} {
+		if _, err := raw.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	raw.Close()
+
+	got, err := GetFactsSrv(l, owner, []string{string(read)})
+	if err != nil || len(got.Facts) != 1 || !readfact.IsRead(got.Facts[0].Metadata) || got.Facts[0].Metadata["shmem_kind"] != "" {
+		t.Fatalf("owner's read after the open = %+v, %v; want it labelled kind=read", got.Facts, err)
+	}
+	if err := sharing.RefuseReads(got.Facts); !errors.Is(err, sharing.ErrReadNotShareable) {
+		t.Errorf("share of the relabelled read = %v, want refused", err)
+	}
+	if _, err := GetFactsSrv(l, reader, []string{string(read)}); !errors.Is(err, permissions.ErrPermissionDenied) {
+		t.Errorf("teammate's get_facts of the read = %v, want refused", err)
+	}
+	ms, err := ListMembershipsSinceSrv(l, reader, time.Time{}.Format(time.RFC3339Nano), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms.Memberships) != 1 || ms.Memberships[0].FactID != work || ms.ProjectTotal == nil || *ms.ProjectTotal != 1 {
+		t.Errorf("teammate's memberships = %+v (total %v), want only %s", ms.Memberships, ms.ProjectTotal, work)
+	}
+	for _, scope := range []RequestScope{owner, reader} {
+		out, err := RecallMemory(l, scope, "burst clamp", 10, 0, 0, "", "", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out, "fixed by taylor") || !strings.Contains(out, "Refill") {
+			t.Errorf("recall as %s = %q, want the work fact without the read", scope.User, out)
+		}
 	}
 }

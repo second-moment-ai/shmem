@@ -145,13 +145,17 @@ func TestIsReadCapture(t *testing.T) {
 }
 
 // Sharing reads the label; LabelCapture puts it on a read capture at the
-// write, without changing the caller's map.
+// write, without changing the caller's map, and never over a kind the
+// caller gave the fact.
 func TestShareableAndLabelCapture(t *testing.T) {
 	if Shareable(Label(nil)) {
 		t.Error("a labelled read is shareable")
 	}
-	if !Shareable(map[string]string{"kind": "read"}) {
-		t.Error("a user's kind=read is not shareable")
+	if Shareable(map[string]string{"kind": "read"}) {
+		t.Error("kind=read is shareable")
+	}
+	if !Shareable(map[string]string{"kind": "feedback"}) || !Shareable(map[string]string{"shmem_kind": "read"}) {
+		t.Error("a fact of another kind, or with the label's earlier key, is not shareable")
 	}
 	meta := map[string]string{"session_id": "s"}
 	got := LabelCapture(meta, `[mcp__shmem__ask_memory] {"question":"q"}`)
@@ -164,32 +168,46 @@ func TestShareableAndLabelCapture(t *testing.T) {
 	if got := LabelCapture(meta, "shmem query results are sorted by score"); IsRead(got) {
 		t.Errorf("LabelCapture labelled a note: %v", got)
 	}
+	for _, kind := range []string{"feedback", "share-event"} {
+		if got := LabelCapture(map[string]string{"kind": kind}, `[mcp__shmem__ask_memory] {"question":"q"}`); got["kind"] != kind {
+			t.Errorf("LabelCapture over kind=%s = %v, want the kind kept", kind, got)
+		}
+	}
 }
 
 func TestLabel(t *testing.T) {
 	m := Label(nil)
-	if !IsRead(m) || m["shmem_kind"] != "read" {
+	if !IsRead(m) || m["kind"] != "read" {
 		t.Fatalf("Label(nil) = %v, not a read", m)
 	}
-	// kind is the user's key: a fact a user tagged kind=read is not a read.
-	if IsRead(map[string]string{"kind": "read"}) {
-		t.Fatal("a user's kind=read is not a read")
+	if m := Label(map[string]string{"kind": ""}); !IsRead(m) {
+		t.Fatalf("Label over an empty kind = %v, not a read", m)
+	}
+	// kind holds a caller's value: the label does not replace it.
+	if m := Label(map[string]string{"kind": "note"}); IsRead(m) || m["kind"] != "note" {
+		t.Fatalf("Label over kind=note = %v, want note kept", m)
 	}
 	if IsRead(map[string]string{"kind": "share-event"}) {
-		t.Fatal("a share event is not a read")
+		t.Fatal("a share event is a read")
+	}
+	if IsRead(map[string]string{"shmem_kind": "read"}) {
+		t.Fatal("the label's earlier key is read as the label")
 	}
 }
 
-// Only a filter on the label's own key turns the default exclusion off.
+// Only a filter on the label's own key, kind, turns the default exclusion
+// off: the filter then decides which kinds come back.
 func TestExcluded(t *testing.T) {
 	for _, tc := range []struct {
 		meta types.MetaFilter
 		off  bool
 	}{
 		{nil, false},
-		{types.MetaFilter{"kind": {"read"}}, false},
+		{types.MetaFilter{"kind": {"read"}}, true},
+		{types.MetaFilter{"kind": {"feedback"}}, true},
+		{types.MetaFilter{"kind": {"read"}, "branch": {"dev"}}, true},
 		{types.MetaFilter{"branch": {"dev"}}, false},
-		{types.MetaFilter{"shmem_kind": {"read"}}, true},
+		{types.MetaFilter{"shmem_kind": {"read"}}, false},
 	} {
 		got := Excluded(tc.meta)
 		if off := got.IsZero(); off != tc.off {
