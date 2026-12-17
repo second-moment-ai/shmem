@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/second-moment-ai/shmem/internal/projects"
 )
 
 // Claude Code's auto mode runs every tool call that no permissions.allow
@@ -67,18 +69,14 @@ type allowState struct {
 	Declined bool     `json:"declined,omitempty"`
 }
 
-func loadAllowState() allowState {
-	s, _ := readAllowState()
-	return s
+func allowStatePath() string {
+	return filepath.Join(projects.GetShmemRoot(), "claude-allow-rules.json")
 }
 
-// readAllowState is loadAllowState for a caller about to change the
-// record: it says when the record could not be read, since a change
-// saved over an empty stand-in forgets which rules shmem wrote.
-func readAllowState() (allowState, error) {
+func loadAllowState() allowState {
 	var s allowState
-	err := readState(AllowRulesState, &s)
-	return s, err
+	_ = readJSON(allowStatePath(), &s)
+	return s
 }
 
 // MemoryToolsChoice is the user's recorded answer about allowing the
@@ -157,10 +155,7 @@ func syncAllow(explicit bool) ([]string, error) {
 		return nil, nil
 	}
 	path := filepath.Join(dir, "settings.json")
-	state, err := readAllowState()
-	if err != nil {
-		return nil, err
-	}
+	state := loadAllowState()
 	if state.Settings != "" && state.Settings != path {
 		// The config dir moved since: take the rules out of the old
 		// file, then write them to the new one.
@@ -198,7 +193,7 @@ func syncAllow(explicit bool) ([]string, error) {
 	// Record before writing settings: a crash between the two leaves a
 	// record of a rule that isn't there, which removal tolerates, never
 	// a rule shmem wrote but forgot.
-	if err := writeState(AllowRulesState, state); err != nil {
+	if err := writeJSON(allowStatePath(), state); err != nil {
 		return nil, err
 	}
 	if len(added) == 0 {
@@ -206,7 +201,7 @@ func syncAllow(explicit bool) ([]string, error) {
 	}
 	setPermList(settings, "allow", allow)
 	if err := writeSettings(path, settings); err != nil {
-		_ = writeState(AllowRulesState, before)
+		_ = writeJSON(allowStatePath(), before)
 		return nil, err
 	}
 	return added, nil
@@ -216,10 +211,7 @@ func syncAllow(explicit bool) ([]string, error) {
 // shmem wrote, leaving every other rule and setting as it is. It returns
 // the rules it removed.
 func DeclineMemoryTools() ([]string, error) {
-	state, err := readAllowState()
-	if err != nil {
-		return nil, err
-	}
+	state := loadAllowState()
 	removed, err := removedRules(state)
 	if err != nil {
 		return nil, err
@@ -227,7 +219,7 @@ func DeclineMemoryTools() ([]string, error) {
 	if err := removeAllowRules(state); err != nil {
 		return nil, err
 	}
-	return removed, writeState(AllowRulesState, allowState{Declined: true})
+	return removed, writeJSON(allowStatePath(), allowState{Declined: true})
 }
 
 // removedRules lists the recorded rules still in the settings file.

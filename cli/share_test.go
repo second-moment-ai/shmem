@@ -100,7 +100,7 @@ func TestShareUpdatesReachTheNextPrompt(t *testing.T) {
 		"remotedb: share_updates returned error: sharing is off for your account on this server",
 		`remotedb: share_updates: calling "tools/call": unknown tool "share_updates"`,
 	} {
-		_ = projects.DeleteLocalState(shareclient.AccountState)
+		_ = os.Remove(filepath.Join(projects.GetShmemRoot(), "share-account.json"))
 		calls := 0
 		shareTool = func(_ context.Context, tool string, _ map[string]any, _ any) (string, error) {
 			if tool == "share_updates" {

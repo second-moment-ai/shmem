@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -202,13 +203,13 @@ func shareWorkspaceMoved() bool {
 	return moved
 }
 
-// shareMoveStateName names the record of which servers this machine's
-// sharing workspace has moved to (see projects.ReadLocalState).
-const shareMoveStateName = "share-workspace.json"
+func shareMovePath() string {
+	return filepath.Join(projects.GetShmemRoot(), "share-workspace.json")
+}
 
 func loadShareMoveState() shareMoveState {
 	var st shareMoveState
-	if data, ok := projects.ReadLocalState(shareMoveStateName); ok {
+	if data, err := os.ReadFile(shareMovePath()); err == nil {
 		_ = json.Unmarshal(data, &st)
 	}
 	if st.Moved == nil {
@@ -219,7 +220,7 @@ func loadShareMoveState() shareMoveState {
 
 func saveShareMoveState(st shareMoveState) error {
 	data, _ := json.MarshalIndent(st, "", "  ")
-	return projects.WriteLocalState(shareMoveStateName, data)
+	return os.WriteFile(shareMovePath(), data, 0600)
 }
 
 // moveShareWorkspace moves this machine's sharing workspace to the

@@ -43,13 +43,13 @@ func makeStore(t *testing.T, loc storeloc.Location) {
 func TestReadStateWithoutADatabaseReadsTheFile(t *testing.T) {
 	root := t.TempDir()
 	loc := storeloc.Location{Root: root}
-	for _, scope := range []Scope{Account, Local} {
+	for _, scope := range []Scope{Account, Groups} {
 		if _, ok := read(t, loc, scope, "settings.json"); ok {
 			t.Errorf("scope %d: state reported where there is none", scope)
 		}
 	}
 	put(t, filepath.Join(root, "settings.json"), "from-file")
-	for _, scope := range []Scope{Account, Local} {
+	for _, scope := range []Scope{Account, Groups} {
 		if got, ok := read(t, loc, scope, "settings.json"); !ok || got != "from-file" {
 			t.Errorf("scope %d: read = %q, %v; want the file", scope, got, ok)
 		}
@@ -57,8 +57,8 @@ func TestReadStateWithoutADatabaseReadsTheFile(t *testing.T) {
 	if _, err := os.Stat(loc.StoreFile()); err == nil {
 		t.Error("a read created the account database")
 	}
-	if _, err := os.Stat(LocalPath(root)); err == nil {
-		t.Error("a read created local.db")
+	if _, err := os.Stat(GroupsPath(root)); err == nil {
+		t.Error("a read created groups.db")
 	}
 	if _, err := os.Stat(filepath.Join(root, "settings.json")); err != nil {
 		t.Error("the file was moved though nothing imported it")
@@ -68,12 +68,12 @@ func TestReadStateWithoutADatabaseReadsTheFile(t *testing.T) {
 // The older file comes in on the first read, is set aside, and is
 // ignored if it appears again.
 func TestReadStateImportsTheOlderFileOnce(t *testing.T) {
-	for _, scope := range []Scope{Account, Local} {
+	for _, scope := range []Scope{Account, Groups} {
 		root := t.TempDir()
 		loc := storeloc.Location{Root: root}
 		if scope == Account {
 			makeStore(t, loc)
-		} else if err := WriteState(loc, Local, "other.json", []byte("x")); err != nil {
+		} else if err := WriteState(loc, Groups, "other.json", []byte("x")); err != nil {
 			t.Fatal(err)
 		}
 		file := filepath.Join(root, ".sync", "state.json")
@@ -144,7 +144,7 @@ func TestStateInTheDatabaseDirectory(t *testing.T) {
 // RevertState puts every row back in its file and leaves no table; the
 // files then come in again.
 func TestRevertStateWritesTheFilesBack(t *testing.T) {
-	for _, scope := range []Scope{Account, Local} {
+	for _, scope := range []Scope{Account, Groups} {
 		root := t.TempDir()
 		loc := storeloc.Location{Root: root}
 		for name, content := range map[string]string{"a.json": "A", "dir/b.yml": "B"} {
@@ -168,12 +168,12 @@ func TestRevertStateWritesTheFilesBack(t *testing.T) {
 		if again, err := RevertState(loc, scope); err != nil || len(again) != 0 {
 			t.Errorf("scope %d: second revert = %v, %v; want nothing", scope, again, err)
 		}
-		if scope == Local {
-			if err := RemoveLocal(root); err != nil {
+		if scope == Groups {
+			if err := RemoveGroups(root); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := os.Stat(LocalPath(root)); err == nil {
-				t.Error("local.db should be gone once it is empty")
+			if _, err := os.Stat(GroupsPath(root)); err == nil {
+				t.Error("groups.db should be gone once it is empty")
 			}
 		}
 		if got, ok := read(t, loc, scope, "a.json"); !ok || got != "A" {

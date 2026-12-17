@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -115,8 +116,8 @@ func historyPaths(remoteName string) (dir, url string, ok bool) {
 // loadHistory reads dir's history.json. A missing or unreadable file,
 // or one for another remote, returns nil.
 func loadHistory(dir, url string) *History {
-	data, ok, err := readSyncState(filepath.Join(dir, historyFileName))
-	if err != nil || !ok {
+	data, err := os.ReadFile(filepath.Join(dir, historyFileName))
+	if err != nil {
 		return nil
 	}
 	var h History
@@ -127,14 +128,36 @@ func loadHistory(dir, url string) *History {
 	return &h
 }
 
-// save replaces the history whole, so status never reads part of it.
+// save writes the history atomically (temp file + rename), so status
+// never reads a torn file.
 func (h *History) save() error {
 	h.UpdatedAt = time.Now()
 	data, err := json.MarshalIndent(h, "", "  ")
 	if err != nil {
 		return err
 	}
-	return writeSyncState(h.path, data)
+	dir := filepath.Dir(h.path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".history-*.json")
+	if err != nil {
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := os.Rename(tmp.Name(), h.path); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	return nil
 }
 
 // newHistory starts a fresh, pending download record.

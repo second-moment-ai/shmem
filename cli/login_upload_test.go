@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -294,7 +295,7 @@ func TestLogin_SwitchAccountNoneHoldsTheQueue(t *testing.T) {
 	noTerminal(t)
 	approveWhenAsked(t, iss, "dana@example.com")
 	loginHere(t, base, loginOptions{Sync: syncAll})
-	q, err := pending.Open(projects.GetShmemRoot())
+	q, err := pending.Open(filepath.Join(projects.GetShmemRoot(), "pending"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -85,16 +85,16 @@ func groupNotFound(given, resolved string) error {
 
 // GroupsState names the groups of a shmem root: who owns each, its
 // members and its invitations. It is a row of the state table of
-// <root>/local.db, under the name its file had in older releases (see
+// <root>/groups.db, under the name its file had in older releases (see
 // accountdb.ReadState). The root is a machine's, or a server's, where
-// the groups are every account's; neither has an account database of
-// its own to hold them.
+// the groups are every account's and there is no account database to
+// hold them.
 const GroupsState = "groups.json"
 
 // loadGroups reads the groups of the root that path, its older
 // groups.json, is in. Returns an empty GroupsFile if there are none.
 func loadGroups(path string) (*GroupsFile, error) {
-	data, ok, err := accountdb.ReadState(storeloc.Location{Root: filepath.Dir(path)}, accountdb.Local, GroupsState)
+	data, ok, err := accountdb.ReadState(storeloc.Location{Root: filepath.Dir(path)}, accountdb.Groups, GroupsState)
 	if err != nil {
 		return nil, fmt.Errorf("read groups: %w", err)
 	}
@@ -117,7 +117,7 @@ func saveGroups(path string, gf *GroupsFile) error {
 	if err != nil {
 		return fmt.Errorf("marshal groups: %w", err)
 	}
-	if err := accountdb.WriteState(storeloc.Location{Root: filepath.Dir(path)}, accountdb.Local, GroupsState, append(data, '\n')); err != nil {
+	if err := accountdb.WriteState(storeloc.Location{Root: filepath.Dir(path)}, accountdb.Groups, GroupsState, append(data, '\n')); err != nil {
 		return fmt.Errorf("write groups: %w", err)
 	}
 	return nil

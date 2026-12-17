@@ -77,20 +77,14 @@ var agentConnectImports = map[string]string{
 	"opencode":    "shmem import --from opencode",
 }
 
-// agentsSeenStateName names the record of which agents have connected
-// (see projects.ReadLocalState).
-const agentsSeenStateName = "agents.json"
-
-// agentsSeenPath is where older releases kept the record. The lock that
-// serializes connecting is still the file beside that path.
 func agentsSeenPath() string {
-	return filepath.Join(projects.GetShmemRoot(), agentsSeenStateName)
+	return filepath.Join(projects.GetShmemRoot(), "agents.json")
 }
 
 func loadAgentsSeen() (agentsSeenFile, bool) {
 	var f agentsSeenFile
-	data, ok := projects.ReadLocalState(agentsSeenStateName)
-	if !ok || json.Unmarshal(data, &f) != nil {
+	data, err := os.ReadFile(agentsSeenPath())
+	if err != nil || json.Unmarshal(data, &f) != nil {
 		return agentsSeenFile{Seen: map[string]time.Time{}}, false
 	}
 	if f.Seen == nil {
@@ -99,12 +93,26 @@ func loadAgentsSeen() (agentsSeenFile, bool) {
 	return f, true
 }
 
+// saveAgentsSeen writes through a temp file and a rename, so a concurrent
+// reader never sees a half-written file.
 func saveAgentsSeen(f agentsSeenFile) {
 	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return
 	}
-	_ = projects.WriteLocalState(agentsSeenStateName, append(data, '\n'))
+	path := agentsSeenPath()
+	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".agents.json.*")
+	if err != nil {
+		return
+	}
+	_, werr := tmp.Write(append(data, '\n'))
+	cerr := tmp.Close()
+	if werr != nil || cerr != nil || os.Rename(tmp.Name(), path) != nil {
+		os.Remove(tmp.Name())
+	}
 }
 
 // lockAgentsSeen takes the lock that serializes connecting, so concurrent

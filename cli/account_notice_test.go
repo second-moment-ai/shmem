@@ -175,7 +175,7 @@ func TestLogout_RestoresConnectorAndCountsUnsent(t *testing.T) {
 	if !strings.Contains(readFile(t, filepath.Join(claude, "settings.json")), "mcp__claude_ai_shmem__*") {
 		t.Fatal("connector not denied while signed in")
 	}
-	q, err := pending.Open(os.Getenv("SHMEM_ROOT"))
+	q, err := pending.Open(filepath.Join(os.Getenv("SHMEM_ROOT"), "pending"))
 	if err != nil {
 		t.Fatal(err)
 	}

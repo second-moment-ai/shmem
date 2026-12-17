@@ -35,7 +35,7 @@ func (w e2eWorld) queueUnpushed(t *testing.T) types.FactID {
 	memDB.Save()
 	memDB.Close()
 	f.Metadata = map[string]string{"id": string(f.ID), "dedup_key": f.DedupKey}
-	q, err := pending.Open(w.alice.root)
+	q, err := pending.Open(filepath.Join(w.alice.root, "pending"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestDelete_HostedServerFailureKeepsFactQueued(t *testing.T) {
 func TestDelete_HostedWithdrawFailureDeletesNothing(t *testing.T) {
 	w := newE2EWorld(t, permissions.PermRead)
 	queued := w.queueUnpushed(t)
-	raw, err := sql.Open("sqlite", filepath.Join(w.alice.root, "local.db"))
+	raw, err := sql.Open("sqlite", filepath.Join(w.alice.root, "pending", "queue.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

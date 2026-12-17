@@ -379,9 +379,9 @@ func (c e2eClient) countIn(t *testing.T, space string) int {
 // lostSpaces reads the lost spaces bob's sync state has recorded.
 func (c e2eClient) lostSpaces(t *testing.T) []sync.LostSpace {
 	t.Helper()
-	data, ok := projects.ReadLocalStateAt(c.root, ".sync/state.json")
-	if !ok {
-		t.Fatal("no sync state")
+	data, err := os.ReadFile(filepath.Join(c.root, ".sync", "state.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
 	var st sync.State
 	if err := json.Unmarshal(data, &st); err != nil {
