@@ -92,13 +92,12 @@ func TestStatsHuman(t *testing.T) {
 		"Capture:  2 saved, 1 skipped, 1 failed",
 		"skipped: short 1",
 		"last failure",
-		"Reads:    3 asks (2 cited, 1 used), 1 recalls",
+		"Reads:    3 asks (1 used), 1 recalls",
 		"uptake: 1 used, 0 not used, 1 undetermined, 0 pending",
 		"abstained: 0 no facts, 0 uncited; 1 errors",
 		"Latency:  p50 50ms, p95 1.2s",
 		"Sessions: 100% of reads attributed (client 3, env 1)",
-		"Cite rate: 100% (2 of 2 completed asks cited a fact)",
-		"Uptake:   100% (1 of 1 cited asks with a verdict were taken up)",
+		"Uptake:   100% (1 of 1 judged asks were used)",
 		"Reach:    50% (1 of 2 captured sessions read memory)",
 	} {
 		if !strings.Contains(got, want) {
@@ -131,9 +130,9 @@ func TestStatsHumanNoVerdict(t *testing.T) {
 	}
 	got := out.String()
 	for _, want := range []string{
-		"Reads:    3 asks (2 cited), 1 recalls",
+		"Reads:    3 asks, 1 recalls",
 		"uptake: 0 used, 0 not used, 1 undetermined, 0 pending, 1 not assessed (no session)",
-		"Uptake:   n/a (no cited ask judged used or not used)\n",
+		"Uptake:   n/a (no ask judged used or not used)\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)
@@ -220,7 +219,7 @@ func TestStatsV2UsageLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := out.String()
-	if !strings.Contains(got, "Reads:    3 asks (2 cited), 1 recalls") ||
+	if !strings.Contains(got, "Reads:    3 asks, 1 recalls") ||
 		!strings.Contains(got, "Uptake:   n/a (this usage log does not record uptake yet)") {
 		t.Errorf("v2 human output:\n%s", got)
 	}

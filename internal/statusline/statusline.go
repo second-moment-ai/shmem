@@ -142,9 +142,9 @@ func Render(st State, color bool) string {
 	if st.Asks > 0 {
 		used := ""
 		if st.UptakeVerdicts > 0 {
-			used = fmt.Sprintf(", %d used", st.AsksUsed)
+			used = fmt.Sprintf(" (%d used)", st.AsksUsed)
 		}
-		parts = append(parts, fmt.Sprintf("%d %s (%d cited%s)", st.Asks, plural(st.Asks, "ask", "asks"), st.AsksCited, used))
+		parts = append(parts, fmt.Sprintf("%d %s%s", st.Asks, plural(st.Asks, "ask", "asks"), used))
 	}
 	if st.Recalls > 0 {
 		parts = append(parts, fmt.Sprintf("%d %s", st.Recalls, plural(st.Recalls, "recall", "recalls")))

@@ -38,7 +38,7 @@ func TestSessionUsageLine(t *testing.T) {
 	d.Close()
 	// No verdict yet: no used count, rather than a 0 that reads as
 	// "not used".
-	want := "\n\nThis session: 1 saved, 0 skipped, 0 failed captures; 1 asks (1 cited), 0 recalls"
+	want := "\n\nThis session: 1 saved, 0 skipped, 0 failed captures; 1 asks, 0 recalls"
 	if got := sessionUsageLine(dir, "s1"); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
@@ -50,7 +50,7 @@ func TestSessionUsageLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw.Close()
-	want = "\n\nThis session: 1 saved, 0 skipped, 0 failed captures; 1 asks (1 cited, 0 used), 0 recalls"
+	want = "\n\nThis session: 1 saved, 0 skipped, 0 failed captures; 1 asks (0 used), 0 recalls"
 	if got := sessionUsageLine(dir, "s1"); got != want {
 		t.Errorf("with a verdict: got %q, want %q", got, want)
 	}

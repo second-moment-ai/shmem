@@ -34,10 +34,10 @@ func newStatsCmd() *cobra.Command {
 skipped by reason, failed) and reads (asks, recalls, abstentions, errors,
 latency), with how many reads were attributed to an agent session.
 
-An ask is cited when its answer cited at least one fact, and used when
-the agent's next few actions in the same session reuse rare words or
-identifiers that came from those facts, rather than from the question,
-the prompt or the agent's own actions just before. Uptake is a
+An ask is used when the agent's next few actions in the same session
+reuse rare words or identifiers that came from the facts its answer
+cited, rather than from the question, the prompt or the agent's own
+actions just before. Uptake is a
 heuristic based on word overlap, judged within 15 minutes of the ask.
 
 The log is kept in the store's own database (activity_log, retrievals,
@@ -64,7 +64,7 @@ hook runs carry no project.`,
 	cmd.Flags().StringVar(&o.project, "project", "", "Only reads tagged with this project")
 	cmd.Flags().StringVar(&o.since, "since", "", "Only activity since a duration ago (7d, 48h, 90m) or an RFC 3339 time")
 	cmd.Flags().BoolVar(&o.json, "json", false, "Emit the full summary as JSON")
-	cmd.Flags().BoolVar(&o.effectiveness, "effectiveness", false, "Add cite rate (asks that cited a fact), uptake (cited asks the agent used) and read reach (sessions that read)")
+	cmd.Flags().BoolVar(&o.effectiveness, "effectiveness", false, "Add uptake (share of judged asks the agent used) and read reach (sessions that read)")
 	return cmd
 }
 
@@ -259,11 +259,11 @@ func runStats(w io.Writer, dir string, o statsOpts, now time.Time) error {
 		// judged". The uptake line accounts for every cited ask that
 		// was not: those with no session are never assessed. A usage
 		// log from before uptake has no uptake to show.
-		cited := fmt.Sprintf("%d cited", s.AsksCited)
+		used := ""
 		if s.UptakeVerdicts() > 0 {
-			cited += fmt.Sprintf(", %d used", s.AsksUsed)
+			used = fmt.Sprintf(" (%d used)", s.AsksUsed)
 		}
-		fmt.Fprintf(w, "Reads:    %d asks (%s), %d recalls\n", s.Asks, cited, s.Recalls)
+		fmt.Fprintf(w, "Reads:    %d asks%s, %d recalls\n", s.Asks, used, s.Recalls)
 		if s.UptakeKnown && s.AsksCited > s.UptakeVerdicts() {
 			line := fmt.Sprintf("uptake: %d used, %d not used, %d undetermined, %d pending",
 				s.AsksUsed, s.AsksNotUsed, s.AsksUptakeUndetermined, s.AsksUptakePending)
@@ -279,19 +279,14 @@ func runStats(w io.Writer, dir string, o statsOpts, now time.Time) error {
 	}
 
 	if eff != nil {
-		cite := "n/a (no completed asks)"
-		if eff.CiteRate != nil {
-			cite = fmt.Sprintf("%.0f%% (%d of %d completed asks cited a fact)", *eff.CiteRate*100, s.AsksCited, eff.CompletedAsks)
-		}
-		fmt.Fprintf(w, "Cite rate: %s\n", cite)
-		up := "n/a (no cited ask judged used or not used)"
+		up := "n/a (no ask judged used or not used)"
 		if !s.UptakeKnown {
 			up = "n/a (this usage log does not record uptake yet)"
 		} else if s.AsksUptakePending > 0 {
-			up = "n/a (no cited ask judged used or not used yet)"
+			up = "n/a (no ask judged used or not used yet)"
 		}
 		if eff.UptakeRate != nil {
-			up = fmt.Sprintf("%.0f%% (%d of %d cited asks with a verdict were taken up)", *eff.UptakeRate*100, s.AsksUsed, s.UptakeVerdicts())
+			up = fmt.Sprintf("%.0f%% (%d of %d judged asks were used)", *eff.UptakeRate*100, s.AsksUsed, s.UptakeVerdicts())
 		}
 		fmt.Fprintf(w, "Uptake:   %s\n", up)
 		reach := "n/a (no captured sessions)"
