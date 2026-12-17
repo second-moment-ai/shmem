@@ -19,6 +19,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -31,8 +32,11 @@ type Config struct {
 	// remotes.Remote.Bearer.
 	Bearer func(context.Context) (string, error)
 
-	HTTPClient    *http.Client // override; nil → default with 30s timeout
-	ClientVersion string       // reported in initialize handshake
+	HTTPClient *http.Client // override; nil → default with 30s timeout
+	// ClientVersion is the version reported in the initialize handshake.
+	// Default: the running binary's build version (telemetry.Version),
+	// or "dev" for a build that sets none.
+	ClientVersion string
 	// ClientName is the client name reported in the handshake, which a
 	// server labels the caller's writes with when its token names no
 	// agent. Default DefaultClientName; a relay passes on its caller's.
@@ -170,7 +174,10 @@ func New(ctx context.Context, cfg Config) (*RemoteMemoryDB, error) {
 
 	version := cfg.ClientVersion
 	if version == "" {
-		version = "shmem-remotedb"
+		version = telemetry.Version
+	}
+	if version == "" {
+		version = "dev"
 	}
 
 	transport := &mcp.StreamableClientTransport{

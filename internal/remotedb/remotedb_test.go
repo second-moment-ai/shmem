@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -763,6 +764,47 @@ func TestPushUsesReplicationTools(t *testing.T) {
 		// "unknown tool"; the session remembers it.
 		if wantCalls := len(want) + map[bool]int{true: 0, false: 1}[newServer]; calls != wantCalls {
 			t.Errorf("new server %v: %d tool calls, want %d", newServer, calls, wantCalls)
+		}
+		r.Close()
+		ts.Close()
+	}
+}
+
+// A session reports the running binary's build version in its
+// handshake, not a placeholder, so a server can tell which release a
+// client runs. An explicit ClientVersion wins; a build that sets no
+// version reports "dev".
+func TestNewReportsBuildVersion(t *testing.T) {
+	old := telemetry.Version
+	t.Cleanup(func() { telemetry.Version = old })
+	for _, c := range []struct{ build, configured, want string }{
+		{"0.3.99", "", "0.3.99"},
+		{"0.3.99", "relay-1.0", "relay-1.0"},
+		{"", "", "dev"},
+	} {
+		telemetry.Version = c.build
+		srv := mcp.NewServer(&mcp.Implementation{Name: "stub-shmem", Version: "test"}, nil)
+		got := make(chan string, 1)
+		srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+				if p, ok := req.GetParams().(*mcp.InitializeParams); ok && method == "initialize" && p.ClientInfo != nil {
+					got <- p.ClientInfo.Version
+				}
+				return next(ctx, method, req)
+			}
+		})
+		ts := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil))
+		r, err := New(context.Background(), Config{URL: ts.URL, Token: "x", ClientVersion: c.configured})
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case v := <-got:
+			if v != c.want {
+				t.Errorf("build %q, configured %q: handshake version %q, want %q", c.build, c.configured, v, c.want)
+			}
+		default:
+			t.Errorf("build %q, configured %q: no initialize seen", c.build, c.configured)
 		}
 		r.Close()
 		ts.Close()
