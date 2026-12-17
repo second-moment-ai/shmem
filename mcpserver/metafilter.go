@@ -42,19 +42,23 @@ func ParseMetaFilter(raw map[string]any) (types.MetaFilter, error) {
 }
 
 // fenceMetaFilter limits a filter from a reader in another account to the
-// keys that reader can see (store.Visible). A key it can't see keeps no
-// values, so it matches no fact, as if none carried it: whether results
-// come back can't reveal the author's private values.
+// metadata that reader can see (store.VisibleEntry). A value it can't see
+// is dropped from the filter, and a key left with no values matches no
+// fact, as if none carried it: whether results come back can't reveal the
+// author's private values, or that the author has reads (kind=read).
 func fenceMetaFilter(m types.MetaFilter) types.MetaFilter {
 	if m.IsZero() {
 		return m
 	}
 	out := make(types.MetaFilter, len(m))
 	for k, vs := range m {
-		if !store.Visible(k) {
-			vs = nil
+		var seen []string
+		for _, v := range vs {
+			if store.VisibleEntry(k, v) {
+				seen = append(seen, v)
+			}
 		}
-		out[k] = vs
+		out[k] = seen
 	}
 	return out
 }

@@ -2,18 +2,170 @@ package types
 
 import (
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 )
 
-func TestCheckClientMetaKeys(t *testing.T) {
-	for _, ok := range []map[string]string{nil, {}, {"kind": "read", "branch": "dev", "shmem": "x", "my_shmem_key": "y"}} {
-		if err := CheckClientMetaKeys(ok); err != nil {
-			t.Errorf("%v: %v", ok, err)
+// Free keys and free values of kind pass unchanged, whoever wrote them: a
+// feedback skill's kind and shmem_version, a capture plugin's client.
+func TestCheckClientMetaKeepsFreeKeys(t *testing.T) {
+	for _, in := range []map[string]string{
+		nil, {},
+		{"kind": "feedback", "shmem_version": "0.3.52", "topic": "sync"},
+		{"kind": "unideal-report", "client": "cowork", "shmem": "x", "my_shmem_key": "y"},
+		{"title": "t", "shared.branch": "dev", "stamp": "not a stamp", "kindness": "read"},
+	} {
+		got, err := CheckClientMeta(in)
+		if err != nil {
+			t.Errorf("%v: %v", in, err)
+		}
+		if !maps.Equal(got, in) {
+			t.Errorf("%v came back as %v", in, got)
 		}
 	}
-	err := CheckClientMetaKeys(map[string]string{"kind": "read", "shmem_kind": "read", "shmem_x": "1"})
-	if !errors.Is(err, ErrReservedMetaKey) || !strings.Contains(err.Error(), "shmem_kind, shmem_x") {
-		t.Errorf("err = %v, want ErrReservedMetaKey naming both keys", err)
+}
+
+// Stamped keys are dropped without an error; the rest is kept, and the
+// caller's map is left alone.
+func TestCheckClientMetaDropsStampedKeys(t *testing.T) {
+	in := map[string]string{
+		"caller_user": "mallory", "caller_agent": "x", "via": "wire", "replica": "1",
+		"author_stamp": "a@b", "stamp_repo": "github.com/acme/x", "stamp_host": "h",
+		"dedup_key": "k", "import_key": "i", "branch": "dev",
+	}
+	before := maps.Clone(in)
+	got, err := CheckClientMeta(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"branch": "dev"}; !maps.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if !maps.Equal(in, before) {
+		t.Errorf("the caller's map was changed: %v", in)
+	}
+}
+
+// A reserved key, or a reserved value of kind, refuses the metadata with
+// an error naming each one.
+func TestCheckClientMetaRefusesReserved(t *testing.T) {
+	for _, c := range []struct {
+		meta map[string]string
+		want []string
+	}{
+		{map[string]string{"capture": "add_memory"}, []string{`key "capture"`}},
+		{map[string]string{"session_id": "s", "branch": "dev"}, []string{`key "session_id"`}},
+		{map[string]string{"distilled_from": "a,b", "edited_from": "c"}, []string{`key "distilled_from"`, `key "edited_from"`}},
+		{map[string]string{"shmem_kind": "read", "shmem_read_tool": "ask_memory"}, []string{`key "shmem_kind"`, `key "shmem_read_tool"`}},
+		{map[string]string{"kind": "read"}, []string{`kind="read"`}},
+		{map[string]string{"kind": "share-event", "event": "share"}, []string{`kind="share-event"`}},
+		{map[string]string{"parent_fact_id": "x", "caller_user": "m"}, []string{`key "parent_fact_id"`}},
+	} {
+		got, err := CheckClientMeta(c.meta)
+		if !errors.Is(err, ErrReservedMetaKey) || got != nil {
+			t.Errorf("%v: got %v, %v; want ErrReservedMetaKey", c.meta, got, err)
+			continue
+		}
+		for _, w := range c.want {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("%v: error %q does not name %s", c.meta, err, w)
+			}
+		}
+	}
+}
+
+// Every class in the registry behaves as its entry says, so an entry
+// added later is enforced without a change elsewhere.
+func TestMetaRegistryClasses(t *testing.T) {
+	for _, e := range MetaRegistry() {
+		k := e.Key
+		if e.Prefix {
+			k += "x"
+		}
+		got, ok := LookupMetaKey(k)
+		if !ok || got.Key != e.Key {
+			t.Errorf("%s: lookup = %+v, %v", k, got, ok)
+		}
+		meta := map[string]string{k: "v", "free": "1"}
+		out, err := CheckClientMeta(meta)
+		switch e.Class {
+		case MetaFree:
+			if err != nil || out[k] != "v" {
+				t.Errorf("free %s: %v, %v", k, out, err)
+			}
+		case MetaStamped:
+			if err != nil || out[k] != "" || out["free"] != "1" {
+				t.Errorf("stamped %s: %v, %v", k, out, err)
+			}
+		case MetaReservedKey:
+			if !errors.Is(err, ErrReservedMetaKey) {
+				t.Errorf("reserved %s: %v, %v", k, out, err)
+			}
+		case MetaReservedValue:
+			if err != nil || out[k] != "v" {
+				t.Errorf("reserved-value %s with a free value: %v, %v", k, out, err)
+			}
+			for _, rv := range e.Values {
+				if _, err := CheckClientMeta(map[string]string{k: rv.Value}); !errors.Is(err, ErrReservedMetaKey) {
+					t.Errorf("%s=%s: %v, want ErrReservedMetaKey", k, rv.Value, err)
+				}
+			}
+		}
+	}
+}
+
+// kind travels to other accounts with any value but read; a read's label
+// never leaves its owner's account.
+func TestMetaTravel(t *testing.T) {
+	for _, c := range []struct {
+		k, v string
+		want MetaTravel
+	}{
+		{"kind", "feedback", TravelAudience},
+		{"kind", "share-event", TravelAudience},
+		{"kind", "read", TravelHome},
+		{"title", "t", TravelAudience},
+		{"narrated", "true", TravelAudience},
+		{"shared.branch", "dev", TravelAudience},
+		{"shared.", "x", TravelHome},
+		{"author_stamp", "a@b", TravelWire},
+		{"replica", "1", TravelWire},
+		{"session_id", "s", TravelHome},
+		{"stamp_repo", "r", TravelHome},
+		{"shmem_kind", "read", TravelHome},
+		{"client", "cowork", TravelHome},
+	} {
+		if got := MetaTravelOf(c.k, c.v); got != c.want {
+			t.Errorf("%s=%s travels %d, want %d", c.k, c.v, got, c.want)
+		}
+	}
+}
+
+// ServerOnly keys are dropped even from replication; the other stamped
+// keys ride along with a replicated fact.
+func TestServerOnlyMetaKey(t *testing.T) {
+	for k, want := range map[string]bool{
+		"caller_user": true, "caller_agent": true, "via": true,
+		"replica": false, "author_stamp": false, "stamp_repo": false, "dedup_key": false, "kind": false,
+	} {
+		if got := ServerOnlyMetaKey(k); got != want {
+			t.Errorf("ServerOnlyMetaKey(%q) = %v, want %v", k, got, want)
+		}
+	}
+}
+
+// The registry names the keys other files of this package define.
+func TestMetaRegistryNamesTypesKeys(t *testing.T) {
+	for k, class := range map[string]MetaClass{
+		AuthorStampKey: MetaStamped, StampRepo: MetaStamped, StampAppProject: MetaStamped,
+		MetaNarrated: MetaReservedKey, MetaSubagentID: MetaReservedKey, MetaTranscriptPath: MetaReservedKey,
+		MetaMessageID: MetaReservedKey, MetaParentMessageID: MetaReservedKey, MetaToolUseID: MetaReservedKey,
+		MetaParentToolUseID: MetaReservedKey, MetaPromptHash: MetaReservedKey, MetaReplyHash: MetaReservedKey,
+		MetaParentFactID: MetaReservedKey, MetaKind: MetaReservedValue,
+	} {
+		if e, _ := LookupMetaKey(k); e.Class != class {
+			t.Errorf("%s: class %d, want %d", k, e.Class, class)
+		}
 	}
 }

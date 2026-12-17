@@ -760,17 +760,18 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 	src := types.ParseSource(source)
 
 	// Client-supplied metadata (kind, title, event markers, …) survives
-	// replication — the sharing data plane depends on these. Identity
-	// keys are server-stamped and never client-asserted.
+	// replication — the sharing data plane depends on these. The caller
+	// has already applied the metadata key registry (types.CheckClientMeta,
+	// unless the write replicates a stored fact); identity and the replica
+	// marker are server-stamped even then (types.ServerOnlyMetaKey).
 	var meta map[string]string
 	if len(clientMeta) > 0 {
 		meta = make(map[string]string, len(clientMeta)+2)
 		for k, v := range clientMeta {
-			switch k {
-			case "caller_user", "caller_agent", store.ViaKey:
-				continue // identity + the replica marker are server-only, never client-asserted
+			if types.ServerOnlyMetaKey(k) {
+				continue
 			}
-			if scope.CrossUser && !store.Travels(k) {
+			if scope.CrossUser && !store.TravelsEntry(k, v) {
 				continue // the writer's bookkeeping stays out of another user's root
 			}
 			meta[k] = v
@@ -903,7 +904,7 @@ type BatchAddFact struct {
 	Project   string            `json:"project,omitempty"`
 	DedupKey  string            `json:"dedup_key,omitempty"`
 	Timestamp string            `json:"timestamp,omitempty"`
-	Metadata  map[string]string `json:"metadata,omitempty"` // identity keys ignored (server-stamped)
+	Metadata  map[string]string `json:"metadata,omitempty"` // as AddInput.Metadata
 }
 
 // BatchAddOutput is the structured response. Stored/Deduped/Skipped
@@ -1013,11 +1014,10 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 			if len(in.Metadata) > 0 {
 				meta = make(map[string]string, len(in.Metadata)+2)
 				for k, v := range in.Metadata {
-					switch k {
-					case "caller_user", "caller_agent", store.ViaKey:
+					if types.ServerOnlyMetaKey(k) {
 						continue // identity + the replica marker are server-only, never client-asserted
 					}
-					if scope.CrossUser && !store.Travels(k) {
+					if scope.CrossUser && !store.TravelsEntry(k, v) {
 						continue // the writer's bookkeeping stays out of another user's root
 					}
 					meta[k] = v
@@ -2146,12 +2146,14 @@ type AddInput struct {
 	ID string `json:"id,omitempty" jsonschema:"Fact id to preserve on replication; agents should leave empty"`
 
 	// Metadata carries client fact markers (kind, title, event
-	// fields, …) so the sharing data plane survives replication.
-	// Identity keys are ignored — the server stamps
-	// caller_user/caller_agent from the bearer token. Keys starting with
-	// shmem_ are refused unless the write replicates a stored fact
-	// (replicate_memory; see opMemoriesAdd and legacySyncPush).
-	Metadata map[string]string `json:"metadata,omitempty" jsonschema:"Fact metadata markers; identity keys are server-stamped and ignored; keys starting with shmem_ are reserved for shmem"`
+	// fields, …) so the sharing data plane survives replication. Unless
+	// the write replicates a stored fact (replicate_memory; see
+	// opMemoriesAdd and legacySyncPush), the metadata key registry
+	// applies (types.CheckClientMeta): keys shmem stamps itself are
+	// dropped, and keys and values it reserves are refused. Identity is
+	// always the server's — it stamps caller_user/caller_agent from the
+	// bearer token.
+	Metadata map[string]string `json:"metadata,omitempty" jsonschema:"Fact metadata: string key/value pairs. Keys shmem stamps itself (caller_user, caller_agent, via, stamp_*, dedup_key, …) are ignored; keys and values shmem reserves (capture, session_id, distilled_from, kind=read, kind=share-event, …) are refused"`
 
 	// AppProject is the Claude app project the agent is working in, as
 	// the agent reports it; recorded as stamp_app_project.

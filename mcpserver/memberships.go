@@ -184,12 +184,12 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 			// refcounted by membership in this root. Stamped
 			// server-side; a client-sent "via" is discarded.
 			// Someone else's fact keeps only what may cross accounts
-			// (store.Travels); the sharing client sends no more, and
+			// (store.TravelsEntry); the sharing client sends no more, and
 			// this covers clients that predate the allowlist.
 			own := ownFactPayload(scope, payload)
 			meta := make(map[string]string, len(payload.Metadata)+1)
 			for k, v := range payload.Metadata {
-				if k == store.ViaKey || k == store.ReplicaClaimKey || (!own && !store.Travels(k)) {
+				if k == store.ViaKey || k == store.ReplicaClaimKey || (!own && !store.TravelsEntry(k, v)) {
 					continue
 				}
 				meta[k] = v
@@ -544,16 +544,19 @@ func addMembershipTools(server *mcp.Server, l llm.LLM) {
 				return nil, nil, err
 			}
 			// A payload replicates a fact its sender stores, with the
-			// metadata it was stored with, shmem_ keys included (a read's
-			// label). Sharing clients send it only to a hosted server, as
-			// sync does (see tools_replicate.go): there a write into
-			// another account's root keeps only what may cross accounts
-			// (store.Travels). On a local stdio server the caller is an
-			// agent, which may not set shmem's keys.
+			// metadata it was stored with, shmem's reserved keys included
+			// (a read's label). Sharing clients send it only to a hosted
+			// server, as sync does (see tools_replicate.go): there a write
+			// into another account's root keeps only what may cross
+			// accounts (store.TravelsEntry). On a local stdio server the
+			// caller is an agent, to which the metadata key registry
+			// applies (types.CheckClientMeta).
 			if input.Fact != nil && stdioTransport.Load() {
-				if err := types.CheckClientMetaKeys(input.Fact.Metadata); err != nil {
+				checked, err := types.CheckClientMeta(input.Fact.Metadata)
+				if err != nil {
 					return nil, nil, fmt.Errorf("fact: %w", err)
 				}
+				input.Fact.Metadata = checked
 			}
 			result, err := AddMembershipSrv(l, scope, input.FactID, scope.Project, input.Fact)
 			if err != nil {

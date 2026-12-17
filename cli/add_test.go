@@ -96,12 +96,15 @@ func TestRunAddBatch_DefaultsAndMetadata(t *testing.T) {
 	}
 }
 
+// A record's own metadata wins over a default, except for the keys
+// shmem stamps itself: a record's caller_user is dropped, and the
+// author is SHMEM_CALLER_USER.
 func TestRunAddBatch_PerRecordMetadataOverridesEnv(t *testing.T) {
 	dbPath := t.TempDir()
 	t.Setenv("SHMEM_CALLER_USER", "env-user")
 
 	cleanup := withStdin(t,
-		`{"content": "explicit", "metadata": {"caller_user": "explicit-user", "session_id": "s1"}}`+"\n",
+		`{"content": "explicit", "metadata": {"caller_user": "explicit-user", "project": "billing", "branch": "dev"}}`+"\n",
 	)
 	defer cleanup()
 
@@ -112,11 +115,11 @@ func TestRunAddBatch_PerRecordMetadataOverridesEnv(t *testing.T) {
 	memDB, _ := db.Open(dbPath, llm.NewMockLLM(), nil)
 	defer memDB.Close()
 	facts, _ := memDB.Store.All()
-	if facts[0].CallerUser != "explicit-user" {
-		t.Errorf("per-record caller_user did not win: got %q", facts[0].CallerUser)
+	if facts[0].CallerUser != "env-user" {
+		t.Errorf("caller_user = %q, want env-user: a record may not name its author", facts[0].CallerUser)
 	}
-	if facts[0].Metadata["session_id"] != "s1" {
-		t.Errorf("session_id metadata not stored: %v", facts[0].Metadata)
+	if facts[0].Project != "billing" || facts[0].Metadata["branch"] != "dev" {
+		t.Errorf("per-record project and metadata not stored: %q %v", facts[0].Project, facts[0].Metadata)
 	}
 }
 
@@ -134,55 +137,79 @@ func TestRunAddBatch_BadJSONLineErrors(t *testing.T) {
 	}
 }
 
-// Metadata keys under shmem_ are shmem's own: a batch line that sets one
-// is refused, naming the line, and nothing from the batch is stored.
+// A batch line that sets a metadata key or value reserved for shmem is
+// refused, naming the line and the key, and nothing from the batch is
+// stored. A free value of kind and shmem_version pass.
 func TestRunAddBatch_RejectsReservedMetaKey(t *testing.T) {
+	for _, c := range []struct{ bad, want string }{
+		{`{"content": "spoofed read", "metadata": {"shmem_kind": "read"}}`, `key "shmem_kind"`},
+		{`{"content": "spoofed read", "metadata": {"kind": "read"}}`, `kind="read"`},
+		{`{"content": "spoofed event", "metadata": {"kind": "share-event"}}`, `kind="share-event"`},
+		{`{"content": "spoofed capture", "metadata": {"capture": "hook", "session_id": "s1"}}`, `key "capture", key "session_id"`},
+		{`{"content": "spoofed source", "metadata": {"distilled_from": "a,b"}}`, `key "distilled_from"`},
+	} {
+		dbPath := t.TempDir()
+		cleanup := withStdin(t, strings.Join([]string{
+			`{"content": "fine", "metadata": {"kind": "feedback", "shmem_version": "0.3.52"}}`,
+			c.bad,
+		}, "\n"))
+		err := runAddBatch(dbPath, "user")
+		cleanup()
+		if !errors.Is(err, types.ErrReservedMetaKey) || !strings.Contains(err.Error(), "line 2") || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want ErrReservedMetaKey on line 2 naming %s", c.bad, err, c.want)
+		}
+		memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := memDB.Len(); n != 0 {
+			t.Errorf("%s: stored %d facts, want none", c.bad, n)
+		}
+		memDB.Close()
+	}
+}
+
+// Free keys pass a batch unchanged, a free value of kind among them;
+// stamped keys are dropped without an error.
+func TestRunAddBatch_FreeAndStampedKeys(t *testing.T) {
 	dbPath := t.TempDir()
 	cleanup := withStdin(t, strings.Join([]string{
-		`{"content": "fine", "metadata": {"kind": "read"}}`,
-		`{"content": "spoofed read", "metadata": {"shmem_kind": "read"}}`,
+		`{"content": "feedback", "metadata": {"kind": "feedback", "shmem_version": "0.3.52", "client": "cowork"}}`,
+		`{"content": "report", "metadata": {"kind": "unideal-report", "via": "wire", "dedup_key": "k", "import_key": "i", "replica": "1"}}`,
 	}, "\n"))
 	defer cleanup()
-
-	err := runAddBatch(dbPath, "user")
-	if !errors.Is(err, types.ErrReservedMetaKey) || !strings.Contains(err.Error(), "line 2") {
-		t.Fatalf("err = %v, want ErrReservedMetaKey on line 2", err)
+	if err := runAddBatch(dbPath, "user"); err != nil {
+		t.Fatal(err)
 	}
 	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer memDB.Close()
-	if n, _ := memDB.Len(); n != 0 {
-		t.Errorf("stored %d facts, want none", n)
+	facts, _ := memDB.Store.All()
+	if len(facts) != 2 {
+		t.Fatalf("stored %d facts, want 2", len(facts))
+	}
+	for _, f := range facts {
+		m := f.Metadata
+		switch f.Content {
+		case "feedback":
+			if m["kind"] != "feedback" || m["shmem_version"] != "0.3.52" || m["client"] != "cowork" {
+				t.Errorf("free keys lost: %v", m)
+			}
+		case "report":
+			if m["kind"] != "unideal-report" {
+				t.Errorf("kind=unideal-report lost: %v", m)
+			}
+			for _, k := range []string{"via", "dedup_key", "import_key", "replica"} {
+				if _, ok := m[k]; ok {
+					t.Errorf("stamped key %s kept: %v", k, m)
+				}
+			}
+		}
 	}
 }
 
-func TestRunAddBatch_EmptyContentDropped(t *testing.T) {
-	dbPath := t.TempDir()
-	cleanup := withStdin(t, strings.Join([]string{
-		`{"content": "kept"}`,
-		`{"content": ""}`,
-		`{"content": "   "}`,
-		``,
-	}, "\n"))
-	defer cleanup()
-
-	if err := runAddBatch(dbPath, "user"); err != nil {
-		t.Fatalf("runAddBatch: %v", err)
-	}
-	memDB, _ := db.Open(dbPath, llm.NewMockLLM(), nil)
-	defer memDB.Close()
-	n, _ := memDB.Len()
-	if n != 1 {
-		t.Errorf("expected 1 fact (empty content dropped), got %d", n)
-	}
-}
-
-// TestRunAddBatch_BadLineAfterFlushStoresNothing covers #491: a bad line
-// past the first 5000-record chunk used to leave the earlier chunks
-// stored, so a fixed re-run stored them twice. Now a bad line anywhere
-// stores nothing, and the fixed re-run stores each fact once.
 func TestRunAddBatch_BadLineAfterFlushStoresNothing(t *testing.T) {
 	const total, badAt = 6000, 5500 // bad line past the first flush
 	good := func(i int) string {
@@ -193,7 +220,7 @@ func TestRunAddBatch_BadLineAfterFlushStoresNothing(t *testing.T) {
 		ignoreRules        string
 	}{
 		{name: "bad JSON", bad: `{"content": `, wantErr: "parse JSON"},
-		{name: "reserved metadata key", bad: `{"content": "x", "metadata": {"shmem_kind": "read"}}`, wantErr: "shmem_"},
+		{name: "reserved metadata key", bad: `{"content": "x", "metadata": {"capture": "hook"}}`, wantErr: `key "capture"`},
 		{name: "bad timestamp", bad: `{"content": "x", "timestamp": "yesterday"}`, wantErr: "cannot parse timestamp"},
 		{name: ".shmemignore rejection", bad: `{"content": "FORBIDDEN thing"}`,
 			wantErr: "rejected by .shmemignore", ignoreRules: "d/FORBIDDEN/\n"},

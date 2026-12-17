@@ -25,9 +25,8 @@
 // the query shmem was given, and what it returned, with no key of the
 // read's own.
 //
-// The label is under a shmem_ key (see types.ReservedMetaPrefix), not a
-// key a user or agent may write: a user's own fact tagged kind=read is
-// theirs, and recall returns it like any other.
+// The label and the keys beside it are reserved in the metadata key
+// registry (types/metakeys.go), so a user or agent may not write them.
 //
 // Read facts sync to their owner's own account but are never shared to a
 // team: a read's result can quote facts that were shared with the reader,
@@ -45,7 +44,7 @@ import (
 // Key is the metadata key the label lives under; Kind is its value on a
 // read fact.
 const (
-	Key  = types.ReservedMetaPrefix + "kind"
+	Key  = "shmem_kind"
 	Kind = "read"
 )
 
@@ -70,12 +69,12 @@ func Excluded(meta types.MetaFilter) types.MetaFilter {
 const (
 	// KeyTool names the read: ask_memory, recall_memory, shmem ask or
 	// shmem query.
-	KeyTool = types.ReservedMetaPrefix + "read_tool"
+	KeyTool = "shmem_read_tool"
 	// KeyQuery is the question or query the read was given.
-	KeyQuery = types.ReservedMetaPrefix + "read_query"
+	KeyQuery = "shmem_read_query"
 	// KeyReturned lists the ids of the facts the read returned, comma
 	// separated, at most MaxReturned of them.
-	KeyReturned = types.ReservedMetaPrefix + "read_returned"
+	KeyReturned = "shmem_read_returned"
 )
 
 // MaxReturned caps the ids KeyReturned lists. An ask can consult a few

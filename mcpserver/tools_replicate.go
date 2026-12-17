@@ -14,12 +14,14 @@ import (
 
 // Replication's write path. A fact already stored on one machine reaches
 // its account's server, and from there the account's other machines,
-// with its metadata as stored, including the keys shmem keeps for
-// itself under types.ReservedMetaPrefix (the read label, among others).
-// Agents write through add_memory and add_memory_batch, which refuse
-// those keys; sync writes through the two tools here, which carry them.
-// Clients reach them through remotedb (a queued push, the first upload
-// at sign-in, shmem push --all).
+// with its metadata as stored, including the keys and values shmem
+// stamps or reserves for itself (types/metakeys.go: the read label, a
+// distilled fact's sources, the provenance stamps, among others). Agents
+// write through add_memory and add_memory_batch, where the metadata key
+// registry applies (types.CheckClientMeta); sync writes through the two
+// tools here, which carry the metadata unchanged. Clients reach them
+// through remotedb (a queued push, the first upload at sign-in, shmem
+// push --all).
 //
 // They are registered on a hosted (HTTP) server only, as session_digest
 // is, since sync never reaches a local stdio server; so they are not in
@@ -29,9 +31,10 @@ import (
 //
 // Replication copies a caller's own facts into its own root. A write
 // into another account's project (scope.CrossUser) keeps only metadata
-// that may cross accounts (store.Travels), as every write there does.
-// No shmem_ key is among them, so a writer in another account can never
-// set a read label or other shmem_ key in the owner's root.
+// that may cross accounts (store.TravelsEntry), as every write there
+// does. Of shmem's reserved keys only the narrated mark and kind (other
+// than kind=read) are among them, so a writer in another account can
+// never set a read label in the owner's root.
 
 const (
 	replicateTool      = "replicate_memory"
@@ -50,7 +53,7 @@ const (
 // with a dedup_key.
 //
 // Known limit: a client that sends this name and a dedup_key can still
-// write shmem_ keys through the agent-facing tools. The exemption can
+// write shmem's reserved keys through the agent-facing tools. The exemption can
 // go in the release after the first one with the replication tools,
 // once clients from before them are no longer supported.
 func legacySyncPush(request *mcp.CallToolRequest, dedupKey string) bool {
@@ -94,21 +97,23 @@ func addReplicateTools(server *mcp.Server, l llm.LLM) {
 
 // batchAdd is the handler add_memory_batch and replicate_memory_batch
 // share. replicated reports whether an entry replicates a stored fact,
-// whose shmem_ keys it carries; any other entry that sets one refuses
-// the whole call, before anything is written.
+// which keeps its metadata as stored; the metadata key registry applies
+// to any other entry (types.CheckClientMeta), and one that sets a
+// reserved key or value refuses the whole call, before anything is
+// written.
 func batchAdd(l llm.LLM, replicated func(*mcp.CallToolRequest, BatchAddFact) bool) mcp.ToolHandlerFor[BatchAddInput, any] {
 	return func(_ context.Context, request *mcp.CallToolRequest, input BatchAddInput) (*mcp.CallToolResult, any, error) {
 		scope := scopeFromRequest(request)
 		if err := checkPermission(&scope, permissions.PermWrite); err != nil {
 			return nil, nil, err
 		}
-		// Keys under shmem_ are shmem's own (see types.ReservedMetaPrefix),
-		// as on add_memory.
 		for i, f := range input.Facts {
 			if !replicated(request, f) {
-				if err := types.CheckClientMetaKeys(f.Metadata); err != nil {
+				checked, err := types.CheckClientMeta(f.Metadata)
+				if err != nil {
 					return nil, nil, fmt.Errorf("facts[%d]: %w", i, err)
 				}
+				input.Facts[i].Metadata = checked
 			}
 		}
 		client := clientOf(request)

@@ -171,8 +171,10 @@ func TestAddBatch_ProcessStampsOnly(t *testing.T) {
 				t.Errorf("stamp_host = %q, want %q", m[types.StampHost], h)
 			}
 		case "fact with its own stamps":
-			if m[types.StampHost] != "oldbox" || m[types.StampRepo] != "github.com/acme/old" {
-				t.Errorf("record stamps should win: %v", m)
+			// Stamps are shmem's to set (types.CheckClientMeta): a
+			// record's own are dropped, and the process's stand.
+			if m[types.StampHost] == "oldbox" || m[types.StampRepo] != "" {
+				t.Errorf("a record's own stamps should be dropped: %v", m)
 			}
 		case "fact naming its project":
 			if _, ok := m[types.StampProjectSource]; ok {

@@ -60,9 +60,12 @@ in a single transaction. Each line is an object with these fields:
 
   {"content": "the fact", "source": "user", "timestamp": "2024-01-01T12:00:00", "metadata": {"k": "v"}}
 
-source/timestamp/metadata are optional. The --source flag and SHMEM_CALLER_USER
-provide defaults; the agent label is SHMEM_CALLER_AGENT if set, otherwise the
-agent running the command (Claude Code, Codex, Gemini CLI, Pi) or "cli". This is roughly
+source/timestamp/metadata are optional. The --source flag provides the default
+source. The author is SHMEM_CALLER_USER and the agent label SHMEM_CALLER_AGENT
+if set, otherwise the agent running the command (Claude Code, Codex, Gemini CLI,
+Pi) or "cli". Metadata keys shmem sets itself (caller_user, caller_agent, via,
+stamp_*, dedup_key, ...) are dropped from a record; a key or value shmem
+reserves (capture, session_id, kind=read, ...) fails the batch. This is roughly
 1000x faster than many serial 'shmem add' calls — the per-process overhead is paid once.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if batch {
@@ -197,8 +200,8 @@ agent running the command (Claude Code, Codex, Gemini CLI, Pi) or "cli". This is
 // It reads stdin twice over: the first pass checks every line and spools
 // the ones that pass to a temporary file, and only once the whole input
 // has passed does the second pass insert from the spool. A bad line
-// anywhere (unparseable JSON, a reserved shmem_ metadata key, a
-// .shmemignore rejection, a bad timestamp)
+// anywhere (unparseable JSON, a metadata key or value reserved for
+// shmem, a .shmemignore rejection, a bad timestamp)
 // therefore stores nothing, so fixing the line and re-running cannot
 // store the earlier lines twice (#491). Stdin can't be re-read, and lines
 // may be up to 4MB, hence a spool file rather than memory.
@@ -245,9 +248,13 @@ func runAddBatch(treePath, defaultSource string) error {
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
 			return f, false, fmt.Errorf("parse JSON: %w", err)
 		}
-		if err := types.CheckClientMetaKeys(rec.Metadata); err != nil {
+		// The metadata key registry (types/metakeys.go): stamped keys
+		// are dropped, reserved keys and values refuse the line.
+		checked, err := types.CheckClientMeta(rec.Metadata)
+		if err != nil {
 			return f, false, err
 		}
+		rec.Metadata = checked
 
 		content, err := matcher.Apply(rec.Content)
 		if err != nil {
@@ -273,8 +280,10 @@ func runAddBatch(treePath, defaultSource string) error {
 			ts = time.Now()
 		}
 
-		// Merge env-var caller identity with per-record metadata. Per-record
-		// values win — explicit fact metadata overrides shell env defaults.
+		// Merge env-var caller identity and the process stamps with
+		// per-record metadata. Identity and stamps are shmem's (stamped
+		// keys, dropped from the record above); any other per-record key
+		// wins over a default.
 		meta := make(map[string]string, len(rec.Metadata)+len(processStamps)+3)
 		for k, v := range processStamps {
 			meta[k] = v
@@ -294,7 +303,7 @@ func runAddBatch(treePath, defaultSource string) error {
 		}
 
 		// Per-record project (from rec.Metadata["project"]) wins over the
-		// cwd-resolved tag, mirroring how per-record caller_user wins.
+		// cwd-resolved tag.
 		factProject := projectTag
 		if p, ok := rec.Metadata["project"]; ok && p != "" {
 			factProject = p
