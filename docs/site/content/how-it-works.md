@@ -51,7 +51,7 @@ Each captured fact records where it was captured, in metadata keys prefixed `sta
 
 Git state is read from the repository's `.git` files, not by running `git`, so stamping never slows a hook. Other write paths stamp only what they can vouch for:
 
-- `shmem add --batch` stamps `stamp_host` and `stamp_cloud`, plus `stamp_project_source` for records that don't name a project. A batch is often a bulk or historical load, so the checkout it runs in says nothing about its records, and it stamps no repo, branch or dir. A record's own `stamp_*` keys are dropped, as on every write that a caller makes: stamps are shmem's to set (see [Metadata filters](../mcp-server/#metadata-filters)).
+- `shmem add --batch` stamps `stamp_host` and `stamp_cloud`, plus `stamp_project_source` for records that don't name a project. A batch is often a bulk or historical load, so the checkout it runs in says nothing about its records; repo, branch and dir come only from the records' own metadata, which always wins.
 - A local stdio MCP server stamps `stamp_host`, `stamp_cloud` and, when the call names no project, `stamp_project_source`. For the agents known to say where their session is rooted, it also stamps that root's `stamp_repo` and the `stamp_branch` checked out at the time of the call (or `stamp_dir` when the root isn't a repository), and the agent's `session_id`:
 
   | Agent | Session root | `session_id` |

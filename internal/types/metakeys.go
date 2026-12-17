@@ -36,7 +36,8 @@ import (
 //     kind=feedback, kind=bug-report and any other value are the
 //     caller's.
 //   - Free: any key not in the registry, and the entries with class
-//     MetaFree, which are here only to say that they travel.
+//     MetaFree, which are here to say whether they travel (the
+//     provenance stamps stay with the fact's owner).
 //
 // CheckClientMeta applies the classes at every caller-facing write:
 // add_memory and the HTTP API's POST /v1/memories, add_memory_batch,
@@ -46,7 +47,8 @@ import (
 // a sharing client's add_membership payload to a hosted server, and, for
 // one release, the sync pushes of clients from v0.3.52 and earlier
 // (mcpserver's legacySyncPush). Importing a snapshot of the user's own
-// store drops the stamped keys and keeps the rest (cli/import_snapshot.go).
+// store drops the stamped keys and keeps the rest, the provenance stamps
+// included (cli/import_snapshot.go).
 //
 // Each entry also says whether the key travels with a fact into another
 // account's root (MetaTravel); internal/store's crossuser.go reads that.
@@ -151,11 +153,15 @@ var metaRegistry = []MetaKey{
 	// another account reads both to place the fact.
 	{Key: "replica", Class: MetaStamped, Travel: TravelWire},
 	{Key: AuthorStampKey, Class: MetaStamped, Travel: TravelWire},
-	// Provenance stamps (stamps.go), set where the fact is captured.
-	{Key: StampPrefix, Prefix: true, Class: MetaStamped},
 	// Dedup and import bookkeeping.
 	{Key: MetaDedupKey, Class: MetaStamped},
 	{Key: MetaImportKey, Class: MetaStamped},
+
+	// Free. The provenance stamps (stamps.go) record where a fact was
+	// captured. shmem fills in the ones a write leaves out and keeps the
+	// ones it carries (stamps.Merge), so a capture's stamps survive sync,
+	// a batch load and a snapshot import. They stay with the fact's owner.
+	{Key: StampPrefix, Prefix: true, Class: MetaFree, Travel: TravelHome},
 
 	// Reserved keys. Capture and its message tree (subagent.go).
 	{Key: "capture", Class: MetaReservedKey},

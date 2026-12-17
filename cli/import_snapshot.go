@@ -26,7 +26,8 @@ import (
 // whoever imports a snapshot owns what they import, and --project decides
 // where it lands. Metadata keys holding the exporting store's local state
 // are dropped too (see snapshotLocalKeys), as are the keys shmem stamps
-// itself (types.StampedMetaKey), the provenance stamps among them.
+// itself (types.StampedMetaKey). The provenance stamps (stamp_*) describe
+// the fact, not the exporting store, so they are kept.
 type snapshotRecord struct {
 	ID        string                     `json:"id"`
 	Content   string                     `json:"content"`
@@ -217,15 +218,14 @@ func parseSnapshot(r io.Reader, now time.Time) ([]types.Fact, snapshotStats, err
 
 // snapshotLocalKeys are metadata keys that describe the exporting store
 // rather than the fact, beyond the stamped keys of the metadata key
-// registry (types.StampedMetaKey: identity, replica markers, provenance
-// stamps, dedup and import keys), which snapshotMetadata drops too: the
-// fields an export copies of the fact's identity and placement, which the
-// importer decides. Carried over, a via marker would make the importer's
-// own facts look like someone else's replica (never pushed, shown as
-// foreign), and a snapshot's stamp_repo or stamp_host would pass for
-// provenance this machine recorded. A snapshot is the user's own data, so
-// shmem's reserved keys (a distilled fact's sources, the message tree, a
-// read's label) are kept; share events are skipped whole.
+// registry (types.StampedMetaKey: identity, replica markers, dedup and
+// import keys), which snapshotMetadata drops too: the fields an export
+// copies of the fact's identity and placement, which the importer decides.
+// Carried over, a via marker would make the importer's own facts look like
+// someone else's replica (never pushed, shown as foreign). A snapshot is
+// the user's own data, so its provenance stamps (where each fact was
+// captured) and shmem's reserved keys (a distilled fact's sources, the
+// message tree, a read's label) are kept; share events are skipped whole.
 var snapshotLocalKeys = map[string]bool{
 	sync.UnsyncedProjectKey: true,
 	"id":                    true,

@@ -26,8 +26,8 @@ func TestCheckClientMetaKeepsFreeKeys(t *testing.T) {
 	}
 }
 
-// Stamped keys are dropped without an error; the rest is kept, and the
-// caller's map is left alone.
+// Stamped keys are dropped without an error; the rest is kept, the
+// provenance stamps included, and the caller's map is left alone.
 func TestCheckClientMetaDropsStampedKeys(t *testing.T) {
 	in := map[string]string{
 		"caller_user": "mallory", "caller_agent": "x", "via": "wire", "replica": "1",
@@ -39,7 +39,8 @@ func TestCheckClientMetaDropsStampedKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]string{"branch": "dev"}; !maps.Equal(got, want) {
+	want := map[string]string{"branch": "dev", "stamp_repo": "github.com/acme/x", "stamp_host": "h"}
+	if !maps.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 	if !maps.Equal(in, before) {
@@ -158,7 +159,7 @@ func TestServerOnlyMetaKey(t *testing.T) {
 // The registry names the keys other files of this package define.
 func TestMetaRegistryNamesTypesKeys(t *testing.T) {
 	for k, class := range map[string]MetaClass{
-		AuthorStampKey: MetaStamped, StampRepo: MetaStamped, StampAppProject: MetaStamped,
+		AuthorStampKey: MetaStamped, StampRepo: MetaFree, StampAppProject: MetaFree,
 		MetaNarrated: MetaReservedKey, MetaSubagentID: MetaReservedKey, MetaTranscriptPath: MetaReservedKey,
 		MetaMessageID: MetaReservedKey, MetaParentMessageID: MetaReservedKey, MetaToolUseID: MetaReservedKey,
 		MetaParentToolUseID: MetaReservedKey, MetaPromptHash: MetaReservedKey, MetaReplyHash: MetaReservedKey,

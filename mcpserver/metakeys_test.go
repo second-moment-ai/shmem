@@ -56,13 +56,13 @@ var refusedMeta = []struct {
 }
 
 // acceptedMeta are free keys (a free value of kind, a skill's
-// shmem_version, a capture integration's client) beside stamped keys that
-// shmem drops without an error.
+// shmem_version, a capture integration's client, provenance stamps) beside
+// stamped keys that shmem drops without an error.
 func acceptedMeta(kind string) map[string]any {
 	return map[string]any{
 		"kind": kind, "shmem_version": "0.3.52", "client": "cowork",
 		"via": "wire", "replica": "1", "import_key": "i", "dedup_key": "k",
-		"stamp_repo": "github.com/planted/x", "stamp_host": "planted", "caller_user": "mallory",
+		"stamp_repo": "github.com/acme/x", "stamp_host": "box", "caller_user": "mallory",
 	}
 }
 
@@ -74,13 +74,17 @@ func checkAccepted(t *testing.T, where string, f types.Fact, kind string) {
 	if m["kind"] != kind || m["shmem_version"] != "0.3.52" || m["client"] != "cowork" {
 		t.Errorf("%s: free keys lost: %v", where, m)
 	}
-	for _, k := range []string{"via", "replica", "import_key", "dedup_key", "stamp_repo"} {
+	// A write's own provenance stamps win over the server's (stamps.Merge).
+	if m["stamp_repo"] != "github.com/acme/x" || m["stamp_host"] != "box" {
+		t.Errorf("%s: the write's provenance stamps were lost: %v", where, m)
+	}
+	for _, k := range []string{"via", "replica", "import_key", "dedup_key"} {
 		if _, ok := m[k]; ok {
 			t.Errorf("%s: stamped key %s kept: %v", where, k, m)
 		}
 	}
-	if m["stamp_host"] == "planted" || m["caller_user"] == "mallory" || f.CallerUser == "mallory" {
-		t.Errorf("%s: a caller's stamp or identity was kept: %v", where, m)
+	if m["caller_user"] == "mallory" || f.CallerUser == "mallory" {
+		t.Errorf("%s: a caller's identity was kept: %v", where, m)
 	}
 }
 
