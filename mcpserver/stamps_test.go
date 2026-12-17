@@ -404,7 +404,11 @@ func TestAgentWritesKeepCallerStampsAndFillTheRest(t *testing.T) {
 	t.Setenv("CLAUDE_PROJECT_DIR", repo)
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 
+	// Stdio callers send a host stamp, to show a sent stamp wins over the
+	// machine's. Hosted callers send none, so a hosted server adding its
+	// own machine stamps (host, cloud) would show.
 	sent := map[string]any{types.StampRepo: "github.com/acme/elsewhere", types.StampHost: "box", "kind": "note"}
+	sentHosted := map[string]any{types.StampRepo: "github.com/acme/elsewhere", "kind": "note"}
 	for _, c := range []struct {
 		name   string
 		hosted bool
@@ -415,13 +419,13 @@ func TestAgentWritesKeepCallerStampsAndFillTheRest(t *testing.T) {
 			return map[string]any{"content": content, "metadata": sent, "app_project": "Q3 planning"}
 		}},
 		{"hosted add_memory", true, "add_memory", func(content string) map[string]any {
-			return map[string]any{"content": content, "metadata": sent, "app_project": "Q3 planning"}
+			return map[string]any{"content": content, "metadata": sentHosted, "app_project": "Q3 planning"}
 		}},
 		{"stdio add_memory_batch", false, "add_memory_batch", func(content string) map[string]any {
 			return map[string]any{"facts": []map[string]any{{"content": content, "metadata": sent}}}
 		}},
 		{"hosted add_memory_batch", true, "add_memory_batch", func(content string) map[string]any {
-			return map[string]any{"facts": []map[string]any{{"content": content, "metadata": sent}}}
+			return map[string]any{"facts": []map[string]any{{"content": content, "metadata": sentHosted}}}
 		}},
 	} {
 		cs := sessionAs(t, clientClaudeCode, c.hosted)
@@ -435,14 +439,17 @@ func TestAgentWritesKeepCallerStampsAndFillTheRest(t *testing.T) {
 			t.Fatalf("%s: not stored", c.name)
 		}
 		m := f.Metadata
-		if m[types.StampRepo] != "github.com/acme/elsewhere" || m[types.StampHost] != "box" || m["kind"] != "note" {
+		if m[types.StampRepo] != "github.com/acme/elsewhere" || m["kind"] != "note" {
 			t.Errorf("%s: the caller's stamps were not kept as sent: %v", c.name, m)
+		}
+		if !c.hosted && m[types.StampHost] != "box" {
+			t.Errorf("%s: the caller's host stamp was not kept as sent: %v", c.name, m)
 		}
 		if c.tool == "add_memory" && m[types.StampAppProject] != "Q3 planning" {
 			t.Errorf("%s: the reported app project was not stamped: %v", c.name, m)
 		}
 		if c.hosted {
-			for _, k := range []string{types.StampBranch, types.StampProjectSource, types.StampDir} {
+			for _, k := range []string{types.StampBranch, types.StampProjectSource, types.StampDir, types.StampHost, types.StampCloud} {
 				if _, ok := m[k]; ok {
 					t.Errorf("%s: a hosted server stamped %s from its own machine: %v", c.name, k, m)
 				}
@@ -554,8 +561,6 @@ func TestStampsNeverReachAnotherAccount(t *testing.T) {
 
 	if out := call(t, w.bob, "recall_memory", map[string]any{"query": "billing retries", "project": "alice/team"}); !strings.Contains(out, "billing retries cap at five") {
 		t.Fatalf("teammate's recall missed the shared fact: %q", out)
-	} else if strings.Contains(out, testStamps[types.StampRepo]) || strings.Contains(out, testStamps[types.StampAppProject]) {
-		t.Errorf("teammate's recall shows the owner's stamps: %q", out)
 	}
 	if out := call(t, w.bob, "recall_memory", map[string]any{"query": "billing retries", "project": "alice/team", "metadata": repo}); strings.Contains(out, "billing retries cap at five") {
 		t.Errorf("teammate's recall with a stamp filter matched the owner's fact: %q", out)

@@ -881,7 +881,7 @@ func TestPushKeepsProvenanceStamps(t *testing.T) {
 		types.StampAppProject: "Q3 planning",
 	}
 	meta := func() map[string]string {
-		m := map[string]string{"caller_user": "dan", "caller_agent": "codex", "project": "billing",
+		m := map[string]string{"caller_user": "alice", "caller_agent": "codex", "project": "billing",
 			"dedup_key": "k", "id": "x", "via": "pull", "kind": "note"}
 		for k, v := range stampsIn {
 			m[k] = v
