@@ -60,7 +60,7 @@ Git state is read from the repository's `.git` files, not by running `git`, so s
   | Codex | the server's working directory (the session's `-C` directory) | sent with each tool call |
   | Gemini CLI | the server's working directory (where Gemini was started) | — |
 
-  Other clients get neither: their server's working directory says nothing reliable about where the agent works. A `session_id` the call already carries is kept.
+  Other clients get neither: their server's working directory says nothing reliable about where the agent works. A call may not set `session_id` itself: the key is reserved for shmem.
 - A remote MCP server stamps only `stamp_app_project`.
 
 Stamps are ordinary metadata, so a [metadata filter](../mcp-server/#metadata-filters) narrows a read to them: `shmem ask "why did we cap retries?" --meta stamp_repo=github.com/acme/billing`.

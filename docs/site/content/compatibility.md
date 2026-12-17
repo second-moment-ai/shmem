@@ -21,10 +21,12 @@ We treat a change here as a break, and a break follows the procedure below.
 | **CLI `--json` output** | This is an API that happens to be spelled as a flag. New fields are additive; changing what an existing field means is a break. |
 | **Files you edit by hand** — `~/.shmem/.env`, `.shmemignore`, and your database path | People keep these in dotfile repos. |
 
-Three tools carry more weight than the rest: **`add_memory`**,
-**`list_facts_since`**, and **`delete_memory`**. Hosted sync is built on the MCP
-tool surface rather than a separate wire protocol, so those three are how
-replication works. They are the strictest case on this page.
+A few tools carry more weight than the rest: **`replicate_memory`** and
+**`replicate_memory_batch`** (sync's pushes), **`list_facts_since`**, and
+**`delete_memory`**. Hosted sync is built on the MCP tool surface rather than a
+separate wire protocol, so those are how replication works. **`add_memory`** and
+**`add_memory_batch`** carry the pushes of clients from v0.3.52 and earlier,
+which predate the replicate tools. They are the strictest case on this page.
 
 ## Experimental
 

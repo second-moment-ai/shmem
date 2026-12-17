@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -44,6 +45,20 @@ var structuralMeta = map[string]bool{
 	types.MetaSubagentID:     true,
 	types.MetaTranscriptPath: true,
 
+	// The message tree: transcript entry and tool-call ids. Opaque ids
+	// the reader cannot use.
+	types.MetaMessageID:       true,
+	types.MetaParentMessageID: true,
+	types.MetaToolUseID:       true,
+	types.MetaParentToolUseID: true,
+	types.MetaPromptHash:      true,
+	types.MetaReplyHash:       true,
+	types.MetaParentFactID:    true,
+	types.MetaResponseID:      true,
+
+	// A read's returned fact ids (see internal/readfact).
+	readfact.KeyReturned: true,
+
 	"caller_agent": true,
 	"caller_user":  true,
 	"dedup_key":    true,
@@ -57,6 +72,7 @@ var structuralMeta = map[string]bool{
 	types.MetaNarrated: true,
 	"redacted_by":      true,
 	"distilled_from":   true,
+	"edited_from":      true,
 
 	// Capture provenance. It reaches the model only as an own fact's
 	// stamp line (see stampLine), never as attribution: as attribution it

@@ -11,6 +11,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/agentnote"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/warn"
@@ -514,13 +515,18 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// mode (71/199 comparisons). Excluding those rows the win rate goes
 	// from 40.5% → 46.9% — ~+6pp expected on the headline once this lands.
 	normPrompt := normalizeForPromptMatch(question)
+	excluded := readfact.Excluded(meta)
 	keep := func(f types.Fact) bool {
 		if filter != nil && !filter(f) {
 			return false
 		}
-		// Recall and the self-question author sample both apply meta
-		// before their cuts; this is the exact recheck.
+		// Recall and the self-question author sample both apply meta and
+		// the read-fact exclusion before their cuts; this is the exact
+		// recheck, and the check for facts identifier links pull in.
 		if !meta.IsZero() && !meta.Matches(f.Metadata) {
+			return false
+		}
+		if !excluded.IsZero() && excluded.Matches(f.Metadata) {
 			return false
 		}
 		return normPrompt == "" || normalizeForPromptMatch(f.Content) != normPrompt
@@ -777,6 +783,7 @@ func askerFacts(s *store.FactStore, asker []string, n int, opts db.RecallOptions
 		Before:  opts.Before,
 		N:       n * askerOversample,
 		Meta:    opts.Meta,
+		Exclude: s.PreCut(readfact.Excluded(opts.Meta)),
 	}
 	candidates, err := s.SampleByAuthor(q)
 	if err == nil && len(candidates) == 0 && (!q.Since.IsZero() || !q.Before.IsZero()) {

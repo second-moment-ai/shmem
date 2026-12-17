@@ -8,12 +8,14 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // GatherFacts pulls facts for evaluation and distillation windows,
-// excluding derived kinds (share-events, distillation outputs) and
-// foreign-authored replicas — the window is about selfUser's own
+// excluding derived kinds (share-events, distillation outputs), reads
+// (readfact.Shareable), and foreign-authored replicas — the window is
+// about selfUser's own
 // session activity, never a teammate's shares. selfUser may be the
 // author stamp or the account: on the server it is the account, and a
 // fact pushed from one of the account's devices carries a
@@ -45,6 +47,10 @@ func ownActivity(facts []types.Fact, selfUser string) []types.Fact {
 // isOwnActivity reports whether f is selfUser's own session activity.
 func isOwnActivity(f types.Fact, selfUser string) bool {
 	if f.Metadata["kind"] == "share-event" {
+		return false
+	}
+	if !readfact.Shareable(f.Metadata) {
+		// A read is never nominated or distilled for sharing.
 		return false
 	}
 	if f.Metadata["distilled_from"] != "" || f.Metadata["redacted_by"] != "" {

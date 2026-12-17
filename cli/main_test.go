@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/second-moment-ai/shmem/internal/caller"
 	"github.com/second-moment-ai/shmem/internal/indexjob"
 )
 
@@ -38,6 +39,12 @@ func TestMain(m *testing.M) {
 	// A developer's own SHMEM_ROOT would change what install writes (a
 	// --root on hooks) and where tests read; tests that need a root set one.
 	os.Unsetenv("SHMEM_ROOT")
+	// The same for the session running the tests. An agent's config-dir
+	// override (as Claude Code's CLAUDE_CONFIG_DIR) would point tests that
+	// fake a home at the developer's real config, transcripts included,
+	// and the agent's own variables would change the detected caller.
+	// Tests of either set what they need.
+	unsetAgentEnv()
 	// Login, logout, install and the prompt hook write Claude Code's
 	// settings (the connector deny rule); keep tests off the
 	// developer's real ones. Tests of that wiring restore these.
@@ -79,4 +86,17 @@ func stubClaudeAppConnectors() {
 	connectorsOnLogout = func() error { return nil }
 	connectorsSync = func() error { return nil }
 	connectorsDaily = func() {}
+}
+
+// agentHomeEnv are the agents' config-dir overrides that cli reads in
+// place of a directory under $HOME.
+var agentHomeEnv = []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME"}
+
+// unsetAgentEnv clears the agent session's variables for the whole test
+// binary: the config-dir overrides, the caller-agent label, and the
+// variables agent detection reads.
+func unsetAgentEnv() {
+	for _, k := range append(append([]string{"SHMEM_CALLER_AGENT"}, agentHomeEnv...), caller.DetectionEnv()...) {
+		os.Unsetenv(k)
+	}
 }

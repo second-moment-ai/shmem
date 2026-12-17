@@ -41,7 +41,7 @@ type shareSources struct {
 	// lists no sources.
 	SharedBy string `json:"shared_by,omitempty"`
 	// Derived is how the share was made from its sources: "distilled",
-	// "redacted", or "" when its facts were shared as written.
+	// "redacted", "edited", or "" when its facts were shared as written.
 	Derived string        `json:"derived,omitempty"`
 	Sources []shareSource `json:"sources"`
 }

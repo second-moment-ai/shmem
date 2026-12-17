@@ -68,6 +68,11 @@ func (m MetaFilter) Matches(meta map[string]string) bool {
 // The column is guarded with json_valid: json_extract raises an error on
 // malformed JSON (an empty string included), which would fail the whole
 // statement, so such rows simply don't match.
+//
+// The JSON path is written into the statement as a literal rather than
+// bound, so the expression can use an index on it (the store indexes the
+// "kind" key, which recall's default exclusion of reads reads on every
+// query).
 func (m MetaFilter) SQL(col string) (string, []any) {
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -79,11 +84,29 @@ func (m MetaFilter) SQL(col string) (string, []any) {
 	for _, k := range keys {
 		vs := m[k]
 		ph := strings.TrimSuffix(strings.Repeat("?,", len(vs)), ",")
-		parts = append(parts, fmt.Sprintf("json_extract(CASE WHEN json_valid(%s) THEN %s END, ?) IN (%s)", col, col, ph))
-		args = append(args, `$."`+k+`"`)
+		parts = append(parts, fmt.Sprintf("%s IN (%s)", MetaKeyExpr(col, k), ph))
 		for _, v := range vs {
 			args = append(args, v)
 		}
 	}
 	return strings.Join(parts, " AND "), args
+}
+
+// MetaKeyExpr is the SQL expression SQL compares for key k of the JSON
+// column col: the key's value, or NULL when col is not valid JSON or has no
+// such key. An index on it must use exactly this text. k must pass
+// Validate; a single quote in it is escaped here.
+func MetaKeyExpr(col, k string) string {
+	path := `'$."` + strings.ReplaceAll(k, "'", "''") + `"'`
+	return fmt.Sprintf("json_extract(CASE WHEN json_valid(%s) THEN %s END, %s)", col, col, path)
+}
+
+// NotSQL returns a WHERE-clause fragment over col, with its bind arguments,
+// that holds exactly when Matches would not: the complement of SQL. A fact
+// with no such key, or with metadata that is not valid JSON, is not matched
+// and so passes. The filter must not be empty (an empty filter matches
+// every fact, so its complement is no fact).
+func (m MetaFilter) NotSQL(col string) (string, []any) {
+	cond, args := m.SQL(col)
+	return "NOT IFNULL((" + cond + "), 0)", args
 }

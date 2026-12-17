@@ -611,17 +611,8 @@ proposes — nothing shares without an explicit act or a share-mode rule.`,
 // server is the authority, and a network blip must not cry wolf.
 func warnUnknownRuleTargets(ctx context.Context, cfg staging.RulesConfig) {
 	resolver := sharing.NewTargetResolverFunc(func() ([]string, bool) { return reachableRefs(ctx) })
-	seen := map[string]bool{}
-	for _, rt := range cfg.Targets() {
-		key := rt.Where + "\x00" + rt.Target
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		if chk := resolver.Check(rt.Target); chk.Status == sharing.TargetUnknown {
-			fmt.Fprintf(os.Stderr, "warning: %s aims at %q, which the remote doesn't know — %s\n",
-				rt.Where, rt.Target, chk.Hint())
-		}
+	for _, w := range unknownRuleTargets(cfg, resolver, sharing.Publisher{}.OwnTarget) {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
 	}
 	for _, w := range cfg.Warnings() {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
@@ -813,4 +804,26 @@ func replayModeNote(autoShare *bool) string {
 		return "Auto-share is on: what a \"mode: share\" rule matches is shared without review."
 	}
 	return "It only nominates: what a \"mode: share\" rule matches is staged for your review, not shared. Add --auto-share to share it without review."
+}
+
+// unknownRuleTargets returns one message per rules-file target the
+// resolver doesn't know. own reads a target that names the caller's own
+// account as its owner as the bare project (sharing.OwnTarget): that
+// project is never in the listing of other accounts' projects, and it
+// needs none to be known. The message keeps the target as written.
+func unknownRuleTargets(cfg staging.RulesConfig, resolver *sharing.TargetResolver, own func(string) string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, rt := range cfg.Targets() {
+		key := rt.Where + "\x00" + rt.Target
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if chk := resolver.Check(own(rt.Target)); chk.Status == sharing.TargetUnknown {
+			out = append(out, fmt.Sprintf("%s aims at %q, which the remote doesn't know — %s",
+				rt.Where, rt.Target, chk.Hint()))
+		}
+	}
+	return out
 }

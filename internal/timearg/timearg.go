@@ -15,8 +15,8 @@ import (
 )
 
 // Formats is the shared wording for schemas and help text.
-const Formats = "an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), " +
-	"or a window back from now (30m, 48h, 7d, 2w)"
+const Formats = "a date (YYYY-MM-DD or YYYY/MM/DD), optionally with a time (HH:MM or HH:MM:SS) " +
+	"and a time zone (Z or -08:00); or a window back from now (30m, 48h, 7d, 2w)"
 
 // ZoneNote is the wording for agents, on the MCP tools: their times are
 // UTC. A server cannot know its caller's zone, so a time without one is
@@ -32,17 +32,28 @@ const NowNote = "Give your local time with its offset (2026-12-01T20:00:00-08:00
 
 // LocalNote is the wording for people, on the CLI: their times are in
 // the machine's zone, so no one converts in a terminal.
-const LocalNote = "Times are in your local time zone. To give a UTC time, add Z at the end: 2026-12-01T09:00:00Z"
+const LocalNote = "Times are in your local time zone. To give a UTC time, add Z at the end: 2026-12-01 09:00Z"
 
 // ErrBadTime is wrapped by every error Parse returns, so a caller can
 // tell a bad time argument from other failures.
 var ErrBadTime = errors.New("cannot read time")
 
-// absoluteLayouts are tried in order after RFC3339.
-var absoluteLayouts = []string{
-	"2006-01-02T15:04:05", "2006-01-02T15:04", "2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02",
-	"2006/01/02T15:04:05", "2006/01/02T15:04", "2006/01/02 15:04:05", "2006/01/02 15:04", "2006/01/02",
-}
+// timeLayouts are a date and a time of day, in every spelling Formats
+// allows: either date separator, T or a space, with or without seconds.
+// zonedLayouts are the same with a trailing zone (Z or -08:00), so a
+// zone can follow any time Formats lists, not just RFC3339's. A bare
+// date takes no zone: a date is a whole day, wherever it is.
+var timeLayouts, zonedLayouts = func() (plain, zoned []string) {
+	for _, date := range []string{"2006-01-02", "2006/01/02"} {
+		for _, sep := range []string{"T", " "} {
+			for _, clock := range []string{"15:04:05", "15:04"} {
+				plain = append(plain, date+sep+clock)
+				zoned = append(zoned, date+sep+clock+"Z07:00")
+			}
+		}
+	}
+	return plain, zoned
+}()
 
 var windowRe = regexp.MustCompile(`^(\d+)\s*(m|min|mins|minutes?|h|hrs?|hours?|d|days?|w|weeks?)$`)
 
@@ -64,13 +75,18 @@ func Parse(s string, now time.Time, loc *time.Location) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("%w %q: want %s", ErrBadTime, s, Formats)
 }
 
-// absolute reads s as an RFC3339 time or a date, with or without a time
-// of day (in loc without an offset). ok is false for anything else.
+// absolute reads s as an RFC3339 time, or a date with or without a time
+// of day and a zone (in loc without one). ok is false for anything else.
 func absolute(v string, loc *time.Location) (_ time.Time, ok bool) {
 	if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
 		return t, true
 	}
-	for _, layout := range absoluteLayouts {
+	for _, layout := range zonedLayouts {
+		if t, err := time.Parse(layout, v); err == nil {
+			return t, true
+		}
+	}
+	for _, layout := range append(timeLayouts, "2006-01-02", "2006/01/02") {
 		if t, err := time.ParseInLocation(layout, v, loc); err == nil {
 			return t, true
 		}

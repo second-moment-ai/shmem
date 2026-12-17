@@ -3,14 +3,17 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/ignoresync"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/sharing"
@@ -163,7 +166,7 @@ func shareTo(ctx context.Context, ids []string, nomID string, targets []string, 
 		}
 		var res shareResult
 		if _, err := shareTool(ctx, "share_facts", args, &res); err != nil {
-			if nomID != "" && target == "" {
+			if nomID != "" && target == "" && !errors.As(err, new(*ignoresync.ShareBlockedError)) {
 				// The aim was copied from a rule at scan time, or chosen
 				// since; fixing the rule does not retarget a staged
 				// nomination.
@@ -344,6 +347,9 @@ func runShareAmend(ctx context.Context, f *shareFlags) error {
 		return err
 	}
 	if len(v.Placements) == 0 {
+		if copies := amendableCopies(v); copies != "" {
+			return fmt.Errorf("%s isn't shared itself; these copies of it are:\n%s", f.amend, copies)
+		}
 		return fmt.Errorf("%s is not currently shared anywhere — use 'shmem share %s --edit' to revise-and-share a private fact", f.amend, f.amend)
 	}
 	var targets []string
@@ -360,6 +366,12 @@ func runShareAmend(ctx context.Context, f *shareFlags) error {
 	}
 	if aborted {
 		fmt.Println("Aborted (empty buffer). Nothing retracted, nothing shared.")
+		return nil
+	}
+	if edited == strings.TrimSpace(v.body()) {
+		// A revision identical to the fact would replace it with a copy
+		// of itself under a new id.
+		fmt.Println("No changes. Nothing retracted, nothing shared.")
 		return nil
 	}
 	fmt.Printf("Amending %s (retract-and-replace in %s)\n", f.amend, strings.Join(targets, ", "))
@@ -399,6 +411,33 @@ func runShareAmend(ctx context.Context, f *shareFlags) error {
 	}
 	return fmt.Errorf("amend incomplete in %d of %d space(s):\n  %s%s",
 		len(failures), len(targets), strings.Join(failures, "\n  "), hint)
+}
+
+// amendableCopies lists the copies of v that reached a target in its
+// place (a redacted, edited or distilled fact, a narrated line), one per
+// line, each with the command that amends it, or "" when there are none.
+// A narrated line is one of a record's several facts, set in the place
+// of the fact it narrates; a revision of it alone would ship as a
+// separate fact, out of the record, so it gets no command.
+func amendableCopies(v showView) string {
+	var b strings.Builder
+	w := tabwriter.NewWriter(&b, 0, 0, 3, ' ', 0)
+	for _, l := range v.Permalinks {
+		if l.FactID == v.ID {
+			continue
+		}
+		short := l.FactID
+		if len(short) > 8 {
+			short = short[:8] + "…"
+		}
+		how := "shmem share --amend " + l.FactID
+		if l.Form == sharing.ShippedNarrated {
+			how = "(one line of a narrated record: --amend can't revise it alone)"
+		}
+		fmt.Fprintf(w, "  %s\t%s copy\t%s\t%s\n", l.Target, l.Form, short, how)
+	}
+	w.Flush()
+	return strings.TrimRight(b.String(), "\n")
 }
 
 // saveAmendDraft keeps an amend's edited text when no share took it.
@@ -767,8 +806,9 @@ func unshareProjectEverywhere(cmd *cobra.Command, project, group string) error {
 
 // newShareLinkCmd implements `shmem share link <id>`: the links that open
 // a shared fact for the people it reached, one per target. A share that
-// redacted or narrated the fact placed a new fact, which is the one each
-// link names; a link to the original would open only for its owner.
+// redacted, narrated or edited the fact placed a new fact, which is the
+// one each link names; a link to the original would open only for its
+// owner.
 func newShareLinkCmd() *cobra.Command {
 	var mrkdwn bool
 	var target string
@@ -777,8 +817,8 @@ func newShareLinkCmd() *cobra.Command {
 		Short: "Print links to a shared fact, one per target it reached",
 		Long: `Prints the links that open a shared fact for the people it was shared
 with: one per target, each naming the fact that shipped there. When a
-share redacted or narrated the fact, teammates hold a new fact, not your
-original, so each target gets its own link.
+share redacted, narrated or edited the fact, teammates hold a new fact,
+not your original, so each target gets its own link.
 
 Anyone who can see the fact opens the link in a browser on your shmem
 server; an agent passes it to the share_show tool, or runs

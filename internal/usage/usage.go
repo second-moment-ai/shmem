@@ -22,8 +22,8 @@
 // before; SHMEM_HOOK_RUNS=off stops only the hook_runs rows. Under
 // `go test` recording is off unless SHMEM_USAGE=on.
 //
-// The reader side (OpenReadOnly, Summary) is meant for summaries read on
-// every prompt, so it must stay fast to import and
+// The reader side (OpenReadOnly, Summary) is what `shmem stats` and the
+// status line call on every prompt, so it must stay fast to import and
 // run: it opens shmem.db read-only (mode=ro), runs no migration, and
 // treats a store without the usage schema as having no usage yet. This
 // package therefore imports only the standard library and the repo's
@@ -105,6 +105,7 @@ func DefaultDir() string {
 type DB struct {
 	db       *sql.DB
 	readOnly bool
+	version  int // the usage log schema version found at open
 }
 
 // Close closes the handle.
@@ -125,10 +126,12 @@ var ErrDisabled = errors.New("usage recording is off (SHMEM_USAGE=off)")
 var ErrNoSchema = fmt.Errorf("store has no usage log yet: %w", os.ErrNotExist)
 
 // OpenWriter opens dir's shmem.db for a direct usage write. It never
-// creates the file and runs no migration: a missing store, or one without
-// the usage schema, is an error (ErrNoSchema, or the stat error), and the
-// caller drops its row. A write waits at most writeBusyTimeout for the
-// lock.
+// creates the file: a missing store, or one without the usage schema, is
+// an error (ErrNoSchema, or the stat error), and the caller drops its row.
+// A store whose usage schema is from an older version of this package is
+// brought up to date first (see upgradeSchema), so a direct writer that
+// reaches it before the store itself does still writes. A write waits at
+// most writeBusyTimeout for the lock.
 func OpenWriter(dir string) (*DB, error) {
 	if !Enabled() {
 		return nil, ErrDisabled
@@ -160,7 +163,17 @@ func open(dsn string, readOnly bool) (*DB, error) {
 	}
 	// One connection: the work per open is a few small statements.
 	sdb.SetMaxOpenConns(1)
-	if !SchemaReady(sdb) {
+	if !readOnly && !SchemaReady(sdb) {
+		upgradeSchema(sdb)
+	}
+	// Readers accept an older schema (see readerSchemaVersion); writers
+	// need the current one.
+	need := LogSchemaVersion
+	if readOnly {
+		need = readerSchemaVersion
+	}
+	v := schemaVersion(sdb)
+	if v < need {
 		// Tell a missing schema from a database that cannot be read.
 		var n int
 		if err := sdb.QueryRow(`SELECT count(*) FROM sqlite_master`).Scan(&n); err != nil {
@@ -170,7 +183,45 @@ func open(dsn string, readOnly bool) (*DB, error) {
 		sdb.Close()
 		return nil, ErrNoSchema
 	}
-	return &DB{db: sdb, readOnly: readOnly}, nil
+	return &DB{db: sdb, readOnly: readOnly, version: v}, nil
+}
+
+// upgradeSchema runs Migrate on a store whose usage schema is older than
+// LogSchemaVersion but present, in a BEGIN IMMEDIATE transaction, the way
+// the store does on open (internal/store migrateUsageLog). A store with no
+// usage schema at all is left to the store, whose migration also needs
+// its own columns in place. The work is small (version 1 to 2 adds a
+// column and a partial index: about 10 ms on a store of 120k activity
+// rows), and it runs once. Errors leave the store as it was; the caller
+// then finds the schema not ready and drops its row, as before.
+func upgradeSchema(sdb *sql.DB) {
+	var v string
+	if err := sdb.QueryRow(`SELECT value FROM log_meta WHERE key = ?`, usageSchemaKey).Scan(&v); err != nil {
+		return
+	}
+	if n, err := strconv.Atoi(v); err != nil || n < 1 || n >= LogSchemaVersion {
+		return
+	}
+	ctx := context.Background()
+	c, err := sdb.Conn(ctx)
+	if err != nil {
+		return
+	}
+	defer c.Close()
+	if _, err := c.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return
+	}
+	// Checked again under the write lock: another process may have
+	// finished it while this one waited.
+	if !SchemaReady(connTX{c}) {
+		if err := Migrate(connTX{c}); err != nil {
+			_, _ = c.ExecContext(ctx, "ROLLBACK")
+			return
+		}
+	}
+	if _, err := c.ExecContext(ctx, "COMMIT"); err != nil {
+		_, _ = c.ExecContext(ctx, "ROLLBACK")
+	}
 }
 
 // InsertHookRun is the package InsertHookRun on d.

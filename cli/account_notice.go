@@ -126,6 +126,9 @@ func agentHasShmemMCP(agent, cwd string) bool {
 	case "gemini-cli", "gemini":
 		dir := geminiConfigDir()
 		return dir != "" && fileMentions(filepath.Join(dir, "settings.json"), "shmem-mcp")
+	case "grok":
+		dir := grokConfigDir()
+		return dir != "" && fileMentions(filepath.Join(dir, "config.toml"), "shmem-mcp")
 	case "opencode":
 		dir := openCodeConfigDir()
 		return dir != "" && fileMentions(filepath.Join(dir, "opencode.json"), "shmem-mcp")

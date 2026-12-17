@@ -213,6 +213,15 @@ func connectNewAgents(out io.Writer) {
 	shmemCmd, shmemMCP := resolveBinaryPaths()
 	qaChecked := false
 	for _, h := range fresh {
+		if h.next != nil {
+			// Wiring is only half of this host's setup; the rest is a step
+			// its own agent takes (Muse: creating the capture job). Wiring
+			// it here would report it connected while nothing is saved.
+			f.Seen[h.name] = time.Now().UTC()
+			saveAgentsSeen(f)
+			fmt.Fprintf(out, "shmem: found %s. To save its sessions to memory, have its agent run: shmem install --for %s\n", h.label, h.name)
+			continue
+		}
 		if err := quietly(func() error { return h.wire(shmemCmd, shmemMCP) }); err != nil {
 			fmt.Fprintf(out, "shmem: found %s, but couldn't connect it: %v\nRun `shmem install` to retry.\n", h.label, err)
 			continue

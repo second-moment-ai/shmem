@@ -48,19 +48,19 @@ type FactView struct {
 }
 
 // Permalink is the link to a fact as it reached one target. A share
-// that rewrote the fact (a redaction, a collapsed tool call, narration)
-// placed a new fact, so FactID can differ from the fact asked about:
-// teammates hold only the fact that shipped. URL is empty when the
-// server doesn't know its public address (SHMEM_SERVER_DOMAIN).
+// that rewrote the fact (a redaction, a collapsed tool call, narration,
+// an edit) placed a new fact, so FactID can differ from the fact asked
+// about: teammates hold only the fact that shipped. URL is empty when
+// the server doesn't know its public address (SHMEM_SERVER_DOMAIN).
 type Permalink struct {
 	Target string `json:"target"`
 	FactID string `json:"fact_id"`
-	// Form is how the fact reached the target: unchanged, redacted or
-	// narrated (see sharing.Shipped).
+	// Form is how the fact reached the target: unchanged, redacted,
+	// edited, narrated or distilled (see sharing.Shipped).
 	Form string `json:"form,omitempty"`
 	URL  string `json:"url,omitempty"`
 	// Snippet is the shipped fact's own first line, the label to give
-	// the link: a redacted or narrated copy doesn't say what the
+	// the link: a redacted, edited or narrated copy doesn't say what the
 	// original did.
 	Snippet string `json:"snippet,omitempty"`
 }

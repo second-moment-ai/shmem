@@ -21,7 +21,7 @@ type Filter struct {
 	Since     time.Time
 }
 
-// Summary is a count of hook runs and reads over a Filter.
+// Summary is what `shmem stats` and the status line show.
 type Summary struct {
 	// Hook runs.
 	Saved, Skipped, Failed int
@@ -29,15 +29,26 @@ type Summary struct {
 	SkipReasons            map[string]int
 
 	// Reads.
-	Asks           int
-	AsksUsed       int // asks whose answer cited at least one fact
-	AskErrors      int // asks that ended in an error (also counted in Errors)
-	Recalls        int
-	AbstainNoFacts int
-	AbstainUncited int
-	Errors         int
-	P50TotalMs     int64
-	P95TotalMs     int64
+	Asks      int
+	AsksCited int // asks whose answer cited at least one fact
+	// Uptake of the cited asks (see internal/uptake): taken up by the
+	// agent's next actions (AsksUsed), not taken up, evaluated without a
+	// verdict, and not evaluated yet (cited asks with a session only;
+	// the rest are never evaluated). All zero, and UptakeKnown false, on a
+	// store whose usage log predates uptake: callers then show no uptake
+	// rather than zeros that would read as "none used".
+	UptakeKnown            bool
+	AsksUsed               int
+	AsksNotUsed            int
+	AsksUptakeUndetermined int
+	AsksUptakePending      int
+	AskErrors              int // asks that ended in an error (also counted in Errors)
+	Recalls                int
+	AbstainNoFacts         int
+	AbstainUncited         int
+	Errors                 int
+	P50TotalMs             int64
+	P95TotalMs             int64
 	// SessionCoverage is the share of reads attributed to a session by
 	// any source, cwd_guess included; 0 when there are no reads.
 	SessionCoverage float64
@@ -68,14 +79,28 @@ func (s Summary) UserSkips() (n int, user, internal map[string]int) {
 	return n, user, internal
 }
 
-// UseRate is the share of completed asks (asks that did not error) whose
+// CiteRate is the share of completed asks (asks that did not error) whose
 // answer cited at least one fact; ok is false when there were none.
-func (s Summary) UseRate() (rate float64, ok bool) {
+func (s Summary) CiteRate() (rate float64, ok bool) {
 	done := s.Asks - s.AskErrors
 	if done <= 0 {
 		return 0, false
 	}
-	return float64(s.AsksUsed) / float64(done), true
+	return float64(s.AsksCited) / float64(done), true
+}
+
+// UptakeVerdicts is how many cited asks have a verdict either way: taken
+// up or not.
+func (s Summary) UptakeVerdicts() int { return s.AsksUsed + s.AsksNotUsed }
+
+// UptakeRate is the share of cited asks with a verdict that were taken
+// up; ok is false when none has one.
+func (s Summary) UptakeRate() (rate float64, ok bool) {
+	d := s.UptakeVerdicts()
+	if d == 0 {
+		return 0, false
+	}
+	return float64(s.AsksUsed) / float64(d), true
 }
 
 // where builds the filter. reads adds the read-row condition, which also
@@ -145,11 +170,23 @@ func (d *DB) Summary(f Filter) (Summary, error) {
 	rw, ra := where(f, true)
 	var lastRead sql.NullInt64
 	var withSession int
+	// Uptake counts, or zeros on a store whose usage log predates the
+	// uptake column (readers accept it; see readerSchemaVersion).
+	uptake := `0, 0, 0, 0,`
+	s.UptakeKnown = d.version >= 3
+	if s.UptakeKnown {
+		cited := `event_type = 'ask' AND n_cited > 0`
+		uptake = `COALESCE(SUM(` + cited + ` AND uptake = 'taken'), 0),
+			COALESCE(SUM(` + cited + ` AND uptake = 'not_taken'), 0),
+			COALESCE(SUM(` + cited + ` AND uptake = 'undetermined'), 0),
+			COALESCE(SUM(` + UptakePendingSQL + `), 0),`
+	}
 	// Outcomes from status, as Outcome maps them; the writer clears a
 	// failed read's abstain reason.
 	err = d.db.QueryRow(`SELECT
 			COALESCE(SUM(event_type = 'ask'), 0),
 			COALESCE(SUM(event_type = 'ask' AND n_cited > 0), 0),
+			`+uptake+`
 			COALESCE(SUM(event_type = 'ask' AND `+errorStatusSQL+`), 0),
 			COALESCE(SUM(event_type = 'recall'), 0),
 			COALESCE(SUM(abstain_reason = 'no_facts' AND NOT `+errorStatusSQL+`), 0),
@@ -157,7 +194,8 @@ func (d *DB) Summary(f Filter) (Summary, error) {
 			COALESCE(SUM(`+errorStatusSQL+`), 0),
 			COALESCE(SUM(session_id != ''), 0),
 			MAX(ts_ms)
-		FROM activity_log`+rw, ra...).Scan(&s.Asks, &s.AsksUsed, &s.AskErrors, &s.Recalls, &s.AbstainNoFacts, &s.AbstainUncited,
+		FROM activity_log`+rw, ra...).Scan(&s.Asks, &s.AsksCited,
+		&s.AsksUsed, &s.AsksNotUsed, &s.AsksUptakeUndetermined, &s.AsksUptakePending, &s.AskErrors, &s.Recalls, &s.AbstainNoFacts, &s.AbstainUncited,
 		&s.Errors, &withSession, &lastRead)
 	if err != nil {
 		return s, err
@@ -210,7 +248,8 @@ func LoadSummary(dir string, f Filter) (Summary, error) {
 	d, err := OpenReadOnly(dir)
 	if err != nil {
 		if isNotExist(err) {
-			return Summary{SkipReasons: map[string]int{}, BySessionSource: map[string]int{}}, nil
+			// No log yet: the one a writer creates records uptake.
+			return Summary{SkipReasons: map[string]int{}, BySessionSource: map[string]int{}, UptakeKnown: true}, nil
 		}
 		return Summary{}, err
 	}
@@ -262,7 +301,7 @@ func isNotExist(err error) bool { return errors.Is(err, os.ErrNotExist) }
 func (d *DB) RecentReads(n int) ([]Read, error) {
 	rows, err := d.db.Query(`SELECT read_id, ts_ms, event_type, surface, session_id, session_source, tool_use_id,
 		cwd_hash, branch, project, caller_user, caller_agent, cross_user, status, abstain_reason, model,
-		retrieval_ms, synthesis_ms, total_ms, n_retrieved, n_cited, COALESCE(query_hash, '')
+		retrieval_ms, synthesis_ms, total_ms, n_retrieved, n_cited, COALESCE(cli_join_hash, '')
 		FROM activity_log WHERE read_id IS NOT NULL ORDER BY ts_ms DESC, rowid DESC LIMIT ?`, n)
 	if err != nil {
 		return nil, err
@@ -275,7 +314,7 @@ func (d *DB) RecentReads(n int) ([]Read, error) {
 		var ret, syn, total, nret, ncit sql.NullInt64
 		if err := rows.Scan(&r.ID, &ts, &r.Kind, &r.Surface, &r.SessionID, &r.SessionSource, &r.ToolUseID,
 			&r.CwdHash, &r.Branch, &r.Project, &r.RequesterUser, &r.RequesterAgent, &cross, &r.Status, &r.AbstainReason,
-			&r.Model, &ret, &syn, &total, &nret, &ncit, &r.QueryHash); err != nil {
+			&r.Model, &ret, &syn, &total, &nret, &ncit, &r.CLIJoinHash); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -355,4 +394,39 @@ func LatestSession(dir string) (string, error) {
 		return "", nil
 	}
 	return id, err
+}
+
+// SkippedToolUses returns the tool_use ids of session's PostToolUse hooks
+// that saved no fact, from dir's store; nil when there is none (or no
+// usage log). The message tree uses it to link a fact past a tool
+// call that was never captured, such as a shmem read itself. A call
+// that some run saved is left out, whatever another run skipped it for
+// (a second registration of the hook skips as deferred or dedup), and
+// so is a dup_message skip: a fact from that message exists.
+func SkippedToolUses(dir, sessionID string) map[string]bool {
+	if sessionID == "" {
+		return nil
+	}
+	d, err := OpenReadOnly(dir)
+	if err != nil {
+		return nil
+	}
+	defer d.Close()
+	rows, err := d.db.Query(`SELECT tool_use_id FROM hook_runs WHERE session_id = ?
+		AND event = 'PostToolUse' AND outcome = ? AND tool_use_id <> ''
+		AND skip_reason <> 'dup_message'
+		AND tool_use_id NOT IN (SELECT tool_use_id FROM hook_runs WHERE session_id = ?
+			AND event = 'PostToolUse' AND outcome = ?)`, sessionID, HookSkipped, sessionID, HookSaved)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			out[id] = true
+		}
+	}
+	return out
 }

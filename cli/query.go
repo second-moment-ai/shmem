@@ -57,8 +57,8 @@ Scoping flags (compose along orthogonal axes — project, ownership, scope):
 Other filters:
   --since/--before  time bounds: a date (2026-12-01), a date and time
                     (2026-12-01 09:30), or a window back from now (1h,
-                    7d, 2w). Local time; add Z for UTC
-                    (2026-12-01T09:00:00Z)
+                    7d, 2w). Local time; add Z to a time for UTC
+                    (2026-12-01 09:30Z)
   --source          filter by origin (user, llm, tool)
   --ids             output bare fact IDs for piping to shmem delete (the
                     implicit scope then leaves out shared spaces)`,

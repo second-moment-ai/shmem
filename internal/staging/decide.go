@@ -250,7 +250,14 @@ func Restage(root, id string) error {
 	if err := ib.SetStatus(id, StatusStaged, it.DistilledID); err != nil {
 		return err
 	}
-	return ib.SetPlaced(id, "")
+	if err := ib.SetPlaced(id, ""); err != nil {
+		return err
+	}
+	// Shared before reads were left out of nominations, it can hold them
+	// and ship text written from them: back in review, the reads pass
+	// (FixReadNominations), which reads only nominations in review, has
+	// to see it.
+	return ib.reopenReadsPass()
 }
 
 // Placement is what a share of a nomination placed, for the private
@@ -340,6 +347,9 @@ func ResolveNominationID(root, id string) (factIDs []string, target string, err 
 	}
 	if it.Status != StatusStaged {
 		return nil, "", mark(ErrNotStaged, "%s is already %s", id, it.Status)
+	}
+	if it.NeedsRewrite() {
+		return nil, "", mark(ErrNotStaged, "%s is being rewritten without the reads it held (an agent asking shmem for memory), which are never shared; the next scan writes it again, then it can be shared", id)
 	}
 	return it.Shipping(), it.Aim(), nil
 }

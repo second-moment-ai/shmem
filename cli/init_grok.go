@@ -25,6 +25,24 @@ func grokConfigDir() string {
 	return filepath.Join(home, ".grok")
 }
 
+// grokBuildPresent reports whether Grok Build is installed here: its
+// config directory holds something Grok Build itself puts there (the
+// binary its installer writes, or what a first run creates). Not any
+// ~/.grok or any `grok` on PATH: other tools use both names, and wiring
+// one of them would claim an agent that never runs the hooks.
+func grokBuildPresent() bool {
+	dir := grokConfigDir()
+	if dir == "" {
+		return false
+	}
+	for _, name := range []string{filepath.Join("bin", "grok"), "config.toml", "agent_id", "sessions"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // grokHooksFile is shmem's own file in Grok's hooks directory. Grok loads
 // every *.json there, so shmem owns this one outright and rewrites it whole.
 func grokHooksFile() string {

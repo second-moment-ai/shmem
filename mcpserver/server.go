@@ -32,6 +32,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qa"
 	"github.com/second-moment-ai/shmem/internal/qasetup"
+	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -759,17 +760,18 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 	src := types.ParseSource(source)
 
 	// Client-supplied metadata (kind, title, event markers, …) survives
-	// replication — the sharing data plane depends on these. Identity
-	// keys are server-stamped and never client-asserted.
+	// replication — the sharing data plane depends on these. The caller
+	// has already applied the metadata key registry (types.CheckClientMeta,
+	// unless the write replicates a stored fact); identity and the replica
+	// marker are server-stamped even then (types.ServerOnlyMetaKey).
 	var meta map[string]string
 	if len(clientMeta) > 0 {
 		meta = make(map[string]string, len(clientMeta)+2)
 		for k, v := range clientMeta {
-			switch k {
-			case "caller_user", "caller_agent", store.ViaKey:
-				continue // identity + the replica marker are server-only, never client-asserted
+			if types.ServerOnlyMetaKey(k) {
+				continue
 			}
-			if scope.CrossUser && !store.Travels(k) {
+			if scope.CrossUser && !store.TravelsEntry(k, v) {
 				continue // the writer's bookkeeping stays out of another user's root
 			}
 			meta[k] = v
@@ -882,12 +884,12 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 	return result, err
 }
 
-// BatchAddInput is the request schema for the `add_memory_batch`
-// tool — bulk-insert path used by `shmem push --all` and any
-// future bulk-write client. Amortizes the expensive load-DB /
-// save-DB round trips that dominate per-call latency on the
-// single-add path; on a 14k-fact corpus this turns a ~30-min
-// migration into ~30 seconds.
+// BatchAddInput is the request schema for the `add_memory_batch` and
+// `replicate_memory_batch` tools — the bulk-insert path, which sync
+// (a first upload, `shmem push --all`) reaches through the latter.
+// Amortizes the expensive load-DB / save-DB round trips that dominate
+// per-call latency on the single-add path; on a 14k-fact corpus this
+// turns a ~30-min migration into ~30 seconds.
 type BatchAddInput struct {
 	Facts []BatchAddFact `json:"facts" jsonschema:"Facts to insert in a single transaction"`
 }
@@ -902,7 +904,7 @@ type BatchAddFact struct {
 	Project   string            `json:"project,omitempty"`
 	DedupKey  string            `json:"dedup_key,omitempty"`
 	Timestamp string            `json:"timestamp,omitempty"`
-	Metadata  map[string]string `json:"metadata,omitempty"` // identity keys ignored (server-stamped)
+	Metadata  map[string]string `json:"metadata,omitempty"` // as AddInput.Metadata
 }
 
 // BatchAddOutput is the structured response. Stored/Deduped/Skipped
@@ -1012,11 +1014,10 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 			if len(in.Metadata) > 0 {
 				meta = make(map[string]string, len(in.Metadata)+2)
 				for k, v := range in.Metadata {
-					switch k {
-					case "caller_user", "caller_agent", store.ViaKey:
+					if types.ServerOnlyMetaKey(k) {
 						continue // identity + the replica marker are server-only, never client-asserted
 					}
-					if scope.CrossUser && !store.Travels(k) {
+					if scope.CrossUser && !store.TravelsEntry(k, v) {
 						continue // the writer's bookkeeping stays out of another user's root
 					}
 					meta[k] = v
@@ -1125,19 +1126,38 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 	if afterSeq != nil {
 		// A store without an arrival record answers by timestamp, with
 		// no next_seq, which the client takes as "page by timestamp".
-		facts, next, more, err := memDB.Store.FactsArrivedAfter(*afterSeq, cutoff, limit, projectFilter, scope.Meta)
+		// For a reader in another account, the fence leaves out reads;
+		// a page is never returned empty while more follow, so the next
+		// page is read until facts remain or the feed ends (the same
+		// rule as list_memberships_since).
+		var (
+			kept []types.Fact
+			next = *afterSeq
+			more bool
+		)
+		for {
+			var facts []types.Fact
+			facts, next, more, err = memDB.Store.FactsArrivedAfter(next, cutoff, limit, projectFilter, scope.Meta)
+			if err != nil {
+				break
+			}
+			if scope.CrossUser {
+				facts = fenceForAudience(facts, scope.Project)
+			}
+			kept = append(kept, facts...)
+			if !more || len(kept) > 0 {
+				break
+			}
+		}
 		if err == nil {
 			epoch, eerr := memDB.Store.ArrivalEpoch()
 			if eerr != nil {
 				return out, eerr
 			}
-			if facts == nil {
-				facts = []types.Fact{}
+			if kept == nil {
+				kept = []types.Fact{}
 			}
-			if scope.CrossUser {
-				fenceForAudience(facts, scope.Project)
-			}
-			out.Facts, out.HasMore, out.NextSeq, out.SeqEpoch = facts, more, &next, epoch
+			out.Facts, out.HasMore, out.NextSeq, out.SeqEpoch = kept, more, &next, epoch
 			return out, nil
 		}
 		if !errors.Is(err, store.ErrNoArrivals) {
@@ -1151,19 +1171,35 @@ func ListFactsSince(l llm.LLM, scope RequestScope, since string, afterSeq *int64
 	// strict > excludes them forever). has_more is conservative: a full
 	// page means there may be more, and the worst case is one extra
 	// empty call, never a lost fact.
-	facts, err := memDB.Store.FactsSinceMatching(cutoff, limit, projectFilter, scope.Meta)
-	if err != nil {
-		return out, err
+	//
+	// For a reader in another account the same fence get_facts applies
+	// (a feed is no wider a read), and a page is never returned empty
+	// while more follow: the next page is read until facts remain or the
+	// feed ends. NextSince is the last fact returned, so it tells nobody
+	// when a left-out read was written.
+	var kept []types.Fact
+	from := cutoff
+	for {
+		facts, err := memDB.Store.FactsSinceMatching(from, limit, projectFilter, scope.Meta)
+		if err != nil {
+			return out, err
+		}
+		out.HasMore = len(facts) >= limit
+		if len(facts) > 0 {
+			from = facts[len(facts)-1].Timestamp
+		}
+		if scope.CrossUser {
+			facts = fenceForAudience(facts, scope.Project)
+		}
+		kept = append(kept, facts...)
+		if !out.HasMore || len(kept) > 0 {
+			break
+		}
 	}
-	out.HasMore = len(facts) >= limit
-	if scope.CrossUser {
-		// The same fence get_facts applies: a feed is no wider a read.
-		fenceForAudience(facts, scope.Project)
+	if len(kept) > 0 {
+		out.NextSince = kept[len(kept)-1].Timestamp.Format(time.RFC3339Nano)
 	}
-	out.Facts = facts
-	if len(facts) > 0 {
-		out.NextSince = facts[len(facts)-1].Timestamp.Format(time.RFC3339Nano)
-	}
+	out.Facts = kept
 	return out, nil
 }
 
@@ -1684,10 +1720,14 @@ func loadProjectSets(st *store.FactStore, project string, autoScoped bool) proje
 // fact in the project, one the auto-default adds through spaces, or
 // account-wide memory (store.AccountWide), which belongs to no project
 // and so answers in all of them. Reading another user's project never
-// includes that user's account-wide memory.
+// includes that user's account-wide memory, nor their reads, which
+// never reach another account (readfact.Shareable).
 func inProjectScope(scope RequestScope, sets projectSets) func(f types.Fact, project string) bool {
 	me := askerIdentities(scope)
 	return func(f types.Fact, project string) bool {
+		if scope.CrossUser && !readfact.Shareable(f.Metadata) {
+			return false
+		}
 		if inProjectProper(sets, f, project) {
 			return true
 		}
@@ -2073,8 +2113,8 @@ type RecallInput struct {
 	MaxFacts      int            `json:"max_facts,omitempty" jsonschema:"Maximum facts to return (default: all matching)"`
 	TokenBudget   int            `json:"token_budget,omitempty" jsonschema:"Maximum tokens to return; uses greedy packing to maximize relevance per token (default: 8000)"`
 	MaxFactTokens int            `json:"max_fact_tokens,omitempty" jsonschema:"Maximum tokens per fact before truncation (default: 500). Increase to see full content of long entries."`
-	Since         string         `json:"since,omitempty" jsonschema:"Only include facts after this time: an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). Times are UTC: a date or time without an offset is read as UTC, so convert a local time to UTC first (or give an RFC3339 offset)."`
-	Before        string         `json:"before,omitempty" jsonschema:"Only include facts before this time: an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). Times are UTC: a date or time without an offset is read as UTC, so convert a local time to UTC first (or give an RFC3339 offset)."`
+	Since         string         `json:"since,omitempty" jsonschema:"Only include facts after this time: a date (YYYY-MM-DD or YYYY/MM/DD), optionally with a time (HH:MM or HH:MM:SS) and a time zone (Z or -08:00); or a window back from now (30m, 48h, 7d, 2w). Times are UTC: a date or time without an offset is read as UTC, so convert a local time to UTC first (or give an RFC3339 offset)."`
+	Before        string         `json:"before,omitempty" jsonschema:"Only include facts before this time: a date (YYYY-MM-DD or YYYY/MM/DD), optionally with a time (HH:MM or HH:MM:SS) and a time zone (Z or -08:00); or a window back from now (30m, 48h, 7d, 2w). Times are UTC: a date or time without an offset is read as UTC, so convert a local time to UTC first (or give an RFC3339 offset)."`
 	CallerUser    string         `json:"caller_user,omitempty" jsonschema:"Filter results to facts stored by this user"`
 	CallerAgent   string         `json:"caller_agent,omitempty" jsonschema:"Filter results to facts stored by this agent"`
 	Project       string         `json:"project,omitempty" jsonschema:"Project name (default: current project)"`
@@ -2106,10 +2146,14 @@ type AddInput struct {
 	ID string `json:"id,omitempty" jsonschema:"Fact id to preserve on replication; agents should leave empty"`
 
 	// Metadata carries client fact markers (kind, title, event
-	// fields, …) so the sharing data plane survives replication.
-	// Identity keys are ignored — the server stamps
-	// caller_user/caller_agent from the bearer token.
-	Metadata map[string]string `json:"metadata,omitempty" jsonschema:"Fact metadata markers; identity keys are server-stamped and ignored"`
+	// fields, …) so the sharing data plane survives replication. Unless
+	// the write replicates a stored fact (replicate_memory; see
+	// opMemoriesAdd and legacySyncPush), the metadata key registry
+	// applies (types.CheckClientMeta): keys shmem stamps itself are
+	// dropped, and keys and values it reserves are refused. Identity is
+	// always the server's — it stamps caller_user/caller_agent from the
+	// bearer token.
+	Metadata map[string]string `json:"metadata,omitempty" jsonschema:"Fact metadata: string key/value pairs. Keys shmem stamps itself (caller_user, caller_agent, via, dedup_key, …) are ignored; provenance stamps (stamp_*) you send are kept and shmem fills in the rest; keys and values shmem reserves (capture, session_id, distilled_from, kind=read, kind=share-event, …) are refused"`
 
 	// AppProject is the Claude app project the agent is working in, as
 	// the agent reports it; recorded as stamp_app_project.
@@ -2125,7 +2169,7 @@ type DeleteInput struct {
 // AskInput is the input schema for ask_memory.
 type AskInput struct {
 	Question    string         `json:"question" jsonschema:"Natural language question about past conversations"`
-	Now         string         `json:"now,omitempty" jsonschema:"Override current time for temporal reasoning: an RFC3339 time, a date (YYYY-MM-DD or YYYY/MM/DD, optionally with HH:MM or HH:MM:SS), or a window back from now (30m, 48h, 7d, 2w). Give your local time with its offset (2026-12-01T20:00:00-08:00): the answer's \"today\" is the date in that offset, and a time without an offset is read as UTC. Useful for debugging."`
+	Now         string         `json:"now,omitempty" jsonschema:"Override current time for temporal reasoning: a date (YYYY-MM-DD or YYYY/MM/DD), optionally with a time (HH:MM or HH:MM:SS) and a time zone (Z or -08:00); or a window back from now (30m, 48h, 7d, 2w). Give your local time with its offset (2026-12-01T20:00:00-08:00): the answer's \"today\" is the date in that offset, and a time without an offset is read as UTC. Useful for debugging."`
 	CallerUser  string         `json:"caller_user,omitempty" jsonschema:"Filter context to facts stored by this user"`
 	CallerAgent string         `json:"caller_agent,omitempty" jsonschema:"Filter context to facts stored by this agent"`
 	Project     string         `json:"project,omitempty" jsonschema:"Project name (default: current project)"`

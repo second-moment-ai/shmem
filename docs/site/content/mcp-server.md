@@ -2,6 +2,18 @@
 
 `shmem-mcp` exposes the same memory system to MCP clients. Sixteen tools split into core operations, project management, and multi-user group/sharing primitives.
 
+## Calling tools from a shell
+
+An agent that runs commands but can't attach an MCP server (Muse, a sandboxed harness) reaches the same tools through `shmem-mcp` itself:
+
+```bash
+shmem-mcp tools                                                        # every tool, one line each
+shmem-mcp call ask_memory '{"question":"what was I working on last week?"}'
+echo '{"query":"billing retries","since":"7d"}' | shmem-mcp call recall_memory -
+```
+
+`call` runs one tool in-process, as the stdio server would serve it to this machine's own agents, prints its text result, and exits: 0 on success, 1 when the tool reports an error, 2 for bad usage. Reads pull from the signed-in account first, and a write waits (up to 30 seconds) for its push.
+
 ## recall_memory
 
 Use when you need raw facts from past conversations — e.g. scanning recent entries, finding specific decisions, or building context for a task. Returns timestamped facts ranked by relevance.
@@ -25,7 +37,7 @@ Uses multi-index retrieval: keyword BM25, temporal recency, and a local dense-em
 
 ### Time arguments
 
-Every time argument (`since`, `before`, `now`) on `recall_memory`, `ask_memory`, `distill_facts`, `share_log`, and `scan_shares` takes the same formats: an RFC3339 time; a date, `YYYY-MM-DD` or `YYYY/MM/DD`, optionally with `HH:MM` or `HH:MM:SS`; or a window back from now (`30m`, `48h`, `7d`, `2w`, or a Go duration such as `1h30m`). A value in none of these forms is an error.
+Every time argument (`since`, `before`, `now`) on `recall_memory`, `ask_memory`, `distill_facts`, `share_log`, and `scan_shares` takes the same formats: a date, `YYYY-MM-DD` or `YYYY/MM/DD`, optionally with a time (`HH:MM` or `HH:MM:SS`) and a time zone (`Z` or an offset such as `-08:00`), which covers RFC3339; or a window back from now (`30m`, `48h`, `7d`, `2w`, or a Go duration such as `1h30m`). A value in none of these forms is an error.
 
 Times are UTC on every server, local or hosted: a date or time without an offset is read as UTC, so `2026-12-01` is midnight UTC. An agent should convert a local time to UTC first, or give an RFC3339 offset; the server instructions and every time argument's description say so.
 
@@ -52,7 +64,17 @@ With no LLM configured on a local server, `ask_memory` answers through the defau
 
 ## Metadata filters
 
-Facts can carry metadata: string key/value pairs set when they are written (the `metadata` field of `add_memory` and `add_memory_batch`), such as a branch or thread id. Only keys named under `shared.` (such as `shared.branch`) go with a fact shared to another account; the rest stay with the writer (see [Sharing](../sharing/)). `recall_memory`, `ask_memory`, `list_facts_since`, `shmem query` and `shmem ask` can restrict a read to facts whose metadata matches:
+Facts can carry metadata: string key/value pairs set when they are written (the `metadata` field of `add_memory` and `add_memory_batch`), such as a branch or thread id. Most keys are yours to choose, and shmem never reads them. A few are shmem's, because shmem acts on them or vouches for them, and a write treats them in one of three ways:
+
+- **Keys shmem stamps itself** are dropped from what you send, without an error: who wrote the fact and how it arrived (`caller_user`, `caller_agent`, `via`), sync's placement keys (`replica`, `author_stamp`), and the dedup and import keys (`dedup_key`, `import_key`, `snapshot_id`). shmem sets its own values from the bearer token, the machine, the sync path and the import.
+- **Reserved keys** are written only by shmem's own flows, and a write that sets one is refused with an error naming it: capture (`capture`, `origin`, `session_id`, `transcript_path`, `subagent_id`, and the message-tree keys `message_id`, `parent_message_id`, `tool_use_id`, `parent_tool_use_id`, `response_id`, `prompt_hash`, `reply_hash` and `parent_fact_id`), sharing's derivations (`distilled_from`, `distilled_count`, `edited_from`, `narrated`, `narrated_from`, `narration_title`, `redacted_by`), and the keys beside the read label (`read_tool`, `read_query`, `read_returned`).
+- **Reserved values**: `kind` is yours except for `kind: share-event` and `kind: read`, which a write is refused for. `kind: feedback`, or any other value, is fine, and shmem keeps it: it never replaces a `kind` you set.
+
+The [provenance stamps](../how-it-works/#provenance-stamps) (`stamp_*`) are none of these. shmem fills in the ones a write leaves out and keeps the ones it carries, so stamps recorded at capture survive a batch load, a sync push and a snapshot import.
+
+These rules apply to `add_memory`, `add_memory_batch`, the HTTP API's `POST /v1/memories`, `shmem add --batch`, and `add_membership` with a fact payload on a local stdio server, with or without a `dedup_key`. That payload's `caller_user`, `owner_user` and `caller_agent` fields are stamped too: the fact is written as you, under your agent's name. They don't apply to copies of facts shmem already stores, which keep their metadata as stored: on a hosted server, sync carries it through tools of its own and sharing through `add_membership`, and for one release a hosted server also accepts it on sync pushes from clients from v0.3.52 and earlier, which push through `add_memory` and `add_memory_batch` with a `dedup_key`. Sync's tools (`replicate_memory` and `replicate_memory_batch`) trust their caller: a hosted server doesn't yet check that a call to them comes from sync, so the reservation holds only on the writes listed above, and any client with a write token can set these keys through sync's tools. Importing a snapshot (`shmem import --from snapshot`) drops the stamped keys and keeps the rest, provenance stamps included.
+
+A fact shared to another account carries only the metadata that says what it is: its `kind` (except `kind: read`), title, an imported record's own fields, and any key named under `shared.` (such as `shared.branch`); the rest stay with the writer (see [Sharing](../sharing/)). `recall_memory`, `ask_memory`, `list_facts_since`, `shmem query` and `shmem ask` can restrict a read to facts whose metadata matches:
 
 - Each key's value is one string, or a list of strings of which any may match. On the command line, repeat `--meta` with the same key for "any of".
 - Different keys must all match. A fact that lacks a key does not match it.
@@ -67,6 +89,8 @@ shmem query "flaky test" --meta stamp_cloud=claude-code-cloud
 ```
 
 The MCP equivalent is `{"stamp_repo": "github.com/acme/billing"}` in the `metadata` argument of `recall_memory`, `ask_memory` or `list_facts_since`. Stamps are private to their owner, so these filters match your own facts only: facts you received from a teammate carry no stamps, and in another user's project a filter on a `stamp_*` key matches nothing.
+
+When shmem captures an agent reading memory (an `ask_memory` or `recall_memory` call, a `shmem ask` or `shmem query` run), it stores the capture as a fact labelled `kind: read`, with what the capture knows of it: the tool (`read_tool`), its question or query (`read_query`) and the ids of the facts it returned (`read_returned`). `recall_memory`, `ask_memory`, `shmem query` and `shmem ask` leave reads out by default, so an earlier answer never competes with the facts it was drawn from. A filter that names `kind` decides for itself: `{"kind": "read"}` reads them alone ("when did I last ask about the deploy?"), and `{"kind": "feedback"}` returns no reads. Reads sync to your own machines but are never shared. A fact you labelled `kind: read` yourself, before shmem reserved that value, counts as a read too: default reads leave it out (a `{"kind": "read"}` filter still finds it), and it isn't shared.
 
 The filter is applied inside each index, before results are ranked and cut, so a narrow filter returns the best matching facts rather than whatever matching facts happened to make the overall top results. It is a filter the caller chooses, not an access control: a caller that omits it reads everything its permissions allow. In another account's project a filter can only use keys readers there can see (see [Sharing](../sharing/)); a filter on any other key matches nothing, so it can't reveal values kept private.
 

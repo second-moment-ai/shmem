@@ -17,6 +17,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/index"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/tokens"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -628,7 +629,16 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// and filtering after would leave low-IDF queries (terms in nearly
 	// every fact, tie-broken by fact ID) with no in-window candidates at
 	// all. The exact filter further down still runs as the final word.
-	window := store.TimeWindow{Since: recallOpts.Since, Before: recallOpts.Before, Meta: recallOpts.Meta}
+	//
+	// Read facts (an agent's earlier asks of shmem) are left out the same
+	// way unless the caller filters on their label (see readfact): they
+	// stay indexed, and the exclusion runs inside each index before its
+	// cut so a read never takes a candidate slot. The final selection
+	// (memoryFacts) applies it exactly, which is all a read-only store
+	// without the label's index gets (see store.FactStore.PreCut).
+	exclude := readfact.Excluded(recallOpts.Meta)
+	window := store.TimeWindow{Since: recallOpts.Since, Before: recallOpts.Before, Meta: recallOpts.Meta,
+		Exclude: db.Store.PreCut(exclude)}
 	filtered := !window.IsZero() || !window.Meta.IsZero()
 
 	indexLimit := maxFacts * 2
@@ -715,7 +725,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	}
 
 	if db.embeddingIndex != nil {
-		embResults := db.embeddingIndex.QueryFiltered(query, perIndexLimit, window.Since, window.Before, window.Meta)
+		embResults := db.embeddingIndex.QueryFiltered(query, perIndexLimit, window.Since, window.Before, window.Meta, window.Exclude)
 		if len(embResults) > 0 {
 			contrib := make(map[types.FactID]float64, len(embResults))
 			order := make([]types.FactID, 0, len(embResults))
@@ -791,8 +801,16 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			}
 			floor = minRRFWeight / float64(rrfK+storeLen+1) / 2
 		}
+		// The floor pads with every fact, so it skips the excluded ones
+		// itself; it would otherwise seat them as temporal anchors.
+		var excluded map[types.FactID]bool
+		if !window.Exclude.IsZero() {
+			if excluded, err = db.Store.MetaIDs(window.Exclude); err != nil {
+				return types.RecallResult{Query: query}, err
+			}
+		}
 		for _, fid := range db.keywordIndex.AllFactIDs() {
-			if _, exists := allResults[fid]; !exists {
+			if _, exists := allResults[fid]; !exists && !excluded[fid] {
 				allResults[fid] = floor
 			}
 		}
@@ -805,7 +823,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// of thousands of facts, and the exact filter below would discard all
 	// but the matching ones anyway.
 	if len(allResults) == 0 && storeLen > 0 {
-		allFacts, err := db.Store.AllMatchingMeta(window.Meta)
+		allFacts, err := db.Store.AllMatchingMeta(window.Meta, window.Exclude)
 		if err == nil {
 			for _, f := range allFacts {
 				score := llm.ScoreRelevanceSimple(query, f.Content)
@@ -955,8 +973,9 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	}
 
 	// Select facts by token budget or max_facts. Sharing bookkeeping
-	// never makes the cut (see memoryFacts), so the selection walks past
-	// it to keep the result full.
+	// never makes the cut, nor does an excluded fact that temporal
+	// expansion pulled in by time (see memoryFacts), so the selection
+	// walks past them to keep the result full.
 	var facts []types.Fact
 	var tokensUsed int
 	// unmatched marks the facts the full-scan floor added (or that the
@@ -984,7 +1003,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		if maxFacts > 0 {
 			limit = maxFacts
 		}
-		pool, scores, err := db.memoryFacts(rankedList, limit)
+		pool, scores, err := db.memoryFacts(rankedList, limit, exclude)
 		if err != nil {
 			return types.RecallResult{Query: query}, err
 		}
@@ -1007,7 +1026,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	} else {
 		// Traditional max_facts selection
 		var scores []float64
-		facts, scores, err = db.memoryFacts(rankedList, maxFacts)
+		facts, scores, err = db.memoryFacts(rankedList, maxFacts, exclude)
 		if err != nil {
 			return types.RecallResult{Query: query}, err
 		}
@@ -1041,10 +1060,12 @@ func isBookkeeping(f types.Fact) bool {
 }
 
 // memoryFacts returns up to n facts from list, best first, with their
-// scores, skipping bookkeeping and facts no longer stored. It reads in
-// chunks of what is still missing, so a list whose head is all memory
-// costs one read.
-func (db *MemoryDB) memoryFacts(list []ranked, n int) ([]types.Fact, []float64, error) {
+// scores, skipping bookkeeping, facts exclude matches, and facts no longer
+// stored. It reads in chunks of what is still missing, so a list whose
+// head is all memory costs one read. It is the exact exclusion check: the
+// indexes apply exclude before their cuts, but temporal expansion and
+// in-memory vectors add facts none filtered.
+func (db *MemoryDB) memoryFacts(list []ranked, n int, exclude types.MetaFilter) ([]types.Fact, []float64, error) {
 	var facts []types.Fact
 	var scores []float64
 	for start := 0; start < len(list) && len(facts) < n; {
@@ -1060,7 +1081,7 @@ func (db *MemoryDB) memoryFacts(list []ranked, n int) ([]types.Fact, []float64, 
 			return nil, nil, err
 		}
 		for _, f := range got {
-			if !isBookkeeping(f) {
+			if !isBookkeeping(f) && (exclude.IsZero() || !exclude.Matches(f.Metadata)) {
 				facts = append(facts, f)
 				scores = append(scores, score[f.ID])
 			}
