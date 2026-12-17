@@ -3,6 +3,8 @@ package sharing_test
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -53,9 +55,9 @@ func (c e2eClient) fetched(t *testing.T) int {
 
 func (c e2eClient) syncState(t *testing.T) map[string]any {
 	t.Helper()
-	data, ok := projects.ReadLocalStateAt(c.root, ".sync/state.json")
-	if !ok {
-		t.Fatal("no sync state")
+	data, err := os.ReadFile(filepath.Join(c.root, ".sync", "state.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
 	var st map[string]any
 	if err := json.Unmarshal(data, &st); err != nil {
@@ -67,7 +69,7 @@ func (c e2eClient) syncState(t *testing.T) map[string]any {
 func (c e2eClient) writeSyncState(t *testing.T, st map[string]any) {
 	t.Helper()
 	data, _ := json.Marshal(st)
-	if err := projects.WriteLocalStateAt(c.root, ".sync/state.json", data); err != nil {
+	if err := os.WriteFile(filepath.Join(c.root, ".sync", "state.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
 }

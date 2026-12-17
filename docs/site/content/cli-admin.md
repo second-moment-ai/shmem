@@ -2,7 +2,7 @@
 
 Administrative commands.
 
-**Hosted vs local routing.** When a default remote is configured in `~/.shmem/remotes.json`, every `shmem admin group …` and `shmem admin project …` command transparently routes to the server's authoritative state via the matching MCP tool (`create_group`, `share_project`, etc.) — the local `~/.shmem/groups.json` and `~/.shmem/projects/` are not touched. Without a configured remote, the same commands run against local files as before. This is the only correct behavior for a multi-machine team: pre-routing, `shmem admin group create` on a hosted client silently updated only the local file, and the server never saw the group.
+**Hosted vs local routing.** When a default remote is configured in `~/.shmem/remotes.json`, every `shmem admin group …` and `shmem admin project …` command transparently routes to the server's authoritative state via the matching MCP tool (`create_group`, `share_project`, etc.) — this machine's own groups and `~/.shmem/projects/` are not touched. Without a configured remote, the same commands run against this machine's own. This is the only correct behavior for a multi-machine team: pre-routing, `shmem admin group create` on a hosted client silently updated only the local file, and the server never saw the group.
 
 ## shmem admin status
 
@@ -205,7 +205,7 @@ Manage groups for project sharing. Groups use `owner/name` namespacing (e.g. `al
 
 ## shmem admin migrate
 
-Brings what an older version of shmem left on disk into its databases,
+Brings what an older version of shmem left on disk into the database,
 now. You don't need to run it: every shmem command does the same work
 when it first opens your memory, and `shmem upgrade` runs it for you.
 
@@ -214,17 +214,19 @@ shmem admin migrate            # migrate this machine's memory
 shmem admin migrate --revert   # hand it back to the older version
 ```
 
-Older versions kept the share log, staged nominations, the queue of
-unsent writes, your share rules, project list, groups, grants and sync
-state in separate files under `~/.shmem`. This version keeps them in two
-databases:
+Older versions kept the share log, staged nominations, your share rules,
+project list, grants and groups in separate files under `~/.shmem`. This
+version keeps them in databases:
 
 | Database | Holds |
 |---|---|
 | `~/.shmem/db/facts/shmem.db` | Your memory, and what belongs to your account: the share log, staged nominations, share rules, project list and grants. |
-| `~/.shmem/local.db` | What belongs to this machine alone: the queue of unsent writes, sync state, groups, and which agents are connected. |
+| `~/.shmem/groups.db` | Groups. On a server, every account's groups, at the server's root. It exists only once a group does. |
 
-`.env` and `.shmemignore` stay files you edit. The files a migration
+What belongs to one machine alone stays in the files it has always been
+in: the queue of unsent writes (`pending/queue.db`), sync state
+(`.sync/`), and the small records of what this machine has seen or set
+up. `.env` and `.shmemignore` stay files you edit. The files a migration
 replaces are kept in `~/.shmem/legacy/`; once migrated, a file put back
 in its old place is ignored.
 

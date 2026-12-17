@@ -149,49 +149,14 @@ type addedRules struct {
 	Rules    []string `json:"rules,omitempty"`
 }
 
-// AddedRulesState and AllowRulesState name this package's machine state
-// (see projects.ReadLocalState).
-const (
-	AddedRulesState = "claude-app-rules.json"
-	AllowRulesState = "claude-allow-rules.json"
-)
-
-// readState fills v from the state called name. It returns an error
-// only when the state could not be read; state that is missing or does
-// not parse leaves v as it is, as an unreadable file did.
-func readState(name string, v any) error {
-	data, ok, err := projects.ReadLocalStateErr(name)
-	if err != nil {
-		return err
-	}
-	if ok {
-		_ = json.Unmarshal(data, v)
-	}
-	return nil
-}
-
-func writeState(name string, v any) error {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(v); err != nil {
-		return err
-	}
-	return projects.WriteLocalState(name, buf.Bytes())
+func addedRulesPath() string {
+	return filepath.Join(projects.GetShmemRoot(), "claude-app-rules.json")
 }
 
 func loadAppState() addedRules {
-	a, _ := readAppState()
-	return a
-}
-
-// readAppState is loadAppState for a caller about to change the record
-// (see readAllowState).
-func readAppState() (addedRules, error) {
 	var a addedRules
-	err := readState(AddedRulesState, &a)
-	return a, err
+	_ = readJSON(addedRulesPath(), &a)
+	return a
 }
 
 // DisableConnectors brings the connector rules in line with this
@@ -205,10 +170,7 @@ func DisableConnectors() error {
 		return nil
 	}
 	path := filepath.Join(dir, "settings.json")
-	added, err := readAppState()
-	if err != nil {
-		return err
-	}
+	added := loadAppState()
 	if added.Settings != "" && added.Settings != path {
 		// The config dir moved since; the old rules belong to the old
 		// file, and forgetting them would leave them there for good.
@@ -257,19 +219,19 @@ func DisableConnectors() error {
 	// record of a rule that isn't there, which removal tolerates, never
 	// a rule shmem wrote but forgot.
 	added.Settings = path
-	if err := writeState(AddedRulesState, mergeRecords(before, added)); err != nil {
+	if err := writeJSON(addedRulesPath(), mergeRecords(before, added)); err != nil {
 		return err
 	}
 	if err := writeSettings(path, settings); err != nil {
 		// Put the record back as it was, or rules just added would read
 		// as removed by the user and never be written again.
-		_ = writeState(AddedRulesState, before)
+		_ = writeJSON(addedRulesPath(), before)
 		return err
 	}
 	if len(added.Rules) == 0 {
-		return projects.DeleteLocalState(AddedRulesState)
+		return os.Remove(addedRulesPath())
 	}
-	return writeState(AddedRulesState, added)
+	return writeJSON(addedRulesPath(), added)
 }
 
 // mergeRecords is the record to hold while settings are written: every
@@ -300,10 +262,7 @@ func wantedRules(names []string) []string {
 // RestoreConnectors removes every deny rule DisableConnectors wrote,
 // leaving every other rule and setting as it is.
 func RestoreConnectors() error {
-	added, err := readAppState()
-	if err != nil {
-		return err
-	}
+	added := loadAppState()
 	if len(added.Rules) == 0 {
 		return nil
 	}
@@ -324,7 +283,7 @@ func RestoreConnectors() error {
 			return err
 		}
 	}
-	return projects.DeleteLocalState(AddedRulesState)
+	return os.Remove(addedRulesPath())
 }
 
 // SyncConnectors brings the connector rules in line with this machine's

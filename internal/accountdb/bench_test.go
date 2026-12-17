@@ -7,8 +7,8 @@ import (
 )
 
 func BenchmarkReadState(b *testing.B) {
-	for _, scope := range []Scope{Account, Local} {
-		name := map[Scope]string{Account: "account", Local: "local"}[scope]
+	for _, scope := range []Scope{Account, Groups} {
+		name := map[Scope]string{Account: "account", Groups: "groups"}[scope]
 		b.Run(name, func(b *testing.B) {
 			loc := storeloc.Location{Root: b.TempDir()}
 			if err := WriteState(loc, scope, "a.json", []byte("{}")); err != nil {

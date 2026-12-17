@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -64,21 +65,12 @@ func (u Update) Kind() string {
 	return staging.KindOf(u.Facts, narrated, !narrated && u.Form == staging.FormRedact, u.Ships)
 }
 
-// InboxState and AccountState name this package's machine state (see
-// projects.ReadLocalState).
-const (
-	InboxState   = "share-inbox.json"
-	AccountState = "share-account.json"
-)
-
-// inboxPath is where older releases kept the inbox. The lock that
-// orders changes to it is still the file beside that path.
-func inboxPath() string { return filepath.Join(projects.GetShmemRoot(), InboxState) }
+func inboxPath() string { return filepath.Join(projects.GetShmemRoot(), "share-inbox.json") }
 
 // LoadInbox reads the inbox.
 func LoadInbox() Inbox {
 	var in Inbox
-	if data, ok := projects.ReadLocalState(InboxState); ok {
+	if data, err := os.ReadFile(inboxPath()); err == nil {
 		_ = json.Unmarshal(data, &in)
 	}
 	return in
@@ -88,7 +80,14 @@ func LoadInbox() Inbox {
 // part of it.
 func SaveInbox(in Inbox) {
 	data, _ := json.Marshal(in)
-	_ = projects.WriteLocalState(InboxState, data)
+	path := inboxPath()
+	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	if err := os.WriteFile(tmp, data, 0600); err != nil {
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+	}
 }
 
 // updateInbox applies fn to the inbox under the inbox lock. The fetch,
@@ -96,16 +95,7 @@ func SaveInbox(in Inbox) {
 // processes; the lock keeps one from saving over another's change.
 func updateInbox(fn func(*Inbox)) {
 	_ = withInboxLock(func() error {
-		// An inbox that cannot be read is left alone: saving a change
-		// made to an empty one would drop what it holds.
-		var in Inbox
-		data, ok, err := projects.ReadLocalStateErr(InboxState)
-		if err != nil {
-			return err
-		}
-		if ok {
-			_ = json.Unmarshal(data, &in)
-		}
+		in := LoadInbox()
 		fn(&in)
 		SaveInbox(in)
 		return nil
@@ -185,9 +175,11 @@ type accountState struct {
 	Checked time.Time `json:"checked"`
 }
 
+func accountPath() string { return filepath.Join(projects.GetShmemRoot(), "share-account.json") }
+
 func loadAccount() map[string]accountState {
 	st := map[string]accountState{}
-	if data, ok := projects.ReadLocalState(AccountState); ok {
+	if data, err := os.ReadFile(accountPath()); err == nil {
 		_ = json.Unmarshal(data, &st)
 	}
 	return st
@@ -203,5 +195,5 @@ func SetCachedSharing(enabled bool) {
 	st := loadAccount()
 	st[r.URL] = accountState{Enabled: enabled, Checked: time.Now().UTC()}
 	data, _ := json.Marshal(st)
-	_ = projects.WriteLocalState(AccountState, data)
+	_ = os.WriteFile(accountPath(), data, 0600)
 }

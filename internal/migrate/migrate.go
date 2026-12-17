@@ -12,28 +12,15 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/accountdb"
-	"github.com/second-moment-ai/shmem/internal/ignoresync"
-	"github.com/second-moment-ai/shmem/internal/loginflow"
-	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
-	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/staging"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/storeloc"
 	authdb "github.com/second-moment-ai/shmem/serverauth/accountdb"
 	"github.com/second-moment-ai/shmem/serverauth/keysfile"
-)
-
-// Names of machine state the CLI keeps (see projects.ReadLocalState):
-// which servers the sharing workspace moved to, and which agents have
-// connected.
-const (
-	ShareWorkspaceState = "share-workspace.json"
-	AgentsState         = "agents.json"
 )
 
 func tildePath(p string) string {
@@ -202,19 +189,12 @@ func sideStores(loc storeloc.Location) []sideStore {
 			}
 			return err
 		}, func() (bool, error) { return staging.Revert(loc) }},
-		{"the queue of unsent writes", filepath.Join(loc.QueueDir(), "queue.db"), func() error {
-			q, err := pending.OpenAt(loc)
-			if err == nil {
-				q.Close()
-			}
-			return err
-		}, func() (bool, error) { return pending.Revert(loc) }},
 	}
 }
 
-// accountStateNames and localStateNames are the small files older
-// versions kept in the shmem root, now rows of the account database and
-// of local.db (see accountdb.ReadState). Each is brought in when it is
+// accountStateNames are the small files older versions kept in the shmem
+// root for the account, now rows of its database (see
+// accountdb.ReadState). Each is brought in when it is
 // first read; migrate brings them all in at once.
 func accountStateNames(loc storeloc.Location) []string {
 	names := append([]string{}, staging.StateNames...)
@@ -227,14 +207,9 @@ func accountStateNames(loc storeloc.Location) []string {
 	return names
 }
 
-func localStateNames() []string {
-	return []string{
-		".sync/state.json", ".sync/history.json", loginflow.PendingChoiceState,
-		shareclient.InboxState, shareclient.AccountState,
-		ShareWorkspaceState, ignoresync.StateName, AgentsState,
-		account.AddedRulesState, account.AllowRulesState,
-		permissions.GroupsState,
-	}
+// groupsStateNames is what goes to groups.db: a root's groups.
+func groupsStateNames() []string {
+	return []string{permissions.GroupsState}
 }
 
 // factsElsewhere returns the directory of the fact store SHMEM_DB_PATH
@@ -277,8 +252,8 @@ func Run(w io.Writer, loc storeloc.Location, quiet bool) error {
 	}
 	if !ok {
 		// A root with no memory of its own, such as a server's, which
-		// holds every account's groups: only its machine state moves.
-		in, err := accountdb.ImportState(loc, accountdb.Local, localStateNames()...)
+		// holds every account's groups: only those move.
+		in, err := accountdb.ImportState(loc, accountdb.Groups, groupsStateNames()...)
 		if err != nil {
 			return fmt.Errorf("migrate settings and state: %w", err)
 		}
@@ -322,7 +297,7 @@ func Run(w io.Writer, loc storeloc.Location, quiet bool) error {
 	for _, scope := range []struct {
 		scope accountdb.Scope
 		names []string
-	}{{accountdb.Account, accountStateNames(loc)}, {accountdb.Local, localStateNames()}} {
+	}{{accountdb.Account, accountStateNames(loc)}, {accountdb.Groups, groupsStateNames()}} {
 		in, err := accountdb.ImportState(loc, scope.scope, scope.names...)
 		if err != nil {
 			return fmt.Errorf("migrate settings and state: %w", err)
@@ -368,7 +343,7 @@ func Revert(w io.Writer, loc storeloc.Location) error {
 		// A root with no memory of its own (see runMigrate). Nothing
 		// here can carry the mark that stops this build bringing the
 		// files in again, so revert it with nothing running on it.
-		wrote, err := accountdb.RevertState(loc, accountdb.Local)
+		wrote, err := accountdb.RevertState(loc, accountdb.Groups)
 		if err != nil {
 			return fmt.Errorf("revert settings and state: %w", err)
 		}
@@ -376,7 +351,7 @@ func Revert(w io.Writer, loc storeloc.Location) error {
 			fmt.Fprintf(w, "No memory store at %s; nothing to revert.\n", tildePath(loc.StoreFile()))
 			return nil
 		}
-		if err := accountdb.RemoveLocal(loc.Root); err != nil {
+		if err := accountdb.RemoveGroups(loc.Root); err != nil {
 			return err
 		}
 		fmt.Fprintf(w, "Reverted: wrote %s back where older versions read them.\n", stateFiles(len(wrote)))
@@ -415,7 +390,7 @@ func Revert(w io.Writer, loc storeloc.Location) error {
 		}
 	}
 	files := 0
-	for _, scope := range []accountdb.Scope{accountdb.Account, accountdb.Local} {
+	for _, scope := range []accountdb.Scope{accountdb.Account, accountdb.Groups} {
 		wrote, err := accountdb.RevertState(loc, scope)
 		if err != nil {
 			return fmt.Errorf("revert settings and state: %w (%s)", err, again)
@@ -425,8 +400,8 @@ func Revert(w io.Writer, loc storeloc.Location) error {
 	if files > 0 {
 		did = append(did, stateFiles(files))
 	}
-	// Everything local.db held has gone back to files.
-	if err := accountdb.RemoveLocal(loc.Root); err != nil {
+	// The groups have gone back to groups.json.
+	if err := accountdb.RemoveGroups(loc.Root); err != nil {
 		return err
 	}
 	if v < store.CurrentSchemaVersion && len(did) == 0 {

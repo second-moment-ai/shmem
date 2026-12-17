@@ -68,8 +68,12 @@ func olderRoot(t *testing.T) string {
 	return root
 }
 
-// Settings and state files as an older version left them, one for the
-// account database and two for local.db.
+// machineFiles are the ones of olderFiles that belong to this machine
+// alone: no version moves them.
+var machineFiles = map[string]bool{".sync/state.json": true, "agents.json": true}
+
+// Settings and state files as an older version left them: the account's,
+// the root's groups, and two of the machine's own.
 var olderFiles = map[string]string{
 	"share-rules.yml":                 "# my rules\nrules: []\n",
 	".sync/state.json":                `{"remote_url":"https://example.invalid/mcp"}`,
@@ -145,13 +149,20 @@ func TestRunMigrate(t *testing.T) {
 	if got := shareLogIDs(t); len(got) != 1 {
 		t.Errorf("share log after migrating = %v; want the one entry", got)
 	}
-	if !strings.Contains(out.String(), "imported 5 settings and state files") {
+	if !strings.Contains(out.String(), "imported 3 settings and state files") {
 		t.Errorf("output %q does not count the settings and state files", out.String())
 	}
-	for name := range olderFiles {
-		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(name))); err == nil {
+	for name, content := range olderFiles {
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
+		switch {
+		case machineFiles[name] && (err != nil || string(data) != content):
+			t.Errorf("%s after migrating = %q, %v; want it left as it was", name, data, err)
+		case !machineFiles[name] && err == nil:
 			t.Errorf("%s is still in place after migrating", name)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "local.db")); err == nil {
+		t.Error("migrating made a local.db")
 	}
 	if pp, err := permissions.LoadProjectPermissions(filepath.Join(root, "projects", "team")); err != nil || pp == nil || len(pp.Grants) != 1 {
 		t.Errorf("team grants after migrating = %+v, %v; want the one grant", pp, err)
@@ -190,6 +201,7 @@ func TestRunMigrateRevert(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.Close()
+	// The queue of unsent writes is a file of its own in every version.
 	q, err := pending.OpenAt(loc)
 	if err != nil {
 		t.Fatal(err)
@@ -224,7 +236,7 @@ func TestRunMigrateRevert(t *testing.T) {
 			t.Errorf("%s after revert = %q, %v; want %q", name, data, err, want)
 		}
 	}
-	if !strings.Contains(out.String(), "the share log") || !strings.Contains(out.String(), "the queue of unsent writes") {
+	if !strings.Contains(out.String(), "the share log") {
 		t.Errorf("output = %q", out.String())
 	}
 
@@ -240,13 +252,10 @@ func TestRunMigrateRevert(t *testing.T) {
 		t.Errorf("shares.db rows = %d, want the imported entry and the later one", got)
 	}
 	if got := countRows(t, filepath.Join(root, "pending", "queue.db"), "queue"); got != 1 {
-		t.Errorf("pending/queue.db rows = %d, want the queued write", got)
+		t.Errorf("pending/queue.db rows = %d, want the queued write left where it was", got)
 	}
 	if got := countRows(t, storeFile, "sqlite_master WHERE name IN ('share_log', 'staging_items', 'legacy_imports', 'state')"); got != 0 {
 		t.Errorf("%d imported tables left in the store", got)
-	}
-	if _, err := os.Stat(filepath.Join(root, "local.db")); err == nil {
-		t.Error("local.db should be gone")
 	}
 
 	// This build refuses it, whichever store is opened.
@@ -255,9 +264,6 @@ func TestRunMigrateRevert(t *testing.T) {
 	}
 	if _, err := shares.OpenAt(loc); !errors.Is(err, store.ErrReverted) {
 		t.Errorf("ledger open after revert: %v, want ErrReverted", err)
-	}
-	if _, err := pending.OpenAt(loc); !errors.Is(err, store.ErrReverted) {
-		t.Errorf("queue open after revert: %v, want ErrReverted", err)
 	}
 	if got := countRows(t, filepath.Join(root, "shares.db"), "share_log"); got != 2 {
 		t.Errorf("shares.db rows after refused opens = %d, want 2", got)
@@ -368,9 +374,6 @@ func TestRevertRefusesSideStoresWhileItRuns(t *testing.T) {
 	if _, err := shares.OpenAt(loc); !errors.Is(err, store.ErrReverted) {
 		t.Errorf("share log during a revert: err = %v, want ErrReverted", err)
 	}
-	if _, err := pending.OpenAt(loc); !errors.Is(err, store.ErrReverted) {
-		t.Errorf("queue during a revert: err = %v, want ErrReverted", err)
-	}
 	// The revert, run again, finishes from the mark.
 	var out bytes.Buffer
 	if err := migrate.Revert(&out, loc); err != nil {
@@ -479,8 +482,8 @@ func TestRunMigrate_RootWithoutAStore(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), "bob/pals") || !strings.Contains(string(data), "alice/crew") {
 		t.Errorf("groups.json after revert = %q, %v; want both groups", data, err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "local.db")); err == nil {
-		t.Error("local.db should be gone")
+	if _, err := os.Stat(filepath.Join(root, "groups.db")); err == nil {
+		t.Error("groups.db should be gone")
 	}
 	if _, err := os.Stat(filepath.Join(root, "db")); err == nil {
 		t.Error("a memory store was created in a root that has none")

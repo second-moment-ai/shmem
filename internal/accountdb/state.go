@@ -16,7 +16,10 @@ import (
 )
 
 // State is what older releases kept in small files of their own beside
-// the databases: settings, cursors, lists. Each is now a row of a state
+// the database: an account's settings and lists, and a root's groups.
+// What belongs to one machine (the push queue, sync cursors, caches of
+// what the server said) is not here: it stays in the files it has always
+// been in. Each piece of state is a row of a state
 // table, named by the path its file had under the shmem root, holding
 // the bytes the file held. A caller reads and writes it whole, as it did
 // the file.
@@ -38,23 +41,22 @@ const (
 	// Account state belongs to the account and lives in its database,
 	// on a machine and on a server alike.
 	Account Scope = iota
-	// Local state belongs to this machine and lives in <root>/local.db.
-	Local
+	// Groups are a root's groups and live in <root>/groups.db. On a
+	// server the root's groups are every account's, and the root has no
+	// account database of its own to hold them.
+	Groups
 )
 
-// LocalDBFile is the machine's own database, in the shmem root: state
-// that belongs to this machine and never syncs.
-const LocalDBFile = "local.db"
+// GroupsDBFile is the database of a root's groups, in the shmem root.
+const GroupsDBFile = "groups.db"
 
-// LocalSchemaVersion is the schema this binary writes to local.db,
+// GroupsSchemaVersion is the schema this binary writes to groups.db,
 // stamped via PRAGMA user_version. A database stamped higher was written
 // by a newer shmem and is refused.
 //
-// Bump it only when a release changes local.db in a way an older binary
-// cannot safely operate on. It matters more than "scratch state"
-// suggests: the push queue holds writes that have not reached the
-// remote, so a binary misreading a newer queue drops them.
-const LocalSchemaVersion = 1
+// Bump it only when a release changes groups.db in a way an older binary
+// cannot safely operate on.
+const GroupsSchemaVersion = 1
 
 const stateTable = `CREATE TABLE IF NOT EXISTS state (
 	name       TEXT PRIMARY KEY,
@@ -62,46 +64,46 @@ const stateTable = `CREATE TABLE IF NOT EXISTS state (
 	updated_at TEXT NOT NULL
 )`
 
-// LocalPath returns the path of local.db under root.
-func LocalPath(root string) string { return filepath.Join(root, LocalDBFile) }
+// GroupsPath returns the path of groups.db under root.
+func GroupsPath(root string) string { return filepath.Join(root, GroupsDBFile) }
 
-// OpenLocal opens (creating if needed) the machine's local database
+// OpenGroups opens (creating if needed) the groups database
 // under root. The caller creates its own tables and closes the pool.
-func OpenLocal(root string) (*sql.DB, error) {
+func OpenGroups(root string) (*sql.DB, error) {
 	if root == "" {
-		return nil, fmt.Errorf("open local database: no shmem root")
+		return nil, fmt.Errorf("open groups database: no shmem root")
 	}
 	if err := os.MkdirAll(root, 0700); err != nil {
-		return nil, fmt.Errorf("open local database: %w", err)
+		return nil, fmt.Errorf("open groups database: %w", err)
 	}
-	path := LocalPath(root)
+	path := GroupsPath(root)
 	// WAL plus a busy timeout: hooks, the CLI and a local server's
 	// background work open this file at once.
 	db, err := sql.Open(sqlitedrv.DriverName, path+dsnOptions)
 	if err != nil {
-		return nil, fmt.Errorf("open local database: %w", err)
+		return nil, fmt.Errorf("open groups database: %w", err)
 	}
 	var onDisk int
 	if err := db.QueryRow("PRAGMA user_version").Scan(&onDisk); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("read local database schema version: %w", err)
+		return nil, fmt.Errorf("read groups database schema version: %w", err)
 	}
 	// The first query created the files under the umask; they hold
 	// memory content, so keep them private.
 	sqlitedrv.RestrictFileModes(path)
-	if onDisk > LocalSchemaVersion {
+	if onDisk > GroupsSchemaVersion {
 		db.Close()
 		return nil, fmt.Errorf(
-			"local database at %s was created by a newer version of shmem "+
+			"groups database at %s was created by a newer version of shmem "+
 				"(on-disk schema v%d, this binary understands v%d) — "+
 				"upgrade shmem to open it: shmem upgrade",
-			path, onDisk, LocalSchemaVersion)
+			path, onDisk, GroupsSchemaVersion)
 	}
 	// Stamp only when it changed: the pragma is a real write.
-	if onDisk != LocalSchemaVersion {
-		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", LocalSchemaVersion)); err != nil {
+	if onDisk != GroupsSchemaVersion {
+		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", GroupsSchemaVersion)); err != nil {
 			db.Close()
-			return nil, fmt.Errorf("stamp local database schema version: %w", err)
+			return nil, fmt.Errorf("stamp groups database schema version: %w", err)
 		}
 	}
 	return db, nil
@@ -128,8 +130,8 @@ func stateFile(loc storeloc.Location, name string) string {
 // stateDBFile is the database that holds the state called name.
 func stateDBFile(loc storeloc.Location, scope Scope, name string) string {
 	switch {
-	case scope == Local:
-		return LocalPath(loc.Root)
+	case scope == Groups:
+		return GroupsPath(loc.Root)
 	case strings.HasPrefix(name, DBDirPrefix):
 		return loc.FactStoreFile()
 	}
@@ -141,9 +143,9 @@ func exists(path string) bool {
 	return err == nil && fi.Size() > 0
 }
 
-// openState opens the database that holds name. A machine whose store was
+// openState opens the database that holds name. A root whose store was
 // handed back to an older release (store.ErrReverted) gets no new
-// local.db: that release's files are the state again.
+// groups.db: that release's groups.json is the state again.
 func openState(loc storeloc.Location, scope Scope, name string) (*sql.DB, error) {
 	if loc.Root == "" {
 		return nil, fmt.Errorf("no shmem root")
@@ -151,12 +153,12 @@ func openState(loc storeloc.Location, scope Scope, name string) (*sql.DB, error)
 	if scope == Account {
 		return openAt(stateDBFile(loc, scope, name))
 	}
-	if !exists(LocalPath(loc.Root)) {
+	if !exists(GroupsPath(loc.Root)) {
 		if err := store.RefuseReverted(filepath.Dir(loc.StoreFile())); err != nil {
 			return nil, err
 		}
 	}
-	return OpenLocal(loc.Root)
+	return OpenGroups(loc.Root)
 }
 
 func noSuchTable(err error) bool {
@@ -165,7 +167,7 @@ func noSuchTable(err error) bool {
 
 // ReadState returns the state called name, and whether there is any.
 //
-// An account or machine that has no database yet is not given one by a
+// An account or root that has no database yet is not given one by a
 // read: a file an older release left is read where it is.
 func ReadState(loc storeloc.Location, scope Scope, name string) ([]byte, bool, error) {
 	if loc.Root == "" {
@@ -511,11 +513,11 @@ func writeFile(path string, data []byte) error {
 	return err
 }
 
-// RemoveLocal deletes local.db under root once a revert has emptied it:
+// RemoveGroups deletes groups.db under root once a revert has emptied it:
 // an older release has no use for it. A database that still holds a
 // table of its own is left.
-func RemoveLocal(root string) error {
-	path := LocalPath(root)
+func RemoveGroups(root string) error {
+	path := GroupsPath(root)
 	if _, err := os.Stat(path); err != nil {
 		return nil
 	}

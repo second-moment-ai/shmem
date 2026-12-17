@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -123,19 +124,23 @@ type pendingChoice struct {
 	Account string `json:"account,omitempty"`
 }
 
-// PendingChoiceState names the record of a first sync awaiting a choice
-// (see projects.ReadLocalState).
-const PendingChoiceState = ".sync/choice-pending.json"
+func pendingPath() string {
+	return filepath.Join(projects.GetShmemRoot(), ".sync", "choice-pending.json")
+}
 
 func writePending(p pendingChoice) error {
+	path := pendingPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
 	data, err := json.Marshal(p)
 	if err != nil {
 		return err
 	}
-	return projects.WriteLocalState(PendingChoiceState, data)
+	return os.WriteFile(path, data, 0o600)
 }
 
-func clearPending() { _ = projects.DeleteLocalState(PendingChoiceState) }
+func clearPending() { _ = os.Remove(pendingPath()) }
 
 // PendingChoice reports a first sync still waiting for the person's
 // choice of projects on the server this machine syncs with now, as the
@@ -143,8 +148,8 @@ func clearPending() { _ = projects.DeleteLocalState(PendingChoiceState) }
 // so its catch-up resumes). Until it is made, this machine's projects
 // are held local-only, and nothing in them syncs.
 func PendingChoice() (*Result, bool) {
-	data, ok := projects.ReadLocalState(PendingChoiceState)
-	if !ok {
+	data, err := os.ReadFile(pendingPath())
+	if err != nil {
 		return nil, false
 	}
 	var p pendingChoice

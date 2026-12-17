@@ -190,8 +190,8 @@ func LastAccount() string {
 	if !ok {
 		return ""
 	}
-	data, ok, err := readSyncState(filepath.Join(root, ".sync", "state.json"))
-	if err != nil || !ok {
+	data, err := os.ReadFile(filepath.Join(root, ".sync", "state.json"))
+	if err != nil {
 		return ""
 	}
 	var on disk

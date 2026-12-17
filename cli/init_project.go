@@ -105,7 +105,7 @@ func readProjectMarker(cwd string) string {
 // versions wrote it while leaving hooks only in each repo, so a new repo
 // would get no capture.
 func machineWired() bool {
-	if _, ok := loadAgentsSeen(); ok {
+	if _, err := os.Stat(agentsSeenPath()); err == nil {
 		return true
 	}
 	dir := claudeConfigDir()
