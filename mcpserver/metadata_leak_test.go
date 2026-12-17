@@ -242,3 +242,28 @@ func TestCrossUserReplicationKeepsNoShmemKeys(t *testing.T) {
 		}
 	}
 }
+
+// A fact pushed with its membership into another account's project keeps
+// only metadata that may cross accounts: no shmem_ key reaches the
+// owner's root.
+func TestCrossUserMembershipPayloadKeepsNoShmemKeys(t *testing.T) {
+	isolateProjectEnv(t)
+	l := newTestLLM()
+	writer := RequestScope{Owner: "sam", User: "taylor", CrossUser: true, Project: "team"}
+	id := types.NewFactID()
+	if _, err := AddMembershipSrv(l, writer, string(id), "team", &MembershipFactPayload{
+		Content: "taylor's note", Source: "tool", CallerUser: "taylor",
+		// Not a read's label: reads are never shared, so that would be
+		// refused before the metadata filter is reached.
+		Metadata: map[string]string{"shmem_kind": "anything", "shmem_read_tool": "ask_memory", "kind": "note"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := GetFactsSrv(l, RequestScope{Owner: "sam"}, []string{string(id)})
+	if err != nil || len(got.Facts) != 1 {
+		t.Fatalf("get: %v %+v", err, got)
+	}
+	if m := got.Facts[0].Metadata; m["shmem_kind"] != "" || m["shmem_read_tool"] != "" || m["kind"] != "note" {
+		t.Errorf("landed in sam's root with %v; want kind kept and no shmem_ key", m)
+	}
+}

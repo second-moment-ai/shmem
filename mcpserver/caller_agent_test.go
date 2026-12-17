@@ -10,6 +10,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/second-moment-ai/shmem/internal/remotedb"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // With no SHMEM_CALLER_AGENT in its config, the server labels a write with
@@ -217,5 +218,40 @@ func TestReplicationToolsAreHostedOnly(t *testing.T) {
 	}})
 	if err == nil && !res.IsError || !strings.Contains(toolError(res, err), "reserved for shmem") {
 		t.Errorf("stdio add_memory_batch from %s: %+v %v, want a reserved-key error", remotedb.DefaultClientName, res, err)
+	}
+}
+
+// add_membership's fact payload replicates a fact its sender stores, so
+// a hosted server takes the payload's shmem_ keys (a read's label among
+// them). Nothing replicates to a local stdio server: there an agent's
+// payload may not set them.
+func TestAddMembershipPayloadReservedMetaKey(t *testing.T) {
+	localInstall(t)
+	call := func(cs *mcp.ClientSession, content string, meta map[string]any) (*mcp.CallToolResult, error) {
+		return cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_membership", Arguments: map[string]any{
+			"fact_id": string(types.NewFactID()), "project": "team",
+			"fact": map[string]any{"content": content, "source": "tool", "metadata": meta},
+		}})
+	}
+	stdio := localSession(t)
+	res, err := call(stdio, "a planted read", map[string]any{"shmem_kind": "read", "shmem_read_tool": "ask_memory"})
+	if err == nil && !res.IsError || !strings.Contains(toolError(res, err), "reserved for shmem") {
+		t.Errorf("stdio add_membership with shmem_kind: %+v %v, want a reserved-key error", res, err)
+	}
+	if res, err := call(stdio, "a plain payload", map[string]any{"branch": "dev"}); err != nil || res.IsError {
+		t.Errorf("stdio add_membership without shmem_ keys: %+v %v", res, err)
+	}
+	if res, err := call(hostedSessionAs(t, "agent"), "a replicated read", map[string]any{"shmem_kind": "read"}); err != nil || res.IsError {
+		t.Errorf("hosted add_membership with shmem_kind: %+v %v", res, err)
+	}
+	got := storedKinds(t)
+	if _, ok := got["a planted read"]; ok {
+		t.Error("the refused payload was stored")
+	}
+	if _, ok := got["a plain payload"]; !ok {
+		t.Error("the plain payload was not stored")
+	}
+	if got["a replicated read"] != "read" {
+		t.Errorf("hosted payload stored with shmem_kind %q, want read kept", got["a replicated read"])
 	}
 }
