@@ -131,3 +131,44 @@ func TestMoveProjectPermissions(t *testing.T) {
 		t.Errorf("grants under the old name = %+v, %v; want none", got, err)
 	}
 }
+
+// When the lists that keep memory private cannot be read, every project
+// counts as local-only and as private: memory held back can be sent
+// later, and memory sent or shown cannot be taken back.
+func TestUnreadableListsFailClosed(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	t.Setenv("SHMEM_DB_PATH", "")
+	t.Setenv("SHMEM_TREE_PATH", "")
+	if _, err := CreateProject("open", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetLocalOnly("kept", true); err != nil {
+		t.Fatal(err)
+	}
+	if IsLocalOnly("open") || len(PrivateProjectNames()) != 0 {
+		t.Fatalf("before: local-only %v, private %v", LocalOnlyProjects(), PrivateProjectNames())
+	}
+	// A store stamped by a newer shmem is refused, so the reads fail.
+	db, err := sql.Open("sqlite", filepath.Join(root, "db", "facts", "shmem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", store.CurrentSchemaVersion+1)); err != nil {
+		t.Fatal(err)
+	}
+	if !IsLocalOnly("open") || !LoadLocalOnly().Has("anything") {
+		t.Error("with the list unreadable, a project did not count as local-only")
+	}
+	found := false
+	for _, name := range PrivateProjectNames() {
+		found = found || name == "open"
+	}
+	if !found {
+		t.Errorf("with the registry unreadable, private projects = %v; want every project", PrivateProjectNames())
+	}
+	if err := SetProjectPrivate("open", true); err == nil {
+		t.Error("SetProjectPrivate reported success with a registry it could not read or save")
+	}
+}

@@ -747,16 +747,18 @@ func changeRegistry(fn func(*registry) error) error {
 	if err := fn(&reg); err != nil {
 		return err
 	}
-	saveRegistry(reg)
-	return nil
+	return saveRegistry(reg)
 }
 
-func saveRegistry(reg registry) {
+func saveRegistry(reg registry) error {
 	data, err := json.MarshalIndent(reg, "", "  ")
 	if err != nil {
-		return
+		return err
 	}
-	_ = accountdb.WriteState(LocationOf(GetShmemRoot()), RegistryState, data)
+	if err := accountdb.WriteState(LocationOf(GetShmemRoot()), RegistryState, data); err != nil {
+		return fmt.Errorf("save the project registry: %w", err)
+	}
+	return nil
 }
 
 func updateRegistry(name string, meta registryMeta) {
@@ -777,8 +779,21 @@ func IsProjectPrivate(name string) bool {
 }
 
 // PrivateProjectNames returns the names of all private-flagged projects.
+// Callers keep these projects' memory out of other projects' results, so
+// when the registry cannot be read it names every project there is: none
+// can then be told from a private one.
 func PrivateProjectNames() []string {
-	reg := loadRegistry()
+	reg, err := readRegistry()
+	if err != nil {
+		dirs, _ := os.ReadDir(filepath.Join(GetShmemRoot(), "projects"))
+		var names []string
+		for _, d := range dirs {
+			if d.IsDir() {
+				names = append(names, d.Name())
+			}
+		}
+		return names
+	}
 	var names []string
 	for name, meta := range reg.Projects {
 		if meta.Private {
