@@ -1,0 +1,948 @@
+package types
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// The registry guard.
+//
+// TestMetaKeysRegistered parses every non-test Go file in the module,
+// collects the string keys shmem's own code uses in fact metadata, and
+// fails listing each key that is neither in the registry (metakeys.go)
+// nor in descriptiveMetaKeys below. The point is that a new key shmem
+// writes for itself cannot land without someone deciding its class: a
+// key shmem acts on or vouches for goes in the registry, where callers
+// cannot set or forge it; a key shmem writes only to describe a fact
+// (an importer's source_file) goes in the
+// descriptive list, and stays the caller's to set too.
+//
+// It reads syntax only (go/parser and go/ast, no type checker), so it
+// is a heuristic. It counts as fact metadata:
+//
+//   - any X.Metadata selector;
+//   - a variable named meta, metadata or md, or ending in Meta or
+//     Metadata (baseMeta, clientMeta), unless it is declared in the same
+//     function with a type that is not a metadata map;
+//   - a variable, parameter, result or map literal that metadata flows
+//     to or from: by assignment, as a Metadata field's value, as the
+//     argument of a parameter found to be metadata, as the value of a
+//     return found to be metadata, or through a copy (maps.Copy, or a
+//     loop for k, v := range src { dst[k] = v }). Flow through a call
+//     goes only to the module's own functions, and only to parameters
+//     and results with a metadata map type (string to string, to a list
+//     of strings, or to raw JSON, or types.MetaFilter). Functions are
+//     matched by name and argument count, not by package, so two
+//     functions that share both share their answer.
+//
+// A metadata map's keys are the constant keys of its index expressions
+// (meta["k"], f.Metadata[types.MetaKind]), of delete calls on it, and of
+// its map literals; constants are resolved across the module's
+// packages, and so are + concatenations of them. Every string constant
+// in this package named Meta*, Stamp* or *Key counts as a key too.
+//
+// What it misses: keys computed at run time (meta[k] in a loop, a key
+// built with fmt.Sprintf), keys handed to a helper that takes the key
+// as a string parameter (metaValue(f, "kind")), metadata held in a
+// variable with an unrelated name that no flow above reaches, map
+// literals in package-level variables, and keys written by code outside
+// this module (skills, scripts, other repos). It also cannot tell a
+// metadata map from another map[string]string that a shared helper
+// passes along, so a key may be reported that is not fact metadata;
+// such a key belongs in neither list, and the fix is to rename the
+// variable or helper, or to make the flow plainer, not to list it.
+
+// descriptiveMetaKeys are keys shmem's own code writes or reads that it
+// neither acts on nor vouches for, each with where it comes from. They
+// are free: a caller may set any of them. A key that shmem starts to act
+// on (a filter that trusts it, a decision that reads it) moves to the
+// registry. The test also fails on an entry nothing in the code uses any
+// more, so the list stays a description of the code. An entry ending in
+// ".*" covers every key that starts with what comes before the "*".
+var descriptiveMetaKeys = map[string]string{
+	// Importers (cli/import*.go): where an imported fact came from, in
+	// the source tool's own terms.
+	"imported_from":      "importers: the tool a fact came from; import dedup reads it to tell an import from a live capture",
+	"source_file":        "importers: the file a fact was read from",
+	"section":            "markdown importer: the headings above a paragraph",
+	"conversation_id":    "ChatGPT importer: the conversation's id",
+	"conversation_title": "ChatGPT importer: the conversation's title",
+	"composer_id":        "Cursor importer: the chat's id",
+	"composer_name":      "Cursor importer: the chat's name",
+	"session_title":      "OpenCode importer: the session's title",
+	"task_id":            "Cline importer: the task's id",
+	"variant":            "Cline importer: the VS Code extension or the CLI",
+	"provider":           "Cline importer: the model provider",
+	"model":              "Cline importer: the model",
+	"workspace_root":     "Cline importer: the task's workspace",
+	"team_name":          "Cline importer: the team",
+	"snapshot_id":        "snapshot import: the fact's id in the exporting store; a later import reads it to relink parent_fact_id within the same store",
+	"turn_idx":           "a fact's turn in its conversation; QA reads it only to order facts",
+	// The agent gateway (internal/gateway): what a recorded request was,
+	// as the gateway saw it. Nothing reads these back.
+	"gw.*": "agent gateway: the request's source, user, group, trace, provider, model and role, and its other attributes",
+	// Carriers of a fact's own fields through code that sees only its
+	// metadata: sync's push queue, where the sync layer sets them from
+	// the fact and remotedb lifts them out of the metadata it sends
+	// (cleanClientMetadata). Snapshot import drops them.
+	"id":      "sync's push queue: the fact's id, sent as the write's own id",
+	"project": "sync's push queue: the fact's project, sent as the write's own project; a shmem add --batch record names its project here",
+	// A share event's companion. Every reader checks kind=share-event, a
+	// reserved value, first.
+	"unsynced_project": "unsync events (internal/sync/deletes.go): the project facts left",
+}
+
+// descriptiveEntry returns the descriptiveMetaKeys entry covering k, or
+// "".
+func descriptiveEntry(k string) string {
+	if descriptiveMetaKeys[k] != "" {
+		return k
+	}
+	for e := range descriptiveMetaKeys {
+		if p, ok := strings.CutSuffix(e, "*"); ok && strings.HasPrefix(k, p) && len(k) > len(p) {
+			return e
+		}
+	}
+	return ""
+}
+
+func TestMetaKeysRegistered(t *testing.T) {
+	root := moduleRoot(t)
+	scan, err := scanModuleMetaKeys(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	used := map[string]bool{} // descriptive entries some code uses
+	unregistered := map[string][]string{}
+	for _, s := range scan {
+		if registeredMetaKey(s.Key) {
+			continue
+		}
+		if e := descriptiveEntry(s.Key); e != "" {
+			used[e] = true
+			continue
+		}
+		rel, _ := filepath.Rel(root, s.Pos.Filename)
+		unregistered[s.Key] = append(unregistered[s.Key], fmt.Sprintf("%s:%d", rel, s.Pos.Line))
+	}
+	if len(unregistered) > 0 {
+		var lines []string
+		for k, at := range unregistered {
+			sort.Strings(at)
+			if len(at) > 3 {
+				at = append(at[:3], fmt.Sprintf("and %d more", len(at)-3))
+			}
+			lines = append(lines, fmt.Sprintf("  %q at %s", k, strings.Join(at, ", ")))
+		}
+		sort.Strings(lines)
+		t.Errorf("metadata keys used by shmem's code but not registered:\n%s\n"+
+			"Add each to the registry in internal/types/metakeys.go if shmem acts on "+
+			"or vouches for it, or to descriptiveMetaKeys in %s if it only describes "+
+			"a fact.", strings.Join(lines, "\n"), "internal/types/metakeys_guard_test.go")
+	}
+
+	for k := range descriptiveMetaKeys {
+		if registeredMetaKey(strings.TrimSuffix(k, "*")) {
+			t.Errorf("descriptive key %q is also in the registry; keep one", k)
+		}
+		if !used[k] {
+			t.Errorf("descriptive key %q is not used by any code the guard reads; remove it", k)
+		}
+	}
+}
+
+// registeredMetaKey reports whether k has a registry entry, counting a
+// prefix entry's own key (stamp_, shared.) as registered.
+func registeredMetaKey(k string) bool {
+	if _, ok := LookupMetaKey(k); ok {
+		return true
+	}
+	for _, e := range metaRegistry {
+		if e.Prefix && e.Key == k {
+			return true
+		}
+	}
+	return false
+}
+
+// The scanner must find metadata keys in each shape it claims to, and
+// skip maps that are not metadata. If it stops finding one of these, the
+// guard above stops guarding that shape without failing.
+func TestMetaKeyScannerShapes(t *testing.T) {
+	files := map[string]string{
+		"keys/keys.go": `package keys
+const MetaThing = "k_const"
+const Prefix = "k_"
+`,
+		"internal/types/types.go": `package types
+const MetaDeclared = "k_types_const"
+const SomethingElse = "not_meta_const"
+`,
+		"a/a.go": `package a
+
+import (
+	"encoding/json"
+	"maps"
+
+	"example.com/m/keys"
+)
+
+type Fact struct{ Metadata map[string]string }
+
+const localKey = "k_local"
+
+func reads(f Fact) string { return f.Metadata["k_selector"] + f.Metadata[keys.MetaThing] }
+
+func writes() Fact {
+	meta := map[string]string{"k_literal": "v"}
+	meta["k_index"] = "v"
+	meta[localKey] = "v"
+	meta[keys.Prefix+"concat"] = "v"
+	delete(meta, "k_delete")
+	return Fact{Metadata: meta}
+}
+
+func field() Fact { return Fact{Metadata: map[string]string{"k_field": "v"}} }
+
+func viaParam(extra map[string]string) Fact {
+	extra["k_param"] = "v"
+	return Fact{Metadata: extra}
+}
+
+func caller() Fact {
+	x := map[string]string{"k_arg": "v"}
+	return viaParam(x)
+}
+
+func built() map[string]string { return map[string]string{"k_result": "v"} }
+
+func useBuilt() Fact { return Fact{Metadata: built()} }
+
+func alias(f Fact) {
+	m := f.Metadata
+	m["k_alias"] = "v"
+}
+
+func copyLoop(f Fact, extra map[string]string) {
+	for k, v := range extra {
+		f.Metadata[k] = v
+	}
+}
+
+func callsCopy(f Fact) { copyLoop(f, map[string]string{"k_copy_loop": "v"}) }
+
+func mapsCopy(f Fact) {
+	src := map[string]string{"k_maps_copy": "v"}
+	maps.Copy(f.Metadata, src)
+}
+
+func notMetadata(data []byte) {
+	env := map[string]string{"NOT_META": "v"}
+	env["NOT_META_EITHER"] = "v"
+	var meta map[string]any
+	_ = json.Unmarshal(data, &meta)
+	_ = meta["not_meta_any"]
+	_ = env
+}
+
+func marshals(f Fact) {
+	_, _ = json.Marshal(f.Metadata)
+	_, _ = json.Marshal(map[string]string{"not_meta_marshal": "v"})
+}
+`,
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/m\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, src := range files {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sites, err := scanModuleMetaKeys(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, s := range sites {
+		got[s.Key] = true
+	}
+	for _, k := range []string{
+		"k_selector", "k_const", "k_literal", "k_index", "k_local", "k_concat",
+		"k_delete", "k_field", "k_param", "k_arg", "k_result", "k_alias",
+		"k_copy_loop", "k_maps_copy", "k_types_const",
+	} {
+		if !got[k] {
+			t.Errorf("scanner missed %q", k)
+		}
+	}
+	for _, k := range []string{
+		"NOT_META", "NOT_META_EITHER", "not_meta_any", "not_meta_marshal",
+		"not_meta_const", "k_",
+	} {
+		if got[k] {
+			t.Errorf("scanner took %q for a metadata key", k)
+		}
+	}
+}
+
+// moduleRoot returns the directory of the go.mod above the test.
+func moduleRoot(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("no go.mod above the test")
+		}
+		dir = parent
+	}
+}
+
+// metaKeySite is one use of a constant metadata key.
+type metaKeySite struct {
+	Key string
+	Pos token.Position
+}
+
+// metaName matches variable names taken for fact metadata.
+var metaName = regexp.MustCompile(`^(meta|metadata|md)$|[a-z0-9](Meta|Metadata)$`)
+
+// typesPkgKeyConst matches this package's constants that name metadata
+// keys.
+var typesPkgKeyConst = regexp.MustCompile(`^(Meta|Stamp)[A-Z]|Key$`)
+
+type scanFile struct {
+	pkg     string // import path
+	file    *ast.File
+	imports map[string]string // local name -> import path
+}
+
+type constDef struct {
+	f    *scanFile
+	expr ast.Expr
+}
+
+// funcScope is one top-level function and the literals inside it, which
+// share its variable names.
+type funcScope struct {
+	f     *scanFile
+	decl  *ast.FuncDecl
+	meta  map[string]bool       // variables found to be metadata
+	decls map[string][]ast.Expr // the types variables are declared with
+}
+
+type metaScanner struct {
+	fset    *token.FileSet
+	consts  map[string]constDef // import path + "." + name
+	files   []*scanFile
+	funcs   []*funcScope
+	litKey  map[*ast.FuncLit]string
+	params  map[string]map[int]bool // callee key -> parameter index
+	results map[string]map[int]bool // callee key -> result index
+	// mapParams and mapResults are the module's functions' parameters
+	// and results that have a metadata map type. Flow goes only through
+	// those, so a call to json.Marshal or a function taking any does not
+	// carry metadata to every other call of it.
+	mapParams  map[string]map[int]bool
+	mapResults map[string]map[int]bool
+	metaLits   map[*ast.CompositeLit]bool
+	changed    bool
+}
+
+// scanModuleMetaKeys returns every constant metadata key the non-test
+// Go files of the module rooted at root use.
+func scanModuleMetaKeys(root string) ([]metaKeySite, error) {
+	modBytes, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return nil, err
+	}
+	var mod string
+	for _, line := range strings.Split(string(modBytes), "\n") {
+		if strings.HasPrefix(line, "module ") {
+			mod = strings.TrimSpace(strings.TrimPrefix(line, "module "))
+			break
+		}
+	}
+	if mod == "" {
+		return nil, fmt.Errorf("no module line in %s/go.mod", root)
+	}
+
+	s := &metaScanner{
+		fset:     token.NewFileSet(),
+		consts:   map[string]constDef{},
+		litKey:   map[*ast.FuncLit]string{},
+		params:   map[string]map[int]bool{},
+		results:  map[string]map[int]bool{},
+		metaLits: map[*ast.CompositeLit]bool{},
+
+		mapParams:  map[string]map[int]bool{},
+		mapResults: map[string]map[int]bool{},
+	}
+	pkgName := map[string]string{}
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if path != root && (name == "testdata" || name == "vendor" || name == "node_modules" ||
+				strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")) {
+				return filepath.SkipDir
+			}
+			if path != root {
+				if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+					return filepath.SkipDir // another module
+				}
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(s.fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, filepath.Dir(path))
+		pkg := mod
+		if rel != "." {
+			pkg = mod + "/" + filepath.ToSlash(rel)
+		}
+		pkgName[pkg] = f.Name.Name
+		s.files = append(s.files, &scanFile{pkg: pkg, file: f})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	for _, sf := range s.files {
+		sf.imports = map[string]string{}
+		for _, im := range sf.file.Imports {
+			p, _ := strconv.Unquote(im.Path.Value)
+			local := p[strings.LastIndex(p, "/")+1:]
+			if n, ok := pkgName[p]; ok {
+				local = n
+			}
+			if im.Name != nil {
+				local = im.Name.Name
+			}
+			sf.imports[local] = p
+		}
+		for _, d := range sf.file.Decls {
+			switch d := d.(type) {
+			case *ast.GenDecl:
+				if d.Tok != token.CONST {
+					continue
+				}
+				for _, sp := range d.Specs {
+					vs := sp.(*ast.ValueSpec)
+					for i, n := range vs.Names {
+						if i < len(vs.Values) {
+							s.consts[sf.pkg+"."+n.Name] = constDef{sf, vs.Values[i]}
+						}
+					}
+				}
+			case *ast.FuncDecl:
+				if d.Body != nil {
+					s.funcs = append(s.funcs, s.newScope(sf, d))
+				}
+			}
+		}
+	}
+
+	// Propagate until nothing new is found to be metadata.
+	for range 50 {
+		s.changed = false
+		for _, fn := range s.funcs {
+			s.flow(fn)
+		}
+		if !s.changed {
+			break
+		}
+	}
+
+	var sites []metaKeySite
+	add := func(sf *scanFile, e ast.Expr) {
+		if k, ok := s.resolve(sf, e, 0); ok {
+			sites = append(sites, metaKeySite{Key: k, Pos: s.fset.Position(e.Pos())})
+		}
+	}
+	for _, fn := range s.funcs {
+		ast.Inspect(fn.decl.Body, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.IndexExpr:
+				if s.isMeta(fn, n.X) {
+					add(fn.f, n.Index)
+				}
+			case *ast.CallExpr:
+				if id, ok := n.Fun.(*ast.Ident); ok && id.Name == "delete" && len(n.Args) == 2 && s.isMeta(fn, n.Args[0]) {
+					add(fn.f, n.Args[1])
+				}
+			case *ast.CompositeLit:
+				if (s.metaLits[n] && isMapType(n.Type)) || isMetaFilterType(n.Type) {
+					for _, el := range n.Elts {
+						if kv, ok := el.(*ast.KeyValueExpr); ok {
+							add(fn.f, kv.Key)
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+	typesPkg := mod + "/internal/types"
+	for key, c := range s.consts {
+		if c.f.pkg != typesPkg {
+			continue
+		}
+		name := strings.TrimPrefix(key, typesPkg+".")
+		if !typesPkgKeyConst.MatchString(name) {
+			continue
+		}
+		if v, ok := s.resolve(c.f, c.expr, 0); ok {
+			sites = append(sites, metaKeySite{Key: v, Pos: s.fset.Position(c.expr.Pos())})
+		}
+	}
+	return sites, nil
+}
+
+func (s *metaScanner) newScope(sf *scanFile, d *ast.FuncDecl) *funcScope {
+	fn := &funcScope{f: sf, decl: d, meta: map[string]bool{}, decls: map[string][]ast.Expr{}}
+	declare := func(id *ast.Ident, t ast.Expr) {
+		if id != nil && id.Name != "_" && t != nil {
+			fn.decls[id.Name] = append(fn.decls[id.Name], t)
+		}
+	}
+	fields := func(fl *ast.FieldList) {
+		if fl == nil {
+			return
+		}
+		for _, f := range fl.List {
+			for _, n := range f.Names {
+				declare(n, f.Type)
+			}
+		}
+	}
+	fields(d.Type.Params)
+	fields(d.Type.Results)
+	s.signature(funcKey(d.Name.Name, d.Type.Params), d.Type)
+	ast.Inspect(d.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			fields(n.Type.Params)
+			fields(n.Type.Results)
+			s.signature(s.litKey[n], n.Type)
+		case *ast.ValueSpec:
+			for _, id := range n.Names {
+				declare(id, n.Type)
+			}
+		case *ast.AssignStmt:
+			if len(n.Lhs) != len(n.Rhs) {
+				return true
+			}
+			for i, l := range n.Lhs {
+				id, ok := l.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				if lit, ok := n.Rhs[i].(*ast.FuncLit); ok {
+					s.litKey[lit] = funcKey(id.Name, lit.Type.Params)
+				}
+				if n.Tok == token.DEFINE {
+					declare(id, exprType(n.Rhs[i]))
+				}
+			}
+		}
+		return true
+	})
+	return fn
+}
+
+// signature records which of the parameters and results of the function
+// named key have a metadata map type.
+func (s *metaScanner) signature(key string, ft *ast.FuncType) {
+	if key == "" {
+		return
+	}
+	note := func(m map[string]map[int]bool, fl *ast.FieldList) {
+		if fl == nil {
+			return
+		}
+		i := 0
+		for _, f := range fl.List {
+			n := max(len(f.Names), 1)
+			for range n {
+				if isMapType(f.Type) {
+					if m[key] == nil {
+						m[key] = map[int]bool{}
+					}
+					m[key][i] = true
+				}
+				i++
+			}
+		}
+	}
+	note(s.mapParams, ft.Params)
+	note(s.mapResults, ft.Results)
+}
+
+// exprType returns the type an expression plainly has, or nil.
+func exprType(e ast.Expr) ast.Expr {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.CompositeLit:
+		return e.Type
+	case *ast.UnaryExpr:
+		if lit, ok := e.X.(*ast.CompositeLit); ok && e.Op == token.AND {
+			return &ast.StarExpr{X: lit.Type}
+		}
+	case *ast.BasicLit:
+		return ast.NewIdent(strings.ToLower(e.Kind.String()))
+	case *ast.CallExpr:
+		if id, ok := e.Fun.(*ast.Ident); ok && (id.Name == "make" || id.Name == "new") && len(e.Args) > 0 {
+			return e.Args[0]
+		}
+	case *ast.FuncLit:
+		return e.Type
+	}
+	return nil
+}
+
+// isMapType reports whether t is a map type a fact's metadata can have:
+// a map from string to string, to a list of strings (a filter), or to
+// raw JSON (a snapshot), or a types.MetaFilter.
+func isMapType(t ast.Expr) bool {
+	if isMetaFilterType(t) {
+		return true
+	}
+	m, ok := t.(*ast.MapType)
+	if !ok || !isIdent(m.Key, "string") {
+		return false
+	}
+	switch v := m.Value.(type) {
+	case *ast.Ident:
+		return v.Name == "string"
+	case *ast.ArrayType:
+		return v.Len == nil && isIdent(v.Elt, "string")
+	case *ast.SelectorExpr:
+		return v.Sel.Name == "RawMessage"
+	}
+	return false
+}
+
+func isMetaFilterType(t ast.Expr) bool {
+	switch t := t.(type) {
+	case *ast.Ident:
+		return t.Name == "MetaFilter"
+	case *ast.SelectorExpr:
+		return t.Sel.Name == "MetaFilter"
+	}
+	return false
+}
+
+func isIdent(e ast.Expr, name string) bool {
+	id, ok := e.(*ast.Ident)
+	return ok && id.Name == name
+}
+
+// typeOK reports whether a variable may hold metadata: it has no type
+// declaration the scanner can see, or one that is a metadata map.
+func (fn *funcScope) typeOK(name string) bool {
+	ts := fn.decls[name]
+	if len(ts) == 0 {
+		return true
+	}
+	for _, t := range ts {
+		if isMapType(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// funcKey names a function by name and parameter count.
+func funcKey(name string, params *ast.FieldList) string {
+	n := 0
+	if params != nil {
+		for _, f := range params.List {
+			if len(f.Names) == 0 {
+				n++
+			}
+			n += len(f.Names)
+		}
+	}
+	return name + "/" + strconv.Itoa(n)
+}
+
+// calleeKey names a call's function as funcKey does, or "".
+func calleeKey(c *ast.CallExpr) string {
+	fun := ast.Unparen(c.Fun)
+	if ix, ok := fun.(*ast.IndexExpr); ok { // generic instantiation
+		fun = ix.X
+	}
+	var name string
+	switch f := fun.(type) {
+	case *ast.Ident:
+		name = f.Name
+	case *ast.SelectorExpr:
+		name = f.Sel.Name
+	default:
+		return ""
+	}
+	switch name {
+	case "len", "cap", "delete", "append", "make", "new", "copy", "clear", "panic", "print", "println":
+		return ""
+	}
+	return name + "/" + strconv.Itoa(len(c.Args))
+}
+
+// set records parameter or result i of the functions named k as
+// metadata, if one of the module's functions so named has a metadata
+// map there (allowed).
+func (s *metaScanner) set(m, allowed map[string]map[int]bool, k string, i int) {
+	if k == "" || m[k][i] || !allowed[k][i] {
+		return
+	}
+	if m[k] == nil {
+		m[k] = map[int]bool{}
+	}
+	m[k][i] = true
+	s.changed = true
+}
+
+// isMeta reports whether e is metadata in fn.
+func (s *metaScanner) isMeta(fn *funcScope, e ast.Expr) bool {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		return fn.meta[e.Name] || (metaName.MatchString(e.Name) && fn.typeOK(e.Name))
+	case *ast.SelectorExpr:
+		return e.Sel.Name == "Metadata"
+	case *ast.CallExpr:
+		return s.results[calleeKey(e)][0]
+	case *ast.CompositeLit:
+		return (s.metaLits[e] && isMapType(e.Type)) || isMetaFilterType(e.Type)
+	}
+	return false
+}
+
+// mark records that e, in fn, is metadata.
+func (s *metaScanner) mark(fn *funcScope, e ast.Expr) {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		if e.Name != "_" && e.Name != "nil" && !fn.meta[e.Name] && fn.typeOK(e.Name) {
+			fn.meta[e.Name] = true
+			s.changed = true
+		}
+	case *ast.CallExpr:
+		s.set(s.results, s.mapResults, calleeKey(e), 0)
+	case *ast.CompositeLit:
+		if !s.metaLits[e] {
+			s.metaLits[e] = true
+			s.changed = true
+		}
+	}
+}
+
+// flow runs one pass of the propagation rules over fn.
+func (s *metaScanner) flow(fn *funcScope) {
+	// A parameter is metadata where any call passes metadata to it, and
+	// the reverse.
+	key := funcKey(fn.decl.Name.Name, fn.decl.Type.Params)
+	s.flowParams(fn, key, fn.decl.Type)
+	s.walk(fn, fn.decl.Body, key, fn.decl.Type)
+}
+
+func (s *metaScanner) flowParams(fn *funcScope, key string, ft *ast.FuncType) {
+	i := 0
+	for _, f := range ft.Params.List {
+		names := f.Names
+		if len(names) == 0 {
+			i++
+			continue
+		}
+		for _, n := range names {
+			if isMapType(f.Type) {
+				if s.params[key][i] {
+					s.mark(fn, n)
+				}
+				if s.isMeta(fn, n) {
+					s.set(s.params, s.mapParams, key, i)
+				}
+			}
+			i++
+		}
+	}
+}
+
+func (s *metaScanner) walk(fn *funcScope, body ast.Node, key string, ft *ast.FuncType) {
+	var resultTypes []ast.Expr
+	if ft != nil && ft.Results != nil {
+		for _, f := range ft.Results.List {
+			if len(f.Names) == 0 {
+				resultTypes = append(resultTypes, f.Type)
+			}
+			for range f.Names {
+				resultTypes = append(resultTypes, f.Type)
+			}
+		}
+	}
+	pair := func(l, r ast.Expr) {
+		if s.isMeta(fn, l) {
+			s.mark(fn, r)
+		}
+		if s.isMeta(fn, r) {
+			s.mark(fn, l)
+		}
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			k := s.litKey[n]
+			if k != "" {
+				s.flowParams(fn, k, n.Type)
+			}
+			s.walk(fn, n.Body, k, n.Type)
+			return false
+		case *ast.AssignStmt:
+			if len(n.Lhs) == len(n.Rhs) {
+				for i := range n.Lhs {
+					pair(n.Lhs[i], n.Rhs[i])
+				}
+			} else if c, ok := n.Rhs[0].(*ast.CallExpr); ok && len(n.Rhs) == 1 {
+				ck := calleeKey(c)
+				for i, l := range n.Lhs {
+					if s.results[ck][i] {
+						s.mark(fn, l)
+					}
+					if s.isMeta(fn, l) {
+						s.set(s.results, s.mapResults, ck, i)
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			if len(n.Names) == len(n.Values) {
+				for i := range n.Names {
+					pair(n.Names[i], n.Values[i])
+				}
+			}
+		case *ast.KeyValueExpr:
+			if isIdent(n.Key, "Metadata") {
+				s.mark(fn, n.Value)
+			}
+		case *ast.RangeStmt:
+			// A copy loop, for k, v := range src { dst[k] = v }, makes
+			// src and dst the same kind of map.
+			key, ok := n.Key.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			ast.Inspect(n.Body, func(m ast.Node) bool {
+				as, ok := m.(*ast.AssignStmt)
+				if !ok || len(as.Lhs) != 1 {
+					return true
+				}
+				if ix, ok := as.Lhs[0].(*ast.IndexExpr); ok && isIdent(ix.Index, key.Name) {
+					pair(ix.X, n.X)
+				}
+				return true
+			})
+		case *ast.CallExpr:
+			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && isIdent(sel.X, "maps") && sel.Sel.Name == "Copy" && len(n.Args) == 2 {
+				pair(n.Args[0], n.Args[1])
+			}
+			ck := calleeKey(n)
+			if ck == "" {
+				return true
+			}
+			for i, a := range n.Args {
+				if s.params[ck][i] {
+					s.mark(fn, a)
+				}
+				if s.isMeta(fn, a) {
+					s.set(s.params, s.mapParams, ck, i)
+				}
+			}
+		case *ast.ReturnStmt:
+			if key == "" || len(n.Results) != len(resultTypes) {
+				return true
+			}
+			for i, r := range n.Results {
+				if !isMapType(resultTypes[i]) {
+					continue
+				}
+				if s.results[key][i] {
+					s.mark(fn, r)
+				}
+				if s.isMeta(fn, r) {
+					s.set(s.results, s.mapResults, key, i)
+				}
+			}
+		}
+		return true
+	})
+}
+
+// resolve returns the string constant e is, in sf.
+func (s *metaScanner) resolve(sf *scanFile, e ast.Expr, depth int) (string, bool) {
+	if depth > 20 {
+		return "", false
+	}
+	switch e := ast.Unparen(e).(type) {
+	case *ast.BasicLit:
+		if e.Kind != token.STRING {
+			return "", false
+		}
+		v, err := strconv.Unquote(e.Value)
+		return v, err == nil
+	case *ast.Ident:
+		if c, ok := s.consts[sf.pkg+"."+e.Name]; ok {
+			return s.resolve(c.f, c.expr, depth+1)
+		}
+	case *ast.SelectorExpr:
+		x, ok := e.X.(*ast.Ident)
+		if !ok {
+			return "", false
+		}
+		if p, ok := sf.imports[x.Name]; ok {
+			if c, ok := s.consts[p+"."+e.Sel.Name]; ok {
+				return s.resolve(c.f, c.expr, depth+1)
+			}
+		}
+	case *ast.BinaryExpr:
+		if e.Op != token.ADD {
+			return "", false
+		}
+		l, ok1 := s.resolve(sf, e.X, depth+1)
+		r, ok2 := s.resolve(sf, e.Y, depth+1)
+		return l + r, ok1 && ok2
+	case *ast.CallExpr:
+		// A conversion such as string(types.MetaKind).
+		if id, ok := e.Fun.(*ast.Ident); ok && id.Name == "string" && len(e.Args) == 1 {
+			return s.resolve(sf, e.Args[0], depth+1)
+		}
+	}
+	return "", false
+}

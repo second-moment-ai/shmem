@@ -63,6 +63,13 @@ import (
 // conversation_id, imported_from, …). A share event's companion keys
 // (event, fact_ids, count, actor, unsynced_project) need no reservation:
 // every reader checks kind=share-event first, and that value is reserved.
+//
+// A test keeps this list complete for shmem's own code:
+// TestMetaKeysRegistered (metakeys_guard_test.go) reads the module's
+// source and fails on a metadata key that has neither an entry here nor
+// a line in its list of descriptive keys, the free keys shmem writes. A
+// new key shmem writes needs one or the other. The test reads syntax, not
+// types, so its comment says what it can miss.
 
 // MetaClass is how a caller-facing write treats a metadata key.
 type MetaClass int
