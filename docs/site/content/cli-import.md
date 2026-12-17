@@ -7,6 +7,7 @@ Import conversation history or local files into shmem from these sources:
 | `claude-code` | JSONL transcripts from `~/.claude/projects/` |
 | `cursor` | Cursor IDE chat history from `~/Library/Application Support/Cursor/User/` |
 | `codex-cli` | OpenAI Codex CLI rollouts from `~/.codex/sessions/` (or `$CODEX_HOME`) |
+| `grok` | Grok Build sessions from `~/.grok/sessions/` (or `$GROK_HOME`) |
 | `cline` | Cline VS Code extension + Cline CLI conversation history |
 | `chatgpt` | One-shot import from a ChatGPT export `.zip` (auto-detected under `~/Downloads/`) |
 | `github` | The auth'd user's PRs, issues, and review comments via the `gh` CLI |
@@ -21,7 +22,7 @@ Common flags:
 |------|-------------|---------|------------|
 | `-p, --project` | Target shmem project (creates if missing) | Current project (via `.shmem/project` walk-up), then `default` | all |
 | `--dry-run` | Show what would be imported without writing | — | all |
-| `--since TIME` | Only import items after this time: a date such as `2026-01-01` (local midnight), an RFC3339 time, or a window such as `30d` (see [Time arguments](../cli/#time-arguments)) | — | `claude-code`, `cursor`, `codex-cli`, `cline`, `opencode`, `chatgpt`, `github`, `agentgateway` |
+| `--since TIME` | Only import items after this time: a date such as `2026-01-01` (local midnight), an RFC3339 time, or a window such as `30d` (see [Time arguments](../cli/#time-arguments)) | — | `claude-code`, `cursor`, `codex-cli`, `grok`, `cline`, `opencode`, `chatgpt`, `github`, `agentgateway` |
 
 ## `--from agentgateway`
 
@@ -104,6 +105,17 @@ shmem import --from codex-cli --dry-run             # preview
 ```
 
 Walks `~/.codex/sessions/` (or `$CODEX_HOME/sessions/`) for rollout JSONL files. Without `--project`, each session is routed into a shmem project derived from the session's recorded `cwd`. With `--project`, all sessions land in one project.
+
+## `--from grok`
+
+```bash
+shmem import --from grok                       # all sessions, routed per-cwd into shmem projects (default)
+shmem import --from grok --project mywork      # all sessions into one shmem project
+shmem import --from grok --since 30d           # only sessions active in the last 30 days
+shmem import --from grok --dry-run             # preview
+```
+
+Reads each session's update log under `~/.grok/sessions/` (or `$GROK_HOME/sessions/`): your prompts, Grok's replies, and one line per tool call (the tool and its arguments, not its output). Reasoning is skipped. Without `--project`, each session goes to the shmem project its working directory maps to. A subagent's session is imported too, with its opening prompt saved as the agent's words. Sessions the capture hooks already saved are not duplicated; an import over them adds only what the hooks don't save, such as Grok's remarks between tool calls. A reply Grok is still writing when the import runs is left for the next import. `grok-build` works as an alias.
 
 ## `--from chatgpt`
 

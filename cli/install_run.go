@@ -380,6 +380,7 @@ var autoImportHints = map[string]bool{
 	"shmem import --from claude-code": true,
 	"shmem import --from cursor":      true,
 	"shmem import --from codex-cli":   true,
+	"shmem import --from grok":        true,
 	"shmem import --from cline":       true,
 	"shmem import --from opencode":    true,
 }
@@ -412,7 +413,7 @@ func runInstallImports() int {
 			fmt.Printf("      %s%s %s ", p.label, count, dim("…"))
 			before, _ := cheapFactCount()
 			start := time.Now()
-			err := quietly(importersByHint[p.hint])
+			err := quietly(importEverything(importersByHint[p.hint]))
 			after, _ := cheapFactCount()
 			if err != nil {
 				fmt.Printf("%s %v\n", red("failed:"), err)

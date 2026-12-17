@@ -74,6 +74,7 @@ const hookConnectInterval = 24 * time.Hour
 var agentConnectImports = map[string]string{
 	"claude-code": "shmem import --from claude-code",
 	"codex-cli":   "shmem import --from codex-cli",
+	"grok":        "shmem import --from grok",
 	"opencode":    "shmem import --from opencode",
 }
 
@@ -228,7 +229,7 @@ func connectNewAgents(out io.Writer) {
 		msg := fmt.Sprintf("shmem: connected %s, installed since setup", h.label)
 		if hint, ok := agentConnectImports[h.name]; ok && !f.NoImport {
 			before, _ := cheapFactCount()
-			if quietly(importersByHint[hint]) == nil {
+			if quietly(importEverything(importersByHint[hint])) == nil {
 				if after, _ := cheapFactCount(); after > before {
 					msg += fmt.Sprintf("; imported %d memories from its past sessions", after-before)
 				}

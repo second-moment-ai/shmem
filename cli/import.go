@@ -50,6 +50,7 @@ Sources:
   cursor         Import from Cursor IDE chat history (~/Library/Application Support/Cursor/User/)
   codex-cli      Import from OpenAI Codex CLI rollouts (~/.codex/sessions/, or $CODEX_HOME)
   cline          Import from Cline (VS Code extension; saoudrizwan.claude-dev globalStorage)
+  grok           Import from Grok Build sessions (~/.grok/sessions/, or $GROK_HOME)
   opencode       Import from OpenCode chat history (~/.local/share/opencode/opencode.db, or $XDG_DATA_HOME)
   chatgpt        Import from a ChatGPT export zip (one-shot; ~/Downloads/chat-data*.zip auto-detected)
   files          Import from .md / .txt / configurable files and directories
@@ -146,7 +147,14 @@ Examples:
 					fmt.Fprintln(os.Stderr, "shmem import --auto: nothing detected on disk to import.")
 					return nil
 				}
-				return runAllImports(probes, os.Stdout)
+				var since time.Time
+				if sinceStr != "" {
+					var err error
+					if since, err = parseTimeArg(sinceStr); err != nil {
+						return fmt.Errorf("invalid --since: %w", err)
+					}
+				}
+				return runAllImports(probes, os.Stdout, since, dryRun, targetProject)
 			}
 			// Map short host aliases to canonical names so import / init /
 			// install all speak the same vocabulary. "cursor", "files",
@@ -161,6 +169,8 @@ Examples:
 				source = "gemini-cli"
 			case "open-code", "open_code":
 				source = "opencode"
+			case "grok-build":
+				source = "grok"
 			}
 			switch source {
 			case "claude-code":
@@ -193,6 +203,16 @@ Examples:
 					}
 				}
 				return runImportCodex(since, dryRun, targetProject)
+			case "grok":
+				var since time.Time
+				if sinceStr != "" {
+					var err error
+					since, err = parseTimeArg(sinceStr)
+					if err != nil {
+						return fmt.Errorf("invalid --since: %w", err)
+					}
+				}
+				return runImportGrok(since, dryRun, targetProject)
 			case "cline":
 				var since time.Time
 				if sinceStr != "" {
@@ -253,21 +273,21 @@ Examples:
 			case "github":
 				return runImportGithub(ghRepos, ghOrg, sinceStr, dryRun, targetProject, ghPerRepo)
 			case "":
-				return fmt.Errorf("--from is required (supported: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, snapshot, github, agentgateway, muse)")
+				return fmt.Errorf("--from is required (supported: claude-code, cursor, codex-cli, grok, cline, opencode, chatgpt, files, snapshot, github, agentgateway, muse)")
 			default:
-				return fmt.Errorf("unsupported source %q (supported: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, snapshot, github, agentgateway, muse)", from)
+				return fmt.Errorf("unsupported source %q (supported: claude-code, cursor, codex-cli, grok, cline, opencode, chatgpt, files, snapshot, github, agentgateway, muse)", from)
 			}
 		},
 	}
 
-	cmd.Flags().StringVar(&from, "from", "", "Source to import from (required unless --auto: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, github, or agentgateway)")
-	cmd.Flags().BoolVar(&autoMode, "auto", false, "Run every detected importer (claude-code, cursor, codex-cli, cline, opencode, chatgpt) with per-source defaults. Skips sources that need extra config (github needs --repo/--org; files needs paths).")
+	cmd.Flags().StringVar(&from, "from", "", "Source to import from (required unless --auto: claude-code, cursor, codex-cli, grok, cline, opencode, chatgpt, files, github, or agentgateway)")
+	cmd.Flags().BoolVar(&autoMode, "auto", false, "Run every detected importer (claude-code, cursor, codex-cli, grok, cline, opencode, chatgpt) with per-source defaults. Skips sources that need extra config (github needs --repo/--org; files needs paths).")
 	cmd.Flags().StringVarP(&targetProject, "project", "p", "", "Target shmem project (default: current project via .shmem/project walk-up)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be imported without writing")
 
 	// --from claude flags
 	cmd.Flags().StringVar(&claudeProject, "claude-project", "", "Filter to a specific Claude project directory name (--from claude-code)")
-	cmd.Flags().StringVar(&sinceStr, "since", "", "Only import items after this time (--from claude-code, cursor, codex-cli, cline, opencode, chatgpt, agentgateway, or github): "+timeArgHelp)
+	cmd.Flags().StringVar(&sinceStr, "since", "", "Only import items after this time (--from claude-code, cursor, codex-cli, grok, cline, opencode, chatgpt, agentgateway, or github): "+timeArgHelp)
 
 	// --from files flags
 	cmd.Flags().StringVar(&includeExts, "include", ".md,.txt", "Comma-separated file extensions to include when walking directories (--from files)")

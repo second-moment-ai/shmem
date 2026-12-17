@@ -11,6 +11,7 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_PROJECT` | **Deprecated for the `shmem` CLI** — prints a one-shot warning when consulted. Use `SHMEM_DEFAULT_PROJECT` (or a `.shmem/project` marker) instead. **Still the canonical config mechanism for `shmem-mcp`** — set per server instance in `.mcp.json`. | — |
 | `SHMEM_ROOT` | Root data directory | `~/.shmem` |
 | `CLAUDE_CONFIG_DIR` | Claude Code's config directory (Claude Code's own variable). `shmem install` writes hooks and the memory note there and imports transcripts from its `projects/`. | `~/.claude` |
+| `GROK_HOME` | Grok Build's home directory (Grok's own variable). `shmem install` writes hooks, the MCP entry and the recall rule there and imports its `sessions/`. | `~/.grok` |
 | `CODEX_HOME` | Codex's home directory (Codex's own variable). `shmem install` writes hooks there and imports its `sessions/`. | `~/.codex` |
 | `SHMEM_DB_PATH` | Explicit DB path (advanced, overrides project system) | — |
 | `SHMEM_TREE_PATH` | **Deprecated** — renamed to `SHMEM_DB_PATH`. Still honoured, with a one-shot warning; removed two minor releases after v0.3.7. The old name predates the removal of the MTree page-file engine in v0.2.28: there is no tree, and the value names a directory holding a SQLite database. | — |
