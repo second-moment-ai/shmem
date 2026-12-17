@@ -175,3 +175,22 @@ func joinReadToolUse(toolName, toolUseID, sessionID string) {
 	}
 	usage.RecordToolUseJoin(projects.GetActiveDBPath(), toolUseID, sessionID)
 }
+
+// Bounds on the uptake a capture hook settles after it saves a fact: a
+// handful of its session's asks, in a short time, so the hook stays fast.
+var (
+	hookUptakeMax    = 4
+	hookUptakeBudget = 50 * time.Millisecond
+)
+
+// hookUptake decides the uptake of session's asks whose window the fact
+// just saved may have closed (see store.EvaluateUptake). Best effort: a
+// hook never fails, or reports, because of uptake; what is left undecided
+// is settled by a later hook or store open.
+func hookUptake(st *store.FactStore, session string) {
+	if st == nil || session == "" {
+		return
+	}
+	defer func() { _ = recover() }()
+	_, _ = st.EvaluateUptake(session, hookUptakeMax, hookUptakeBudget)
+}

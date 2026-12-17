@@ -105,6 +105,7 @@ func DefaultDir() string {
 type DB struct {
 	db       *sql.DB
 	readOnly bool
+	version  int // the usage log schema version found at open
 }
 
 // Close closes the handle.
@@ -165,7 +166,14 @@ func open(dsn string, readOnly bool) (*DB, error) {
 	if !readOnly && !SchemaReady(sdb) {
 		upgradeSchema(sdb)
 	}
-	if !SchemaReady(sdb) {
+	// Readers accept an older schema (see readerSchemaVersion); writers
+	// need the current one.
+	need := LogSchemaVersion
+	if readOnly {
+		need = readerSchemaVersion
+	}
+	v := schemaVersion(sdb)
+	if v < need {
 		// Tell a missing schema from a database that cannot be read.
 		var n int
 		if err := sdb.QueryRow(`SELECT count(*) FROM sqlite_master`).Scan(&n); err != nil {
@@ -175,7 +183,7 @@ func open(dsn string, readOnly bool) (*DB, error) {
 		sdb.Close()
 		return nil, ErrNoSchema
 	}
-	return &DB{db: sdb, readOnly: readOnly}, nil
+	return &DB{db: sdb, readOnly: readOnly, version: v}, nil
 }
 
 // upgradeSchema runs Migrate on a store whose usage schema is older than

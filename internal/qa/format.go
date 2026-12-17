@@ -54,6 +54,7 @@ var structuralMeta = map[string]bool{
 	types.MetaPromptHash:      true,
 	types.MetaReplyHash:       true,
 	types.MetaParentFactID:    true,
+	types.MetaResponseID:      true,
 
 	// A read's returned fact ids (see internal/readfact).
 	readfact.KeyReturned: true,

@@ -234,3 +234,46 @@ func TestIDsIn(t *testing.T) {
 		t.Errorf("JoinIDs kept %d ids, want %d", n, MaxReturned)
 	}
 }
+
+func TestIsShmemToolCapture(t *testing.T) {
+	for _, c := range []string{
+		"[mcp__shmem__ask_memory] {\"question\":\"x\"}",
+		"[mcp__shmem__get_facts] {\"ids\":[\"a\"]}\nfact text",
+		"[mcp__shmem__list_facts_since] {}",
+		"[Bash] shmem stats",
+		"[Bash] shmem recall watchdog\nout",
+		"[Bash] shmem --json query x",
+		"[Bash] SHMEM_ROOT=/tmp/x /usr/local/bin/shmem stats --json",
+		"[Bash] sudo shmem doctor",
+		"[Bash] bash -lc 'shmem export | head'",
+		"[shell] {\"command\":[\"bash\",\"-lc\",\"shmem stats\"]}",
+		"[Bash] cd sub && shmem query x", // a read anywhere on the line
+		"[Bash] cd /repo && shmem recall watchdog",
+		"[Bash] cd /repo; pushd sub && shmem stats",
+		"[mcp__plugin_shmem_shmem__get_facts] {}",
+		"[mcp__claude_ai_shmem__list_facts_since] {}",
+		"[shmem_get_facts] {}",
+		"[use_mcp_tool] shmem/get_facts",
+	} {
+		if !IsShmemToolCapture(c) {
+			t.Errorf("IsShmemToolCapture(%q) = false", c)
+		}
+	}
+	for _, c := range []string{
+		"[Bash] ls && shmem stats", // shmem is not the first command
+		"[Bash] go test ./internal/shmem",
+		"[Bash] shmem-mcp serve",
+		"[Read] internal/shmem/x.go",
+		"[mcp__other__get_facts] {}",
+		"[mcp__github__shmem_issue] {}",
+		"[use_mcp_tool] github/get_issue",
+		"[Bash] cd /repo && ls && shmem stats",
+		"[Bash] cd shmem",
+		"shmem stats shows it", // prose
+		"[Bash] echo shmem stats",
+	} {
+		if IsShmemToolCapture(c) {
+			t.Errorf("IsShmemToolCapture(%q) = true", c)
+		}
+	}
+}

@@ -454,7 +454,7 @@ func TestLogTs_ReadOnlyOldStore(t *testing.T) {
 			// The usage log's indexes use ts_ms; a store this old has
 			// neither.
 			`DROP INDEX idx_activity_read_ts`, `DROP INDEX idx_activity_session`,
-			`DROP INDEX idx_activity_cli_join_hash`, `DELETE FROM log_meta`,
+			`DROP INDEX idx_activity_cli_join_hash`, `DROP INDEX idx_activity_uptake_pending`, `DELETE FROM log_meta`,
 			`DROP TRIGGER activity_log_ts_ms_ai`, `DROP INDEX idx_activity_ts_ms`,
 			`ALTER TABLE activity_log DROP COLUMN ts_ms`,
 			`DROP TRIGGER retrievals_ts_ms_ai`, `DROP INDEX idx_retrievals_ts_ms`,
