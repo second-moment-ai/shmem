@@ -87,7 +87,7 @@ var activityColumns = []column{
 	// when the Bash hook links a CLI read to the tool call that ran it (see
 	// JoinCLIRead); MCP reads are linked by the tool-use id their client
 	// sends, and dashboard reads have no tool call. It is not a key for
-	// counting or grouping questions: read facts (shmem_kind=read) hold the text.
+	// counting or grouping questions: read facts (kind=read) hold the text.
 	{"cli_join_hash", "TEXT"},
 	// query_hash is cli_join_hash's name in schema version 1 (v0.3.49 to
 	// v0.3.51). Those binaries write it by name, so it stays in the schema,

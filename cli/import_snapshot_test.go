@@ -100,7 +100,7 @@ func TestParseSnapshotDropsOnlyStampedKeys(t *testing.T) {
 	line := `{"id":"c1","content":"a captured read","metadata":{` +
 		`"via":"pull","replica":"1","author_stamp":"a@b","stamp_repo":"github.com/acme/x","stamp_host":"box",` +
 		`"dedup_key":"d","import_key":"old","caller_user":"someone","caller_agent":"x",` +
-		`"capture":"hook","session_id":"s1","distilled_from":"a,b","shmem_kind":"read","kind":"read",` +
+		`"capture":"hook","session_id":"s1","distilled_from":"a,b","read_tool":"ask_memory","kind":"read",` +
 		`"shmem_version":"0.3.52","topic":"sync"}}`
 	facts, _, err := parseSnapshot(strings.NewReader(line), time.Now())
 	if err != nil || len(facts) != 1 {
@@ -117,7 +117,7 @@ func TestParseSnapshotDropsOnlyStampedKeys(t *testing.T) {
 	}
 	for k, want := range map[string]string{"stamp_repo": "github.com/acme/x", "stamp_host": "box",
 		"capture": "hook", "session_id": "s1", "distilled_from": "a,b",
-		"shmem_kind": "read", "kind": "read", "shmem_version": "0.3.52", "topic": "sync"} {
+		"read_tool": "ask_memory", "kind": "read", "shmem_version": "0.3.52", "topic": "sync"} {
 		if m[k] != want {
 			t.Errorf("metadata[%q] = %q, want %q kept", k, m[k], want)
 		}
@@ -434,5 +434,134 @@ func TestImportSnapshot_DuplicateParentLineAlreadyStored(t *testing.T) {
 		if got := f.Metadata[types.MetaParentFactID]; got != string(stored.ID) {
 			t.Errorf("child parent_fact_id = %q, want the stored parent %q", got, stored.ID)
 		}
+	}
+}
+
+// A caller cannot plant snapshot_id, so it cannot steer a snapshot's
+// parent link to a fact of its own: `shmem add --batch` drops the key (it
+// is stamped), and a later page whose parent is not in the file finds no
+// stored fact claiming that id, so the link is dropped rather than
+// pointed at the caller's fact.
+func TestImportSnapshot_CallerCannotClaimSnapshotID(t *testing.T) {
+	_ = scratchRoot(t)
+	const (
+		parentOld = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+		childOld  = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+	)
+	cleanup := withStdin(t, `{"content": "planted parent", "metadata": {"snapshot_id": "`+parentOld+`", "topic": "t"}}`)
+	defer cleanup()
+	if err := runAddBatch(projects.GetUnifiedDBPath(), "user"); err != nil {
+		t.Fatal(err)
+	}
+	childLine := `{"id":"` + childOld + `","content":"Edited tally/main.go.","source":"tool","timestamp":"2026-05-04T10:00:05Z","metadata":{"session_id":"s4","tool_use_id":"toolu_4","parent_fact_id":"` + parentOld + `"}}`
+	withSilencedStderr(t, func() {
+		if err := runImportSnapshot([]string{writeSnapshot(t, childLine)}, "snap-planted", false); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	memDB, err := db.Open(projects.GetUnifiedDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	all, err := memDB.Store.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var planted types.FactID
+	for _, f := range all {
+		if f.Content == "planted parent" {
+			planted = f.ID
+			if v, ok := f.Metadata[types.MetaSnapshotID]; ok {
+				t.Errorf("shmem add --batch kept a caller's snapshot_id %q", v)
+			}
+		}
+	}
+	if planted == "" {
+		t.Fatal("the caller's fact was not stored")
+	}
+	foundChild := false
+	for _, f := range all {
+		if f.Metadata[types.MetaSnapshotID] != childOld {
+			continue
+		}
+		foundChild = true
+		if got, ok := f.Metadata[types.MetaParentFactID]; ok {
+			t.Errorf("child parent_fact_id = %q (the caller's fact is %q), want the unresolved link dropped", got, planted)
+		}
+	}
+	if !foundChild {
+		t.Fatal("the snapshot's child was not stored with its snapshot_id")
+	}
+}
+
+// A record's own snapshot_id is not carried over: the key is stamped, and
+// import sets it from the record's id alone.
+func TestParseSnapshotSetsSnapshotIDFromRecordOnly(t *testing.T) {
+	lines := `{"content":"no id","metadata":{"snapshot_id":"ffffffff-ffff-4fff-8fff-ffffffffffff"}}` + "\n" +
+		`{"id":"r2","content":"with id","metadata":{"snapshot_id":"ffffffff-ffff-4fff-8fff-ffffffffffff"}}`
+	facts, _, err := parseSnapshot(strings.NewReader(lines), time.Now())
+	if err != nil || len(facts) != 2 {
+		t.Fatalf("parse: %v, %d facts", err, len(facts))
+	}
+	if v, ok := facts[0].Metadata[types.MetaSnapshotID]; ok {
+		t.Errorf("record without an id kept the export's snapshot_id %q", v)
+	}
+	if v := facts[1].Metadata[types.MetaSnapshotID]; v != "r2" {
+		t.Errorf("snapshot_id = %q, want the record's id r2", v)
+	}
+}
+
+// A snapshot_id that a write other than a snapshot import left on a fact
+// (before the key was stamped, a caller could set it, and facts never
+// change) does not claim a later page's parent: only facts with a
+// snapshot import's import_key are indexed by it.
+func TestImportSnapshot_OldPlantedSnapshotIDIgnored(t *testing.T) {
+	_ = scratchRoot(t)
+	const (
+		parentOld = "abababab-abab-4bab-8bab-abababababab"
+		childOld  = "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd"
+	)
+	memDB, err := db.Open(projects.GetUnifiedDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planted := types.Fact{ID: types.NewFactID(), Content: "planted before the upgrade", Source: types.SourceUser,
+		Timestamp: time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC), Project: "snap-old",
+		Metadata: map[string]string{types.MetaSnapshotID: parentOld}}
+	if _, err := memDB.InsertBatch([]types.Fact{planted}); err != nil {
+		t.Fatal(err)
+	}
+	memDB.Close()
+
+	childLine := `{"id":"` + childOld + `","content":"Edited tally/main.go.","source":"tool","timestamp":"2026-05-04T10:00:05Z","metadata":{"session_id":"s5","tool_use_id":"toolu_5","parent_fact_id":"` + parentOld + `"}}`
+	withSilencedStderr(t, func() {
+		if err := runImportSnapshot([]string{writeSnapshot(t, childLine)}, "snap-old", false); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	memDB, err = db.Open(projects.GetUnifiedDBPath(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	facts, err := memDB.Store.AllByProject("snap-old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundChild := false
+	for _, f := range facts {
+		if f.Metadata[types.MetaSnapshotID] != childOld {
+			continue
+		}
+		foundChild = true
+		if got, ok := f.Metadata[types.MetaParentFactID]; ok {
+			t.Errorf("child parent_fact_id = %q (the planted fact is %q), want the unresolved link dropped", got, planted.ID)
+		}
+	}
+	if !foundChild {
+		t.Fatal("the snapshot's child was not stored with its snapshot_id")
 	}
 }
