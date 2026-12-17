@@ -19,10 +19,10 @@ func newMigrateCmd() *cobra.Command {
 		Short: "Bring this machine's memory up to the layout this version uses, now",
 		Long: `Brings what an older version of shmem left on disk into the database:
 the share log and staged nominations become tables of it, and so do your
-share rules, project list, grants and other account settings. Groups go
-to groups.db in your shmem directory. What belongs to this machine alone
-(the queue of unsent writes, sync state) stays in the files it is in, and
-so do your .env and .shmemignore.
+share rules, project list, grants and other account settings. What
+belongs to this machine alone (the queue of unsent writes, sync state)
+stays in the files it is in, and so do groups, your .env and
+.shmemignore.
 
 You don't need to run this. Every shmem command does the same when it
 first opens your memory; 'shmem upgrade' runs it so the first command
@@ -37,8 +37,8 @@ rather than migrate it again. Running 'shmem admin migrate' without the
 flag, or upgrading to a newer version, brings it back.
 
 On a server, --all does every account under the root (users/<account>)
-and the root itself, which holds the groups, and reports the accounts
-that failed. Each account also migrates when it is first used; --all
+and the root itself, when it has memory of its own, and reports the
+accounts that failed. Each account also migrates when it is first used; --all
 finishes the rest. Stop the server before --revert --all.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

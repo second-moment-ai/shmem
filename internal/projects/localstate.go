@@ -12,11 +12,11 @@ func init() { accountdb.LocationOf = LocationOf }
 // account rooted at root (a row of its database's state table), and
 // whether there is any.
 func ReadAccountStateAt(root, name string) ([]byte, bool, error) {
-	return accountdb.ReadState(LocationOf(root), accountdb.Account, name)
+	return accountdb.ReadState(LocationOf(root), name)
 }
 
 // WriteAccountStateAt replaces the account state called name for the
 // account rooted at root.
 func WriteAccountStateAt(root, name string, data []byte) error {
-	return accountdb.WriteState(LocationOf(root), accountdb.Account, name, data)
+	return accountdb.WriteState(LocationOf(root), name, data)
 }

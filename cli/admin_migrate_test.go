@@ -68,9 +68,9 @@ func olderRoot(t *testing.T) string {
 	return root
 }
 
-// machineFiles are the ones of olderFiles that belong to this machine
-// alone: no version moves them.
-var machineFiles = map[string]bool{".sync/state.json": true, "agents.json": true}
+// machineFiles are the ones of olderFiles no version moves: what belongs
+// to this machine alone, and the root's groups.
+var machineFiles = map[string]bool{".sync/state.json": true, "agents.json": true, "groups.json": true}
 
 // Settings and state files as an older version left them: the account's,
 // the root's groups, and two of the machine's own.
@@ -149,7 +149,7 @@ func TestRunMigrate(t *testing.T) {
 	if got := shareLogIDs(t); len(got) != 1 {
 		t.Errorf("share log after migrating = %v; want the one entry", got)
 	}
-	if !strings.Contains(out.String(), "imported 3 settings and state files") {
+	if !strings.Contains(out.String(), "imported 2 settings and state files") {
 		t.Errorf("output %q does not count the settings and state files", out.String())
 	}
 	for name, content := range olderFiles {
@@ -161,8 +161,10 @@ func TestRunMigrate(t *testing.T) {
 			t.Errorf("%s is still in place after migrating", name)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(root, "local.db")); err == nil {
-		t.Error("migrating made a local.db")
+	for _, name := range []string{"local.db", "groups.db"} {
+		if _, err := os.Stat(filepath.Join(root, name)); err == nil {
+			t.Errorf("migrating made a %s", name)
+		}
 	}
 	if pp, err := permissions.LoadProjectPermissions(filepath.Join(root, "projects", "team")); err != nil || pp == nil || len(pp.Grants) != 1 {
 		t.Errorf("team grants after migrating = %+v, %v; want the one grant", pp, err)
@@ -452,8 +454,8 @@ func TestRunMigrate_NoStore(t *testing.T) {
 	}
 }
 
-// A root with no memory store, as a server's is, still has groups to
-// move and to hand back.
+// A root with no memory store, as a server's is, has nothing to migrate
+// or hand back: its groups stay in groups.json.
 func TestRunMigrate_RootWithoutAStore(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("SHMEM_ROOT", root)
@@ -467,23 +469,21 @@ func TestRunMigrate_RootWithoutAStore(t *testing.T) {
 	if err := permissions.CreateGroup(root, "bob", "pals"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(file); err == nil {
-		t.Error("groups.json is still in place after a group was created")
-	}
-	if ok, err := permissions.IsGroupMember(root, "alice", "alice/crew"); err != nil || !ok {
-		t.Errorf("alice in alice/crew = %v, %v; want the group the file held", ok, err)
-	}
-
-	var out bytes.Buffer
-	if err := migrate.Revert(&out, projects.ActiveLocation()); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(file)
-	if err != nil || !strings.Contains(string(data), "bob/pals") || !strings.Contains(string(data), "alice/crew") {
-		t.Errorf("groups.json after revert = %q, %v; want both groups", data, err)
-	}
-	if _, err := os.Stat(filepath.Join(root, "groups.db")); err == nil {
-		t.Error("groups.db should be gone")
+	for _, run := range []func(*bytes.Buffer) error{
+		func(out *bytes.Buffer) error { return migrate.Run(out, projects.ActiveLocation(), false) },
+		func(out *bytes.Buffer) error { return migrate.Revert(out, projects.ActiveLocation()) },
+	} {
+		var out bytes.Buffer
+		if err := run(&out); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), "nothing to") {
+			t.Errorf("output = %q; want nothing to do", out.String())
+		}
+		data, err := os.ReadFile(file)
+		if err != nil || !strings.Contains(string(data), "bob/pals") || !strings.Contains(string(data), "alice/crew") {
+			t.Errorf("groups.json = %q, %v; want both groups", data, err)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(root, "db")); err == nil {
 		t.Error("a memory store was created in a root that has none")

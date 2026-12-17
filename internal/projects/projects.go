@@ -720,7 +720,7 @@ func loadRegistry() registry {
 // stand-in would drop every other project's entry.
 func readRegistry() (registry, error) {
 	empty := registry{Version: "1.0.0", Projects: make(map[string]registryMeta)}
-	data, ok, err := accountdb.ReadState(LocationOf(GetShmemRoot()), accountdb.Account, RegistryState)
+	data, ok, err := accountdb.ReadState(LocationOf(GetShmemRoot()), RegistryState)
 	if err != nil {
 		return empty, fmt.Errorf("read the project registry: %w", err)
 	}
@@ -756,7 +756,7 @@ func saveRegistry(reg registry) {
 	if err != nil {
 		return
 	}
-	_ = accountdb.WriteState(LocationOf(GetShmemRoot()), accountdb.Account, RegistryState, data)
+	_ = accountdb.WriteState(LocationOf(GetShmemRoot()), RegistryState, data)
 }
 
 func updateRegistry(name string, meta registryMeta) {

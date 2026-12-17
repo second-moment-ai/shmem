@@ -48,8 +48,8 @@ func version(t *testing.T, root string) int {
 	return v
 }
 
-// All migrates the server root's groups and every account, goes on past
-// an account that fails, and reverts them all.
+// All migrates every account, goes on past an account that fails, and
+// reverts them all. The server root's groups stay in their file.
 func TestAllSweepsEveryAccount(t *testing.T) {
 	store.SetBinaryVersion("v-test")
 	t.Cleanup(func() { store.SetBinaryVersion("") })
@@ -77,7 +77,7 @@ func TestAllSweepsEveryAccount(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "1 of 4 failed") {
 		t.Errorf("All = %v; want one failure of four", err)
 	}
-	for _, want := range []string{"server root: Migrated", "alice: Migrated", "bob: Migrated", "broken: FAILED", "3 accounts and the server root checked: 3 migrated, 1 failed."} {
+	for _, want := range []string{"alice: Migrated", "bob: Migrated", "broken: FAILED", "3 accounts and the server root checked: 2 migrated, 1 failed."} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}
@@ -96,8 +96,8 @@ func TestAllSweepsEveryAccount(t *testing.T) {
 	if ok, err := permissions.IsGroupMember(root, "alice", "alice/crew"); err != nil || !ok {
 		t.Errorf("alice in alice/crew = %v, %v", ok, err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "groups.json")); err == nil {
-		t.Error("groups.json still in place")
+	if data, err := os.ReadFile(filepath.Join(root, "groups.json")); err != nil || string(data) != groups {
+		t.Errorf("groups.json after migrating = %q, %v; want it left as it was", data, err)
 	}
 
 	// A second sweep has nothing to do for the accounts that migrated.
@@ -120,7 +120,7 @@ func TestAllSweepsEveryAccount(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(root, "groups.json")); err != nil || string(data) != groups {
 		t.Errorf("groups.json after revert = %q, %v", data, err)
 	}
-	if !strings.Contains(out.String(), "3 reverted") {
+	if !strings.Contains(out.String(), "2 reverted") {
 		t.Errorf("revert sweep:\n%s", out.String())
 	}
 }

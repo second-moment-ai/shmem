@@ -1129,7 +1129,7 @@ func (db *MemoryDB) Save() error {
 	if err != nil {
 		return fmt.Errorf("marshal db.json: %w", err)
 	}
-	if err := accountdb.WriteState(metaLocation(db.path), accountdb.Account, accountdb.StoreMetaState, data); err != nil {
+	if err := accountdb.WriteState(metaLocation(db.path), accountdb.StoreMetaState, data); err != nil {
 		return fmt.Errorf("save store settings: %w", err)
 	}
 
@@ -1152,7 +1152,7 @@ func Load(path string, l llm.LLM) (*MemoryDB, error) {
 	config := DefaultMemoryConfig()
 	statsInserts, statsDeletes, statsRecalls := 0, 0, 0
 
-	if data, ok, err := accountdb.ReadState(metaLocation(path), accountdb.Account, accountdb.StoreMetaState); err == nil && ok {
+	if data, ok, err := accountdb.ReadState(metaLocation(path), accountdb.StoreMetaState); err == nil && ok {
 		var meta map[string]any
 		if err := json.Unmarshal(data, &meta); err == nil {
 			if cfg, ok := meta["config"].(map[string]any); ok {

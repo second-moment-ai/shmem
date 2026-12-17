@@ -215,18 +215,15 @@ shmem admin migrate --revert   # hand it back to the older version
 ```
 
 Older versions kept the share log, staged nominations, your share rules,
-project list, grants and groups in separate files under `~/.shmem`. This
-version keeps them in databases:
-
-| Database | Holds |
-|---|---|
-| `~/.shmem/db/facts/shmem.db` | Your memory, and what belongs to your account: the share log, staged nominations, share rules, project list and grants. |
-| `~/.shmem/groups.db` | Groups. On a server, every account's groups, at the server's root. It exists only once a group does. |
+project list and grants in separate files under `~/.shmem`. This version
+keeps them in the database that holds your memory,
+`~/.shmem/db/facts/shmem.db`.
 
 What belongs to one machine alone stays in the files it has always been
 in: the queue of unsent writes (`pending/queue.db`), sync state
 (`.sync/`), and the small records of what this machine has seen or set
-up. `.env` and `.shmemignore` stay files you edit. The files a migration
+up. Groups stay in `groups.json`, which on a server holds every
+account's groups. `.env` and `.shmemignore` stay files you edit. The files a migration
 replaces are kept in `~/.shmem/legacy/`; once migrated, a file put back
 in its old place is ignored.
 
@@ -240,8 +237,8 @@ forward again. Nothing written since the migration is lost either way.
 
 **Servers.** `--all` does every account of a server (those under
 `users/`, and any whose `keys.json` entry or sign-in names a root of its
-own) and the root itself, which holds the groups, and lists any account
-that failed. `shmem-mcp migrate` is the same sweep in the server binary.
+own) and the root itself, when it has memory of its own, and lists any
+account that failed. `shmem-mcp migrate` is the same sweep in the server binary.
 Run it as the user the server runs as; it refuses anyone else, whose
 files the server could not open. Accounts also migrate when they are
 first used, so the sweep only finishes the rest. Stop the server before

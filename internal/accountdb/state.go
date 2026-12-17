@@ -11,15 +11,14 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
-	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/storeloc"
 )
 
 // State is what older releases kept in small files of their own beside
-// the database: an account's settings and lists, and a root's groups.
-// What belongs to one machine (the push queue, sync cursors, caches of
-// what the server said) is not here: it stays in the files it has always
-// been in. Each piece of state is a row of a state
+// the database: an account's settings and lists. What belongs to one
+// machine (the push queue, sync cursors, caches of what the server said)
+// is not here, and neither are a root's groups: they stay in the files
+// they have always been in. Each piece of state is a row of a state
 // table, named by the path its file had under the shmem root, holding
 // the bytes the file held. A caller reads and writes it whole, as it did
 // the file.
@@ -34,80 +33,11 @@ import (
 // packages below projects call this one.
 var LocationOf = func(root string) storeloc.Location { return storeloc.Location{Root: root} }
 
-// Scope says which database holds a piece of state.
-type Scope int
-
-const (
-	// Account state belongs to the account and lives in its database,
-	// on a machine and on a server alike.
-	Account Scope = iota
-	// Groups are a root's groups and live in <root>/groups.db. On a
-	// server the root's groups are every account's, and the root has no
-	// account database of its own to hold them.
-	Groups
-)
-
-// GroupsDBFile is the database of a root's groups, in the shmem root.
-const GroupsDBFile = "groups.db"
-
-// GroupsSchemaVersion is the schema this binary writes to groups.db,
-// stamped via PRAGMA user_version. A database stamped higher was written
-// by a newer shmem and is refused.
-//
-// Bump it only when a release changes groups.db in a way an older binary
-// cannot safely operate on.
-const GroupsSchemaVersion = 1
-
 const stateTable = `CREATE TABLE IF NOT EXISTS state (
 	name       TEXT PRIMARY KEY,
 	value      BLOB NOT NULL,
 	updated_at TEXT NOT NULL
 )`
-
-// GroupsPath returns the path of groups.db under root.
-func GroupsPath(root string) string { return filepath.Join(root, GroupsDBFile) }
-
-// OpenGroups opens (creating if needed) the groups database
-// under root. The caller creates its own tables and closes the pool.
-func OpenGroups(root string) (*sql.DB, error) {
-	if root == "" {
-		return nil, fmt.Errorf("open groups database: no shmem root")
-	}
-	if err := os.MkdirAll(root, 0700); err != nil {
-		return nil, fmt.Errorf("open groups database: %w", err)
-	}
-	path := GroupsPath(root)
-	// WAL plus a busy timeout: hooks, the CLI and a local server's
-	// background work open this file at once.
-	db, err := sql.Open(sqlitedrv.DriverName, path+dsnOptions)
-	if err != nil {
-		return nil, fmt.Errorf("open groups database: %w", err)
-	}
-	var onDisk int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&onDisk); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("read groups database schema version: %w", err)
-	}
-	// The first query created the files under the umask; they hold
-	// memory content, so keep them private.
-	sqlitedrv.RestrictFileModes(path)
-	if onDisk > GroupsSchemaVersion {
-		db.Close()
-		return nil, fmt.Errorf(
-			"groups database at %s was created by a newer version of shmem "+
-				"(on-disk schema v%d, this binary understands v%d) — "+
-				"upgrade shmem to open it: shmem upgrade",
-			path, onDisk, GroupsSchemaVersion)
-	}
-	// Stamp only when it changed: the pragma is a real write.
-	if onDisk != GroupsSchemaVersion {
-		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", GroupsSchemaVersion)); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("stamp groups database schema version: %w", err)
-		}
-	}
-	return db, nil
-}
 
 // DBDirPrefix starts the name of state that belongs to the fact store,
 // not the account: its file was in the fact database directory, and its
@@ -128,11 +58,8 @@ func stateFile(loc storeloc.Location, name string) string {
 }
 
 // stateDBFile is the database that holds the state called name.
-func stateDBFile(loc storeloc.Location, scope Scope, name string) string {
-	switch {
-	case scope == Groups:
-		return GroupsPath(loc.Root)
-	case strings.HasPrefix(name, DBDirPrefix):
+func stateDBFile(loc storeloc.Location, name string) string {
+	if strings.HasPrefix(name, DBDirPrefix) {
 		return loc.FactStoreFile()
 	}
 	return loc.StoreFile()
@@ -143,22 +70,12 @@ func exists(path string) bool {
 	return err == nil && fi.Size() > 0
 }
 
-// openState opens the database that holds name. A root whose store was
-// handed back to an older release (store.ErrReverted) gets no new
-// groups.db: that release's groups.json is the state again.
-func openState(loc storeloc.Location, scope Scope, name string) (*sql.DB, error) {
+// openState opens the database that holds name.
+func openState(loc storeloc.Location, name string) (*sql.DB, error) {
 	if loc.Root == "" {
 		return nil, fmt.Errorf("no shmem root")
 	}
-	if scope == Account {
-		return openAt(stateDBFile(loc, scope, name))
-	}
-	if !exists(GroupsPath(loc.Root)) {
-		if err := store.RefuseReverted(filepath.Dir(loc.StoreFile())); err != nil {
-			return nil, err
-		}
-	}
-	return OpenGroups(loc.Root)
+	return openAt(stateDBFile(loc, name))
 }
 
 func noSuchTable(err error) bool {
@@ -167,20 +84,20 @@ func noSuchTable(err error) bool {
 
 // ReadState returns the state called name, and whether there is any.
 //
-// An account or root that has no database yet is not given one by a
+// An account that has no database yet is not given one by a
 // read: a file an older release left is read where it is.
-func ReadState(loc storeloc.Location, scope Scope, name string) ([]byte, bool, error) {
+func ReadState(loc storeloc.Location, name string) ([]byte, bool, error) {
 	if loc.Root == "" {
 		return nil, false, nil
 	}
-	if !exists(stateDBFile(loc, scope, name)) {
+	if !exists(stateDBFile(loc, name)) {
 		data, err := os.ReadFile(stateFile(loc, name))
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, false, nil
 		}
 		return data, err == nil, err
 	}
-	db, err := openState(loc, scope, name)
+	db, err := openState(loc, name)
 	if err != nil {
 		return nil, false, fmt.Errorf("read %s: %w", name, err)
 	}
@@ -286,8 +203,8 @@ func setAside(loc storeloc.Location, name string) {
 }
 
 // WriteState replaces the state called name.
-func WriteState(loc storeloc.Location, scope Scope, name string, data []byte) error {
-	db, err := openState(loc, scope, name)
+func WriteState(loc storeloc.Location, name string, data []byte) error {
+	db, err := openState(loc, name)
 	if err != nil {
 		return fmt.Errorf("write %s: %w", name, err)
 	}
@@ -314,18 +231,18 @@ func WriteState(loc storeloc.Location, scope Scope, name string, data []byte) er
 
 // DeleteState removes the state called name. A file an older release
 // left for it is set aside too, so it does not come back.
-func DeleteState(loc storeloc.Location, scope Scope, name string) error {
+func DeleteState(loc storeloc.Location, name string) error {
 	if loc.Root == "" {
 		return nil
 	}
-	if !exists(stateDBFile(loc, scope, name)) {
+	if !exists(stateDBFile(loc, name)) {
 		err := os.Remove(stateFile(loc, name))
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return err
 	}
-	db, err := openState(loc, scope, name)
+	db, err := openState(loc, name)
 	if err != nil {
 		return fmt.Errorf("delete %s: %w", name, err)
 	}
@@ -355,13 +272,13 @@ func retire(db *sql.DB, loc storeloc.Location, name string) {
 
 // ImportState brings in the older files of the given names now, without
 // waiting for each to be read. It returns the names it brought in.
-func ImportState(loc storeloc.Location, scope Scope, names ...string) ([]string, error) {
+func ImportState(loc storeloc.Location, names ...string) ([]string, error) {
 	// Grouped by the database each belongs in (see stateDBFile).
 	var files []string
 	found := map[string][]string{}
 	for _, name := range names {
 		if _, err := os.Stat(stateFile(loc, name)); err == nil {
-			file := stateDBFile(loc, scope, name)
+			file := stateDBFile(loc, name)
 			if found[file] == nil {
 				files = append(files, file)
 			}
@@ -370,7 +287,7 @@ func ImportState(loc storeloc.Location, scope Scope, names ...string) ([]string,
 	}
 	var did []string
 	for _, file := range files {
-		in, err := importStates(loc, scope, found[file])
+		in, err := importStates(loc, found[file])
 		did = append(did, in...)
 		if err != nil {
 			return did, err
@@ -380,8 +297,8 @@ func ImportState(loc storeloc.Location, scope Scope, names ...string) ([]string,
 }
 
 // importStates brings in names, which all belong in one database.
-func importStates(loc storeloc.Location, scope Scope, names []string) ([]string, error) {
-	db, err := openState(loc, scope, names[0])
+func importStates(loc storeloc.Location, names []string) ([]string, error) {
+	db, err := openState(loc, names[0])
 	if err != nil {
 		return nil, err
 	}
@@ -403,13 +320,13 @@ func importStates(loc storeloc.Location, scope Scope, names []string) ([]string,
 	return did, nil
 }
 
-// RevertState writes every row of the state table of scope back to the
+// RevertState writes every row of the state table back to the
 // file an older release reads, then drops the table and forgets the
 // imports. It returns the names it wrote. Files are written before the
 // table is dropped, so a revert that stops can be run again.
-func RevertState(loc storeloc.Location, scope Scope) ([]string, error) {
-	names, err := revertState(loc, stateDBFile(loc, scope, ""))
-	if err != nil || scope != Account || !loc.FactsElsewhere() {
+func RevertState(loc storeloc.Location) ([]string, error) {
+	names, err := revertState(loc, stateDBFile(loc, ""))
+	if err != nil || !loc.FactsElsewhere() {
 		return names, err
 	}
 	// The fact store's own state, in the database SHMEM_DB_PATH names.
@@ -511,33 +428,4 @@ func writeFile(path string, data []byte) error {
 		os.Remove(tmp.Name())
 	}
 	return err
-}
-
-// RemoveGroups deletes groups.db under root once a revert has emptied it:
-// an older release has no use for it. A database that still holds a
-// table of its own is left.
-func RemoveGroups(root string) error {
-	path := GroupsPath(root)
-	if _, err := os.Stat(path); err != nil {
-		return nil
-	}
-	db, err := sql.Open(sqlitedrv.DriverName, path+dsnOptions)
-	if err != nil {
-		return err
-	}
-	var n int
-	err = db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table'
-		AND name NOT LIKE 'sqlite_%' AND name <> 'legacy_imports'`).Scan(&n)
-	if err == nil && n == 0 {
-		// Fold the write-ahead log in so no stray -wal is left behind.
-		_, _ = db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
-	}
-	db.Close()
-	if err != nil || n > 0 {
-		return err
-	}
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		_ = os.Remove(path + suffix)
-	}
-	return nil
 }
