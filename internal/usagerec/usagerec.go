@@ -1,7 +1,7 @@
 // Package usagerec turns the read paths' own results (qa.Result,
 // qa.Citation, recalled facts) into internal/usage rows. It is the bridge
 // that keeps internal/usage free of store, qa and llm imports, so the
-// log's readers stay light.
+// status line's reader stays light.
 package usagerec
 
 import (

@@ -12,6 +12,7 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'goreleaser/goreleaser-action@v7.3.0'
         - 'zizmorcore/zizmor-action@v0.9.2'
+    '.github/workflows/community-label.yml': []
     '.github/workflows/datasets.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/e2e.yml':

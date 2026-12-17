@@ -22,13 +22,15 @@ func TestShareShowDerivation(t *testing.T) {
 
 	src := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "the runner storm capped retries at 3"}))
 	gone := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "a source deleted after the share"}))
-	distilled := factIDIn(t, call(t, alice, "add_memory", map[string]any{
+	// Facts carrying shmem's reserved keys arrive as sync brings them,
+	// through replicate_memory; add_memory refuses those keys.
+	distilled := factIDIn(t, call(t, alice, "replicate_memory", map[string]any{
 		"content":  "# Retry cap\n\nCapped at 3 after the runner storm.",
 		"metadata": map[string]string{"distilled_from": src + "," + gone},
 	}))
 	call(t, alice, "delete_memory", map[string]any{"fact_ids": []string{gone}})
 	plain := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "a note shared as written"}))
-	bobs := factIDIn(t, call(t, bob, "add_memory", map[string]any{
+	bobs := factIDIn(t, call(t, bob, "replicate_memory", map[string]any{
 		"content": "bob's note in alice's project", "project": "alice/team",
 		"metadata": map[string]string{"distilled_from": "bob-private-1"},
 	}))
@@ -71,7 +73,7 @@ func TestShareShowFactSharedToCaller(t *testing.T) {
 	call(t, alice, "share_project", map[string]any{"project": "team", "group": "alice/crew", "permission": "r"})
 
 	src := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "a private source"}))
-	shared := factIDIn(t, call(t, alice, "add_memory", map[string]any{
+	shared := factIDIn(t, call(t, alice, "replicate_memory", map[string]any{
 		"content":  "# Retry cap\n\nCapped at 3.",
 		"metadata": map[string]string{"distilled_from": src},
 	}))

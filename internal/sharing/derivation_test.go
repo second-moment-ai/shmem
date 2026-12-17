@@ -4,6 +4,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,6 +41,67 @@ func TestDerivationOf(t *testing.T) {
 	}
 	if got := p.DerivationOf(redacted); got.Kind != DerivedRedacted || !reflect.DeepEqual(got.SourceIDs, []string{"orig"}) {
 		t.Errorf("redacted, recorded: %+v", got)
+	}
+
+	// A revision of one fact is its edited copy; an edited distillation
+	// is still written from its sources.
+	edited := types.Fact{ID: "e1", Metadata: map[string]string{"distilled_from": "orig", MetaEditedFrom: "orig"}}
+	if got := p.DerivationOf(edited); got.Kind != DerivedEdited || !reflect.DeepEqual(got.SourceIDs, []string{"orig"}) {
+		t.Errorf("edited: %+v", got)
+	}
+	editedDraft := types.Fact{ID: "e2", Metadata: map[string]string{"distilled_from": "s1,s2", MetaEditedFrom: "d1"}}
+	if got := p.DerivationOf(editedDraft); got.Kind != DerivedDistilled || !reflect.DeepEqual(got.SourceIDs, []string{"s1", "s2"}) {
+		t.Errorf("edited distillation: %+v", got)
+	}
+}
+
+// A share given edited text ships a new fact in its source's place: the
+// source reports that copy, marked edited, in every target the copy
+// reached, and stops once the copy is unshared from it.
+func TestShippedAsEdited(t *testing.T) {
+	p, ids := newTestPublisher(t)
+	src := string(ids[0])
+	copyID, err := p.MintFact("Root cause: the burst clamp used the wrong field", "",
+		map[string]string{"distilled_from": src, MetaEditedFrom: src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy := string(copyID)
+	for _, target := range []string{"team-memories", "eng"} {
+		if _, err := p.Share([]string{copy}, target); err != nil {
+			t.Fatalf("share to %s: %v", target, err)
+		}
+		grantProject(t, target)
+	}
+	want := []Shipped{{"eng", copy, ShippedEdited}, {"team-memories", copy, ShippedEdited}}
+	got := p.ShippedAs(src)
+	slices.SortFunc(got, func(a, b Shipped) int { return strings.Compare(a.Target, b.Target) })
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("edited: got %+v, want %+v", got, want)
+	}
+	// The other fact of the store is no source of the copy.
+	if got := p.ShippedAs(string(ids[1])); got != nil {
+		t.Errorf("unrelated fact: got %+v", got)
+	}
+
+	if _, err := p.Unshare([]string{copy}, "team-memories"); err != nil {
+		t.Fatalf("unshare: %v", err)
+	}
+	if got, want := p.ShippedAs(src), []Shipped{{"eng", copy, ShippedEdited}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("after unsharing from team-memories: got %+v, want %+v", got, want)
+	}
+	if _, err := p.Unshare([]string{copy}, "eng"); err != nil {
+		t.Fatalf("unshare: %v", err)
+	}
+	if got := p.ShippedAs(src); len(got) != 0 {
+		t.Errorf("after unsharing everywhere: got %+v, want nothing", got)
+	}
+	// Sharing the copy again brings its link back.
+	if _, err := p.Share([]string{copy}, "eng"); err != nil {
+		t.Fatalf("re-share: %v", err)
+	}
+	if got, want := p.ShippedAs(src), []Shipped{{"eng", copy, ShippedEdited}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("after re-sharing: got %+v, want %+v", got, want)
 	}
 }
 
@@ -116,6 +178,62 @@ func TestShippedAs(t *testing.T) {
 	}
 	if got := p.ShippedAs("never-shared"); got != nil {
 		t.Errorf("never shared: got %+v", got)
+	}
+}
+
+// An edited copy the share filters redact as it ships is still the
+// original's edited copy, and a revision of a redacted copy is a revision
+// of the original it stands in for.
+func TestRedactedEditsKeepTheirOriginal(t *testing.T) {
+	p, ids := newTestPublisher(t)
+	src := string(ids[0])
+	writeProjectIgnore(t, p.Root, "team-memories", "s/tok-[0-9]+/[TOKEN]/g\n")
+	edited, err := p.MintFact("the clamp needs tok-1234", "", map[string]string{"distilled_from": src, MetaEditedFrom: src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := p.Share([]string{string(edited)}, "team-memories")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantProject(t, "team-memories")
+	standIn := res.FactIDs[0]
+	if standIn == string(edited) {
+		t.Fatal("the filters left the edit as written")
+	}
+	if got, want := p.ShippedAs(src), []Shipped{{"team-memories", standIn, ShippedEdited}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ShippedAs = %+v, want %+v", got, want)
+	}
+	facts, err := p.LoadFacts([]string{standIn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := p.DerivationOf(facts[0]); d.Kind != DerivedEdited || !reflect.DeepEqual(d.SourceIDs, []string{src}) {
+		t.Errorf("stand-in's derivation = %+v, want edited from %s", d, src)
+	}
+	if got := p.EditedFrom(facts[0]); got != src {
+		t.Errorf("EditedFrom(stand-in) = %s, want %s", got, src)
+	}
+
+	// A copy the filters redacted from a fact shared as written names
+	// its original through the ledger.
+	other, err := p.MintFact("deploy with tok-5678", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = p.Share([]string{string(other)}, "team-memories")
+	if err != nil {
+		t.Fatal(err)
+	}
+	copies, err := p.LoadFacts(res.FactIDs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.EditedFrom(copies[0]); got != string(other) {
+		t.Errorf("EditedFrom(redacted copy) = %s, want %s", got, other)
+	}
+	if got := p.EditedFrom(types.Fact{ID: "plain"}); got != "plain" {
+		t.Errorf("EditedFrom(plain) = %s", got)
 	}
 }
 

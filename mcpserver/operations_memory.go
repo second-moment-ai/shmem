@@ -61,6 +61,10 @@ type mcpCall struct {
 	// ask or recall it made records (nil when the usage log is off).
 	mcp  bool
 	read *usage.Read
+	// replicated marks a write that replicates a fact already stored
+	// (addReplicateTools), whose metadata may carry shmem's stamped and
+	// reserved keys (types/metakeys.go).
+	replicated bool
 }
 
 type mcpCallKey struct{}
@@ -135,7 +139,7 @@ func classifyMemory(err error) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, errBadTimeRef), errors.Is(err, errEmptyFact), errors.Is(err, errInvalidFactID),
-		errors.Is(err, errNoFactIDs), errors.Is(err, types.ErrFactTooLarge):
+		errors.Is(err, errNoFactIDs), errors.Is(err, types.ErrFactTooLarge), errors.Is(err, types.ErrReservedMetaKey):
 		return ops.Wrap(ops.Invalid, err)
 	case errors.Is(err, permissions.ErrPermissionDenied):
 		return ops.Wrap(ops.Forbidden, err)
@@ -158,6 +162,19 @@ var opMemoriesAdd = &ops.Op[AddInput, MemoryResult]{
 		scope, err := memoryScope(ctx, c, in.Project, types.MetaFilter{}, permissions.PermWrite)
 		if err != nil {
 			return MemoryResult{}, err
+		}
+		// The metadata key registry (types/metakeys.go) applies to a
+		// caller's write, with or without a dedup_key: shmem's stamped
+		// keys are dropped and its reserved keys and values refused. Only
+		// replication (replicate_memory, and older clients' sync pushes;
+		// see legacySyncPush) brings them with the fact it copies. The
+		// HTTP API's POST /v1/memories is never replication.
+		if !mcpCallOf(ctx).replicated {
+			checked, err := types.CheckClientMeta(in.Metadata)
+			if err != nil {
+				return MemoryResult{}, classifyMemory(err)
+			}
+			in.Metadata = checked
 		}
 		meta := writeStamps(mcpCallOf(ctx).client, in.Metadata, in.AppProject, in.Project)
 		source := in.Source
@@ -283,7 +300,12 @@ var opMemoriesStats = &ops.Op[memoryProjectIn, MemoryResult]{
 			return MemoryResult{}, err
 		}
 		result, err := GetStats(memLLM(), scope)
-		return MemoryResult{Result: result}, classifyMemory(err)
+		if err != nil {
+			return MemoryResult{}, classifyMemory(err)
+		}
+		// The session line reads the caller's own usage log, whichever
+		// project the stats are for.
+		return MemoryResult{Result: result + sessionUsageBlock(scopeOf(c), c.Session)}, nil
 	},
 }
 

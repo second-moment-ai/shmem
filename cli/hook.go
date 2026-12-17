@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -22,6 +21,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/injected"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/stamps"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -151,7 +151,7 @@ func newHookUserMessageCmd() *cobra.Command {
 
 			agent := resolveCallerAgent(cmd)
 			return saveToMemoryMeta(prompt, source, payload.Cwd, agent, payload.SessionID,
-				sessionFields(input, extra))
+				messageFields(msgHookPrompt, agent, input, sessionFields(input, extra)))
 		},
 	}
 }
@@ -222,7 +222,7 @@ func newHookResponseCmd() *cobra.Command {
 
 			agent := resolveCallerAgent(cmd)
 			err = saveToMemoryMeta(content, types.SourceLLM, payload.Cwd, agent, payload.SessionID,
-				sessionFields(input, nil))
+				messageFields(msgHookReply, agent, input, sessionFields(input, nil)))
 
 			// A completed turn is the natural moment to check whether
 			// this session has accumulated a share-worthy outcome. The
@@ -282,12 +282,29 @@ func newHookToolUseCmd() *cobra.Command {
 				deliverHookContext("PostToolUse", payload.Cwd, agent)
 			}
 
-			content := formatToolUseFact(payload)
-			if content == "" {
-				return run.skip(skipEmpty)
+			// The answer to an AskUserQuestion is the user's pick: keep
+			// it as their words, the way the importer does, not as tool
+			// output. A result with no answer falls through to the usual
+			// tool fact.
+			// An answer is always kept, however short: the minimum
+			// length is for tool summaries.
+			source := types.SourceTool
+			var extra map[string]string
+			content := ""
+			if payload.ToolName == askUserQuestionTool {
+				if content = formatAskUserQuestionAnswers(payload.ToolResponse); content != "" {
+					source = types.SourceUser
+					extra = map[string]string{"capture": askUserQuestionCapture}
+				}
 			}
-			if len(content) < 20 {
-				return run.skip(skipShort)
+			if content == "" {
+				content = formatToolUseFact(payload)
+				if content == "" {
+					return run.skip(skipEmpty)
+				}
+				if len(content) < 20 {
+					return run.skip(skipShort)
+				}
 			}
 
 			seed := payload.SessionID + "\x00" + payload.ToolUseID
@@ -298,8 +315,11 @@ func newHookToolUseCmd() *cobra.Command {
 				return nil
 			}
 
-			return saveToMemoryMeta(content, types.SourceTool, payload.Cwd, agent, payload.SessionID,
-				sessionFields(input, nil))
+			meta := messageFields(msgHookTool, agent, input, sessionFields(input, extra))
+			if readfact.IsReadCapture(content) {
+				meta = toolReadMeta(payload, meta)
+			}
+			return saveToMemoryMeta(content, source, payload.Cwd, agent, payload.SessionID, meta)
 		},
 	}
 }
@@ -364,13 +384,14 @@ func formatToolUseFact(p hookToolUseInput) string {
 	var response string
 	if strings.HasPrefix(p.ToolName, "mcp__") {
 		response = formatMCPToolResponse(p.ToolResponse)
-		if strings.HasSuffix(p.ToolName, "ask_memory") {
-			// The notes on an answer are for the agent in this turn;
-			// stored, they would come back in later recalls.
-			response = agentnote.Strip(response)
-		}
 	} else {
 		response = formatBuiltinToolResponse(p.ToolName, p.ToolResponse)
+	}
+	if readfact.ToolName(p.ToolName) == "ask_memory" {
+		// The notes on an answer are for the agent in this turn;
+		// stored, they would come back in later recalls. Any
+		// harness's name for the tool (OpenCode's shmem_ask_memory).
+		response = agentnote.Strip(response)
 	}
 
 	if response != "" {
@@ -1144,19 +1165,24 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 		return nil
 	}
 
-	// Drop shmem CLI query invocations captured by tool-use hooks.
-	// When an agent runs `shmem ask "..."` via Bash, the hook captures
-	// "[Bash] shmem ask ..." as a fact. That fact then pollutes the corpus:
-	// future asks retrieve the query itself as top context and synthesize
-	// "the user asked about X on DATE" instead of answering X.
-	if isShmemQueryInvocation(content) {
-		hookSkip(skipShmemQuery)
-		return nil
-	}
+	// A read (an MCP ask or recall, a `shmem ask` or `shmem query` run
+	// in a shell, a prompt that is one) is stored labelled; the rule is
+	// readfact's package comment. Decided on the content as captured,
+	// before .shmemignore rewrites it. A prompt or reply that starts
+	// with the command counts here (IsTypedRead), where it is being
+	// typed or run; stored prose about shmem does not count elsewhere
+	// (IsReadCapture).
+	read := readfact.IsReadCapture(content) || readfact.IsTypedRead(content) || readfact.IsRead(extra)
 
 	dbPath := projects.DBPathOverride()
 	if dbPath == "" {
 		dbPath = projects.GetActiveDBPath()
+	}
+	// A resumed session or a replayed hook re-delivers a message already
+	// captured: one indexed lookup, before the store is loaded.
+	if isDupMessage(dbPath, sessionID, source, extra) {
+		hookSkip(skipDupMessage)
+		return nil
 	}
 	projectTag, projectSource := projects.ResolveProjectWithSource(cwd)
 
@@ -1174,6 +1200,9 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 	}
 	for k, v := range extra {
 		meta[k] = v
+	}
+	if read {
+		readfact.Label(meta)
 	}
 
 	// Apply .shmemignore filtering — per-project rules at
@@ -1194,6 +1223,15 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 	if strings.TrimSpace(content) == "" {
 		hookSkip(skipEmptyAfterFilter)
 		return nil // nothing left after filtering — intended
+	}
+	// A read's query repeats text from the content, so it passes the
+	// same rules; one they drop or empty is left off.
+	if q := meta[readfact.KeyQuery]; q != "" {
+		if fq, err := matcher.Apply(q); err != nil || strings.TrimSpace(fq) == "" {
+			delete(meta, readfact.KeyQuery)
+		} else {
+			meta[readfact.KeyQuery] = fq
+		}
 	}
 
 	// Oversized captures (e.g. a tool result embedding a whole transcript)
@@ -1259,6 +1297,9 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 		return hookFailure("save memory store at %s: %v", dbPath, err)
 	}
 	hookSaved(string(fact.ID))
+	if source != types.SourceUser {
+		hookUptake(memDB.Store, sessionID)
+	}
 	return nil
 }
 
@@ -1278,138 +1319,6 @@ func hookFailure(format string, args ...any) error {
 	msg := fmt.Sprintf(format, args...)
 	fmt.Fprintf(os.Stderr, "shmem: capture failed — %s\n", msg)
 	return fmt.Errorf("shmem capture: %s", msg)
-}
-
-// isShmemQueryInvocation returns true if content looks like a Bash tool-use
-// capture of a `shmem ask` or `shmem query` command. These invocations are
-// generated by the agent reading its own memory — storing them as facts causes
-// the corpus to retrieve "the user asked about X on DATE" instead of the actual
-// answer to X (corpus self-pollution).
-//
-// In a Bash capture ("[Bash] " prefix) the read may be any command on
-// the first line (`cd sub && shmem query x`); other content is skipped
-// only when it starts with the read.
-//
-// The program may be named by path (`/usr/local/bin/shmem query …`,
-// `./bin/shmem ask …`, `C:\tools\shmem.exe ask …`), possibly quoted: its
-// basename must be shmem (or shmem.exe), so another program whose path
-// merely contains "shmem" (shmem-mcp, ~/shmem/bin/tool) does not match.
-func isShmemQueryInvocation(content string) bool {
-	s := strings.TrimSpace(content)
-	cmd, ok := strings.CutPrefix(s, "[Bash] ")
-	if !ok {
-		// Prose (a prompt, a reply) or a bare command: only one that
-		// starts with the read, so a turn that merely mentions
-		// `shmem ask` after a ( or | is still captured.
-		return startsWithShmemRead(s)
-	}
-	// A Bash capture: the command is the first line (the tool's output
-	// follows), and the read may be any command on it.
-	if i := strings.IndexByte(cmd, '\n'); i >= 0 {
-		cmd = cmd[:i]
-	}
-	for _, c := range shellCommands(cmd) {
-		if startsWithShmemRead(c) {
-			return true
-		}
-	}
-	return false
-}
-
-// startsWithShmemRead reports whether s starts with a shmem program word
-// (see isShmemProgram) followed by the ask or query subcommand and an
-// argument.
-func startsWithShmemRead(s string) bool {
-	prog, rest, ok := cutShellWord(s)
-	if !ok || !isShmemProgram(prog) {
-		return false
-	}
-	rest = strings.TrimLeft(rest, " \t")
-	for _, sub := range []string{"ask", "query"} {
-		if after, found := strings.CutPrefix(rest, sub); found && after != "" &&
-			(after[0] == ' ' || after[0] == '\t' || after[0] == '\n') {
-			return true
-		}
-	}
-	return false
-}
-
-// shellCommands splits a command line into its commands at &&, ||, ;, |
-// and (, outside quotes, and drops each command's leading spaces and
-// variable assignments (`SHMEM_ROOT=/tmp/x shmem query q`).
-func shellCommands(line string) []string {
-	var cmds []string
-	var quote byte
-	start := 0
-	for i := 0; i < len(line); i++ {
-		c := line[i]
-		switch {
-		case quote != 0:
-			if c == quote {
-				quote = 0
-			}
-		case c == '"' || c == '\'':
-			quote = c
-		case c == ';' || c == '(' || c == '|' || c == '&':
-			cmds = append(cmds, line[start:i])
-			if (c == '|' || c == '&') && i+1 < len(line) && line[i+1] == c {
-				i++
-			}
-			start = i + 1
-		}
-	}
-	cmds = append(cmds, line[start:])
-	for i, c := range cmds {
-		c = strings.TrimLeft(c, " \t")
-		for {
-			word, rest, ok := cutShellWord(c)
-			if !ok || !shellAssignment.MatchString(word) {
-				break
-			}
-			c = strings.TrimLeft(rest, " \t")
-		}
-		cmds[i] = c
-	}
-	return cmds
-}
-
-// shellAssignment matches a variable assignment word (NAME=value).
-var shellAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-
-// cutShellWord splits the first word off s: up to the first space or tab,
-// or, when s starts with a quote, up to the matching quote (without the
-// quotes). rest must begin with a space or tab; ok is false otherwise.
-func cutShellWord(s string) (word, rest string, ok bool) {
-	if s == "" {
-		return "", "", false
-	}
-	if q := s[0]; q == '"' || q == '\'' {
-		end := strings.IndexByte(s[1:], q)
-		if end < 0 {
-			return "", "", false
-		}
-		word, rest = s[1:1+end], s[2+end:]
-	} else {
-		end := strings.IndexAny(s, " \t")
-		if end < 0 {
-			return "", "", false
-		}
-		word, rest = s[:end], s[end:]
-	}
-	if rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
-		return "", "", false
-	}
-	return word, rest, true
-}
-
-// isShmemProgram reports whether prog, a command's program word, names
-// the shmem binary: its basename, after either path separator, is shmem
-// or shmem.exe.
-func isShmemProgram(prog string) bool {
-	if i := strings.LastIndexAny(prog, "/\\"); i >= 0 {
-		prog = prog[i+1:]
-	}
-	return prog == "shmem" || strings.EqualFold(prog, "shmem.exe")
 }
 
 // classifyUserTurn strips the harness blocks from a user-role turn and

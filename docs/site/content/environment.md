@@ -19,7 +19,8 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_EMBED_WEIGHT` | Rank-fusion weight of the embedding ranking, against the keyword ranking's 0.4. | `0.2` for POTION, `0.4` for Ollama and OpenAI |
 | `SHMEM_EMBED_DOWNLOAD` | `off` stops the background download of a missing POTION model, for machines that must not reach Hugging Face. Recall stays keyword-only until `shmem admin embed` fetches the model or it is placed under `GO_POTION_HOME`. | on |
 | `GO_POTION_HOME` | Where POTION model files are cached. | the user cache directory's `go-potion` |
-| `SHMEM_LOG_RETENTION` | How long the store keeps its log rows (its records of reads, retrievals, capture hook runs and sessions): a number of days, weeks or hours (`365d`, `12w`, `48h`), or `forever`. Older rows are pruned at most once a day, a little at a time as the store opens. Remove the setting to return to the default. `shmem config show` shows the value in effect. | `365d` |
+| `SHMEM_LOG_RETENTION` | How long the store keeps its log rows (the read, retrieval, hook-run and session records `shmem stats` and the status line summarize): a number of days, weeks or hours (`365d`, `12w`, `48h`), or `forever`. Older rows are pruned at most once a day, a little at a time as the store opens. Remove the setting to return to the default. `shmem config show` shows the value in effect. | `365d` |
+| `SHMEM_STATUSLINE_COLOR` | `off` prints `shmem statusline` without colour (as does `NO_COLOR`). | on |
 
 **Project resolution order** (used by all CLI commands and hooks):
 

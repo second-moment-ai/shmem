@@ -28,7 +28,8 @@ func init() {
 // callerOf is the caller an MCP request authenticated as.
 func callerOf(request *mcp.CallToolRequest) ops.Caller {
 	scope := scopeFromRequest(request)
-	return ops.Caller{User: scope.User, Root: scope.Root, Agent: callerFromRequest(request).Agent}
+	return ops.Caller{User: scope.User, Root: scope.Root, Agent: callerFromRequest(request).Agent,
+		Session: clientSession(clientOf(request))}
 }
 
 // scopeOf is a caller's request scope.
@@ -277,11 +278,12 @@ var toolOperations = map[string][]string{
 }
 
 // mcpOnlyTools are tools with no HTTP counterpart, and why: plumbing
-// between a machine and its server, or a setting of the machine itself.
+// between a machine and its server, a bulk write, or a setting of the
+// machine itself.
 var mcpOnlyTools = map[string]string{
 	"add_membership":         "sync: a replica pushes a fact's memberships",
 	"remove_membership":      "sync: a replica pushes a fact's removal from a project",
-	"add_memory_batch":       "sync: a replica pushes queued facts in bulk",
+	"add_memory_batch":       "bulk write; sync pushes from clients older than replicate_memory_batch",
 	"get_facts":              "sync: a replica pulls facts by id",
 	"list_facts_since":       "sync: a replica pulls new facts",
 	"list_memberships_since": "sync: a replica pulls membership changes",

@@ -114,8 +114,6 @@ func TestHookRunsRecordSkipReasons(t *testing.T) {
 		{"injected", newHookUserMessageCmd, map[string]any{"prompt": "<system-reminder>x</system-reminder>", "session_id": "s1", "cwd": cwd}, nil, "injected"},
 		{"short reply", newHookResponseCmd, map[string]any{"last_assistant_message": "ok", "session_id": "s1", "cwd": cwd}, nil, "short"},
 		{"incognito", newHookUserMessageCmd, map[string]any{"prompt": "remember the plan", "session_id": "s1", "cwd": cwd}, map[string]string{"SHMEM_INCOGNITO": "1"}, "incognito"},
-		{"shmem query", newHookToolUseCmd, map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "shmem ask \"what did we decide about pagination?\""}, "tool_response": map[string]any{"stdout": "Cursor pagination."}, "tool_use_id": "toolu_q", "session_id": "s1", "cwd": cwd}, nil, "shmem_query"},
-		{"shmem query by path", newHookToolUseCmd, map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": "/usr/local/bin/shmem query \"pagination\""}, "tool_response": map[string]any{"stdout": "Cursor pagination."}, "tool_use_id": "toolu_qp", "session_id": "s1", "cwd": cwd}, nil, "shmem_query"},
 	}
 	for _, c := range cases {
 		for k, v := range c.env {

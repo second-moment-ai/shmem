@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/second-moment-ai/shmem/internal/ignore"
+	"github.com/second-moment-ai/shmem/internal/ignoresync"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 )
@@ -79,7 +80,7 @@ func runIgnoreStatus(ctx context.Context, w io.Writer) error {
 	fmt.Fprintf(w, "  %-18s %s  %s (shmem ignore defaults)\n", "built in", "credential filters", ruleCount(ignore.Effective(ignore.DefaultGlobalRules)))
 	fmt.Fprintln(w)
 
-	st := loadIgnoreSyncState(root)
+	st := ignoresync.LoadState(root)
 	switch {
 	case !signedIn:
 		fmt.Fprintln(w, "Not signed in: these rules apply on this machine only.")

@@ -213,6 +213,8 @@ func runStatus(version string, probe bool) error {
 		fmt.Printf("Capture: %s\n", line)
 	}
 
+	fmt.Printf("Status line: %s\n", statusLineStatus())
+
 	// Env file
 	envPath := config.EnvFilePath()
 	if _, err := os.Stat(envPath); err == nil {
@@ -249,7 +251,7 @@ func runStatus(version string, probe bool) error {
 		fmt.Println("\nRun 'shmem install' to add them.")
 	default:
 		fmt.Println("Setup: no agent connected")
-		fmt.Println("\nInstall Claude Code, Codex, Antigravity, Grok Build or OpenCode, then run 'shmem install'.")
+		fmt.Println("\nInstall Claude Code, Codex, Antigravity, Grok Build or OpenCode, then run 'shmem install' (from Muse: 'shmem install --for muse').")
 	}
 
 	return nil
@@ -307,7 +309,7 @@ func runPlainStatus(version string, probe bool) error {
 		setupHelp = "Run 'shmem install' to add them."
 	default:
 		setup = "no agent connected"
-		setupHelp = "Install Claude Code, Codex, Gemini CLI or OpenCode, then run 'shmem install'."
+		setupHelp = "Install Claude Code, Codex, Antigravity or OpenCode, then run 'shmem install' (from Muse: 'shmem install --for muse')."
 	}
 	fmt.Printf("%-9s%s\n", "Setup:", setup)
 
@@ -432,6 +434,9 @@ func connectedAgents(claudeHooks, claudeMCP bool) []string {
 	}
 	if dir := openCodeConfigDir(); dir != "" && fileMentions(filepath.Join(dir, "opencode.json"), "shmem") {
 		out = append(out, "OpenCode")
+	}
+	if museConfigured() {
+		out = append(out, "Muse")
 	}
 	return out
 }

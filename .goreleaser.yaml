@@ -106,8 +106,10 @@ release:
   # GoReleaser skips it; a path that doesn't exist is an error.
   extra_files:
     - glob: '{{ envOrDefault "DOCS_BUNDLE" "" }}'
-  # The release body is a fixed install pointer. It is deliberately NOT a
-  # commit log — see the `changelog` block below.
+  # The body GoReleaser publishes is a fixed install pointer. It is
+  # deliberately NOT a commit log — see the `changelog` block below. The
+  # release's notes are written by hand and set on the published release
+  # afterwards.
   header: |
     Install or upgrade:
 
@@ -131,9 +133,10 @@ release:
 # unauthenticated GET /health endpoint reports the running version, so the
 # two together let anyone map a live deploy to its known advisories.
 #
-# Do not re-enable this to "just show users what changed." A public changelog
-# is a deliberately-written artifact gated on public launch, the same policy
-# CHANGELOG.md follows (see docs/generate.go).
+# Do not re-enable this to "just show users what changed." What changed is
+# told in each release's notes, which a maintainer writes for users and sets
+# on the published release (its title and notes stay editable; its tag and
+# assets do not). A generated log is not a substitute for them.
 changelog:
   disable: true
 

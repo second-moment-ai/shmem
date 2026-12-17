@@ -11,6 +11,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -125,6 +126,15 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 		if err != nil {
 			return err
 		}
+		// A read never reaches another account (readfact.Shareable).
+		// Sharing clients refuse one before sending it; this holds for
+		// any other caller. A new fact is judged by its payload here; an
+		// existing one only after the possession and ownership checks
+		// below, so the refusal tells nobody but the fact's owner that
+		// it is a read.
+		if scope.CrossUser && fact == nil && payload != nil && !readfact.Shareable(readfact.LabelCapture(payload.Metadata, payload.Content)) {
+			return errReadNotShared(factID)
+		}
 		if fact != nil && scope.CrossUser {
 			// Proof of possession: attaching an EXISTING fact by bare
 			// id would convert a write grant on one project into read
@@ -156,6 +166,9 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 				}
 				return fmt.Errorf("%w: fact %s isn't yours to share here", permissions.ErrPermissionDenied, factID)
 			}
+			if !readfact.Shareable(fact.Metadata) {
+				return errReadNotShared(factID)
+			}
 		}
 		if fact == nil {
 			if payload == nil {
@@ -169,14 +182,18 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 			}
 			// Replica marker: bytes that are someone else's fact are
 			// refcounted by membership in this root. Stamped
-			// server-side; a client-sent "via" is discarded.
+			// server-side: the keys the server storing a fact sets
+			// itself (types.ServerOnlyMetaKey: "via", and the identity
+			// keys, which a sharing client never puts in metadata) are
+			// dropped from the payload, as on every other write, and so
+			// is the replica claim once ownFactPayload has read it.
 			// Someone else's fact keeps only what may cross accounts
-			// (store.Travels); the sharing client sends no more, and
+			// (store.TravelsEntry); the sharing client sends no more, and
 			// this covers clients that predate the allowlist.
 			own := ownFactPayload(scope, payload)
 			meta := make(map[string]string, len(payload.Metadata)+1)
 			for k, v := range payload.Metadata {
-				if k == store.ViaKey || k == store.ReplicaClaimKey || (!own && !store.Travels(k)) {
+				if types.ServerOnlyMetaKey(k) || k == store.ReplicaClaimKey || (!own && !store.TravelsEntry(k, v)) {
 					continue
 				}
 				meta[k] = v
@@ -324,21 +341,84 @@ func ListMembershipsSinceSrv(l llm.LLM, scope RequestScope, since string, limit 
 	// them forever). has_more is conservative — a full page means there
 	// may be more; the worst case is one extra empty pull, never lost
 	// rows.
-	rows, err := memDB.Store.MembershipsSince(cutoff, limit, scope.Project)
-	if err != nil {
-		return out, err
+	//
+	// Read facts never reach another account (readfact.Shareable): for a
+	// cross-user caller their rows are left out, and the total leaves
+	// them out too, so a reader holding rows for reads from before finds
+	// its copy larger than the server's and reconciles them away. Clients
+	// advance their cursor from the last row they are given and stop at
+	// an empty page, so a page is never returned empty while has_more is
+	// set: past rows left out, the next full page is read, until rows
+	// remain or the feed ends. has_more comes from the last page read;
+	// NextSince from the last row returned, so it tells nobody when a
+	// left-out read was placed (a client resuming there reads past the
+	// left-out rows again, and still moves on).
+	var kept []store.Membership
+	from := cutoff
+	for {
+		rows, err := memDB.Store.MembershipsSince(from, limit, scope.Project)
+		if err != nil {
+			return out, err
+		}
+		out.HasMore = len(rows) >= limit
+		if len(rows) > 0 {
+			from = rows[len(rows)-1].TS
+		}
+		if scope.CrossUser {
+			if rows, err = withoutReads(memDB.Store, rows); err != nil {
+				return out, err
+			}
+		}
+		kept = append(kept, rows...)
+		if !out.HasMore || len(kept) > 0 {
+			break
+		}
 	}
-	out.Memberships = rows
-	out.HasMore = limit > 0 && len(rows) >= limit
-	if scope.Project != "" {
-		total, err := memDB.Store.MembershipCount(scope.Project)
+	out.Memberships = kept
+	if len(kept) > 0 {
+		out.NextSince = kept[len(kept)-1].TS.Format(time.RFC3339Nano)
+	}
+	// The total is checked against the client's copy once the stream is
+	// read, so a reader in another account is told it on the last page
+	// only. Leaving out reads makes it a scan of the project's facts,
+	// which SharedMembershipCount caches until the memberships change.
+	if scope.Project != "" && (!scope.CrossUser || !out.HasMore) {
+		count := memDB.Store.MembershipCount
+		if scope.CrossUser {
+			count = memDB.Store.SharedMembershipCount
+		}
+		total, err := count(scope.Project)
 		if err != nil {
 			return out, err
 		}
 		out.ProjectTotal = &total
 	}
-	if len(rows) > 0 {
-		out.NextSince = rows[len(rows)-1].TS.Format(time.RFC3339Nano)
+	return out, nil
+}
+
+// errReadNotShared is add_membership's refusal of a read fact.
+func errReadNotShared(factID string) error {
+	return fmt.Errorf("%w: fact %s is a read, and reads are not shared", permissions.ErrPermissionDenied, factID)
+}
+
+// withoutReads returns rows less those whose fact is a read.
+func withoutReads(st *store.FactStore, rows []store.Membership) ([]store.Membership, error) {
+	if len(rows) == 0 {
+		return rows, nil
+	}
+	ids := make([]types.FactID, len(rows))
+	for i, m := range rows {
+		ids[i] = m.FactID
+	}
+	reads, err := st.ReadFactIDs(ids)
+	if err != nil || len(reads) == 0 {
+		return rows, err
+	}
+	out := make([]store.Membership, 0, len(rows)-len(reads))
+	for _, m := range rows {
+		if !reads[m.FactID] {
+			out = append(out, m)
+		}
 	}
 	return out, nil
 }
@@ -388,26 +468,41 @@ func GetFactsSrv(l llm.LLM, scope RequestScope, factIDs []string) (GetFactsOutpu
 		return out, err
 	}
 	if scope.CrossUser {
-		fenceForAudience(facts, scope.Project)
+		// A read is refused as a fact outside the project is, so the
+		// answer doesn't tell the reader that one is there.
+		for _, f := range facts {
+			if !readfact.Shareable(f.Metadata) {
+				return out, fmt.Errorf("%w: %s is not in project %q", permissions.ErrPermissionDenied, f.ID, scope.Project)
+			}
+		}
+		facts = fenceForAudience(facts, scope.Project)
 	}
 	out.Facts = facts
 	return out, nil
 }
 
 // fenceForAudience rewrites facts read across users so the reader sees
-// only what the grant covers. Metadata is cut to audience-safe keys:
+// only what the grant covers, and returns them. Read facts are left out:
+// they never reach another account (readfact.Shareable), even when a
+// project they belong to is shared. Metadata is cut to audience-safe keys:
 // provenance (distilled_from), sync internals (dedup_key, via), and
 // other private markers stay author-side. Allowlist, not blocklist.
 // Project is fenced to the granted project too: the computed value is
 // the fact's OLDEST membership across ALL projects, which would
 // otherwise leak the name of another (possibly private) project the
 // fact also belongs to.
-func fenceForAudience(facts []types.Fact, project string) {
-	for i := range facts {
-		facts[i].Metadata = audienceMetadata(facts[i].Metadata)
-		facts[i].DedupKey = ""
-		facts[i].Project = project
+func fenceForAudience(facts []types.Fact, project string) []types.Fact {
+	out := facts[:0]
+	for _, f := range facts {
+		if !readfact.Shareable(f.Metadata) {
+			continue
+		}
+		f.Metadata = audienceMetadata(f.Metadata)
+		f.DedupKey = ""
+		f.Project = project
+		out = append(out, f)
 	}
+	return out
 }
 
 // audienceMetadata filters fact metadata down to the keys a cross-user
@@ -451,6 +546,28 @@ func addMembershipTools(server *mcp.Server, l llm.LLM) {
 			scope.Project = input.Project
 			if err := checkPermission(&scope, permissions.PermWrite); err != nil {
 				return nil, nil, err
+			}
+			// A payload replicates a fact its sender stores, with the
+			// metadata it was stored with, shmem's reserved keys included
+			// (a read's label). Sharing clients send it only to a hosted
+			// server, as sync does (see tools_replicate.go): there a write
+			// into another account's root keeps only what may cross
+			// accounts (store.TravelsEntry). On a local stdio server the
+			// caller is an agent, to which the metadata key registry
+			// applies (types.CheckClientMeta). Its author and owner are
+			// stamped as add_memory stamps them, from this process's
+			// identity and the client's agent label: an agent can't
+			// write a fact in someone else's name. The owner is left to
+			// the store, which takes the author as it does for
+			// add_memory.
+			if input.Fact != nil && stdioTransport.Load() {
+				checked, err := types.CheckClientMeta(input.Fact.Metadata)
+				if err != nil {
+					return nil, nil, fmt.Errorf("fact: %w", err)
+				}
+				input.Fact.Metadata = checked
+				id := callerFromRequest(request)
+				input.Fact.CallerUser, input.Fact.CallerAgent, input.Fact.OwnerUser = id.User, id.Agent, ""
 			}
 			result, err := AddMembershipSrv(l, scope, input.FactID, scope.Project, input.Fact)
 			if err != nil {

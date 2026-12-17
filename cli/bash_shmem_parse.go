@@ -155,11 +155,27 @@ func isDigits(s string) bool {
 // commands need one). A command with no invocation (the words only
 // quoted, say) yields none.
 func bashReadQueries(command string) []string {
+	var out []string
+	for _, r := range bashReads(command) {
+		out = append(out, r.query)
+	}
+	return out
+}
+
+// bashRead is one `shmem ask` / `shmem query` invocation in a shell
+// command: its subcommand ("ask" or "query"; "" when the command could
+// not be tokenized) and its query as bashReadQueries gives it.
+type bashRead struct {
+	sub, query string
+}
+
+// bashReads is bashReadQueries with each invocation's subcommand.
+func bashReads(command string) []bashRead {
 	segs, ok := shellSegments(command)
 	if !ok {
-		return []string{""}
+		return []bashRead{{}}
 	}
-	var out []string
+	var out []bashRead
 	for _, seg := range segs {
 		for i := 0; i+1 < len(seg); i++ {
 			if filepath.Base(seg[i].text) != "shmem" || seg[i].expanded {
@@ -170,7 +186,7 @@ func bashReadQueries(command string) []string {
 				continue
 			}
 			if q, read := parseReadArgs(sub, seg[i+2:]); read {
-				out = append(out, q)
+				out = append(out, bashRead{sub: sub, query: q})
 			}
 			break
 		}

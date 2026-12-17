@@ -64,7 +64,7 @@ from the act of sharing into it.
 | `shmem share <ids> [--to <target>]` | Adds memberships placing the facts in the target. A span of ids shares together and is remembered as a span. |
 | `shmem share --since 2h [--about topic]` | Distills a window of your captures into ONE new fact, a step-by-step record of what happened in reported speech (`User asked…`, `Agent ran…`; provenance stays private), and shares that. |
 | `shmem share <id> --edit` | Opens $EDITOR; the saved revision is minted as a new fact and that is what ships. |
-| `shmem share --amend <id>` | Retract-and-replace: unshares the fact from every space it's in, opens $EDITOR, mints the revision, shares it to the same spaces. |
+| `shmem share --amend <id>` | Retract-and-replace: unshares the fact from every space it's in, opens $EDITOR, mints the revision, shares it to the same spaces. A fact that reached its spaces only as copies (redacted, edited, narrated) isn't amended itself: the command lists each copy with the command that amends it. |
 | `shmem share show <id>` | Live visibility: which audience-bearing spaces hold the fact, joined with each project's grants. Computed from memberships, never replayed from history. |
 | `shmem share link <id> [--to <target>]` | Links that open a shared fact for the people it reached, one per target (see [Linking to a shared fact](#linking-to-a-shared-fact)). With `--to`, just that target's URL, ready to paste into Slack or any chat. `--mrkdwn` prints `<link\|title>` for messages sent through Slack's API. |
 | `shmem unshare <id>` | Removes the membership. Retracts the whole span by default (`--only` for one fact); `--from` picks a space, `--everywhere` retracts from all. Warns when other granted spaces still hold the fact. |
@@ -89,15 +89,20 @@ Your **private ledger** (`shares.db`, in your account on the server and
 never replicated) keeps snippets, provenance, and your discard and
 forget decisions.
 
-A shared fact carries only the metadata that says what it is: the
-space log's ids and counts, a title, and an imported record's own
-fields (repository, number, type, url, state, author, labels,
-reviewers), plus any key whose name starts with `shared.`. How you
-captured it stays with you: session and import bookkeeping, capture
+A shared fact carries only the metadata that says what it is: its
+`kind`, the space log's ids and counts, a title, and an imported
+record's own fields (repository, number, type, url, state, author,
+labels, reviewers), plus any key whose name starts with `shared.`. How
+you captured it stays with you: session and import bookkeeping, capture
 stamps (`stamp_*`), what a distilled fact was made from, the share
-filters' redaction mark, local markers, and any other key you set. The
-same allowlist applies to a fact written straight into someone else's
-project and to what a reader in another account sees.
+filters' redaction mark, local markers, and any other key you set.
+A read (a fact labelled `kind: read`, shmem's record of an agent asking
+it for memory) is never shared: its answer can quote what others shared
+with you, and the label itself never crosses to another account. The same allowlist applies to a fact written straight
+into someone else's project and to what a reader in another account
+sees. shmem keeps the list in one registry of the metadata keys it uses
+(see [Metadata filters](../mcp-server/#metadata-filters) for which keys
+a write may set).
 
 To give your audience a key of your own, name it under `shared.`: a
 fact written with `{"shared.branch": "release-2"}` carries it to every
@@ -142,16 +147,17 @@ never syncs from anywhere.
 ## Where a share came from
 
 What a share was made from is the sharer's alone. A distilled share
-records its source facts (`distilled_from`), and a copy that share
-filters redacted is tied to its original in the ledger; neither travels
-with the share, so readers see the shared fact and who shared it, never
-its sources.
+records its source facts (`distilled_from`), an edited copy (`--edit`,
+`--amend`, or `share_facts` with `edited_content`) names the fact it
+revises (`edited_from`), and a copy that share filters redacted is tied
+to its original in the ledger; none of it travels with the share, so
+readers see the shared fact and who shared it, never its sources.
 
 The sharer sees them. On the dashboard's Sharing tab, each shared fact
 and nomination has a **sources** list, shaped like the Sources under an
 `ask` answer: a fact shared as written is its own source, a distilled
-one lists the facts it was written from, a redacted copy names its
-original. Clicking a source opens it in full, and every fact id on the
+one lists the facts it was written from, a redacted or edited copy
+names its original. Clicking a source opens it in full, and every fact id on the
 tab links to the fact's page (`#/fact/<id>`), which for a distilled
 fact lists its sources too. Sources are your own facts, so they reach
 each of your machines through the normal sync, and deletes do too: a
@@ -172,15 +178,23 @@ that opens it for the people it was shared with and for nobody else.
 A link names the fact that **shipped**, not necessarily the one you
 shared. A fact that ships exactly as written keeps its id, but a share
 that rewrites it places a new fact in its place: a redaction, a tool
-call with its output left out, paths rewritten to `~`, or narration. A
-fact shared to two targets can become two new facts. Your teammates hold
-only what shipped, and nothing they receive points back to your
-original, so a link to the original would open for you alone. That is
-why there is one link per target, each naming what that target got.
+call with its output left out, paths rewritten to `~`, narration, or
+your own edit (`--edit`, `--amend`). A fact shared to two targets can
+become two new facts. Your teammates hold only what shipped, and nothing
+they receive points back to your original, so a link to the original
+would open for you alone. That is why there is one link per target, each
+naming what that target got.
 
-Links follow the share. Unsharing a fact retires its links, and so does
-`--amend`, which shares a new fact in its place. Re-sharing a redacted
-fact mints a new copy with a new link.
+Each link says how the fact got there (`form` in `permalinks`:
+`unchanged`, `redacted`, `edited`, `narrated` or `distilled`), and
+`shmem share show` labels a copy's link with it ("link for team (edited
+copy)").
+
+Links follow the share. Unsharing a fact, or the copy that stands in for
+it, retires its links. `--amend` shares a new fact in its place, so the
+link moves to the revision, and amending a copy (edited or redacted)
+still links from your original. Re-sharing a redacted fact, or editing a fact again,
+mints a new copy with a new link.
 
 **Opening a link.** In a terminal signed in to the server,
 `shmem share show <link>` takes the link in place of the id, and an
@@ -304,7 +318,11 @@ still hold the fact, and `--everywhere` retracts from all of them.
    then your global rules and shmem's built-in credential rules. A
    redact/substitute hit mints the cleaned content as a new private fact
    and ships that — every shared fact is byte-identical to a fact in
-   your store. A drop hit blocks the share loudly.
+   your store. A drop hit blocks the share loudly. The filters run on
+   your server, with your account's copy of the rules: a share from this
+   machine first sends any edits you've made to your `.shmemignore`
+   files here, and stops if it can't (see
+   [.shmemignore](../shmemignore/)).
 3. **The ledger**: every act — shares, unshares, grants, discards, forgets — in an
    append-only private record.
 

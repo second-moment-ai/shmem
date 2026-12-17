@@ -1,0 +1,11 @@
+id: custom.shmem
+title: shmem
+description: >-
+  The user's long-term memory across their coding agents and this chat:
+  past work, decisions, and projects teammates share with them. Ask it
+  before answering anything about earlier work you can't see here.
+include_in_prompt: true
+aliases:
+  - shmem
+  - memory
+  - long-term memory

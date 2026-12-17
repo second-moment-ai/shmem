@@ -22,6 +22,9 @@ type AuthorSample struct {
 	// Meta, when set, restricts the sample to facts whose metadata matches,
 	// before the spread is taken, so a narrow filter still fills it.
 	Meta types.MetaFilter
+	// Exclude, when set, leaves out the facts it matches (see
+	// TimeWindow.Exclude), also before the spread is taken.
+	Exclude types.MetaFilter
 }
 
 // SampleByAuthor returns up to q.N facts authored or owned by any of
@@ -67,6 +70,11 @@ func (s *FactStore) SampleByAuthor(q AuthorSample) ([]types.Fact, error) {
 	}
 	if !q.Meta.IsZero() {
 		cond, metaArgs := q.Meta.SQL("metadata")
+		conditions = append(conditions, cond)
+		args = append(args, metaArgs...)
+	}
+	if !q.Exclude.IsZero() {
+		cond, metaArgs := q.Exclude.NotSQL("metadata")
 		conditions = append(conditions, cond)
 		args = append(args, metaArgs...)
 	}
