@@ -1,23 +1,32 @@
-// Package readfact decides which facts are reads: an agent asking shmem
-// for memory. It holds the label that marks them, the rule recall and ask
-// apply to it, and the check that recognises a read in captured content.
+// Package readfact decides which captured facts are reads: an agent asking
+// shmem for memory. It holds the one rule every capture path applies (the
+// capture hook for MCP tool calls and shell commands, and the gateway), and
+// the label the rule puts on the facts it matches.
 //
 // # The rule
 //
-// A read is labelled shmem_kind=read. Recall and ask leave out facts
-// labelled shmem_kind=read unless the caller filters for them (metadata
+// A read is stored like any other capture, labelled shmem_kind=read. It
+// is never skipped. Recall and ask leave out facts labelled
+// shmem_kind=read unless the caller filters for them (metadata
 // {"shmem_kind": "read"}), so a read never competes with the facts it was
 // answered from.
 //
 // Why: stored unlabelled, reads rank highly for later questions on the same
 // topic, and recall answers "the user asked about X" or returns an answer
 // frozen at capture time instead of the facts about X (corpus
-// self-pollution). Labelled, they stay out of the way and remain
-// answerable on purpose: "when did I last ask about X?".
+// self-pollution). Skipping them avoids that but loses the record of what
+// was asked and what shmem answered. Labelled, they stay out of the way and
+// remain answerable on purpose: "when did I last ask about X?".
 //
-// The label is under a shmem_ key (see types.ReservedMetaPrefix), not a
-// key a user or agent may write: a user's own fact tagged kind=read is
-// theirs, and recall returns it like any other.
+// A read captured from Claude Code also sits in its session's message tree
+// (types.MetaToolUseID, types.MetaParentFactID): following parent_fact_id
+// up to the nearest user fact gives the prompt the read served. With
+// shmem_read_query and shmem_read_returned below, that links the prompt,
+// the query shmem was given, and what it returned, with no key of the
+// read's own.
+//
+// The label and the keys beside it are reserved in the metadata key
+// registry (types/metakeys.go), so a user or agent may not write them.
 //
 // Read facts sync to their owner's own account but are never shared to a
 // team: a read's result can quote facts that were shared with the reader,
@@ -35,7 +44,7 @@ import (
 // Key is the metadata key the label lives under; Kind is its value on a
 // read fact.
 const (
-	Key  = types.ReservedMetaPrefix + "kind"
+	Key  = "shmem_kind"
 	Kind = "read"
 )
 
@@ -52,6 +61,27 @@ func Excluded(meta types.MetaFilter) types.MetaFilter {
 	return types.MetaFilter{Key: {Kind}}
 }
 
+// Metadata a capture path adds to a read fact beside the label, where it
+// knows them, so the fact says where it came from. Like session_id they
+// are capture bookkeeping: they sync to the owner's own account and stay
+// with the author when a fact is shared (internal/store's crossuser.go
+// lists what travels, and they are not on it).
+const (
+	// KeyTool names the read: ask_memory, recall_memory, shmem ask or
+	// shmem query.
+	KeyTool = "shmem_read_tool"
+	// KeyQuery is the question or query the read was given.
+	KeyQuery = "shmem_read_query"
+	// KeyReturned lists the ids of the facts the read returned, comma
+	// separated, at most MaxReturned of them.
+	KeyReturned = "shmem_read_returned"
+)
+
+// MaxReturned caps the ids KeyReturned lists. An ask can consult a few
+// hundred facts; the first fifty (cited ones first, where known) say
+// what it drew on without a metadata value the size of a fact.
+const MaxReturned = 50
+
 // readTools are shmem's MCP tools that return memory.
 var readTools = []string{"ask_memory", "recall_memory"}
 
@@ -65,6 +95,38 @@ func ToolName(name string) string {
 		}
 	}
 	return ""
+}
+
+// factIDPattern matches a fact id (a UUID).
+var factIDPattern = regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
+
+// IDsIn returns the distinct fact ids that appear in text, in order of
+// first appearance, at most MaxReturned: what a read's own output names
+// (ask_memory's Sources, `shmem query`'s result lines).
+func IDsIn(text string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, id := range factIDPattern.FindAllString(text, -1) {
+		id = strings.ToLower(id)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+		if len(out) == MaxReturned {
+			break
+		}
+	}
+	return out
+}
+
+// JoinIDs renders ids as KeyReturned's value: comma separated, at most
+// MaxReturned, "" for none.
+func JoinIDs(ids []string) string {
+	if len(ids) > MaxReturned {
+		ids = ids[:MaxReturned]
+	}
+	return strings.Join(ids, ",")
 }
 
 // IsRead reports whether a fact's metadata carries the read label.
@@ -90,8 +152,8 @@ func IsReadTool(name string) bool { return ToolName(name) != "" }
 // tool capture ("[Bash] …"; see shellTools) whose command line runs
 // `shmem ask` or `shmem query`. Only these tool-capture shapes count:
 // prose that starts with `shmem ask` is a note about shmem, which may be
-// shared like any other (the hook's own skip, IsShellReadCapture, still
-// covers a typed command).
+// shared like any other (the capture hook still counts a typed command:
+// IsTypedRead).
 func IsReadCapture(content string) bool {
 	s := strings.TrimSpace(content)
 	if rest, ok := strings.CutPrefix(s, "["); ok {
@@ -113,9 +175,84 @@ func IsReadCapture(content string) bool {
 	return false
 }
 
-// IsShellReadCapture reports whether content is a capture of a `shmem ask`
-// or `shmem query` command (see isShmemQueryInvocation).
-func IsShellReadCapture(content string) bool { return isShmemQueryInvocation(content) }
+// IsShmemToolCapture reports whether captured content records a call of
+// any shmem memory tool, not only a read: a read (IsReadCapture), an MCP
+// capture of a shmem server tool ("[mcp__shmem__get_facts] {…}"), or a
+// shell capture whose first command runs the shmem program, with any
+// subcommand (`shmem stats`, `shmem recall x`). Their output repeats
+// stored facts, so whoever weighs what an agent did on its own (uptake)
+// leaves them out; it is not a read label, which stays narrower.
+func IsShmemToolCapture(content string) bool {
+	if IsReadCapture(content) {
+		return true
+	}
+	s := strings.TrimSpace(content)
+	if rest, ok := strings.CutPrefix(s, "["); ok {
+		if end := strings.IndexByte(rest, ']'); end > 0 && isShmemMCPTool(rest[:end], rest[end+1:]) {
+			return true
+		}
+	}
+	cmd, ok := cutShellTool(s)
+	if !ok {
+		return false
+	}
+	if i := strings.IndexByte(cmd, '\n'); i >= 0 {
+		cmd = cmd[:i]
+	}
+	return firstIsShmem(cmd, 2)
+}
+
+// isShmemMCPTool reports whether a capture's bracketed tool name (and,
+// for Cline, the text after it) names a tool of a shmem MCP server,
+// however the harness spells the server: mcp__<server>__<tool> with
+// "shmem" in the server name (mcp__shmem__, a plugin's
+// mcp__plugin_shmem_shmem__, a claude.ai connector's
+// mcp__claude_ai_shmem__), a gateway's shmem_<tool>, or Cline's
+// "[use_mcp_tool] <server>/<tool>".
+func isShmemMCPTool(tool, after string) bool {
+	if rest, ok := strings.CutPrefix(tool, "mcp__"); ok {
+		server, _, found := strings.Cut(rest, "__")
+		return found && strings.Contains(strings.ToLower(server), "shmem")
+	}
+	if strings.HasPrefix(tool, "shmem_") {
+		return true
+	}
+	if tool == "use_mcp_tool" {
+		call, _, _ := strings.Cut(strings.TrimSpace(after), " ")
+		server, _, found := strings.Cut(call, "/")
+		return found && strings.Contains(strings.ToLower(server), "shmem")
+	}
+	return false
+}
+
+// firstIsShmem reports whether the first command on line, after any cd
+// or pushd into a directory, runs the shmem program, looking depth
+// levels into a script handed to a shell.
+func firstIsShmem(line string, depth int) bool {
+	cmds := shellCommands(line)
+	c := cmds[0]
+	for i := 0; i+1 < len(cmds); i++ {
+		prog, _, ok := cutShellWord(c + " ")
+		if !ok || (prog != "cd" && prog != "pushd") {
+			break
+		}
+		c = cmds[i+1]
+	}
+	if prog, _, ok := cutShellWord(skipRunners(c) + " "); ok && isShmemProgram(prog) {
+		return true
+	}
+	if script := unwrapShell(c); depth > 0 && script != c {
+		return firstIsShmem(script, depth-1)
+	}
+	return false
+}
+
+// IsTypedRead reports whether a prompt or reply the capture hook is
+// storing starts with a `shmem ask` or `shmem query` command, or is a
+// shell capture of one. The hook labels these as reads where they are
+// typed or run; stored prose that merely starts with the command is a
+// note about shmem, which IsReadCapture does not count.
+func IsTypedRead(content string) bool { return isShmemQueryInvocation(content) }
 
 // isShmemQueryInvocation reports whether content is a capture of a
 // `shmem ask` or `shmem query` command.

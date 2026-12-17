@@ -132,7 +132,7 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 		// existing one only after the possession and ownership checks
 		// below, so the refusal tells nobody but the fact's owner that
 		// it is a read.
-		if scope.CrossUser && fact == nil && payload != nil && !readfact.Shareable(payload.Metadata, payload.Content) {
+		if scope.CrossUser && fact == nil && payload != nil && !readfact.Shareable(readfact.LabelCapture(payload.Metadata, payload.Content)) {
 			return errReadNotShared(factID)
 		}
 		if fact != nil && scope.CrossUser {
@@ -166,7 +166,7 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 				}
 				return fmt.Errorf("%w: fact %s isn't yours to share here", permissions.ErrPermissionDenied, factID)
 			}
-			if !readfact.Shareable(fact.Metadata, fact.Content) {
+			if !readfact.Shareable(fact.Metadata) {
 				return errReadNotShared(factID)
 			}
 		}
@@ -182,14 +182,18 @@ func AddMembershipSrv(l llm.LLM, scope RequestScope, factID, project string, pay
 			}
 			// Replica marker: bytes that are someone else's fact are
 			// refcounted by membership in this root. Stamped
-			// server-side; a client-sent "via" is discarded.
+			// server-side: the keys the server storing a fact sets
+			// itself (types.ServerOnlyMetaKey: "via", and the identity
+			// keys, which a sharing client never puts in metadata) are
+			// dropped from the payload, as on every other write, and so
+			// is the replica claim once ownFactPayload has read it.
 			// Someone else's fact keeps only what may cross accounts
-			// (store.Travels); the sharing client sends no more, and
+			// (store.TravelsEntry); the sharing client sends no more, and
 			// this covers clients that predate the allowlist.
 			own := ownFactPayload(scope, payload)
 			meta := make(map[string]string, len(payload.Metadata)+1)
 			for k, v := range payload.Metadata {
-				if k == store.ViaKey || k == store.ReplicaClaimKey || (!own && !store.Travels(k)) {
+				if types.ServerOnlyMetaKey(k) || k == store.ReplicaClaimKey || (!own && !store.TravelsEntry(k, v)) {
 					continue
 				}
 				meta[k] = v
@@ -467,7 +471,7 @@ func GetFactsSrv(l llm.LLM, scope RequestScope, factIDs []string) (GetFactsOutpu
 		// A read is refused as a fact outside the project is, so the
 		// answer doesn't tell the reader that one is there.
 		for _, f := range facts {
-			if !readfact.Shareable(f.Metadata, f.Content) {
+			if !readfact.Shareable(f.Metadata) {
 				return out, fmt.Errorf("%w: %s is not in project %q", permissions.ErrPermissionDenied, f.ID, scope.Project)
 			}
 		}
@@ -490,7 +494,7 @@ func GetFactsSrv(l llm.LLM, scope RequestScope, factIDs []string) (GetFactsOutpu
 func fenceForAudience(facts []types.Fact, project string) []types.Fact {
 	out := facts[:0]
 	for _, f := range facts {
-		if !readfact.Shareable(f.Metadata, f.Content) {
+		if !readfact.Shareable(f.Metadata) {
 			continue
 		}
 		f.Metadata = audienceMetadata(f.Metadata)
@@ -542,6 +546,28 @@ func addMembershipTools(server *mcp.Server, l llm.LLM) {
 			scope.Project = input.Project
 			if err := checkPermission(&scope, permissions.PermWrite); err != nil {
 				return nil, nil, err
+			}
+			// A payload replicates a fact its sender stores, with the
+			// metadata it was stored with, shmem's reserved keys included
+			// (a read's label). Sharing clients send it only to a hosted
+			// server, as sync does (see tools_replicate.go): there a write
+			// into another account's root keeps only what may cross
+			// accounts (store.TravelsEntry). On a local stdio server the
+			// caller is an agent, to which the metadata key registry
+			// applies (types.CheckClientMeta). Its author and owner are
+			// stamped as add_memory stamps them, from this process's
+			// identity and the client's agent label: an agent can't
+			// write a fact in someone else's name. The owner is left to
+			// the store, which takes the author as it does for
+			// add_memory.
+			if input.Fact != nil && stdioTransport.Load() {
+				checked, err := types.CheckClientMeta(input.Fact.Metadata)
+				if err != nil {
+					return nil, nil, fmt.Errorf("fact: %w", err)
+				}
+				input.Fact.Metadata = checked
+				id := callerFromRequest(request)
+				input.Fact.CallerUser, input.Fact.CallerAgent, input.Fact.OwnerUser = id.User, id.Agent, ""
 			}
 			result, err := AddMembershipSrv(l, scope, input.FactID, scope.Project, input.Fact)
 			if err != nil {

@@ -13,7 +13,6 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/projects"
-	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -26,7 +25,9 @@ import (
 // (owner_user, caller_user, caller_agent, project, dedup_key) are not read:
 // whoever imports a snapshot owns what they import, and --project decides
 // where it lands. Metadata keys holding the exporting store's local state
-// are dropped too (see snapshotLocalKeys).
+// are dropped too (see snapshotLocalKeys), as are the keys shmem stamps
+// itself (types.StampedMetaKey). The provenance stamps (stamp_*) describe
+// the fact, not the exporting store, so they are kept.
 type snapshotRecord struct {
 	ID        string                     `json:"id"`
 	Content   string                     `json:"content"`
@@ -182,7 +183,7 @@ func parseSnapshot(r io.Reader, now time.Time) ([]types.Fact, snapshotStats, err
 			continue
 		}
 		meta := snapshotMetadata(rec.Metadata)
-		if meta["kind"] == "share-event" {
+		if meta[types.MetaKind] == types.KindShareEvent {
 			stats.bookkeeping++
 			continue
 		}
@@ -216,33 +217,31 @@ func parseSnapshot(r io.Reader, now time.Time) ([]types.Fact, snapshotStats, err
 }
 
 // snapshotLocalKeys are metadata keys that describe the exporting store
-// rather than the fact: replica markers and sync bookkeeping each store
-// stamps for itself, and copies of the identity and placement fields the
-// importer decides. Carried over, a via marker would make the importer's
-// own facts look like someone else's replica (never pushed, shown as
-// foreign).
+// rather than the fact, beyond the stamped keys of the metadata key
+// registry (types.StampedMetaKey: identity, replica markers, dedup and
+// import keys), which snapshotMetadata drops too: the fields an export
+// copies of the fact's identity and placement, which the importer decides.
+// Carried over, a via marker would make the importer's own facts look like
+// someone else's replica (never pushed, shown as foreign). A snapshot is
+// the user's own data, so its provenance stamps (where each fact was
+// captured) and shmem's reserved keys (a distilled fact's sources, the
+// message tree, a read's label) are kept; share events are skipped whole.
 var snapshotLocalKeys = map[string]bool{
-	store.ViaKey:            true,
-	store.ReplicaClaimKey:   true,
-	store.AuthorStampKey:    true,
 	sync.UnsyncedProjectKey: true,
 	"id":                    true,
 	"project":               true,
 	"owner_user":            true,
-	"caller_user":           true,
-	"caller_agent":          true,
-	"dedup_key":             true,
 	"remote_id":             true,
-	importKeyMeta:           true,
 }
 
-// snapshotMetadata keeps a record's string-valued metadata, minus
-// snapshotLocalKeys. Fact metadata is string to string; other values
-// (numbers, objects) are dropped rather than failing the record.
+// snapshotMetadata keeps a record's string-valued metadata, minus the
+// stamped keys and snapshotLocalKeys. Fact metadata is string to string;
+// other values (numbers, objects) are dropped rather than failing the
+// record.
 func snapshotMetadata(raw map[string]json.RawMessage) map[string]string {
 	meta := make(map[string]string, len(raw)+3)
 	for k, v := range raw {
-		if snapshotLocalKeys[k] {
+		if snapshotLocalKeys[k] || types.StampedMetaKey(k) {
 			continue
 		}
 		var s string
