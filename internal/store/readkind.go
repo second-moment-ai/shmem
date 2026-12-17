@@ -151,9 +151,17 @@ func backfillReadKind(db *sql.DB) error {
 // caller's, which the label does not replace (readfact.Label).
 // Metadata that is set but not a JSON object is left alone: the label
 // could not be added to it without losing what it holds.
+//
+// old is a CASE, not an AND of the same tests: SQLite evaluates both
+// sides of an AND that computes a value (a result column, a function's
+// argument), so json_type would run on metadata that is empty or not JSON
+// and fail the batch with "malformed JSON". CASE evaluates a branch only
+// when its test holds.
 const readKindCandidates = `SELECT rowid, content, old FROM (
-	SELECT rowid, content, metadata, IFNULL(json_valid(metadata) AND json_type(metadata) = 'object'
-		AND json_extract(metadata, '$.` + oldReadKey + `') = '` + readfact.Kind + `', 0) AS old
+	SELECT rowid, content, metadata,
+		CASE WHEN json_valid(metadata) AND json_type(metadata) = 'object'
+			THEN IFNULL(json_extract(metadata, '$.` + oldReadKey + `') = '` + readfact.Kind + `', 0)
+			ELSE 0 END AS old
 	FROM facts WHERE rowid > ? AND rowid <= ?)
 	WHERE old OR ((metadata IS NULL OR metadata = '' OR (json_valid(metadata) AND json_type(metadata) = 'object'
 		AND IFNULL(json_extract(metadata, '$.` + readfact.Key + `'), '') = ''))

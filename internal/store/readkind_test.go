@@ -21,36 +21,48 @@ var readKindFacts = []struct {
 	id, content string
 	meta        map[string]string
 	read        bool // labelled by the backfill
+	// raw, when set, replaces the metadata column as stored, for
+	// metadata no write produces today: empty, or not a JSON object.
+	raw *string
 }{
-	{"mcp-ask", "[mcp__shmem__ask_memory] {\"question\":\"what did we decide?\"}\nWe decided to ship.", map[string]string{"session_id": "S"}, true},
-	{"mcp-recall", "[mcp__abc123__recall_memory] {\"query\":\"deploy\"}\n[1] a fact", nil, true},
-	{"gateway", "[shmem_ask_memory] {\"question\":\"q\"}\nanswer", map[string]string{}, true},
-	{"bash-query", "[Bash] cd sub && shmem query deploy\n[1] a fact about deploys", map[string]string{"session_id": "S"}, true},
-	{"bash-exe", "[Bash] C:\\tools\\SHMEM.EXE ask \"why\"\nbecause", nil, true},
+	{"mcp-ask", "[mcp__shmem__ask_memory] {\"question\":\"what did we decide?\"}\nWe decided to ship.", map[string]string{"session_id": "S"}, true, nil},
+	{"mcp-recall", "[mcp__abc123__recall_memory] {\"query\":\"deploy\"}\n[1] a fact", nil, true, nil},
+	{"gateway", "[shmem_ask_memory] {\"question\":\"q\"}\nanswer", map[string]string{}, true, nil},
+	{"bash-query", "[Bash] cd sub && shmem query deploy\n[1] a fact about deploys", map[string]string{"session_id": "S"}, true, nil},
+	{"bash-exe", "[Bash] C:\\tools\\SHMEM.EXE ask \"why\"\nbecause", nil, true, nil},
 	// Stored prose that starts with the command is a note about shmem:
 	// the hook skipped typed commands before reads were labelled.
-	{"prose", "shmem ask what is the plan", nil, false},
+	{"prose", "shmem ask what is the plan", nil, false, nil},
 	// A user's own kind is theirs: the label does not replace it.
-	{"user-kind", "[mcp__shmem__ask_memory] {\"question\":\"q\"}\na", map[string]string{"kind": "note"}, false},
+	{"user-kind", "[mcp__shmem__ask_memory] {\"question\":\"q\"}\na", map[string]string{"kind": "note"}, false, nil},
 	// Cline records an MCP call by server and tool, with no bracket after
 	// the tool, and the server need not be named shmem.
-	{"cline-mcp", "[use_mcp_tool] memory/ask_memory", nil, true},
+	{"cline-mcp", "[use_mcp_tool] memory/ask_memory", nil, true, nil},
 	// Not reads.
-	{"bash-grep", "[Bash] grep -rn shmem src\nsrc/a.go: shmem ask", nil, false},
-	{"mention", "we should make shmem ask faster", nil, false},
-	{"other-tool", "[mcp__shmem__add_memory] {\"content\":\"x\"}", nil, false},
-	{"plain", "the deploy runs on Fridays", map[string]string{"session_id": "S"}, false},
+	{"bash-grep", "[Bash] grep -rn shmem src\nsrc/a.go: shmem ask", nil, false, nil},
+	{"mention", "we should make shmem ask faster", nil, false, nil},
+	{"other-tool", "[mcp__shmem__add_memory] {\"content\":\"x\"}", nil, false, nil},
+	{"plain", "the deploy runs on Fridays", map[string]string{"session_id": "S"}, false, nil},
 	// Labelled by a development build under the earlier key: a read
 	// whatever the content (a typed `shmem ask` the hook labelled, a
 	// gateway read), and the earlier key is taken off.
-	{"old-typed", "shmem ask what is the deploy plan", map[string]string{oldReadKey: "read", "read_tool": "shmem ask"}, true},
-	{"old-mcp", "[mcp__shmem__recall_memory] {\"query\":\"q\"}", map[string]string{oldReadKey: "read", "session_id": "S"}, true},
+	{"old-typed", "shmem ask what is the deploy plan", map[string]string{oldReadKey: "read", "read_tool": "shmem ask"}, true, nil},
+	{"old-mcp", "[mcp__shmem__recall_memory] {\"query\":\"q\"}", map[string]string{oldReadKey: "read", "session_id": "S"}, true, nil},
 	// The earlier key beside a user's kind: the kind is kept, so the fact
 	// is not a read, and the earlier key, which nothing reads, goes.
-	{"old-user-kind", "shmem ask about the reading list", map[string]string{oldReadKey: "read", "kind": "note"}, false},
+	{"old-user-kind", "shmem ask about the reading list", map[string]string{oldReadKey: "read", "kind": "note"}, false, nil},
 	// Another value of the earlier key was never shmem's label.
-	{"old-other", "notes on shmem", map[string]string{oldReadKey: "note"}, false},
+	{"old-other", "notes on shmem", map[string]string{oldReadKey: "note"}, false, nil},
+	// Metadata that is empty, or set but not a JSON object, in the same
+	// batch as the reads: it must not fail the batch. An empty one gets
+	// the label; one that is not an object is left as it was.
+	{"empty-meta", "[mcp__shmem__ask_memory] {\"question\":\"e\"}\ne", nil, true, ptr("")},
+	{"bad-meta", "[mcp__shmem__ask_memory] {\"question\":\"b\"}\nb", nil, false, ptr("not json")},
+	{"array-meta", "[mcp__shmem__recall_memory] {}\nr", nil, false, ptr(`["shmem_kind","read"]`)},
+	{"bad-meta-plain", "the deploy runs on Mondays", nil, false, ptr("{oops")},
 }
+
+func ptr(s string) *string { return &s }
 
 // oldLabelGone reports whether the backfill took the earlier key off
 // fact f, as it should whenever it held the label: want is the metadata
@@ -101,6 +113,21 @@ func storeWithUnlabelledReads(t *testing.T) string {
 			Timestamp: sessionBase.Add(time.Duration(i) * time.Minute), Metadata: f.meta}); err != nil {
 			t.Fatal(err)
 		}
+		raw := f.raw
+		if raw == nil && f.meta[oldReadKey] != "" {
+			// Stored as a development build wrote it, past the
+			// write's own labelling (readfact.LabelCapture).
+			b, err := json.Marshal(f.meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw = ptr(string(b))
+		}
+		if raw != nil {
+			if _, err := s.db.Exec(`UPDATE facts SET metadata = ? WHERE id = ?`, *raw, f.id); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	rescheduleReadKind(t, s)
 	return dir
@@ -144,6 +171,15 @@ func TestReadKindBackfill_LabelsReads(t *testing.T) {
 		}
 		if f.Content != want.content {
 			t.Errorf("%s: content changed", want.id)
+		}
+		if want.raw != nil && !want.read {
+			var stored string
+			if err := s.db.QueryRow(`SELECT IFNULL(metadata, '') FROM facts WHERE id = ?`, want.id).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if stored != *want.raw {
+				t.Errorf("%s: metadata %q became %q, want it left as it was", want.id, *want.raw, stored)
+			}
 		}
 	}
 	if readKindPending(t, s) {
@@ -202,13 +238,16 @@ func TestReadKindBackfill_RunsOnce(t *testing.T) {
 
 // interruptReadKind makes s look like a store whose read-label backfill
 // stopped after the fact with id mid (a busy store, a crash): every fact
-// holds the metadata it was written with, earlier labels included, and
+// holds the metadata it was written with, earlier labels and metadata
+// that is not a JSON object included, and
 // the resume point is mid's rowid.
 func interruptReadKind(t *testing.T, s *FactStore, mid string) {
 	t.Helper()
 	for _, f := range readKindFacts {
 		var meta any
-		if f.meta != nil {
+		if f.raw != nil {
+			meta = *f.raw
+		} else if f.meta != nil {
 			b, err := json.Marshal(f.meta)
 			if err != nil {
 				t.Fatal(err)
