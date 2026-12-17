@@ -883,12 +883,12 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 	return result, err
 }
 
-// BatchAddInput is the request schema for the `add_memory_batch`
-// tool — bulk-insert path used by `shmem push --all` and any
-// future bulk-write client. Amortizes the expensive load-DB /
-// save-DB round trips that dominate per-call latency on the
-// single-add path; on a 14k-fact corpus this turns a ~30-min
-// migration into ~30 seconds.
+// BatchAddInput is the request schema for the `add_memory_batch` and
+// `replicate_memory_batch` tools — the bulk-insert path, which sync
+// (a first upload, `shmem push --all`) reaches through the latter.
+// Amortizes the expensive load-DB / save-DB round trips that dominate
+// per-call latency on the single-add path; on a 14k-fact corpus this
+// turns a ~30-min migration into ~30 seconds.
 type BatchAddInput struct {
 	Facts []BatchAddFact `json:"facts" jsonschema:"Facts to insert in a single transaction"`
 }
@@ -2149,8 +2149,8 @@ type AddInput struct {
 	// fields, …) so the sharing data plane survives replication.
 	// Identity keys are ignored — the server stamps
 	// caller_user/caller_agent from the bearer token. Keys starting with
-	// shmem_ are refused unless the write is a replicated insert (see
-	// opMemoriesAdd).
+	// shmem_ are refused unless the write replicates a stored fact
+	// (replicate_memory; see opMemoriesAdd and legacySyncPush).
 	Metadata map[string]string `json:"metadata,omitempty" jsonschema:"Fact metadata markers; identity keys are server-stamped and ignored; keys starting with shmem_ are reserved for shmem"`
 
 	// AppProject is the Claude app project the agent is working in, as

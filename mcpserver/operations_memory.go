@@ -61,6 +61,9 @@ type mcpCall struct {
 	// ask or recall it made records (nil when the usage log is off).
 	mcp  bool
 	read *usage.Read
+	// replicated marks a write that replicates a fact already stored
+	// (addReplicateTools), whose metadata may carry shmem_ keys.
+	replicated bool
 }
 
 type mcpCallKey struct{}
@@ -160,10 +163,11 @@ var opMemoriesAdd = &ops.Op[AddInput, MemoryResult]{
 			return MemoryResult{}, err
 		}
 		// Keys under shmem_ are shmem's own (see types.ReservedMetaPrefix):
-		// an agent may not write them. A replicated insert (sync pushing
-		// a fact already stored, which carries its dedup_key) brings them
-		// with the fact.
-		if in.DedupKey == "" {
+		// an agent may not write them, with or without a dedup_key. Only
+		// replication (replicate_memory, and older clients' sync pushes;
+		// see legacySyncPush) brings them with the fact it copies. The
+		// HTTP API's POST /v1/memories is never replication.
+		if !mcpCallOf(ctx).replicated {
 			if err := types.CheckClientMetaKeys(in.Metadata); err != nil {
 				return MemoryResult{}, classifyMemory(err)
 			}

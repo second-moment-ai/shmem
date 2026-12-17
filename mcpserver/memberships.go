@@ -543,6 +543,18 @@ func addMembershipTools(server *mcp.Server, l llm.LLM) {
 			if err := checkPermission(&scope, permissions.PermWrite); err != nil {
 				return nil, nil, err
 			}
+			// A payload replicates a fact its sender stores, with the
+			// metadata it was stored with, shmem_ keys included (a read's
+			// label). Sharing clients send it only to a hosted server, as
+			// sync does (see tools_replicate.go): there a write into
+			// another account's root keeps only what may cross accounts
+			// (store.Travels). On a local stdio server the caller is an
+			// agent, which may not set shmem's keys.
+			if input.Fact != nil && stdioTransport.Load() {
+				if err := types.CheckClientMetaKeys(input.Fact.Metadata); err != nil {
+					return nil, nil, fmt.Errorf("fact: %w", err)
+				}
+			}
 			result, err := AddMembershipSrv(l, scope, input.FactID, scope.Project, input.Fact)
 			if err != nil {
 				return nil, nil, err
