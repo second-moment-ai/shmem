@@ -107,7 +107,7 @@ func TestParseSnapshotDropsOnlyStampedKeys(t *testing.T) {
 		t.Fatalf("parse: %v, %d facts", err, len(facts))
 	}
 	m := facts[0].Metadata
-	for _, k := range []string{"via", "replica", "author_stamp", "dedup_key", "caller_user", "caller_agent"} {
+	for _, k := range []string{"via", "replica", "author_stamp", "stamp_repo", "stamp_host", "dedup_key", "caller_user", "caller_agent"} {
 		if _, ok := m[k]; ok {
 			t.Errorf("stamped key %s was carried over: %v", k, m)
 		}
@@ -116,10 +116,7 @@ func TestParseSnapshotDropsOnlyStampedKeys(t *testing.T) {
 		t.Errorf("the export's import key was kept: %v", m)
 	}
 	for k, want := range map[string]string{"capture": "hook", "session_id": "s1", "distilled_from": "a,b",
-		"shmem_kind": "read", "kind": "read", "shmem_version": "0.3.52", "topic": "sync",
-		// Provenance stamps describe the fact, not the exporting store,
-		// and nothing on import stamps them again.
-		"stamp_repo": "github.com/acme/x", "stamp_host": "box"} {
+		"shmem_kind": "read", "kind": "read", "shmem_version": "0.3.52", "topic": "sync"} {
 		if m[k] != want {
 			t.Errorf("metadata[%q] = %q, want %q kept", k, m[k], want)
 		}
