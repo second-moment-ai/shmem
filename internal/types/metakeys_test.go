@@ -170,3 +170,34 @@ func TestMetaRegistryNamesTypesKeys(t *testing.T) {
 		}
 	}
 }
+
+// Every provenance stamp is a free key that stays with its owner: a
+// caller's write and a snapshot keep it (not stamped, not reserved), and
+// it never travels to another account. qa keeps teammates' stamps from
+// the synthesis model by IsStampKey and the wire and audience paths by
+// the registry's travel class, so the two must agree on every stamp.
+func TestStampsAreFreeAndStayHome(t *testing.T) {
+	all := []string{StampRepo, StampBranch, StampDir, StampHost, StampCloud, StampProjectSource, StampAppProject,
+		StampPrefix + "future_key"}
+	meta := map[string]string{}
+	for _, k := range all {
+		meta[k] = "v"
+	}
+	kept, err := CheckClientMeta(meta)
+	if err != nil {
+		t.Fatalf("CheckClientMeta refused stamps: %v", err)
+	}
+	for _, k := range all {
+		e, _ := LookupMetaKey(k)
+		switch {
+		case !IsStampKey(k):
+			t.Errorf("%s: not a stamp key", k)
+		case e.Class != MetaFree || StampedMetaKey(k) || ReservedMetaValue(k, "v"):
+			t.Errorf("%s: class %d, want free", k, e.Class)
+		case MetaTravelOf(k, "v") != TravelHome:
+			t.Errorf("%s: travels to other accounts; stamps stay with their owner", k)
+		case kept[k] != "v":
+			t.Errorf("%s: dropped from a caller's write", k)
+		}
+	}
+}

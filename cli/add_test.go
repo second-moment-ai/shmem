@@ -13,6 +13,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/stamps"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -376,5 +377,73 @@ func TestSpooledFact_RoundTrip(t *testing.T) {
 		out.CallerUser != in.CallerUser || out.CallerAgent != in.CallerAgent || out.Project != in.Project ||
 		out.Metadata["k"] != "v" {
 		t.Errorf("round trip changed the fact:\n in=%+v\nout=%+v", in, out)
+	}
+}
+
+// `shmem add` stamps where it ran: the checkout's repo and branch, the
+// directory, this machine, and how the project was chosen. `--batch`
+// keeps a record's own stamps and fills in only this machine and the
+// project's source, since a bulk load's checkout says nothing about where
+// its records were captured.
+func TestAddStampsProvenance(t *testing.T) {
+	scratchRoot(t)
+	t.Setenv("SHMEM_PROJECT", "")
+	t.Setenv("SHMEM_DEFAULT_PROJECT", "")
+	repo := t.TempDir()
+	for name, content := range map[string]string{
+		"config": "[remote \"origin\"]\n\turl = git@github.com:acme/billing.git\n",
+		"HEAD":   "ref: refs/heads/fix/retry-cap\n",
+	} {
+		p := filepath.Join(repo, ".git", name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(repo)
+	dbPath := t.TempDir()
+
+	cmd := newAddCmd()
+	cmd.SetArgs([]string{"--tree", dbPath, "the retry clamp caps billing retries at five"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	cleanup := withStdin(t, `{"content": "a batched record", "metadata": {"stamp_repo": "github.com/acme/ledger", "stamp_branch": "main"}}`+"\n")
+	err := runAddBatch(dbPath, "user")
+	cleanup()
+	if err != nil {
+		t.Fatalf("add --batch: %v", err)
+	}
+
+	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	facts, _ := memDB.Store.All()
+	if len(facts) != 2 {
+		t.Fatalf("stored %d facts, want 2", len(facts))
+	}
+	host := stamps.Host()
+	for _, f := range facts {
+		m := f.Metadata
+		if m[types.StampProjectSource] == "" || host != "" && m[types.StampHost] != host {
+			t.Errorf("%q: machine and project source not stamped: %v", f.Content, m)
+		}
+		switch f.Content {
+		case "a batched record":
+			if m[types.StampRepo] != "github.com/acme/ledger" || m[types.StampBranch] != "main" {
+				t.Errorf("the record's own stamps were not kept: %v", m)
+			}
+			if _, ok := m[types.StampDir]; ok {
+				t.Errorf("a batch must not stamp the checkout it runs in: %v", m)
+			}
+		default:
+			if m[types.StampRepo] != "github.com/acme/billing" || m[types.StampBranch] != "fix/retry-cap" || m[types.StampDir] == "" {
+				t.Errorf("shmem add did not stamp its checkout: %v", m)
+			}
+		}
 	}
 }

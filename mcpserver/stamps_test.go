@@ -1,12 +1,18 @@
 package mcpserver
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
+	"github.com/second-moment-ai/shmem/internal/stamps"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -15,6 +21,7 @@ var testStamps = map[string]string{
 	types.StampBranch:        "main",
 	types.StampDir:           "~/src/billing",
 	types.StampHost:          "laptop",
+	types.StampCloud:         "codespaces",
 	types.StampProjectSource: "marker",
 	types.StampAppProject:    "Q3 planning",
 	"kind":                   "note",
@@ -364,5 +371,193 @@ func TestWriteStampsPerClient(t *testing.T) {
 		if _, ok := got[k]; ok {
 			t.Errorf("unknown client stamped %s: %v", k, got)
 		}
+	}
+}
+
+// fakeRepo makes dir a git checkout of github.com/acme/billing on branch,
+// as far as stamps.Workspace reads one.
+func fakeRepo(t *testing.T, dir, branch string) {
+	t.Helper()
+	for name, content := range map[string]string{
+		"config": "[remote \"origin\"]\n\turl = git@github.com:acme/billing.git\n",
+		"HEAD":   "ref: refs/heads/" + branch + "\n",
+	} {
+		p := filepath.Join(dir, ".git", name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Through the tools an agent calls: a caller's own stamps are kept as
+// sent, and a stdio server fills in only the ones the caller left out
+// (its workspace's branch, how the project was chosen, this machine when
+// the caller named none). A hosted server adds nothing of its own but
+// the reported app project.
+func TestAgentWritesKeepCallerStampsAndFillTheRest(t *testing.T) {
+	localInstall(t)
+	repo := t.TempDir()
+	fakeRepo(t, repo, "topic")
+	t.Setenv("CLAUDE_PROJECT_DIR", repo)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+
+	sent := map[string]any{types.StampRepo: "github.com/acme/elsewhere", types.StampHost: "box", "kind": "note"}
+	for _, c := range []struct {
+		name   string
+		hosted bool
+		tool   string
+		args   func(content string) map[string]any
+	}{
+		{"stdio add_memory", false, "add_memory", func(content string) map[string]any {
+			return map[string]any{"content": content, "metadata": sent, "app_project": "Q3 planning"}
+		}},
+		{"hosted add_memory", true, "add_memory", func(content string) map[string]any {
+			return map[string]any{"content": content, "metadata": sent, "app_project": "Q3 planning"}
+		}},
+		{"stdio add_memory_batch", false, "add_memory_batch", func(content string) map[string]any {
+			return map[string]any{"facts": []map[string]any{{"content": content, "metadata": sent}}}
+		}},
+		{"hosted add_memory_batch", true, "add_memory_batch", func(content string) map[string]any {
+			return map[string]any{"facts": []map[string]any{{"content": content, "metadata": sent}}}
+		}},
+	} {
+		cs := sessionAs(t, clientClaudeCode, c.hosted)
+		content := c.name + " keeps the caller's stamps"
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: c.tool, Arguments: c.args(content)})
+		if err != nil || res.IsError {
+			t.Fatalf("%s: %v", c.name, toolError(res, err))
+		}
+		f, ok := factsByContent(t)[content]
+		if !ok {
+			t.Fatalf("%s: not stored", c.name)
+		}
+		m := f.Metadata
+		if m[types.StampRepo] != "github.com/acme/elsewhere" || m[types.StampHost] != "box" || m["kind"] != "note" {
+			t.Errorf("%s: the caller's stamps were not kept as sent: %v", c.name, m)
+		}
+		if c.tool == "add_memory" && m[types.StampAppProject] != "Q3 planning" {
+			t.Errorf("%s: the reported app project was not stamped: %v", c.name, m)
+		}
+		if c.hosted {
+			for _, k := range []string{types.StampBranch, types.StampProjectSource, types.StampDir} {
+				if _, ok := m[k]; ok {
+					t.Errorf("%s: a hosted server stamped %s from its own machine: %v", c.name, k, m)
+				}
+			}
+			continue
+		}
+		if m[types.StampBranch] != "topic" {
+			t.Errorf("%s: the workspace's branch was not filled in: %v", c.name, m)
+		}
+		if m[types.StampProjectSource] == "" {
+			t.Errorf("%s: how the project was chosen was not filled in: %v", c.name, m)
+		}
+	}
+
+	// A stdio write with no stamps of its own gets the full set.
+	cs := sessionAs(t, clientClaudeCode, false)
+	const bare = "a stdio write with no metadata"
+	if res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "add_memory",
+		Arguments: map[string]any{"content": bare}}); err != nil || res.IsError {
+		t.Fatalf("bare add_memory: %v", toolError(res, err))
+	}
+	m := factsByContent(t)[bare].Metadata
+	if m[types.StampRepo] != "github.com/acme/billing" || m[types.StampBranch] != "topic" ||
+		m[types.StampHost] != stamps.Host() || m[types.StampProjectSource] == "" {
+		t.Errorf("a bare stdio write should be stamped from its workspace and machine: %v", m)
+	}
+}
+
+// Over a hosted server, as two accounts use it: the owner's stamps come
+// back to the owner and a stamp filter selects the owner's own facts, but
+// a teammate reading the shared fact gets it with no stamp_* key, and the
+// same stamp filter matches nothing for them, by every read that takes
+// one. A filter on a visible key still works across accounts.
+func TestStampsNeverReachAnotherAccount(t *testing.T) {
+	w := newFactAPIWorld(t)
+	ctx := context.Background()
+	stamped := map[string]any{}
+	for k, v := range testStamps {
+		stamped[k] = v
+	}
+	id := factIDIn(t, call(t, w.alice, "add_memory", map[string]any{
+		"content": "billing retries cap at five", "metadata": stamped}))
+	call(t, w.alice, "share_facts", map[string]any{"fact_ids": []string{id}, "to": "team"})
+
+	repo := map[string]any{types.StampRepo: testStamps[types.StampRepo]}
+	epoch := time.Unix(0, 0).UTC().Format(time.RFC3339Nano)
+	feed := func(conn *remotedb.RemoteMemoryDB, args map[string]any) []types.Fact {
+		t.Helper()
+		var out ListFactsSinceOutput
+		if _, err := conn.CallToolStructured(ctx, "list_facts_since", args, &out); err != nil {
+			t.Fatalf("list_facts_since %v: %v", args, err)
+		}
+		return out.Facts
+	}
+	withID := func(facts []types.Fact) (types.Fact, bool) {
+		for _, f := range facts {
+			if string(f.ID) == id {
+				return f, true
+			}
+		}
+		return types.Fact{}, false
+	}
+
+	// The owner: stamps kept, and a stamp filter finds the fact.
+	own, ok := withID(feed(w.alice, map[string]any{"since": epoch, "metadata": repo}))
+	if !ok {
+		t.Fatal("the owner's stamp filter did not select their own fact")
+	}
+	for k, v := range testStamps {
+		if own.Metadata[k] != v {
+			t.Errorf("owner's feed: %s = %q, want %q", k, own.Metadata[k], v)
+		}
+	}
+	if out := call(t, w.alice, "recall_memory", map[string]any{"query": "billing retries", "metadata": repo}); !strings.Contains(out, "billing retries cap at five") {
+		t.Errorf("the owner's recall with a stamp filter missed their fact: %q", out)
+	}
+
+	// The teammate: the fact without stamps, and no match on a stamp.
+	shared := map[string]any{"since": epoch, "project": "alice/team"}
+	for name, args := range map[string]map[string]any{
+		"by time":    shared,
+		"by arrival": {"since": epoch, "project": "alice/team", "after_seq": 0},
+	} {
+		f, ok := withID(feed(w.bob, args))
+		if !ok {
+			t.Fatalf("teammate's feed %s is missing the shared fact", name)
+		}
+		assertNoStamps(t, "teammate's feed "+name, f.Metadata)
+		filtered := map[string]any{}
+		for k, v := range args {
+			filtered[k] = v
+		}
+		filtered["metadata"] = repo
+		if got := feed(w.bob, filtered); len(got) != 0 {
+			t.Errorf("teammate's feed %s with a stamp filter returned %d fact(s), want none", name, len(got))
+		}
+	}
+	if f, ok := withID(feed(w.bob, map[string]any{"since": epoch, "project": "alice/team",
+		"metadata": map[string]any{"kind": "note"}})); !ok {
+		t.Error("a filter on a visible key should still find the shared fact")
+	} else {
+		assertNoStamps(t, "teammate's feed by kind", f.Metadata)
+	}
+	var got GetFactsOutput
+	if _, err := w.bob.CallToolStructured(ctx, "get_facts", map[string]any{"fact_ids": []string{id}, "project": "alice/team"}, &got); err != nil || len(got.Facts) != 1 {
+		t.Fatalf("teammate's get_facts: %v %+v", err, got)
+	}
+	assertNoStamps(t, "teammate's get_facts", got.Facts[0].Metadata)
+
+	if out := call(t, w.bob, "recall_memory", map[string]any{"query": "billing retries", "project": "alice/team"}); !strings.Contains(out, "billing retries cap at five") {
+		t.Fatalf("teammate's recall missed the shared fact: %q", out)
+	} else if strings.Contains(out, testStamps[types.StampRepo]) || strings.Contains(out, testStamps[types.StampAppProject]) {
+		t.Errorf("teammate's recall shows the owner's stamps: %q", out)
+	}
+	if out := call(t, w.bob, "recall_memory", map[string]any{"query": "billing retries", "project": "alice/team", "metadata": repo}); strings.Contains(out, "billing retries cap at five") {
+		t.Errorf("teammate's recall with a stamp filter matched the owner's fact: %q", out)
 	}
 }

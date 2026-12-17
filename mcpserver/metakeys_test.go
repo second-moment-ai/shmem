@@ -265,6 +265,13 @@ func TestReplicationKeepsReservedMetadata(t *testing.T) {
 		"kind": "read", "shmem_kind": "read", "stamp_repo": "github.com/acme/x", "import_key": "i",
 		"replica": "1", "author_stamp": "alice@laptop",
 	}
+	// Every provenance stamp, so a sync hop that dropped any one of them
+	// fails here.
+	for k, v := range testStamps {
+		if types.IsStampKey(k) {
+			stored[k] = v
+		}
+	}
 	meta := func() map[string]any {
 		m := map[string]any{"caller_user": "mallory", "caller_agent": "x", "via": "wire"}
 		for k, v := range stored {
