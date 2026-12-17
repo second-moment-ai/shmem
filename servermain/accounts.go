@@ -17,6 +17,9 @@ import (
 const accountsUsage = `usage:
   shmem-mcp accounts                          list accounts and how each signs in
   shmem-mcp accounts bind <email> <account>   make <email>'s sign-in use an existing keys.json account
+  shmem-mcp accounts delete <account|email> [--dry-run | --yes]
+                                              delete an account and all its data (lists it first;
+                                              nothing is deleted without --yes)
 
 An existing keys.json account keeps its id and data root when its owner
 starts signing in. If the id is the owner's email, that happens on its
@@ -34,6 +37,8 @@ func runAccounts(w io.Writer, root string, args []string) error {
 		return listAccounts(w, root)
 	case args[0] == "bind" && len(args) == 3:
 		return bindAccount(w, root, args[1], args[2])
+	case args[0] == "delete":
+		return deleteAccount(w, root, args[1:])
 	default:
 		return errors.New(accountsUsage)
 	}
