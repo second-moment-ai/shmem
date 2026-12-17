@@ -454,6 +454,9 @@ func openStore(dir string) (*FactStore, error) {
 		}
 	}
 
+	// migrateSchema stamps a store it upgraded as soon as its steps are
+	// recorded (applySchemaSteps); this covers the rest.
+	//
 	// Stamp the schema version after a successful upgrade, so an OLDER
 	// shmem refuses this database (see the guard above) instead of
 	// migrating it into an inconsistent shape. Only when it actually
