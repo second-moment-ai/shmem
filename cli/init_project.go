@@ -101,10 +101,16 @@ func runInitProject(name string, install installOpts) error {
 		// what turns capture on, so a marker someone else committed
 		// still needs this.
 		folder := scope.ProjectFolder(cwd)
+		added := !scope.Load().Has(name)
 		if err := scope.Add(name, folder); err != nil {
 			return fmt.Errorf("add %q to the scoped-mode list: %w", name, err)
 		}
 		fmt.Printf("Sessions under %s are now captured, as project %q.\n", tildePath(folder), name)
+		if added {
+			// The list also says what syncs, so a project new to it is
+			// brought in step with the account now.
+			syncAddedProject(name)
+		}
 		fmt.Printf("To add this project's past sessions: %s\n", cyan("shmem import --dir ."))
 		return nil
 	}

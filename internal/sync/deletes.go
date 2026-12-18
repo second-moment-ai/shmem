@@ -11,6 +11,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
+	"github.com/second-moment-ai/shmem/internal/scope"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -108,10 +109,10 @@ func deleteEventIDs(f types.Fact) []types.FactID {
 //
 // Unsync events among them are applied too (applyUnsyncEvents). Neither
 // kind touches this machine's copy of a fact in a project local-only
-// here (projects.LocalOnlySet): taking a project off the account is
+// here (scope.LocalSet): taking a project off the account is
 // what made it local-only, and its facts stay on this machine.
 func ApplyDeleteEvents(memDB *db.MemoryDB, q *pending.Queue, account string, pulled []types.Fact) (int, error) {
-	localOnly := projects.LoadLocalOnly()
+	localOnly := scope.LoadLocal()
 	firstErr := applyUnsyncEvents(memDB, account, localOnly, pulled)
 	// A fact that arrives after the event deleting it, in the same page,
 	// was put back on the account since (project sync re-uploads with
@@ -186,7 +187,7 @@ func ApplyDeleteEvents(memDB *db.MemoryDB, q *pending.Queue, account string, pul
 //
 // It returns the first error, so the caller pulls the page again rather
 // than move past an event it didn't apply.
-func applyUnsyncEvents(memDB *db.MemoryDB, account string, localOnly projects.LocalOnlySet, pulled []types.Fact) error {
+func applyUnsyncEvents(memDB *db.MemoryDB, account string, localOnly scope.LocalSet, pulled []types.Fact) error {
 	removed := 0
 	var firstErr error
 	for _, f := range pulled {
@@ -219,8 +220,8 @@ func applyUnsyncEvents(memDB *db.MemoryDB, account string, localOnly projects.Lo
 // projects local-only here (a fact in no project is in the default
 // one). A fact also in a project that syncs is still the account's
 // there, so a delete from the account applies to it.
-func inLocalOnly(memDB *db.MemoryDB, id types.FactID, localOnly projects.LocalOnlySet) bool {
-	if len(localOnly) == 0 {
+func inLocalOnly(memDB *db.MemoryDB, id types.FactID, localOnly scope.LocalSet) bool {
+	if localOnly.Empty() {
 		return false
 	}
 	ms, err := memDB.Store.MembershipsOf(id)

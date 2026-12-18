@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/second-moment-ai/shmem/internal/loginflow"
+	"github.com/second-moment-ai/shmem/internal/scope"
 )
 
 // login's --sync values.
@@ -65,6 +66,13 @@ func chooseSync(ctx context.Context, res *loginflow.Result, o loginOptions) (cho
 	if err == nil && total == 0 {
 		return loginflow.SyncChoice{}, true
 	}
+	// On a scoped machine the projects were each added by hand (shmem
+	// init), which is the choice: they sync unless the person says
+	// otherwise, and with no terminal there is nothing left to ask.
+	scoped := scope.Load().Scoped
+	if scoped && !loginSyncInteractive() {
+		return loginflow.SyncChoice{All: true}, true
+	}
 	if !loginSyncInteractive() {
 		if err == nil {
 			fmt.Println()
@@ -83,17 +91,27 @@ func chooseSync(ctx context.Context, res *loginflow.Result, o loginOptions) (cho
 	fmt.Println()
 	fmt.Println("  a  all of them sync")
 	fmt.Println("  n  none sync; keep them all on this machine")
-	if len(local) > 0 {
+	switch {
+	case scoped && len(local) > 0:
+		fmt.Println("  p  pick the projects that sync")
+		fmt.Print("Sync? [A/n/p]: ")
+	case scoped:
+		fmt.Print("Sync? [A/n]: ")
+	case len(local) > 0:
 		fmt.Println("  p  pick the projects that sync")
 		fmt.Print("Sync? [a/N/p]: ")
-	} else {
+	default:
 		fmt.Print("Sync? [a/N]: ")
 	}
 	line, ok := readAnswer(ctx)
 	if !ok {
 		return loginflow.SyncChoice{}, false
 	}
-	switch strings.ToLower(strings.TrimSpace(line)) {
+	answer := strings.ToLower(strings.TrimSpace(line))
+	if scoped && answer == "" {
+		answer = "a"
+	}
+	switch answer {
 	case "a", "all":
 		return loginflow.SyncChoice{All: true}, true
 	case "p", "pick":

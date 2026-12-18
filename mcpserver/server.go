@@ -2053,7 +2053,7 @@ func projectsOf(scope RequestScope, current string) (Projects, error) {
 		e := entries[name]
 		e.Current = name == current
 		// The local-only list is this machine's; a scoped root has none.
-		e.LocalOnly = scope.Root == "" && projects.IsLocalOnly(name)
+		e.LocalOnly = scope.Root == "" && scopemode.StaysLocal(name)
 		out.Projects = append(out.Projects, *e)
 	}
 	return out, nil

@@ -72,6 +72,18 @@ imports the sessions they already have, and picks an LLM to answer with: an API
 key in your environment, a local Ollama model, or your signed-in Claude Code or
 Codex.
 
+**Prefer to choose what shmem sees?** Install in
+[scoped mode](https://shmem.secondmoment.ai/docs/environment/#scoped-mode)
+instead:
+
+```bash
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_SCOPED=1 sh
+```
+
+Nothing is imported or captured until you run `shmem init` in a project, which
+starts capture there. To add that project's past sessions, run
+`shmem import --dir .` there. Only projects you have added can sync.
+
 Already installed? `shmem upgrade` updates in place.
 
 **From a release archive** (to pin a version, or on a machine without network

@@ -12,7 +12,15 @@ shmem runs on your machine and stores memories locally — there is no account. 
 curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 ```
 
-It detects your OS and architecture, installs `shmem` and `shmem-mcp` to `~/.local/bin` (or `/usr/local/bin` with sudo if needed), then runs `shmem install`, which sets everything up without asking any questions:
+That sets shmem up to capture every agent session on the machine, and imports the sessions the agents already have. **Prefer to choose what shmem sees?** Install in [scoped mode](../environment/#scoped-mode) instead:
+
+```bash
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_SCOPED=1 sh
+```
+
+Then nothing is imported or captured until you run `shmem init` in a project, which starts capture there. To add that project's past sessions, run `shmem import --dir .` there. Only projects you have added can sync.
+
+The default one-liner detects your OS and architecture, installs `shmem` and `shmem-mcp` to `~/.local/bin` (or `/usr/local/bin` with sudo if needed), then runs `shmem install`, which sets everything up without asking any questions:
 
 ```
 Welcome to shmem, long-term memory for you and your agents.

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/scope"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/warn"
@@ -474,7 +475,13 @@ func (s *SyncedMemoryDB) insertHistoryPage(ctx context.Context, facts []types.Fa
 	}
 	defer release()
 	imported := 0
+	// As in the regular pull, a scoped machine takes only the projects
+	// on its list.
+	local := scope.LoadLocal()
 	for _, f := range facts {
+		if local.Unlisted(f.Project) {
+			continue
+		}
 		if f.ID != "" {
 			if existing, _ := s.local.Store.Get(f.ID); existing != nil {
 				continue

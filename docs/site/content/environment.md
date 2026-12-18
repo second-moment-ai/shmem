@@ -127,6 +127,18 @@ The list is your own: a `.shmem/project` file committed to a repository names th
 
 `scope.json` stores folders relative to your home directory, so it can be copied to another machine or kept with your dotfiles. A machine that has a list is in scoped mode, and `shmem install` there imports nothing. Once a machine is in scoped mode it stays in it: if the list goes missing or can't be read, nothing is captured.
 
+### Sync in scoped mode
+
+Once the machine is signed in (`shmem login`), the list also says what syncs, in both directions:
+
+- Only the projects on the list upload. Memory in any other project, and memory saved outside a project, stays on the machine. `shmem push --all` leaves it out even when the project is named.
+- Only the projects on the list download. A machine whose list is empty when it signs in downloads nothing, and names the projects the account holds.
+- `shmem login` shows the listed projects that have memory here and syncs them all unless you pick otherwise. With no terminal to ask on (an agent or a script), they sync without a question, since adding each one was the choice. `--sync all` means every listed project.
+- `shmem init` on a signed-in machine downloads what the account has in that project and uploads what the machine already holds in it.
+- To capture a listed project without syncing it, leave it out at login's question, or run `shmem admin project unsync <name>`, which takes it off the account and keeps it on this machine.
+
+So a machine set up in scoped mode with one project on its list (an agent in a cloud sandbox, say, whose setup script writes `scope.json` before signing in) gets that project's memory and nothing else from the account. The list is per machine: another machine on the same account in the default mode still syncs every project.
+
 ```bash
 shmem admin scope                 # the mode and the list
 shmem admin scope remove <name>   # stop capturing a project

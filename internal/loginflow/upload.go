@@ -12,6 +12,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/scope"
 	shsync "github.com/second-moment-ai/shmem/internal/sync"
 )
 
@@ -55,7 +56,9 @@ type ProjectCount struct {
 }
 
 // LocalProjects counts this machine's own memories (the ones
-// LocalMemories counts) by primary project, largest first. A fact whose
+// LocalMemories counts) by primary project, largest first. On a scoped
+// machine (internal/scope) only the projects on its list count: the
+// rest never sync, so there is nothing to choose about them. A fact whose
 // row can't be read (an odd timestamp) is left out rather than failing
 // the count, as a full upload leaves it out.
 func LocalProjects(account string) ([]ProjectCount, int, error) {
@@ -74,8 +77,9 @@ func LocalProjects(account string) ([]ProjectCount, int, error) {
 	stamp := os.Getenv("SHMEM_CALLER_USER")
 	counts := map[string]int{}
 	total := 0
+	local := scope.LoadLocal()
 	for _, f := range facts {
-		if shsync.UploadableFact(f, account, stamp) {
+		if shsync.UploadableFact(f, account, stamp) && !local.Unlisted(f.Project) {
 			counts[ProjectLabel(f.Project)]++
 			total++
 		}
@@ -247,7 +251,12 @@ func SyncQuestionText(local []ProjectCount, total int, host string, numbered boo
 			fmt.Fprintf(&b, "  - %s: %s\n", name, Count(p.N, "memory", "memories"))
 		}
 	}
-	fmt.Fprintf(&b, "Choose which projects sync with your account on %s. A project that syncs uploads its memory and keeps syncing, so your other machines get it. One that doesn't stays on this machine only: nothing in it uploads, now or later. Projects you start using later sync.", host)
+	fmt.Fprintf(&b, "Choose which projects sync with your account on %s. A project that syncs uploads its memory and keeps syncing, so your other machines get it. One that doesn't stays on this machine only: nothing in it uploads, now or later. ", host)
+	if scope.Load().Scoped {
+		b.WriteString("Projects you add later with shmem init sync; memory outside the projects you've added stays on this machine.")
+	} else {
+		b.WriteString("Projects you start using later sync.")
+	}
 	return b.String()
 }
 

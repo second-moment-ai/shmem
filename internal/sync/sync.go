@@ -22,9 +22,9 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/pending"
-	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/scope"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/warn"
@@ -320,7 +320,7 @@ func (s *SyncedMemoryDB) enqueue(fact types.Fact) {
 	meta["id"] = string(fact.ID)
 	fact.Metadata = meta
 	// A local-only project's memory stays on this machine.
-	if projects.IsLocalOnly(fact.Project) {
+	if scope.StaysLocal(fact.Project) {
 		return
 	}
 	_, _ = s.queue.Append(fact)
@@ -498,10 +498,16 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 
 		imported := 0
 		deduped := 0
+		// A scoped machine takes only the projects on its list
+		// (internal/scope); the rest of the account stays off it.
+		local := scope.LoadLocal()
 		for _, f := range facts {
 			// A delete or unsync event is applied below, not stored:
 			// it is bookkeeping for this account's machines, not memory.
 			if IsOwnRootEvent(f) {
+				continue
+			}
+			if local.Unlisted(f.Project) {
 				continue
 			}
 			// A fact id already present is the same fact (replication
@@ -654,11 +660,20 @@ func (s *SyncedMemoryDB) pullOwnMemberships(ctx context.Context) {
 		if err != nil {
 			return
 		}
-		var missing []types.FactID
+		// A scoped machine mirrors only the rows of projects on its list.
+		local := scope.LoadLocal()
+		kept := rows[:0:0]
 		for _, m := range rows {
 			if m.TS.After(cursor) {
 				cursor = m.TS
 			}
+			if !local.Unlisted(m.Project) {
+				kept = append(kept, m)
+			}
+		}
+		rows = kept
+		var missing []types.FactID
+		for _, m := range rows {
 			if existing, gerr := s.local.Store.Get(m.FactID); gerr != nil || existing == nil {
 				missing = append(missing, m.FactID)
 			}

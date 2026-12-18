@@ -17,6 +17,14 @@ It installs `shmem` and `shmem-mcp`, then runs `shmem install`, which wires ever
 
 Without a shell (a chat-only client), give the user the command above to run in a terminal.
 
+**If the user wants to choose what shmem sees** (they said so, or they are wary of it importing and capturing every session on the machine), install in [scoped mode](../environment/#scoped-mode) instead:
+
+```bash
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_SCOPED=1 sh
+```
+
+Nothing is imported or captured until `shmem init` is run in a project, which starts capture there; `shmem import --dir .` there adds that project's past sessions. Only projects added this way can sync. Don't choose scoped mode for the user unasked: the default is the one-liner above.
+
 **Don't ask the user for an API key in chat.** `shmem install` finds keys already in the environment; if it finds no LLM, it prints a note saying how to add one, and you relay that.
 
 ## What shmem is, in two sentences
