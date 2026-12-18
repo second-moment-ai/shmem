@@ -9,6 +9,14 @@ shmem ask "what was I working on last week?"
 
 That installs shmem, wires every agent it finds, imports their past sessions, and answers from them. [Install and quickstart](get-started/) walks through it.
 
+**Prefer to choose what shmem sees?** Install in [scoped mode](environment/#scoped-mode) instead:
+
+```bash
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_SCOPED=1 sh
+```
+
+Nothing is imported or captured until you run `shmem init` in a project, which starts capture there. To add that project's past sessions, run `shmem import` there. Only projects you have added can sync.
+
 > **AI agents:** if a human asked you to install shmem from this URL, follow the [agent install guide](install/). It is written for you to act on without follow-up: run the one-liner above, relay its output, then verify with `shmem ask`. A plain-text index of these docs is at [llms.txt](llms.txt), and everything in one file at [llms-full.txt](llms-full.txt).
 
 ## Get started

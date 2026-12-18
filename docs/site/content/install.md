@@ -17,6 +17,14 @@ It installs `shmem` and `shmem-mcp`, then runs `shmem install`, which wires ever
 
 Without a shell (a chat-only client), give the user the command above to run in a terminal.
 
+**If the user wants to choose what shmem sees** (they said so, or they are wary of it importing and capturing every session on the machine), install in [scoped mode](../environment/#scoped-mode) instead:
+
+```bash
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_SCOPED=1 sh
+```
+
+Nothing is imported or captured until `shmem init` is run in a project, which starts capture there; `shmem import` there adds that project's past sessions. Only projects added this way can sync. Don't choose scoped mode for the user unasked: the default is the one-liner above.
+
 **Don't ask the user for an API key in chat.** `shmem install` finds keys already in the environment; if it finds no LLM, it prints a note saying how to add one, and you relay that.
 
 ## What shmem is, in two sentences
@@ -155,7 +163,7 @@ Keep the container's `shmem-mcp` and the host's `shmem` on the same release.
 
 ## Installing the binary another way
 
-The install script detects OS and architecture, downloads the latest release from the public `homebrew-tap` repo, and installs to `~/.local/bin` when that's on `$PATH` (otherwise `/usr/local/bin`, with sudo). Overrides: `SHMEM_INSTALL_DIR=...`, `SHMEM_NO_SUDO=1`, `SHMEM_VERSION=vX.Y.Z`, and `SHMEM_NO_SETUP=1` to install the binaries without running `shmem install`.
+The install script detects OS and architecture, downloads the latest release from the public `homebrew-tap` repo, and installs to `~/.local/bin` when that's on `$PATH` (otherwise `/usr/local/bin`, with sudo). Overrides: `SHMEM_INSTALL_DIR=...`, `SHMEM_NO_SUDO=1`, `SHMEM_VERSION=vX.Y.Z`, `SHMEM_NO_SETUP=1` to install the binaries without running `shmem install`, and `SHMEM_SCOPED=1` to set up in [scoped mode](../environment/#scoped-mode), which captures only the projects you add.
 
 **Manual tarball (any platform, including Windows):** download `shmem_<version>_<os>_<arch>.tar.gz` from `https://github.com/second-moment-ai/homebrew-tap/releases` (`darwin_amd64`, `darwin_arm64`, `linux_amd64`, `linux_arm64`, `windows_amd64`), put `shmem` and `shmem-mcp` on `$PATH`, and run `shmem install`. To verify a downloaded archive (v0.3.48 and later): `gh attestation verify <archive> --repo second-moment-ai/shmem --signer-workflow second-moment-ai/shmem/.github/workflows/release.yml --source-ref refs/tags/vX.Y.Z`, which exits 0 when the archive was built by the project's release workflow from that tag.
 

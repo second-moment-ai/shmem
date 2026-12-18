@@ -64,6 +64,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/scope"
 	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/sync"
@@ -598,7 +599,7 @@ func (p Publisher) shareOwn(projectName string, ids []string, eventFact types.Fa
 	// your own machines racing each other. A project local-only on this
 	// machine has nothing on the account to mirror to: placing memory in
 	// it keeps the memory here.
-	if r, ok := p.remote(); ok && !projects.IsLocalOnly(projectName) {
+	if r, ok := p.remote(); ok && !scope.StaysLocal(projectName) {
 		conn, ctx, cancel, err := dialRemote(r, p.ActorUser)
 		if err != nil {
 			return err
@@ -662,7 +663,7 @@ func (p Publisher) unshareOwn(projectName string, ids []string, eventFact types.
 		ev := p.stampEventOwner(eventFact)
 		return p.Host.AddMembership(ev.ID, projectName, &ev)
 	}
-	if r, ok := p.remote(); ok && !projects.IsLocalOnly(projectName) {
+	if r, ok := p.remote(); ok && !scope.StaysLocal(projectName) {
 		conn, ctx, cancel, err := dialRemote(r, p.ActorUser)
 		if err != nil {
 			return err
@@ -1445,7 +1446,7 @@ func (p Publisher) ensureOwnProject(name string) error {
 		return fmt.Errorf("create project %q: %w", name, err)
 	}
 	// A project local-only here isn't created on the account.
-	if r, ok := defaultRemote(); ok && !projects.IsLocalOnly(name) {
+	if r, ok := defaultRemote(); ok && !scope.StaysLocal(name) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		_, _ = remotedb.CallToolOnce(ctx, remotedb.Config{URL: r.URL, Bearer: r.Bearer()}, "create_project", map[string]any{

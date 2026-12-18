@@ -219,10 +219,14 @@ func runImportOpenCode(since time.Time, dryRun bool, targetProject string) error
 	importedByProject := make(map[string]int)
 
 	for _, sess := range sessions {
-		shmemProject := targetProject
-		if shmemProject == "" {
-			shmemProject = openCodeSessionProject(sess)
+		listed := ""
+		if importScope.active() {
+			var ok bool
+			if listed, ok = importScope.take(sess.Directory); !ok {
+				continue
+			}
 		}
+		shmemProject := importProject(targetProject, listed, func() string { return openCodeSessionProject(sess) })
 
 		facts, err := parseOpenCodeSession(dbPath, sess, since, matcherFor(shmemProject))
 		if err != nil {

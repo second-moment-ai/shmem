@@ -105,6 +105,55 @@ SHMEM_INCOGNITO=1 shmem ask "what was the last thing we worked on?"
 
 When set, `shmem hook` subcommands return immediately without writing. `shmem ask`, `shmem query`, and MCP reads are unaffected — reads always work. Only writes are suppressed.
 
+## Scoped mode
+
+By default shmem captures every agent session on the machine. In scoped mode it captures only the projects you add. Install with `shmem install --scoped`, or through the install script:
+
+```bash
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_SCOPED=1 sh
+```
+
+A scoped install imports nothing. The capture hooks are installed as usual, and save nothing until you run `shmem init` in a project. That adds the project and its folder to a list, `scope.json` under `~/.shmem`, and from then on sessions in that folder, its subfolders and its git worktrees are saved. The memory tools and `shmem add` follow the same list.
+
+`shmem init` doesn't import the project's history. To add it, from every agent that has any:
+
+```bash
+shmem import
+```
+
+In scoped mode an import takes only sessions that ran in a project on the list, files them under that project, and refuses a `--dir` or `--project` that isn't on it.
+
+The list is your own: a `.shmem/project` file committed to a repository names the project, and doesn't turn capture on. Cloning such a repository captures nothing until you run `shmem init` in it.
+
+`scope.json` stores folders relative to your home directory, so it can be copied to another machine or kept with your dotfiles. A machine that has a list is in scoped mode, and `shmem install` there imports nothing. Once a machine is in scoped mode it stays in it: if the list goes missing or can't be read, nothing is captured. The mode itself is each machine's own, kept outside the list, so `shmem admin scope everywhere` on one machine doesn't change another that shares the list.
+
+A folder belongs to one project: running `shmem init <name>` in a folder that is already listed moves it to that name. In a git worktree, `shmem init` adds the main checkout, and names the project after it.
+
+### Sync in scoped mode
+
+Once the machine is signed in (`shmem login`), the list also says what syncs, in both directions:
+
+- Only the projects on the list upload. Memory in any other project, and memory saved outside a project, stays on the machine. `shmem push --all` leaves it out even when the project is named.
+- Only the projects on the list download. A machine whose list is empty when it signs in downloads nothing, and names the projects the account holds.
+- `shmem login` shows the listed projects that have memory here and syncs them all unless you pick otherwise. With no terminal to ask on (an agent or a script), they sync without a question, since adding each one was the choice. `--sync all` means every listed project.
+- `shmem init` on a signed-in machine downloads what the account has in that project and uploads what the machine already holds in it.
+- To capture a listed project without syncing it, leave it out at login's question, or run `shmem admin project unsync <name>`, which takes it off the account and keeps it on this machine.
+
+- `shmem pull --project <name>` and `shmem admin project sync <name>` refuse a project that isn't on the list.
+- If the list can't be read, sync waits: nothing uploads or downloads until it is back, and then it carries on from where it stopped.
+- Deleting a memory on another machine still deletes this machine's copy, whatever project it is in.
+
+Leaving scoped mode on a signed-in machine (`shmem admin scope everywhere`) doesn't upload what the list kept here: projects with memory that were off the list are marked local-only, and named, and `shmem admin project sync <name>` syncs the ones you choose. It does download what the account holds in the projects this machine had left out.
+
+So a machine set up in scoped mode with one project on its list (an agent in a cloud sandbox, say, whose setup script writes `scope.json` before signing in) gets that project's memory and nothing else from the account. The list is per machine: another machine on the same account in the default mode still syncs every project.
+
+```bash
+shmem admin scope                 # the mode and the list
+shmem admin scope remove <name>   # stop capturing a project
+shmem admin scope everywhere      # leave scoped mode; the list is kept
+shmem admin scope projects        # turn scoped mode on
+```
+
 ## Telemetry
 
 **shmem sends no usage data unless you turn it on.** It is off by default, and nothing below happens until you opt in.

@@ -16,6 +16,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qasetup"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
+	"github.com/second-moment-ai/shmem/internal/scope"
 )
 
 // Agents installed after shmem are connected the next time shmem runs, so
@@ -226,7 +227,7 @@ func connectNewAgents(out io.Writer) {
 			continue
 		}
 		msg := fmt.Sprintf("shmem: connected %s, installed since setup", h.label)
-		if hint, ok := agentConnectImports[h.name]; ok && !f.NoImport {
+		if hint, ok := agentConnectImports[h.name]; ok && !f.NoImport && !scope.Load().Scoped {
 			before, _ := cheapFactCount()
 			if quietly(importersByHint[hint]) == nil {
 				if after, _ := cheapFactCount(); after > before {

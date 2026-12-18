@@ -18,6 +18,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/scope"
 	shsync "github.com/second-moment-ai/shmem/internal/sync"
 )
 
@@ -74,6 +75,7 @@ func printSyncedProjects(ctx context.Context, w io.Writer) (ok bool, err error) 
 		return true, err
 	}
 	localOnly := projects.LoadLocalOnly()
+	stays := scope.LoadLocal()
 	names := map[string]bool{}
 	for p := range local {
 		names[p] = true
@@ -110,6 +112,10 @@ func printSyncedProjects(ctx context.Context, w io.Writer) (ok bool, err error) 
 		here, there := local[p], remote.Counts[p]
 		note := ""
 		switch {
+		case stays.Unlisted(p) && here == 0:
+			note = "on your account, not on this machine: run shmem init in its folder to add it"
+		case stays.Unlisted(p):
+			note = "not added on this machine (scoped mode): stays here, doesn't sync"
 		case localOnly.Has(p) && there > 0:
 			note = "local-only here; the account has memory other machines saved in it"
 		case localOnly.Has(p):
@@ -309,6 +315,9 @@ func runProjectSync(ctx context.Context, name string) error {
 	r, ok := s.DefaultRemote()
 	if !ok {
 		return fmt.Errorf("this machine isn't signed in, so nothing syncs. To sign in: shmem login")
+	}
+	if scope.LoadLocal().Unlisted(name) {
+		return fmt.Errorf("%q isn't one of the projects this machine captures (scoped mode), so it doesn't sync. To add it: run shmem init in its folder", name)
 	}
 	if !projects.IsLocalOnly(name) {
 		fmt.Printf("%q isn't local-only: it already syncs. To upload what's here anyway: shmem push --all --project %s\n", name, shellQuote(name))

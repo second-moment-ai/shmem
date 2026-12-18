@@ -110,6 +110,9 @@ func deleteEventIDs(f types.Fact) []types.FactID {
 // kind touches this machine's copy of a fact in a project local-only
 // here (projects.LocalOnlySet): taking a project off the account is
 // what made it local-only, and its facts stay on this machine.
+// A project that is merely off a scoped machine's list (internal/scope)
+// is not treated so: its copies here came from the account, and a
+// delete made on another machine still reaches them.
 func ApplyDeleteEvents(memDB *db.MemoryDB, q *pending.Queue, account string, pulled []types.Fact) (int, error) {
 	localOnly := projects.LoadLocalOnly()
 	firstErr := applyUnsyncEvents(memDB, account, localOnly, pulled)

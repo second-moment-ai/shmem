@@ -34,6 +34,7 @@ func newInstallCmd() *cobra.Command {
 		noImport bool
 		allowMem string
 		status   bool
+		scoped   bool
 	)
 	cmd := &cobra.Command{
 		Use:   "install",
@@ -82,7 +83,13 @@ Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
   shmem install --for muse            # from a Muse agent: connector + capture setup
   shmem install --provider anthropic  # skip LLM detection
   shmem install --allow-memory-tools  # let Claude Code's auto mode run them
-  shmem install --statusline          # show memory in Claude Code's status line`,
+  shmem install --statusline          # show memory in Claude Code's status line
+  shmem install --scoped              # capture nothing until shmem init
+
+--scoped (or SHMEM_SCOPED=1) installs in scoped mode: it imports nothing,
+and the hooks save nothing outside the projects you add with shmem init.
+A machine already in scoped mode stays in it on a later install.
+shmem admin scope shows and changes the mode.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_ = auto
 			if provider != "auto" && !slices.Contains(llm.KnownProviders(), provider) {
@@ -97,7 +104,7 @@ Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
 			if status {
 				statusline = "on"
 			}
-			return runInstall(installOpts{host: hostFlag, provider: provider, noImport: noImport, noPrompt: yes, allowMemory: allowMem, statusline: statusline})
+			return runInstall(installOpts{host: hostFlag, provider: provider, noImport: noImport, noPrompt: yes, allowMemory: allowMem, statusline: statusline, scoped: scoped || envScoped()})
 		},
 	}
 
@@ -114,6 +121,8 @@ Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
 	cmd.Flags().Lookup("allow-memory-tools").NoOptDefVal = "yes"
 	cmd.Flags().BoolVar(&status, "statusline", false,
 		"Claude Code: show this session's memory in the status line (off by default)")
+	cmd.Flags().BoolVar(&scoped, "scoped", false,
+		"Scoped mode: import nothing, and capture only the projects added with shmem init (also SHMEM_SCOPED=1)")
 	return cmd
 }
 

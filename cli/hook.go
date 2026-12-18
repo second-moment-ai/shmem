@@ -1147,6 +1147,14 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 		return nil
 	}
 
+	// Scoped mode: only a project on this machine's list is captured,
+	// under the name the list gives it.
+	scopedProject, inScope := captureScope(cwd)
+	if !inScope {
+		hookSkip(skipOutOfScope)
+		return nil
+	}
+
 	// A read (an MCP ask or recall, a `shmem ask` or `shmem query` run
 	// in a shell, a prompt that is one) is stored labelled; the rule is
 	// readfact's package comment. A shell call whose read the hook
@@ -1168,6 +1176,9 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 		return nil
 	}
 	projectTag, projectSource := projects.ResolveProjectWithSource(cwd)
+	if scopedProject != "" {
+		projectTag, projectSource = scopedProject, projects.SourceScope
+	}
 
 	// Provenance stamps (repo, branch, dir, host, …) describe where the
 	// agent was working; see internal/stamps.
