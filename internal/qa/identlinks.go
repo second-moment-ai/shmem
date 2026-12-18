@@ -29,8 +29,14 @@ import (
 // most store.IdentRowCap), once per
 // seed. A fact's new score is its own plus what it receives, and the list
 // is sorted again. A linked fact may come from outside the ranking; it
-// then has no score of its own and must pass the caller's filter. At most
-// Cap facts from below the cut (or outside the ranking) enter the budget.
+// then has no score of its own and must pass the caller's filter. What a
+// fact receives is scaled by the question's read-time downweight (see
+// buildDownweight), the multiplier recall applies to its own score, so a
+// tool capture or harness boilerplate linked to a seed gets the same
+// demotion it would have had in recall; this matters most for session
+// links, whose neighbours in a captured agent session are often tool
+// output. At most Cap facts from below the cut (or outside the ranking)
+// enter the budget.
 //
 // When Span is above 0, each seed also links to the facts of its own
 // session within Span places of it in the session's capture order
@@ -152,10 +158,11 @@ type identStore interface {
 // session neighbours and (Parents) to their parent and children, cut to
 // budget, and the facts that entered the budget from below the cut or
 // from outside the ranking. keep is the caller's filter for facts from
-// outside it. A lookup that fails links nothing. With Span 0 and Parents
+// outside it; weight, when not nil, scales what each fact receives (the
+// question's downweight). A lookup that fails links nothing. With Span 0 and Parents
 // unset neither lookup is run, and the result is what the identifier
 // links alone give.
-func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[types.FactID]bool, budget int, keep func(types.Fact) bool) ([]types.Fact, []types.FactID) {
+func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[types.FactID]bool, budget int, keep func(types.Fact) bool, weight func(types.Fact) float64) ([]types.Fact, []types.FactID) {
 	if l == nil || s == nil || len(ranked) == 0 || budget <= 0 {
 		return cutTo(ranked, budget), nil
 	}
@@ -259,6 +266,9 @@ func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[
 		}
 		if c.rank < 0 && (isBookkeeping(c.fact) || (keep != nil && !keep(c.fact))) {
 			continue
+		}
+		if weight != nil && c.got > 0 {
+			c.got *= weight(c.fact)
 		}
 		scored = append(scored, c)
 	}

@@ -176,7 +176,10 @@ call:
    question together, such as a change and the review that names the same
    file, can then enter the budget even when each matches the question
    weakly. At most 20 facts enter this way, none that repeats a fact
-   already ranked, and the budget does not grow.
+   already ranked, and the budget does not grow. Recall scores tool
+   output and harness text lower for most questions, and what such a fact
+   receives through a link is scaled down the same way, so a seed's
+   neighbouring tool output does not crowd substantive facts out.
 
    Same-session links are on by default, with a span of 10
    (`SHMEM_QA_SESSION_LINKS` sets another span from 1 to 100, or `off`):

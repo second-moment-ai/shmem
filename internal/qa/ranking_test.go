@@ -398,7 +398,7 @@ func TestIdentLinksPropagate(t *testing.T) {
 	// Budget 6: "below" (rank 6) gains a link and enters; the outside
 	// fact gains the same link but has no rank score of its own.
 	l := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 0.25, Cap: 5}
-	got, entered := l.propagate(s, ranked, nil, 6, keep)
+	got, entered := l.propagate(s, ranked, nil, 6, keep, nil)
 	if len(got) != 6 {
 		t.Fatalf("propagate kept %d facts, want the budget of 6", len(got))
 	}
@@ -418,18 +418,18 @@ func TestIdentLinksPropagate(t *testing.T) {
 	// With a strong enough link the outside fact enters too, but never a
 	// filtered or bookkeeping one, and never more than Cap.
 	strong := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 5}
-	got, entered = strong.propagate(s, ranked, nil, 6, keep)
+	got, entered = strong.propagate(s, ranked, nil, 6, keep, nil)
 	if !slices.Contains(ids(got), "outside") || slices.Contains(ids(got), "hidden") || slices.Contains(ids(got), "event") {
 		t.Errorf("strong links = %v, want outside in, hidden and event out", ids(got))
 	}
 	capped := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 1}
-	if _, entered = capped.propagate(s, ranked, nil, 6, keep); len(entered) != 1 {
+	if _, entered = capped.propagate(s, ranked, nil, 6, keep, nil); len(entered) != 1 {
 		t.Errorf("Cap 1 let %d facts in", len(entered))
 	}
 
 	// A seed that full-scan recall padded in matched nothing in the
 	// question, so it passes no score along its identifiers.
-	if got, entered = l.propagate(s, ranked, map[types.FactID]bool{"seed": true}, 6, keep); len(entered) != 0 {
+	if got, entered = l.propagate(s, ranked, map[types.FactID]bool{"seed": true}, 6, keep, nil); len(entered) != 0 {
 		t.Errorf("a padded seed linked %v in: %v", entered, ids(got))
 	}
 }
@@ -440,6 +440,60 @@ func sessFact(id, content, session string) types.Fact {
 		f.Metadata = map[string]string{"session_id": session}
 	}
 	return f
+}
+
+// A linked fact's share is scaled by the question's downweight, so tool
+// captures and harness boilerplate next to a seed in its session get the
+// demotion recall gives them, whether they come from outside the ranking
+// or from below the cut.
+func TestLinksApplyDownweight(t *testing.T) {
+	t.Setenv("SHMEM_QA_DOWNWEIGHT", "")
+	seed := sessFact("seed", "the seed fact", "S")
+	ranked := []types.Fact{seed}
+	for i := range 5 {
+		ranked = append(ranked, fact(fmt.Sprintf("r%d", i), fmt.Sprintf("ranked filler %c", 'a'+i)))
+	}
+	below := sessFact("below", "[Read] internal/qa/qa.go", "S")
+	ranked = append(ranked, below) // rank 6, below a budget of 6
+	tool := sessFact("tool", "[Bash] ls -la", "S")
+	tool.Source = types.SourceTool
+	boiler := sessFact("boiler", "<system-reminder> the harness says </system-reminder>", "S")
+	plain := sessFact("plain", "we chose the second design", "S")
+	all := append(append([]types.Fact{}, ranked...), tool, boiler, plain)
+	s := newFakeIdents(all...)
+	s.order = []types.FactID{"below", "tool", "seed", "boiler", "plain"}
+	for _, f := range ranked[1:6] {
+		s.order = append(s.order, f.ID)
+	}
+	weight := buildDownweight(QuestionDefault)
+	if weight == nil {
+		t.Fatal("downweight is off")
+	}
+
+	// Outside the ranking: a share of 2/60 lifts all three over r4 (1/65);
+	// a quarter or a tenth of it lifts none of the demoted ones.
+	l := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 5, Span: 2}
+	_, entered := l.propagate(s, ranked, nil, 6, nil, nil)
+	if !slices.Contains(entered, "tool") || !slices.Contains(entered, "boiler") || !slices.Contains(entered, "plain") {
+		t.Fatalf("without a weight, entered = %v, want tool, boiler and plain", entered)
+	}
+	_, entered = l.propagate(s, ranked, nil, 6, nil, weight)
+	if slices.Contains(entered, "tool") || slices.Contains(entered, "boiler") {
+		t.Errorf("demoted neighbours entered: %v", entered)
+	}
+	if !slices.Contains(entered, "plain") {
+		t.Errorf("a substantive neighbour should still enter: %v", entered)
+	}
+
+	// Below the cut: "below" (rank 6, a tool capture) needs 1/66 + a/60 >
+	// 1/65; a = 0.05 passes, a quarter of it does not.
+	ls := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 0.05, Cap: 5, Span: 2}
+	if _, entered = ls.propagate(s, ranked, nil, 6, nil, nil); !slices.Contains(entered, "below") {
+		t.Fatalf("without a weight, below should enter: %v", entered)
+	}
+	if _, entered = ls.propagate(s, ranked, nil, 6, nil, weight); slices.Contains(entered, "below") {
+		t.Errorf("a demoted fact below the cut entered on its full share: %v", entered)
+	}
 }
 
 func TestSessionLinksPropagate(t *testing.T) {
@@ -474,7 +528,7 @@ func TestSessionLinksPropagate(t *testing.T) {
 	// it) enter; hidden is in span but filtered; far and the other
 	// session are out of reach.
 	l := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 5, Span: 2}
-	got, entered := l.propagate(s, ranked, nil, 6, keep)
+	got, entered := l.propagate(s, ranked, nil, 6, keep, nil)
 	if len(got) != 6 {
 		t.Fatalf("propagate kept %d facts, want the budget of 6", len(got))
 	}
@@ -489,31 +543,31 @@ func TestSessionLinksPropagate(t *testing.T) {
 
 	// Span 1 reaches only the facts right next to the seed.
 	l1 := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 5, Span: 1}
-	if _, entered = l1.propagate(s, ranked, nil, 6, keep); !slices.Equal(slices.Sorted(slices.Values(entered)), []types.FactID{"n2", "n3"}) {
+	if _, entered = l1.propagate(s, ranked, nil, 6, keep, nil); !slices.Equal(slices.Sorted(slices.Values(entered)), []types.FactID{"n2", "n3"}) {
 		t.Errorf("span 1 entered %v, want n2 and n3", entered)
 	}
 	// Cap bounds session entrants as it does identifier ones.
 	lc := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 1, Span: 2}
-	if _, entered = lc.propagate(s, ranked, nil, 6, keep); len(entered) != 1 {
+	if _, entered = lc.propagate(s, ranked, nil, 6, keep, nil); len(entered) != 1 {
 		t.Errorf("Cap 1 let %d facts in", len(entered))
 	}
 	// Span 0 is off: the session lookup is not run at all.
 	l0 := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 5}
 	s.sessionCalls = 0
-	if _, entered = l0.propagate(s, ranked, nil, 6, keep); len(entered) != 0 {
+	if _, entered = l0.propagate(s, ranked, nil, 6, keep, nil); len(entered) != 0 {
 		t.Errorf("span 0 linked %v", entered)
 	}
 	if s.sessionCalls != 0 {
 		t.Errorf("span 0 ran %d session lookups, want none", s.sessionCalls)
 	}
 	// A padded seed passes nothing along its session either.
-	if _, entered = l.propagate(s, ranked, map[types.FactID]bool{"seed": true}, 6, keep); len(entered) != 0 {
+	if _, entered = l.propagate(s, ranked, map[types.FactID]bool{"seed": true}, 6, keep, nil); len(entered) != 0 {
 		t.Errorf("a padded seed linked %v", entered)
 	}
 	// A seed with no session has no session links.
 	bare := append([]types.Fact{fact("seed", "the seed fact")}, ranked[1:]...)
 	s.facts["seed"] = bare[0]
-	if _, entered = l.propagate(s, bare, nil, 6, keep); len(entered) != 0 {
+	if _, entered = l.propagate(s, bare, nil, 6, keep, nil); len(entered) != 0 {
 		t.Errorf("a seed without a session linked %v", entered)
 	}
 	s.facts["seed"] = seed
@@ -529,11 +583,11 @@ func TestSessionLinksPropagate(t *testing.T) {
 	// n1: 1/66 + a/60; r4 (rank 5): 1/65. Once: a = 0.012 falls short;
 	// twice it would pass.
 	lb := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 0.012, Cap: 5, Span: 2}
-	if got, _ = lb.propagate(s, both, nil, 6, keep); slices.Contains(ids(got), "n1") {
+	if got, _ = lb.propagate(s, both, nil, 6, keep, nil); slices.Contains(ids(got), "n1") {
 		t.Errorf("a fact linked by identifier and session was credited twice: %v", ids(got))
 	}
 	lb.Alpha = 0.025
-	if got, _ = lb.propagate(s, both, nil, 6, keep); !slices.Contains(ids(got), "n1") {
+	if got, _ = lb.propagate(s, both, nil, 6, keep, nil); !slices.Contains(ids(got), "n1") {
 		t.Errorf("a share of 0.025 should lift n1: %v", ids(got))
 	}
 }
@@ -845,13 +899,13 @@ func TestSessionLinksOffLeavesIdentLinksUnchanged(t *testing.T) {
 	keep := func(types.Fact) bool { return true }
 	s := newFakeIdents(append(slices.Clone(ranked), out)...)
 	off := &IdentLinks{Seeds: 3, MaxDF: 5, Alpha: 2, Cap: 5}
-	gotOff, enteredOff := off.propagate(s, ranked, nil, 6, keep)
+	gotOff, enteredOff := off.propagate(s, ranked, nil, 6, keep, nil)
 	if s.sessionCalls != 0 || s.parentCalls != 0 {
 		t.Fatalf("span 0 and parent links off ran %d session and %d parent lookups", s.sessionCalls, s.parentCalls)
 	}
 	on := *off
 	on.Span = defaultSessionSpan
-	gotOn, enteredOn := on.propagate(s, ranked, nil, 6, keep)
+	gotOn, enteredOn := on.propagate(s, ranked, nil, 6, keep, nil)
 	if !slices.Equal(ids(gotOff), ids(gotOn)) || !slices.Equal(enteredOff, enteredOn) {
 		t.Errorf("off = %v (entered %v); sessionless span = %v (entered %v)", ids(gotOff), enteredOff, ids(gotOn), enteredOn)
 	}
@@ -891,7 +945,7 @@ func TestParentLinksPropagate(t *testing.T) {
 	// A strong share: the parent and both kept children enter; the
 	// filtered child and the grandchild do not.
 	l := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 5, Parents: true}
-	got, entered := l.propagate(s, ranked, nil, 6, keep)
+	got, entered := l.propagate(s, ranked, nil, 6, keep, nil)
 	if len(got) != 6 {
 		t.Fatalf("propagate kept %d facts, want the budget of 6", len(got))
 	}
@@ -908,20 +962,20 @@ func TestParentLinksPropagate(t *testing.T) {
 	}
 	// Cap bounds parent entrants as it does identifier ones.
 	lc := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 1, Parents: true}
-	if _, entered = lc.propagate(s, ranked, nil, 6, keep); len(entered) != 1 {
+	if _, entered = lc.propagate(s, ranked, nil, 6, keep, nil); len(entered) != 1 {
 		t.Errorf("Cap 1 let %d facts in", len(entered))
 	}
 	// Off by default: the lookup is not run and nothing is linked.
 	l0 := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 5}
 	s.parentCalls = 0
-	if _, entered = l0.propagate(s, ranked, nil, 6, keep); len(entered) != 0 {
+	if _, entered = l0.propagate(s, ranked, nil, 6, keep, nil); len(entered) != 0 {
 		t.Errorf("parent links off linked %v", entered)
 	}
 	if s.parentCalls != 0 {
 		t.Errorf("parent links off ran %d lookups, want none", s.parentCalls)
 	}
 	// A padded seed passes nothing to its relatives.
-	if _, entered = l.propagate(s, ranked, map[types.FactID]bool{"seed": true}, 6, keep); len(entered) != 0 {
+	if _, entered = l.propagate(s, ranked, map[types.FactID]bool{"seed": true}, 6, keep, nil); len(entered) != 0 {
 		t.Errorf("a padded seed linked %v", entered)
 	}
 	// A seed with no message-tree node (no fact_message row) has no
@@ -930,7 +984,7 @@ func TestParentLinksPropagate(t *testing.T) {
 	noNode := append([]types.Fact{bare}, ranked[1:]...)
 	s.facts["bare"] = bare
 	s.order = append(s.order, "bare")
-	if _, entered = l.propagate(s, noNode, nil, 6, keep); len(entered) != 0 {
+	if _, entered = l.propagate(s, noNode, nil, 6, keep, nil); len(entered) != 0 {
 		t.Errorf("a seed without a node linked %v", entered)
 	}
 
@@ -946,11 +1000,11 @@ func TestParentLinksPropagate(t *testing.T) {
 	three := slices.Clone(ranked)
 	three[0], three[6] = idSeed, idCall
 	lb := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 0.012, Cap: 5, Span: 5, Parents: true}
-	if got, _ = lb.propagate(s, three, nil, 6, keep); slices.Contains(ids(got), "call") {
+	if got, _ = lb.propagate(s, three, nil, 6, keep, nil); slices.Contains(ids(got), "call") {
 		t.Errorf("a fact linked three ways was credited more than once: %v", ids(got))
 	}
 	lb.Alpha = 0.025
-	if got, _ = lb.propagate(s, three, nil, 6, keep); !slices.Contains(ids(got), "call") {
+	if got, _ = lb.propagate(s, three, nil, 6, keep, nil); !slices.Contains(ids(got), "call") {
 		t.Errorf("a share of 0.025 should lift call: %v", ids(got))
 	}
 }
@@ -968,13 +1022,13 @@ func TestParentLinksOffLeavesIdentLinksUnchanged(t *testing.T) {
 	keep := func(types.Fact) bool { return true }
 	s := newFakeIdents(append(slices.Clone(ranked), out)...)
 	off := &IdentLinks{Seeds: 3, MaxDF: 5, Alpha: 2, Cap: 5}
-	gotOff, enteredOff := off.propagate(s, ranked, nil, 6, keep)
+	gotOff, enteredOff := off.propagate(s, ranked, nil, 6, keep, nil)
 	if s.parentCalls != 0 {
 		t.Fatalf("parent links off ran %d lookups", s.parentCalls)
 	}
 	on := *off
 	on.Parents = true
-	gotOn, enteredOn := on.propagate(s, ranked, nil, 6, keep)
+	gotOn, enteredOn := on.propagate(s, ranked, nil, 6, keep, nil)
 	if !slices.Equal(ids(gotOff), ids(gotOn)) || !slices.Equal(enteredOff, enteredOn) {
 		t.Errorf("off = %v (entered %v); nodeless on = %v (entered %v)", ids(gotOff), enteredOff, ids(gotOn), enteredOn)
 	}
