@@ -1,6 +1,8 @@
 package mcpserver
 
 import (
+	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/second-moment-ai/shmem/internal/db"
@@ -125,4 +127,27 @@ func cachedDB(l llm.LLM, scope RequestScope) (d *db.MemoryDB, path string, relea
 // next read reloads.
 func markCacheDirty(path string) {
 	globalCacheRegistry.markDirty(path)
+}
+
+// DropCachesUnder closes and forgets every cached DB whose file is under
+// root, for a process that has just deleted an account's data root (see
+// package accountdelete): the handles would otherwise keep the deleted
+// files' space, and their indexes in memory, until the process exits. A
+// request that reaches the path later opens it afresh.
+func DropCachesUnder(root string) int {
+	root = filepath.Clean(root)
+	r := globalCacheRegistry
+	r.mu.Lock()
+	var drop []*db.Cache
+	for path, c := range r.entries {
+		if rel, err := filepath.Rel(root, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			drop = append(drop, c)
+			delete(r.entries, path)
+		}
+	}
+	r.mu.Unlock()
+	for _, c := range drop {
+		_ = c.Close()
+	}
+	return len(drop)
 }
