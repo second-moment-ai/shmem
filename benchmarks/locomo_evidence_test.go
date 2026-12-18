@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,15 +28,22 @@ import (
 // writes one JSON line per question.
 //
 // What is measured is whatever the caller's environment configures: set any
-// SHMEM_QA_* setting to run an arm, and give it a name with
+// SHMEM_QA_* or SHMEM_EMBED_* setting to run an arm, and give it a name with
 // LOCOMO_EVIDENCE_RUN. Two runs compare with compare_evidence_runs.py.
+//
+// Retrieval is hybrid, as in production: when neither SHMEM_EMBED_MODEL nor
+// SHMEM_EMBED_PROVIDER is set, the test turns on the production default
+// embedder (go test otherwise leaves the embedding index off). Set
+// SHMEM_EMBED_MODEL=off for a keyword-only run. TestMain lifts the
+// per-recall embedding budget, so every fact is embedded before it is
+// measured.
 //
 //	LOCOMO_PATH=/path/to/locomo10.json LOCOMO_EVIDENCE_OUT=out \
 //	  LOCOMO_EVIDENCE_RUN=baseline \
 //	  go test -tags sqlite_fts5 -run TestLoCoMoEvidenceRecall -v -timeout 0 ./benchmarks/
 //
-// The run writes out/<run>.jsonl and out/<run>.meta.json (dataset hash and
-// the SHMEM_QA_* settings in effect). Everything in a line but
+// The run writes out/<run>.jsonl and out/<run>.meta.json (dataset hash, the
+// embedder in effect, and the SHMEM_* settings). Everything in a line but
 // retrieval_ms is deterministic: the same code, settings and dataset give
 // the same file.
 func TestLoCoMoEvidenceRecall(t *testing.T) {
@@ -57,6 +67,9 @@ func TestLoCoMoEvidenceRecall(t *testing.T) {
 	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		t.Fatal(err)
+	}
+	if os.Getenv("SHMEM_EMBED_MODEL") == "" && os.Getenv("SHMEM_EMBED_PROVIDER") == "" {
+		t.Setenv("SHMEM_EMBED_MODEL", llm.DefaultPotionModel)
 	}
 	sum := sha256.Sum256(raw)
 	writeEvidenceMeta(t, filepath.Join(outDir, run+".meta.json"), filepath.Base(path), hex.EncodeToString(sum[:]))
@@ -89,12 +102,15 @@ func TestLoCoMoEvidenceRecall(t *testing.T) {
 
 // evidenceRecord is one question's line in the output.
 type evidenceRecord struct {
-	ID       string   `json:"id"` // c<conversation>-q<question index in the conversation>
-	Conv     int      `json:"conv"`
-	QIdx     int      `json:"qidx"`
-	Category int      `json:"category"`
-	Question string   `json:"question"`
-	Evidence []string `json:"evidence"`
+	ID       string `json:"id"` // c<conversation>-q<question index in the conversation>
+	Conv     int    `json:"conv"`
+	QIdx     int    `json:"qidx"`
+	Category int    `json:"category"`
+	Question string `json:"question"`
+	// Evidence is the question's evidence turns after normalizeEvidence;
+	// EvidenceRaw is the dataset's list, present only when it differs.
+	Evidence    []string `json:"evidence"`
+	EvidenceRaw []string `json:"evidence_raw,omitempty"`
 	// EvidenceMissing lists evidence IDs that match no stored turn (see
 	// the README on malformed IDs). They still count in Recall's
 	// denominator.
@@ -103,11 +119,12 @@ type evidenceRecord struct {
 	// in Retrieved, or 0 when it is not in the context.
 	EvidenceRanks []int `json:"evidence_ranks"`
 	// Retrieved lists the turns in the context Ask built, as LoCoMo dia_ids,
-	// in the order they were put in the prompt.
+	// in relevance order (Result.FactIDs). This is not the order of the
+	// prompt, which qa.FormatContext renders by date, then session.
 	Retrieved []string `json:"retrieved"`
 	// Recall is the fraction of Evidence in the context, null when the
-	// question has no evidence. RecallAt is the same over the first k
-	// entries of Retrieved.
+	// question has no evidence. RecallAt is the same over the k most
+	// relevant entries of Retrieved.
 	Recall       *float64           `json:"recall"`
 	RecallAt     map[string]float64 `json:"recall_at,omitempty"`
 	QuestionType string             `json:"question_type"`
@@ -154,10 +171,14 @@ func runLoCoMoEvidenceConversation(t *testing.T, conv locomoConversation, convId
 			continue
 		}
 		res, err := pipeline.Ask(q.Question, 0, nil, qa.AskOptions{Now: latest, SkipTrimWarning: true})
+		evidence := normalizeEvidence(q.Evidence)
 		rec := evidenceRecord{
 			ID: fmt.Sprintf("c%d-q%d", convIdx, qIdx), Conv: convIdx, QIdx: qIdx,
-			Category: q.Category, Question: q.Question, Evidence: q.Evidence,
+			Category: q.Category, Question: q.Question, Evidence: evidence,
 			QuestionType: string(res.QuestionType), RetrievalMs: res.RetrievalMs,
+		}
+		if !slices.Equal(evidence, q.Evidence) {
+			rec.EvidenceRaw = q.Evidence
 		}
 		if err != nil {
 			rec.Error = err.Error()
@@ -170,14 +191,13 @@ func runLoCoMoEvidenceConversation(t *testing.T, conv locomoConversation, convId
 				rank[turn] = i + 1
 			}
 		}
-		for _, e := range q.Evidence {
-			e = strings.TrimSpace(e)
+		for _, e := range evidence {
 			if !stored[e] {
 				rec.EvidenceMissing = append(rec.EvidenceMissing, e)
 			}
 			rec.EvidenceRanks = append(rec.EvidenceRanks, rank[e])
 		}
-		if len(q.Evidence) > 0 {
+		if len(evidence) > 0 {
 			r := evidenceRecallWithin(rec.EvidenceRanks, 0)
 			rec.Recall = &r
 			rec.RecallAt = map[string]float64{}
@@ -204,6 +224,36 @@ func tagLocomoSessions(facts []types.Fact, convIdx int) {
 	}
 }
 
+// evidenceTurnRE matches one LoCoMo turn ID, allowing the stray colon after
+// "D" that one dataset entry has ("D:11:26").
+var evidenceTurnRE = regexp.MustCompile(`^D:?(\d+):(\d+)$`)
+
+// normalizeEvidence turns the dataset's evidence list into distinct turn
+// IDs in dia_id form. Some entries hold several IDs ("D8:6; D9:17",
+// "D9:1 D4:4 D4:6"), some pad the turn number ("D30:05"), and some repeat
+// an ID. A token that is not a turn ID ("D") is kept as written, so it
+// counts as missed rather than vanishing from the denominator.
+func normalizeEvidence(raw []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, entry := range raw {
+		for _, tok := range strings.FieldsFunc(entry, func(r rune) bool {
+			return r == ';' || r == ',' || r == ' ' || r == '\t' || r == '\n'
+		}) {
+			if m := evidenceTurnRE.FindStringSubmatch(tok); m != nil {
+				s, _ := strconv.Atoi(m[1])
+				n, _ := strconv.Atoi(m[2])
+				tok = fmt.Sprintf("D%d:%d", s, n)
+			}
+			if !seen[tok] {
+				seen[tok] = true
+				out = append(out, tok)
+			}
+		}
+	}
+	return out
+}
+
 // evidenceRecallWithin is the fraction of ranks that are found (non-zero)
 // and, when k > 0, at most k.
 func evidenceRecallWithin(ranks []int, k int) float64 {
@@ -219,13 +269,14 @@ func evidenceRecallWithin(ranks []int, k int) float64 {
 	return float64(n) / float64(len(ranks))
 }
 
-// writeEvidenceMeta records what a run measured: the dataset and every
-// SHMEM_QA_* setting in the environment.
+// writeEvidenceMeta records what a run measured: the dataset, the
+// embedder in effect, and every SHMEM_* setting in the environment except
+// ones that look like credentials.
 func writeEvidenceMeta(t *testing.T, path, dataset, sha string) {
 	t.Helper()
 	settings := map[string]string{}
 	for _, kv := range os.Environ() {
-		if k, v, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(k, "SHMEM_QA_") {
+		if k, v, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(k, "SHMEM_") && !looksSecret(k) {
 			settings[k] = v
 		}
 	}
@@ -234,10 +285,12 @@ func writeEvidenceMeta(t *testing.T, path, dataset, sha string) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	t.Logf("dataset %s sha256 %s; settings: %v", dataset, sha, keys)
+	embedder := llm.EmbedConfigFromEnv().Label()
+	t.Logf("dataset %s sha256 %s; embedder %s; settings: %v", dataset, sha, embedder, keys)
 	b, err := json.MarshalIndent(map[string]any{
 		"dataset":        dataset,
 		"dataset_sha256": sha,
+		"embedder":       embedder,
 		"settings":       settings,
 	}, "", "  ")
 	if err != nil {
@@ -246,6 +299,18 @@ func writeEvidenceMeta(t *testing.T, path, dataset, sha string) {
 	if err := os.WriteFile(path, append(b, '\n'), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// looksSecret reports whether an environment variable's name suggests a
+// credential, which meta.json must not record.
+func looksSecret(name string) bool {
+	n := strings.ToUpper(name)
+	for _, s := range []string{"KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"} {
+		if strings.Contains(n, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // stubAnswerLLM lets qa.Pipeline run without a model: it can generate, and
@@ -294,6 +359,36 @@ func TestEvidenceRecallWithin(t *testing.T) {
 	for k, want := range map[int]float64{0: 0.75, 10: 0.5, 25: 0.5, 50: 0.75} {
 		if got := evidenceRecallWithin(ranks, k); got != want {
 			t.Errorf("k=%d: %v, want %v", k, got, want)
+		}
+	}
+}
+
+func TestNormalizeEvidence(t *testing.T) {
+	for _, c := range []struct {
+		raw, want []string
+	}{
+		{[]string{"D1:2", "D3:4"}, []string{"D1:2", "D3:4"}},
+		{[]string{"D8:6; D9:17"}, []string{"D8:6", "D9:17"}},
+		{[]string{"D9:1 D4:4 D4:6"}, []string{"D9:1", "D4:4", "D4:6"}},
+		{[]string{"D30:05"}, []string{"D30:5"}},
+		{[]string{"D:11:26"}, []string{"D11:26"}},
+		{[]string{"D4:5", "D4:5", "D5:5"}, []string{"D4:5", "D5:5"}},
+		{[]string{"D1:18", "D", "D1:20"}, []string{"D1:18", "D", "D1:20"}},
+		{nil, nil},
+	} {
+		if got := normalizeEvidence(c.raw); !slices.Equal(got, c.want) {
+			t.Errorf("normalizeEvidence(%q) = %q, want %q", c.raw, got, c.want)
+		}
+	}
+}
+
+func TestLooksSecret(t *testing.T) {
+	for name, want := range map[string]bool{
+		"SHMEM_QA_MAX_FACTS": false, "SHMEM_EMBED_MODEL": false,
+		"SHMEM_API_KEY": true, "SHMEM_AUTH_TOKEN": true,
+	} {
+		if got := looksSecret(name); got != want {
+			t.Errorf("looksSecret(%q) = %v, want %v", name, got, want)
 		}
 	}
 }
