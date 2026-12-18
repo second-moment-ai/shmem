@@ -111,9 +111,7 @@ func TestPlanThenExecute(t *testing.T) {
 	if res.KeysRevoked != 1 || res.SignIns != 1 || len(res.Grants) != 1 || !reflect.DeepEqual(res.RootsDeleted, []string{f.alice}) {
 		t.Errorf("result = %+v", res)
 	}
-	if _, err := os.Stat(f.alice); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("alice's root still there: %v", err)
-	}
+	assertTombstone(t, f.alice)
 	for _, other := range []string{f.bobProject, f.carolProj} {
 		if _, err := os.Stat(other); err != nil {
 			t.Errorf("another account's data went too: %v", err)
@@ -158,8 +156,14 @@ func TestPlanThenExecute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if id.Root == f.alice {
+		t.Errorf("sign-in after delete was given the deleted root %s", id.Root)
+	}
 	if entries, _ := os.ReadDir(id.Root); len(entries) != 0 {
 		t.Errorf("sign-in after delete found %d entries in %s; want a fresh, empty root", len(entries), id.Root)
+	}
+	if _, err := os.Stat(filepath.Join(f.srv.Root, PendingName)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%s left after a finished deletion: %v", PendingName, err)
 	}
 }
 
@@ -233,9 +237,7 @@ func TestDeletingTheLastKeyAccount(t *testing.T) {
 	if _, ok := reg.Lookup("sk-bob"); ok {
 		t.Error("bob's token still authenticates")
 	}
-	if _, err := os.Stat(f.bob); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("bob's root: %v, want it deleted", err)
-	}
+	assertTombstone(t, f.bob)
 }
 
 // A root another account claims by the time the plan runs is kept, even
@@ -255,5 +257,181 @@ func TestExecuteKeepsARootClaimedSincePlan(t *testing.T) {
 	}
 	if _, err := os.Stat(f.alice); err != nil {
 		t.Errorf("claimed root deleted: %v", err)
+	}
+}
+
+// assertTombstone checks that root was emptied and kept with only the
+// marker in it.
+func assertTombstone(t *testing.T, root string) {
+	t.Helper()
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 1 || entries[0].Name() != TombstoneName {
+		names := []string{}
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("deleted root %s holds %v (%v); want only %s", root, names, err, TombstoneName)
+	}
+}
+
+func writeKeys(t *testing.T, root, data string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(root, "keys.json"), []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A key with no root (the default for `shmem-mcp keys create`) serves
+// the server root, whose data is in <root>/projects. It doesn't stop
+// signed-in accounts under <root>/users from being deleted, but still
+// protects its own projects.
+func TestRootlessKeyDoesNotBlockAccounts(t *testing.T) {
+	f := setup(t)
+	writeKeys(t, f.srv.Root, `{"keys":{"sk-admin":{"user":"admin"},"sk-bob":{"user":"bob","root":"`+f.bob+`"}}}`)
+	plan, err := f.srv.Plan("alice@example.com")
+	if err != nil {
+		t.Fatalf("plan with a rootless key present: %v", err)
+	}
+	if _, err := f.srv.Execute(plan); err != nil {
+		t.Fatal(err)
+	}
+	assertTombstone(t, f.alice)
+
+	inProjects := filepath.Join(f.srv.Root, "projects", "x")
+	writeKeys(t, f.srv.Root, `{"keys":{"sk-admin":{"user":"admin"},"sk-x":{"user":"x","root":"`+inProjects+`"}}}`)
+	if _, err := f.srv.Plan("x"); err == nil || !strings.Contains(err.Error(), "overlaps admin") {
+		t.Errorf("err = %v, want a refusal for a root inside the server root's projects", err)
+	}
+}
+
+// Every root an account's keys name is deleted, and every root of
+// every other account is checked for overlap.
+func TestEveryKeyRoot(t *testing.T) {
+	f := setup(t)
+	second := filepath.Join(f.srv.Root, "keyusers", "bob-2")
+	if err := os.MkdirAll(second, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeKeys(t, f.srv.Root, `{"keys":{"sk-1":{"user":"bob","root":"`+f.bob+`"},"sk-2":{"user":"bob","root":"`+second+`"}}}`)
+	plan, err := f.srv.Plan("bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Roots) != 2 {
+		t.Fatalf("roots = %+v, want both of bob's", plan.Roots)
+	}
+	if _, err := f.srv.Execute(plan); err != nil {
+		t.Fatal(err)
+	}
+	assertTombstone(t, f.bob)
+	assertTombstone(t, second)
+
+	// eve's root holds the second of dan's two roots.
+	shared := filepath.Join(f.srv.Root, "shared")
+	writeKeys(t, f.srv.Root, `{"keys":{"sk-e":{"user":"eve","root":"`+shared+`"},"sk-d1":{"user":"dan","root":"/elsewhere/dan"},"sk-d2":{"user":"dan","root":"`+filepath.Join(shared, "dan")+`"}}}`)
+	for i := 0; i < 20; i++ { // map order must not matter
+		if _, err := f.srv.Plan("eve"); err == nil || !strings.Contains(err.Error(), "overlaps dan") {
+			t.Fatalf("err = %v, want a refusal for a root holding dan's", err)
+		}
+	}
+}
+
+// Roots are compared with symbolic links resolved: a key naming the
+// server root by another path is still the server root.
+func TestRefusesServerRootThroughSymlink(t *testing.T) {
+	f := setup(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(f.srv.Root, link); err != nil {
+		t.Skip("no symlinks:", err)
+	}
+	writeKeys(t, f.srv.Root, `{"keys":{"sk-m":{"user":"m","root":"`+link+`/"}}}`)
+	if _, err := f.srv.Plan("m"); err == nil {
+		t.Fatal("plan accepted the server root by a symlinked path")
+	}
+	writeKeys(t, f.srv.Root, `{"keys":{"sk-m":{"user":"m","root":"`+filepath.Join(link, "users", "alice-example-com", "..", "..")+`"}}}`)
+	if _, err := f.srv.Plan("m"); err == nil {
+		t.Fatal("plan accepted the server root by a symlinked path")
+	}
+	// The server root spelled through the link: alice's root still
+	// counts as under it.
+	srv := Server{Root: link, Accounts: f.srv.Accounts}
+	writeKeys(t, f.srv.Root, `{"keys":{"sk-m":{"user":"m","root":"`+f.srv.Root+`"}}}`)
+	if _, err := srv.Plan("m"); err == nil || !strings.Contains(err.Error(), "server root") {
+		t.Errorf("err = %v, want the server-root refusal", err)
+	}
+}
+
+// A deletion that stops part-way is finished by planning and executing
+// again, though the keys and sign-in that led to the root are gone.
+func TestRerunFinishesAPartialDeletion(t *testing.T) {
+	f := setup(t)
+	plan, err := f.srv.Plan("alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// bob's project's permissions can't be read, so removing the grant
+	// fails after the keys, sign-in and groups are gone.
+	perms := filepath.Join(f.bobProject, ".permissions.json")
+	good, _ := os.ReadFile(perms)
+	if err := os.WriteFile(perms, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.Execute(plan); err == nil {
+		t.Fatal("execute succeeded with an unreadable grant")
+	}
+	if _, ok, _ := f.srv.Accounts.Get("alice@example.com"); ok {
+		t.Fatal("sign-in survived; the test needs the failure after it")
+	}
+	if err := os.WriteFile(perms, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := f.srv.Plan("alice@example.com")
+	if err != nil {
+		t.Fatalf("plan after a partial run: %v", err)
+	}
+	if len(again.Roots) != 1 || again.Roots[0].Path != f.alice || !again.Roots[0].Exists {
+		t.Errorf("roots = %+v, want alice's, still there", again.Roots)
+	}
+	if len(again.Grants) != 1 || again.Grants[0].Project != "wiki" {
+		t.Errorf("grants = %+v, want bob/wiki's grant to the deleted group", again.Grants)
+	}
+	if _, err := f.srv.Execute(again); err != nil {
+		t.Fatal(err)
+	}
+	assertTombstone(t, f.alice)
+	pp, _ := permissions.LoadProjectPermissions(f.bobProject)
+	if len(pp.Grants) != 1 || pp.Grants[0].Group != "bob/crew" {
+		t.Errorf("bob's grants = %+v, want only bob/crew", pp.Grants)
+	}
+	if _, err := f.srv.Plan("alice@example.com"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("plan after finishing: %v, want ErrNotFound", err)
+	}
+}
+
+// A keys.json mounted apart from the server root (the Kubernetes
+// chart's Secret) is refused before anything changes.
+func TestRefusesMountedKeysFile(t *testing.T) {
+	f := setup(t)
+	defer func(old func(string) (bool, error)) { mountedApart = old }(mountedApart)
+	mountedApart = func(string) (bool, error) { return true, nil }
+	plan, err := f.srv.Plan("alice@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.Execute(plan); err == nil || !strings.Contains(err.Error(), "nothing has been deleted") {
+		t.Fatalf("err = %v, want the mounted-keys refusal", err)
+	}
+	if _, ok, _ := f.srv.Accounts.Get("alice@example.com"); !ok {
+		t.Error("sign-in removed despite the refusal")
+	}
+	if _, err := os.Stat(filepath.Join(f.srv.Root, PendingName)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("refusal recorded a pending deletion: %v", err)
+	}
+	// An account with no keys doesn't need keys.json rewritten.
+	if plan, err := f.srv.Plan("carol@example.com"); err != nil {
+		t.Fatal(err)
+	} else if _, err := f.srv.Execute(plan); err != nil {
+		t.Errorf("carol (no keys): %v", err)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/second-moment-ai/shmem/serverauth/accountdb"
+	"github.com/second-moment-ai/shmem/serverauth/accountdelete"
 	"github.com/second-moment-ai/shmem/serverauth/keysfile"
 )
 
@@ -53,8 +54,9 @@ func TestAccountsDeleteDryRunThenYes(t *testing.T) {
 	if !strings.Contains(out.String(), "Account dana@example.com deleted.") || !strings.Contains(out.String(), "Revoked 1 key(s), removed 1 sign-in(s).") {
 		t.Errorf("output:\n%s", out.String())
 	}
-	if _, err := os.Stat(id.Root); !os.IsNotExist(err) {
-		t.Errorf("root still there: %v", err)
+	// The root is emptied and kept, with only the marker in it.
+	if entries, err := os.ReadDir(id.Root); err != nil || len(entries) != 1 || entries[0].Name() != accountdelete.TombstoneName {
+		t.Errorf("root after delete: %v, %v; want only %s", entries, err, accountdelete.TombstoneName)
 	}
 	if err := runAccounts(&out, root, []string{"delete", "dana@example.com", "--yes"}); err == nil || !strings.Contains(err.Error(), "no such account") {
 		t.Errorf("second delete: %v, want no such account", err)

@@ -164,6 +164,13 @@ at startup. It is off by default because it adds an init container with a
 shell, which the main image deliberately does not have. The server itself
 does not need it.
 
+Deleting an account (`shmem-mcp accounts delete`) also runs inside the pod
+and needs the same ownership. For an account with `keys.json` keys, revoke
+them in the Secret first (`shmem-mcp keys revoke <id> --root ./keys`, then
+update the Secret and restart the pod, as above): the mounted file can't be
+rewritten in place, so the command refuses to start while the account still
+has keys in it.
+
 ## Install
 
 ```bash
