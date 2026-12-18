@@ -82,12 +82,23 @@ func runInitProject(name string, install installOpts) error {
 			return nil
 		}
 		name = existing
-		if name == "" {
-			name = filepath.Base(cwd)
+	}
+	// A name the marker already gives is used as it is: it may be one a
+	// teammate committed, and rewriting it would rename their project.
+	fromMarker := name != "" && name == readProjectMarker(cwd)
+	if name == "" {
+		name = filepath.Base(cwd)
+		if scoped {
+			// The folder listed is the main checkout when cwd is a git
+			// worktree, so the name comes from there too, not from the
+			// worktree's own directory.
+			name = filepath.Base(scope.ProjectFolder(cwd))
 		}
 	}
-	name = sanitizeProjectName(name)
-	if _, err := projects.CreateProject(name, "Memory for "+filepath.Base(cwd)); err != nil && !strings.Contains(err.Error(), "already exists") {
+	if !fromMarker {
+		name = sanitizeProjectName(name)
+	}
+	if _, err := projects.CreateProject(name, "Memory for "+filepath.Base(cwd)); err != nil && !strings.Contains(err.Error(), "already exists") && !fromMarker {
 		return fmt.Errorf("create project %q: %w", name, err)
 	}
 	if readProjectMarker(cwd) != name {

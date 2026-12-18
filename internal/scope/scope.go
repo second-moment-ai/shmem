@@ -3,12 +3,16 @@
 //
 // The list is <root>/scope.json, written by `shmem init`. It names each
 // project and its folders, with folders under the home directory stored
-// relative to it, so the file can be copied to another machine. A list
-// that says "projects" puts a machine in scoped mode by being there.
+// relative to it, so the file can be copied to another machine or
+// shared between machines. A list puts a machine in scoped mode by
+// being there, unless that machine was taken out of it.
 //
-// The machine also records the mode itself, in <root>/scope-mode. Once
-// it has, a list that is missing or unreadable means nothing is in
-// scope: a lost file must not turn capture back on everywhere.
+// The machine records its own mode in <root>/scope-mode, which is never
+// shared. Once it says scoped, a list that is missing or unreadable
+// means nothing is in scope: a lost file must not turn capture back on
+// everywhere. Once it says everywhere, a list that is still there (one
+// shared with a machine that stays scoped) doesn't turn scoped mode
+// back on.
 package scope
 
 import (
@@ -60,9 +64,15 @@ func modePath() string { return filepath.Join(projects.GetShmemRoot(), modeFile)
 // ListPath is where the list is kept.
 func ListPath() string { return listPath() }
 
-func machineScoped() bool {
+// machineMode is the mode this machine was put in: scopeProjects,
+// scopeEverywhere, or "" when nobody has chosen. It is kept apart from
+// the list, which may be shared between machines.
+func machineMode() string {
 	data, err := os.ReadFile(modePath())
-	return err == nil && strings.TrimSpace(string(data)) == scopeProjects
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
 }
 
 func readList() (list, error) {
@@ -77,22 +87,28 @@ func readList() (list, error) {
 	return l, nil
 }
 
-// Load reads the mode and the list.
+// Load reads the mode and the list. The machine's own mode decides: a
+// machine put in scoped mode stays in it whatever the list says or
+// whether it can be read, and one taken out of it stays out though a
+// shared list is still there. A machine nobody has chosen for is
+// scoped when it has a list, one brought from another machine.
 func Load() State {
-	machine := machineScoped()
-	l, err := readList()
-	switch {
-	case err == nil && l.Scope == scopeProjects:
-		if !machine {
-			// A list brought from another machine: remember the mode
-			// here, so losing the list later fails closed.
-			_ = writeMode()
-		}
-		return State{Scoped: true, Projects: l.Projects}
-	case !machine:
+	mode := machineMode()
+	if mode == scopeEverywhere {
 		return State{}
+	}
+	l, err := readList()
+	if mode != scopeProjects {
+		if err != nil || l.Scope != scopeProjects {
+			return State{}
+		}
+		// Remember the mode here, so losing the list later fails closed.
+		_ = writeMode(scopeProjects)
+		return State{Scoped: true, Projects: l.Projects}
+	}
+	switch {
 	case err == nil:
-		return State{Scoped: true, Err: fmt.Errorf("%s does not say \"scope\": \"projects\"", listPath())}
+		return State{Scoped: true, Projects: l.Projects}
 	case errors.Is(err, fs.ErrNotExist):
 		return State{Scoped: true, Err: fmt.Errorf("%s is missing", listPath())}
 	}
@@ -110,18 +126,48 @@ func (s State) Match(dir string) (string, bool) {
 	if main := mainCheckoutPath(candidates[0]); main != "" {
 		candidates = append(candidates, main)
 	}
-	name, depth := "", -1
+	name, nearest := "", -1
 	for _, p := range s.Projects {
 		for _, f := range p.Folders {
 			folder := resolve(expand(f))
 			for _, c := range candidates {
-				if within(c, folder) && len(folder) > depth {
-					name, depth = p.Name, len(folder)
+				if n := stepsUp(c, folder); n >= 0 && (nearest < 0 || n < nearest) {
+					name, nearest = p.Name, n
 				}
 			}
 		}
 	}
-	return name, depth >= 0
+	return name, nearest >= 0
+}
+
+// stepsUp is how many folders above path dir is: 0 when they are the
+// same folder, -1 when path isn't in dir. Spelling is compared first,
+// which also works for a path that no longer exists. Then the folders
+// themselves are, since one folder can be reached by more than one
+// spelling: on a disk that ignores case, the default on macOS, an agent
+// may report ~/work/api for what was listed as ~/Work/api.
+func stepsUp(path, dir string) int {
+	sep := string(filepath.Separator)
+	if path == dir {
+		return 0
+	}
+	if within(path, dir) {
+		return strings.Count(strings.TrimPrefix(path, strings.TrimSuffix(dir, sep)+sep), sep) + 1
+	}
+	want, err := os.Stat(dir)
+	if err != nil {
+		return -1
+	}
+	for n, p := 0, path; ; n++ {
+		if info, err := os.Stat(p); err == nil && os.SameFile(info, want) {
+			return n
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return -1
+		}
+		p = parent
+	}
 }
 
 // Has reports whether project is on the list.
@@ -267,30 +313,24 @@ func Enable() error {
 			return err
 		}
 	}
-	return writeMode()
+	return writeMode(scopeProjects)
 }
 
-// Disable takes this machine out of scoped mode. The list keeps its
-// projects.
+// Disable takes this machine out of scoped mode. Only this machine's
+// mode changes: the list is left as it is, so another machine sharing
+// it (through a dotfiles repository, say) stays scoped.
 func Disable() error {
 	unlock, err := lock()
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if l, err := readList(); err == nil && l.Scope == scopeProjects {
-		l.Scope = scopeEverywhere
-		if err := writeList(l); err != nil {
-			return err
-		}
-	}
-	if err := os.Remove(modePath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
+	return writeMode(scopeEverywhere)
 }
 
-// Add lists folder under project.
+// Add lists folder under project, and under no other: a folder belongs
+// to one project, so listing it again under a new name moves it. A
+// project left with no folder leaves the list.
 func Add(project, folder string) error {
 	if err := projects.ValidTag(project); err != nil {
 		return err
@@ -303,27 +343,34 @@ func Add(project, folder string) error {
 	l, err := readList()
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		l = list{Scope: scopeProjects}
+		l = list{}
 	case err != nil:
 		return fmt.Errorf("not replacing a list that can't be read: %w", err)
 	}
+	l.Scope = scopeProjects
 	folder = portable(folder)
+	kept := l.Projects[:0:0]
 	found := false
-	for i := range l.Projects {
-		if l.Projects[i].Name != project {
-			continue
-		}
-		found = true
-		for _, f := range l.Projects[i].Folders {
-			if f == folder {
-				return nil
+	for _, p := range l.Projects {
+		folders := p.Folders[:0:0]
+		for _, f := range p.Folders {
+			if f != folder {
+				folders = append(folders, f)
 			}
 		}
-		l.Projects[i].Folders = append(l.Projects[i].Folders, folder)
+		if p.Name == project {
+			found = true
+			folders = append(folders, folder)
+		}
+		if len(folders) > 0 {
+			p.Folders = folders
+			kept = append(kept, p)
+		}
 	}
 	if !found {
-		l.Projects = append(l.Projects, Project{Name: project, Folders: []string{folder}})
+		kept = append(kept, Project{Name: project, Folders: []string{folder}})
 	}
+	l.Projects = kept
 	return writeList(l)
 }
 
@@ -351,11 +398,11 @@ func Remove(project string) (bool, error) {
 	return true, writeList(l)
 }
 
-func writeMode() error {
+func writeMode(mode string) error {
 	if err := os.MkdirAll(filepath.Dir(modePath()), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(modePath(), []byte(scopeProjects+"\n"), 0o600)
+	return os.WriteFile(modePath(), []byte(mode+"\n"), 0o600)
 }
 
 // writeList writes the list sorted, with nothing that differs between

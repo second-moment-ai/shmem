@@ -117,7 +117,9 @@ A scoped install imports nothing. The capture hooks are installed as usual, and 
 
 The list is your own: a `.shmem/project` file committed to a repository names the project, and doesn't turn capture on. Cloning such a repository captures nothing until you run `shmem init` in it.
 
-`scope.json` stores folders relative to your home directory, so it can be copied to another machine or kept with your dotfiles. A machine that has a list is in scoped mode, and `shmem install` there imports nothing. Once a machine is in scoped mode it stays in it: if the list goes missing or can't be read, nothing is captured.
+`scope.json` stores folders relative to your home directory, so it can be copied to another machine or kept with your dotfiles. A machine that has a list is in scoped mode, and `shmem install` there imports nothing. Once a machine is in scoped mode it stays in it: if the list goes missing or can't be read, nothing is captured. The mode itself is each machine's own, kept outside the list, so `shmem admin scope everywhere` on one machine doesn't change another that shares the list.
+
+A folder belongs to one project: running `shmem init <name>` in a folder that is already listed moves it to that name. In a git worktree, `shmem init` adds the main checkout, and names the project after it.
 
 ```bash
 shmem admin scope                 # the mode and the list

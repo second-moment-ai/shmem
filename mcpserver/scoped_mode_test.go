@@ -51,6 +51,18 @@ func TestScopedMode_LocalWrites(t *testing.T) {
 	if _, err := AddMemory(l, RequestScope{Project: "api"}, "a note for a listed project", "user", GetCallerIdentity()); err != nil {
 		t.Fatalf("add to a listed project: %v", err)
 	}
+	// From an unlisted folder a batch still files the facts that name a
+	// listed project, and leaves out the ones that name none.
+	mixed, err := AddMemoryBatch(l, RequestScope{}, []BatchAddFact{
+		{Content: "a batch fact naming a listed project", Project: "api"},
+		{Content: "a batch fact naming no project"},
+	}, GetCallerIdentity())
+	if err != nil {
+		t.Fatalf("batch naming a listed project, from an unlisted folder: %v", err)
+	}
+	if mixed.Stored != 1 || mixed.Skipped != 1 {
+		t.Errorf("batch from an unlisted folder: stored %d, skipped %d; want 1 and 1", mixed.Stored, mixed.Skipped)
+	}
 
 	t.Chdir(listed)
 	if _, err := addMemory(l, "a note from the listed folder", "user"); err != nil {
