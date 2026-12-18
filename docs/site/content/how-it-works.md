@@ -168,24 +168,30 @@ call:
    all count (`err == nil` and `err != nil` stay apart). The newest copy
    is kept, in the place of the highest-ranked one. The same text further
    apart in time is an event that happened again, and every copy is kept.
-3. **Identifier links.** The top 20 facts (not counting any that matched
-   nothing in the question) pass part of their score to the
-   facts that share a rare identifier with them: a file path, a commit
-   hash, a pull request number like `#392`, a `snake_case` or `camelCase`
-   name found in at most 20 facts of the store. Facts that answer a
-   question together, such as a change and the review that names the same
-   file, can then enter the budget even when each matches the question
-   weakly. At most 20 facts enter this way, none that repeats a fact
-   already ranked, and the budget does not grow.
+3. **Links.** The top 20 facts (not counting any that matched nothing in
+   the question) pass part of their score to related facts. Facts that
+   answer a question together can then enter the budget even when each
+   matches the question weakly. At most 20 facts enter this way, none
+   that repeats a fact already ranked, and the budget does not grow.
 
    Same-session links are on by default, with a span of 10
    (`SHMEM_QA_SESSION_LINKS` sets another span from 1 to 100, or `off`):
-   each of those top facts also passes the same share to the
+   each of those top facts passes a share to the
    facts captured in its own session within that many places of it,
    before or after, in the order they were captured: the steps of one
    piece of work, say, where only one step names what the question asks
-   about. A fact with no `session_id` has no session links. These count
-   toward the same 20, and a fact linked both ways gets its share once.
+   about. A fact with no `session_id` has no session links.
+
+   Identifier links are off by default (`SHMEM_QA_IDENT_LINKS=on` turns
+   them on): each of those top facts also passes the same share to the
+   facts that share a rare identifier with it: a file path, a commit
+   hash, a pull request number like `#392`, a `snake_case` or `camelCase`
+   name found in at most 20 facts of the store. A change and the review
+   that names the same file, say. They count toward the same 20, and a
+   fact linked both ways gets its share once. They are off because a
+   shared name is not checked against the question: in a conversation
+   whose code turns share names such as `url_for`, those turns passed
+   each other enough score to push a direct answer out of the budget.
    Recall scores tool output and harness text lower for most questions,
    and what such a fact receives through a session link is scaled down
    the same way, so a top fact's neighbouring tool output does not crowd
@@ -212,7 +218,10 @@ call:
 In a retrieval study on labelled questions over real coding-agent stores,
 measured with the others on, the identifier links added 2.5 points of
 essential-fact recall, the recency prior 1.6, the reranker 0.9 on one
-store, and repeat folding 0.2. On the LoCoMo benchmark, same-session
+store, and repeat folding 0.2. With same-session links on, identifier
+links add 1.1 points there, and turning them off gained 2.5 points of
+answer score on BEAM 100K while changing no LoCoMo or LongMemEval
+evidence recall. On the LoCoMo benchmark, same-session
 links added 3.8 points of evidence recall over identifier links alone;
 parent links changed nothing there, since its facts carry no message
 tree. Each stage has its own setting

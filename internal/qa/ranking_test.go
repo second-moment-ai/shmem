@@ -28,9 +28,15 @@ func clearRankingEnv(t *testing.T) {
 func TestRankingDefaultsOnAndOff(t *testing.T) {
 	clearRankingEnv(t)
 	r := rankingFromEnv()
-	want := "recency_prior=6h0m0s rerank=300:0.5:150:0.25 ident_links=20:20:0.25:20 session_links=10 parent_links=off fold_repeats=on"
+	want := "recency_prior=6h0m0s rerank=300:0.5:150:0.25 ident_links=off session_links=10 parent_links=off fold_repeats=on"
 	if got := r.String(); got != want {
 		t.Errorf("defaults = %q, want %q", got, want)
+	}
+	// Identifier links are off by default; "on" gives their default values.
+	t.Setenv(IdentLinksEnv, "on")
+	if r = rankingFromEnv(); r.IdentLinks == nil || r.IdentLinks.NoIdents ||
+		!strings.Contains(r.String(), "ident_links=20:20:0.25:20 session_links=10") {
+		t.Errorf("ident links on = %s, want 20:20:0.25:20 with session links", r)
 	}
 	for _, e := range []string{RecencyPriorEnv, RerankEnv, IdentLinksEnv, SessionLinksEnv, ParentLinksEnv, FoldRepeatsEnv} {
 		t.Setenv(e, "off")
@@ -78,9 +84,14 @@ func TestRankingSessionLinksDefaultSpan(t *testing.T) {
 	if r.IdentLinks == nil || r.IdentLinks.Span != 10 || r.IdentLinks.Parents {
 		t.Fatalf("unset = %s, want session links at span 10 and parent links off", r)
 	}
+	// With identifier links off (their default) too, the stage is off.
 	t.Setenv(SessionLinksEnv, "off")
+	if r = rankingFromEnv(); r.IdentLinks != nil {
+		t.Errorf("%s=off = %s, want the link stage off", SessionLinksEnv, r)
+	}
+	t.Setenv(IdentLinksEnv, "on")
 	if r = rankingFromEnv(); r.IdentLinks == nil || r.IdentLinks.Span != 0 {
-		t.Errorf("%s=off = %s, want session links off", SessionLinksEnv, r)
+		t.Errorf("%s=off with identifier links on = %s, want session links off", SessionLinksEnv, r)
 	}
 }
 
@@ -156,6 +167,7 @@ func TestRankingInvalidEnvWarns(t *testing.T) {
 		clearRankingEnv(t)
 		t.Setenv(c.env, c.val)
 		links := defaultIdentLinks
+		links.NoIdents = true           // identifier links off by default
 		links.Span = defaultSessionSpan // parent links off
 		if got := rankingFromEnv(); got.String() != (Ranking{
 			RecencyHalfLife: defaultRecencyHalfLife, Rerank: &defaultRerank, IdentLinks: &links,
@@ -977,7 +989,7 @@ func TestAsk_IdentLinksLift(t *testing.T) {
 		t.Fatalf("links off sent %v; want the top 6 by recall, without the linked fact", without)
 	}
 
-	t.Setenv(IdentLinksEnv, "")
+	t.Setenv(IdentLinksEnv, "on")
 	if _, err := p.Ask(q, 6, nil, AskOptions{MaxFactsExplicit: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -1119,11 +1131,13 @@ func TestRankingIndexUsed(t *testing.T) {
 		want          bool
 	}{
 		{"", "", true},
-		{"off", "", true},
+		{"off", "", false}, // identifier links are off by default
+		{"off", "on", true},
 		{"", "off", true},
 		{"off", "off", false},
 		{"OFF", " off ", false},
-		{"off", "bogus", true}, // an invalid setting keeps its default, on
+		{"off", "bogus", false}, // an invalid setting keeps its default, off
+		{"bogus", "off", true},  // the reranker's default is on
 	} {
 		t.Setenv(RerankEnv, c.rerank)
 		t.Setenv(IdentLinksEnv, c.links)
@@ -1140,6 +1154,7 @@ func TestRankingIndexUsed(t *testing.T) {
 // session, which links nothing.
 func TestSessionLinksOffLeavesIdentLinksUnchanged(t *testing.T) {
 	clearRankingEnv(t)
+	t.Setenv(IdentLinksEnv, "on")
 	t.Setenv(SessionLinksEnv, "off")
 	if r := rankingFromEnv(); r.IdentLinks == nil || *r.IdentLinks != defaultIdentLinks {
 		t.Fatalf("session links off = %s, want the identifier-link stage alone (%s)", r, &defaultIdentLinks)

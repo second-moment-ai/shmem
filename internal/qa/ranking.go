@@ -27,15 +27,16 @@ const (
 	RecencyPriorEnv = "SHMEM_QA_RECENCY_PRIOR"
 	// RerankEnv: n:bm25:prior_scale:length (ParseRerank), or off.
 	RerankEnv = "SHMEM_QA_RERANK"
-	// IdentLinksEnv: seeds:max_df:alpha:cap (ParseIdentLinks), or off.
+	// IdentLinksEnv: seeds:max_df:alpha:cap (ParseIdentLinks), on (the
+	// default values), or off (the default).
 	IdentLinksEnv = "SHMEM_QA_IDENT_LINKS"
 	// SessionLinksEnv: the span of the identifier-link stage's
 	// same-session links (ParseSessionSpan, 10 by default), or off (or
-	// 0). Off when IdentLinksEnv is.
+	// 0). They run whether IdentLinksEnv is on or off.
 	SessionLinksEnv = "SHMEM_QA_SESSION_LINKS"
 	// ParentLinksEnv: on or off (the default), the identifier-link
 	// stage's links to a seed's parent and children in its session's
-	// message tree. Off when IdentLinksEnv is.
+	// message tree. They run whether IdentLinksEnv is on or off.
 	ParentLinksEnv = "SHMEM_QA_PARENT_LINKS"
 	// FoldRepeatsEnv: on or off.
 	FoldRepeatsEnv = "SHMEM_QA_FOLD_REPEATS"
@@ -94,9 +95,8 @@ func rankingFromEnv() Ranking {
 	r.Rerank = rr
 	il, err := ParseIdentLinks(os.Getenv(IdentLinksEnv))
 	if err != nil {
-		d := defaultIdentLinks
-		warn.Warnf("config", "%s is invalid (%v); using the default %s", IdentLinksEnv, err, &d)
-		il = &d
+		warn.Warnf("config", "%s is invalid (%v); using the default off", IdentLinksEnv, err)
+		il = nil
 	}
 	// The session and parent links run in the identifier-link stage.
 	// With SHMEM_QA_IDENT_LINKS=off they still run, unless they are off
@@ -207,12 +207,13 @@ func init() { store.SetRankIndexWanted(RankingIndexUsed) }
 
 // RankingIndexUsed reports whether any ranking stage that reads the
 // store's ranking index (the reranker's word counts, identifier links) is
-// on. An invalid setting keeps its stage's default, which is on.
+// on. An invalid setting keeps its stage's default: on for the reranker,
+// off for identifier links.
 func RankingIndexUsed() bool {
 	rr, err := ParseRerank(os.Getenv(RerankEnv))
 	if err != nil || rr != nil {
 		return true
 	}
 	il, err := ParseIdentLinks(os.Getenv(IdentLinksEnv))
-	return err != nil || il != nil
+	return err == nil && il != nil
 }

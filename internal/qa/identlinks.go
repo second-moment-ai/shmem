@@ -19,7 +19,9 @@ import (
 // that answer a question together, such as a change and the review that
 // names the same file, can enter the budget even when each matches the
 // question weakly on its own. The budget does not grow: facts lifted
-// above the cut push the lowest-scored ones out.
+// above the cut push the lowest-scored ones out. Identifier links are off
+// by default (SHMEM_QA_IDENT_LINKS=on turns them on); the stage still
+// runs for the session and parent links below, with NoIdents set.
 //
 // Scores are rank based: the fact at place r (from 0) scores 1/(60+r),
 // the reciprocal-rank form recall's fusion uses. Each of the top Seeds
@@ -79,16 +81,16 @@ const parentLinkChildren = 3
 const linkRankK = 60.0
 
 // ParseIdentLinks reads "seeds:max_df:alpha:cap", for example
-// "20:20:0.25:20" (the default). "off" turns links off (nil); an empty
-// string is the default.
+// "20:20:0.25:20", or "on" for that default. An empty string or "off"
+// leaves identifier links off (nil), the default.
 func ParseIdentLinks(v string) (*IdentLinks, error) {
 	v = strings.TrimSpace(v)
-	if v == "" {
+	if v == "" || strings.EqualFold(v, settingOff) {
+		return nil, nil
+	}
+	if strings.EqualFold(v, "on") {
 		d := defaultIdentLinks
 		return &d, nil
-	}
-	if strings.EqualFold(v, settingOff) {
-		return nil, nil
 	}
 	f, err := parseFields(v, 4)
 	if err != nil {
