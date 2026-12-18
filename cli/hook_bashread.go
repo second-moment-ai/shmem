@@ -3,7 +3,6 @@ package cli
 import (
 	"encoding/json"
 	"path/filepath"
-	"regexp"
 
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -11,35 +10,41 @@ import (
 	"github.com/second-moment-ai/shmem/internal/usage"
 )
 
-// shmemReadCmd matches a shell command that runs `shmem ask` or
-// `shmem query`, bare, by path, or after other commands.
-var shmemReadCmd = regexp.MustCompile(`(^|[\s;&|(/])shmem\s+(ask|query)\b`)
-
-// joinBashRead attributes a `shmem ask` / `shmem query` an agent ran
-// through its Bash tool to that tool call. The CLI read recorded its
-// activity_log row with no tool-use id but with a hash of its question;
-// the PostToolUse hook knows the call's id, the agent's session and the
-// command, from which it parses the question (see bashReadQueries). The
-// row is updated directly (usage.RecordCLIReadJoin); the store is not
-// opened.
-func joinBashRead(toolName string, toolInput json.RawMessage, toolUseID, sessionID, cwd string) {
+// claimBashRead finds the `shmem ask` / `shmem query` reads an agent's
+// Bash tool call made and claims them for the call: a CLI read records
+// its activity_log row with no tool-use id, since it cannot know which
+// call ran it, and the PostToolUse hook, which knows the call's id, its
+// session and its command, writes the id on the row
+// (usage.ClaimCLIReads). The row is updated directly; the store is not
+// opened. It returns the reads it claimed, which make the capture a read
+// whatever its command says (see readfact's package comment); nil for
+// another tool, or when usage recording is off.
+//
+// It runs for every Bash call, not only those whose command names a read,
+// so a read made by a script, a function, a make target or another
+// program is found too. A read the command names is claimed by its
+// question's hash; one whose question the shell computes ($(...), say),
+// and the one read of a command that names none, are claimed only when
+// they are the lone unclaimed read in the window (see usage.JoinCLIRead).
+func claimBashRead(toolName string, toolInput json.RawMessage, toolUseID, sessionID, cwd string) []usage.ClaimedRead {
 	if toolName != "Bash" || toolUseID == "" {
-		return
+		return nil
 	}
 	var in struct {
 		Command string `json:"command"`
 	}
-	if json.Unmarshal(toolInput, &in) != nil || !shmemReadCmd.MatchString(in.Command) {
-		return
+	if json.Unmarshal(toolInput, &in) != nil {
+		return nil
 	}
-	// One join per invocation, matched on its question's hash; "" (an
-	// invocation that could not be parsed) falls back to the lone read
-	// waiting in the session, if there is exactly one.
 	var hashes []string
 	for _, q := range bashReadQueries(in.Command) {
 		hashes = append(hashes, usage.HashCLIJoin(q))
 	}
-	usage.RecordCLIReadJoin(projects.GetActiveDBPath(), toolUseID, sessionID, usage.HashCwd(cwd), hashes)
+	unseen := len(hashes) == 0
+	if unseen {
+		hashes = []string{""}
+	}
+	return usage.ClaimCLIReads(projects.GetActiveDBPath(), toolUseID, sessionID, usage.HashCwd(cwd), hashes, unseen)
 }
 
 // isDupMessage reports whether the store at dbPath already holds a fact

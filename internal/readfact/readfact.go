@@ -18,6 +18,33 @@
 // was asked and what shmem answered. Labelled, they stay out of the way and
 // remain answerable on purpose: "when did I last ask about X?".
 //
+// # Which shell commands are reads
+//
+// A shell command is a read when either of two tests says so:
+//
+//   - The capture hook claimed a read for the call. Every `shmem ask` and
+//     `shmem query` writes a row about itself to the usage log, whatever
+//     ran it (a script, a function, a make target, another program, a
+//     second line of the command), and Claude Code's Bash PostToolUse hook
+//     claims the row for the call that made it (usage.ClaimCLIReads), so
+//     the call's capture is a read and carries the read's tool and query.
+//   - The command text runs one, by the parser here (IsReadCapture,
+//     IsTypedRead): the only test where the usage log has no row (usage
+//     recording off, SHMEM_USAGE=off), for shell tools other than Claude
+//     Code's Bash, and for facts written without a hook (imports, sync,
+//     the store's one-time relabel).
+//
+// The claim is best effort (usage.JoinCLIRead has the matching). A call
+// whose command names a read takes the read with that question's hash;
+// one whose question the shell computes takes the lone unclaimed read of
+// its session (or, failing that, directory) in the last few minutes. A
+// call whose command names no read takes that lone read only when it
+// started after the session's previous hook ran. When two calls run at
+// once and the one that made no read finishes first, it can still take
+// the other's. The parser alone also
+// labels a command that names a read but makes none (`shmem ask --help`).
+// The hook records both answers for each Bash call in hook_runs.shell_read.
+//
 // A read captured from Claude Code also sits in its session's message tree
 // (types.MetaToolUseID, types.MetaParentFactID): following parent_fact_id
 // up to the nearest user fact gives the prompt the read served. With
@@ -182,7 +209,9 @@ func IsReadTool(name string) bool { return ToolName(name) != "" }
 // IsReadCapture reports whether captured content records a read: an MCP
 // capture of a read tool ("[mcp__shmem__ask_memory] {…}"), or a shell
 // tool capture ("[Bash] …"; see shellTools) whose command line runs
-// `shmem ask` or `shmem query`. Only these tool-capture shapes count:
+// `shmem ask` or `shmem query`. For shell captures it is the parser test
+// of the package comment; the capture hook also labels a call it claimed
+// a read for. Only these tool-capture shapes count:
 // prose that starts with `shmem ask` is a note about shmem, which may be
 // shared like any other (the capture hook still counts a typed command:
 // IsTypedRead).

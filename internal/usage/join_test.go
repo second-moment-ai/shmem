@@ -108,16 +108,49 @@ func TestJoinCLIRead_ElsewhereOnlyWithoutSession(t *testing.T) {
 }
 
 // In `shmem ask "$Q"; shmem ask "a"`, the parsed question joins first,
-// so the unparsed one's fallback finds its own read alone.
-func TestRecordCLIReadJoin_ParsedFirst(t *testing.T) {
+// so the unparsed one's fallback finds its own read alone. Each claimed
+// read comes back with its kind and the question its retrievals rows
+// recorded ("" for a read that returned nothing).
+func TestClaimCLIReads_ParsedFirst(t *testing.T) {
 	f := newJoinFixture(t)
 	f.add("r_Q", "computed", -2*time.Minute, Read{SessionID: "S"})
 	f.add("r_a", "a", -time.Minute, Read{SessionID: "S"})
-	RecordCLIReadJoin(f.dir, "toolu_X", "S", "c1", []string{"", HashCLIJoin("a")})
+	if _, err := f.d.db.Exec(`INSERT INTO retrievals (fact_id, query_string, event_type, read_id) VALUES ('f1', 'a', 'ask', 'r_a')`); err != nil {
+		t.Fatal(err)
+	}
+	got := ClaimCLIReads(f.dir, "toolu_X", "S", "c1", []string{"", HashCLIJoin("a")}, false)
+	want := []ClaimedRead{{ID: "r_a", Kind: KindAsk, Question: "a"}, {ID: "r_Q", Kind: KindAsk}}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("claimed %+v, want %+v", got, want)
+	}
 	for _, id := range []string{"r_Q", "r_a"} {
 		if tu := f.joinedTo(id); tu != "toolu_X" {
 			t.Errorf("%s joined to %q, want toolu_X", id, tu)
 		}
+	}
+}
+
+// A command whose text names no read claims the lone unclaimed read only
+// when it started after the session's previous hook run: an older one
+// came from a call no hook claimed, or a shell outside the agent.
+func TestClaimCLIReads_UnseenOnlyAfterPreviousHook(t *testing.T) {
+	f := newJoinFixture(t)
+	f.add("r_stale", "old", -5*time.Minute, Read{SessionID: "S"})
+	if err := InsertHookRun(f.d.db, HookRun{Time: f.base.Add(-2 * time.Minute), Event: "PostToolUse",
+		SessionID: "S", ToolUseID: "toolu_prev", Outcome: HookSaved}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ClaimCLIReads(f.dir, "toolu_ls", "S", "c1", []string{""}, true); len(got) != 0 {
+		t.Errorf("claimed %+v, want none: the read predates the previous hook", got)
+	}
+	f.add("r_new", "new", -time.Minute, Read{SessionID: "S"})
+	// Two unclaimed reads, but only one is after the previous hook.
+	got := ClaimCLIReads(f.dir, "toolu_script", "S", "c1", []string{""}, true)
+	if len(got) != 1 || got[0].ID != "r_new" {
+		t.Errorf("claimed %+v, want r_new", got)
+	}
+	if tu := f.joinedTo("r_stale"); tu != "" {
+		t.Errorf("r_stale taken by %q", tu)
 	}
 }
 

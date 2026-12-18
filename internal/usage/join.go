@@ -41,12 +41,19 @@ var CLIJoinWindow = 10 * time.Minute
 // directory (see ResolveSession).
 //
 // joinHash is "" when the command could not be parsed (a question built
-// by $(...), say). The call's read is then joined only when exactly one
+// by $(...), say), or names no read at all (a script that runs one; see
+// ClaimCLIReads). The call's read is then joined only when exactly one
 // candidate is in the window in sessionID or under cwdHash; with two or
 // more, which one it made is unknowable and none is joined.
 //
 // It returns the joined read's id, or "" when none was joined.
 func JoinCLIRead(x DBTX, toolUseID, sessionID, cwdHash, joinHash string, at time.Time) (string, error) {
+	return joinCLIRead(x, toolUseID, sessionID, cwdHash, joinHash, at, 0)
+}
+
+// joinCLIRead is JoinCLIRead taking only reads that started at or after
+// afterMs (Unix milliseconds; 0 for no bound).
+func joinCLIRead(x DBTX, toolUseID, sessionID, cwdHash, joinHash string, at time.Time, afterMs int64) (string, error) {
 	if toolUseID == "" {
 		return "", nil
 	}
@@ -54,6 +61,9 @@ func JoinCLIRead(x DBTX, toolUseID, sessionID, cwdHash, joinHash string, at time
 		at = now()
 	}
 	from, to := at.Add(-CLIJoinWindow).UnixMilli(), at.UnixMilli()
+	if afterMs > from {
+		from = afterMs
+	}
 	const local = `((? <> '' AND session_id = ?) OR (? <> '' AND cwd_hash = ?))`
 	var id string
 	if joinHash != "" {
@@ -112,28 +122,62 @@ func JoinCLIRead(x DBTX, toolUseID, sessionID, cwdHash, joinHash string, at time
 	return id, nil
 }
 
-// RecordCLIReadJoin opens dir's shmem.db directly (see OpenWriter) and
-// applies JoinCLIRead at the
-// current time, once per query hash (one per `shmem ask` / `shmem query`
-// in the call's command; "" for one that could not be parsed). Parsed
-// questions join first, so an unparsed one's fallback sees only what is
-// left. Errors are swallowed.
-func RecordCLIReadJoin(dir, toolUseID, sessionID, cwdHash string, joinHashes []string) {
+// ClaimedRead is a CLI read a Bash tool call's hook claimed (see
+// ClaimCLIReads): its id, its kind (KindAsk or KindRecall) and its
+// question as its retrievals rows record it, "" when it returned nothing.
+type ClaimedRead struct {
+	ID, Kind, Question string
+}
+
+// ClaimCLIReads opens dir's shmem.db directly (see OpenWriter) and
+// applies JoinCLIRead at the current time, once per query hash (one per
+// `shmem ask` / `shmem query` in the call's command; "" for one that
+// could not be parsed). Parsed questions join first, so an unparsed
+// one's fallback sees only what is left. It returns the reads it
+// claimed, in that order. Errors are swallowed.
+//
+// unseen is for a command whose text names no read at all (a script, a
+// make target): the hook passes [""], and the one read it may claim must
+// also have started after the latest hook run of sessionID for another
+// tool call or event. Calls in a session run one after another but for
+// parallel ones, so a read that started before the previous call's hook
+// came from elsewhere: a failed or backgrounded call, or a shell the user
+// ran in the same directory. That read is left unclaimed rather than
+// handed to a call that only lists files.
+func ClaimCLIReads(dir, toolUseID, sessionID, cwdHash string, joinHashes []string, unseen bool) []ClaimedRead {
 	if !Enabled() || dir == "" || toolUseID == "" || len(joinHashes) == 0 {
-		return
+		return nil
 	}
 	d, err := OpenWriter(dir)
 	if err != nil {
-		return
+		return nil
 	}
 	defer d.Close()
+	var after int64
+	if unseen && sessionID != "" {
+		_ = d.db.QueryRow(`SELECT COALESCE(MAX(ts_ms), 0) FROM hook_runs WHERE session_id = ? AND tool_use_id <> ?`,
+			sessionID, toolUseID).Scan(&after)
+	}
+	var out []ClaimedRead
 	for _, unparsed := range []bool{false, true} {
 		for _, h := range joinHashes {
-			if (h == "") == unparsed {
-				_, _ = JoinCLIRead(d.db, toolUseID, sessionID, cwdHash, h, time.Time{})
+			if (h == "") != unparsed {
+				continue
 			}
+			id, _ := joinCLIRead(d.db, toolUseID, sessionID, cwdHash, h, time.Time{}, after)
+			if id == "" {
+				continue
+			}
+			r := ClaimedRead{ID: id}
+			_ = d.db.QueryRow(`SELECT event_type FROM activity_log WHERE read_id = ?`, id).Scan(&r.Kind)
+			var q sql.NullString
+			_ = d.db.QueryRow(`SELECT query_string FROM retrievals WHERE read_id = ? AND query_string IS NOT NULL
+				ORDER BY id LIMIT 1`, id).Scan(&q)
+			r.Question = q.String
+			out = append(out, r)
 		}
 	}
+	return out
 }
 
 // ReturnedByToolUse returns the ids of the facts the reads made by tool
