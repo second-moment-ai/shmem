@@ -45,8 +45,9 @@ type hookRun struct {
 	cwd       string
 	reason    string
 	factID    string
-	logged    bool  // its row was written in a saved fact's transaction
-	rowID     int64 // that row's id, for finish to update
+	shellRead string // a Bash PostToolUse's two answers (usage.ShellReadAnswer)
+	logged    bool   // its row was written in a saved fact's transaction
+	rowID     int64  // that row's id, for finish to update
 }
 
 var curHookRun *hookRun
@@ -100,6 +101,7 @@ func (h *hookRun) row(err error) usage.HookRun {
 		CwdHash:    usage.HashCwd(h.cwd),
 		DurationMs: time.Since(h.start).Milliseconds(),
 		FactID:     h.factID,
+		ShellRead:  h.shellRead,
 	}
 	switch {
 	case err != nil:

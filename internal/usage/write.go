@@ -55,6 +55,31 @@ const (
 	HookFailed  = "failed"
 )
 
+// What a Bash PostToolUse hook found about whether the call was a shmem
+// read (hook_runs.shell_read): whether the command text parses as one
+// (readfact's parser) and whether the hook claimed a CLI read the call
+// made (JoinCLIRead). A capture is labelled a read when either says so.
+const (
+	ShellReadBoth    = "both"    // parsed, and a read was claimed
+	ShellReadParsed  = "parsed"  // parsed, no read claimed
+	ShellReadClaimed = "claimed" // a read claimed, the text does not parse as one
+	ShellReadNeither = "neither"
+)
+
+// ShellReadAnswer is the hook_runs.shell_read value for a Bash call's two
+// answers.
+func ShellReadAnswer(parsed, claimed bool) string {
+	switch {
+	case parsed && claimed:
+		return ShellReadBoth
+	case parsed:
+		return ShellReadParsed
+	case claimed:
+		return ShellReadClaimed
+	}
+	return ShellReadNeither
+}
+
 // Read is one ask or recall. Callers fill what they know; zero values are
 // stored as empty. It carries no question, answer or fact text. Its kind,
 // requester and outcome are the activity_log row's own event_type,
@@ -111,6 +136,7 @@ type HookRun struct {
 	SkipReason string
 	DurationMs int64
 	FactID     string
+	ShellRead  string // a Bash PostToolUse's ShellRead* value; "" on other runs
 }
 
 // Ms is a helper for the optional timing fields.
@@ -464,8 +490,8 @@ func InsertHookRunID(x DBTX, h HookRun) (int64, error) {
 	var id int64
 	if HookRunsEnabled() {
 		res, err := x.Exec(`INSERT INTO hook_runs(ts_ms, agent, event, session_id, tool_use_id, outcome,
-			skip_reason, duration_ms, fact_id) VALUES(?,?,?,?,?,?,?,?,?)`,
-			ts, h.Agent, h.Event, h.SessionID, h.ToolUseID, h.Outcome, h.SkipReason, h.DurationMs, h.FactID)
+			skip_reason, duration_ms, fact_id, shell_read) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+			ts, h.Agent, h.Event, h.SessionID, h.ToolUseID, h.Outcome, h.SkipReason, h.DurationMs, h.FactID, h.ShellRead)
 		if err != nil {
 			return 0, err
 		}
