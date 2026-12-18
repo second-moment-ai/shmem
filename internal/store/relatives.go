@@ -8,8 +8,10 @@ import (
 )
 
 // messageLookupChunk is how many facts one MessageRelatives statement
-// covers: each adds at most four arms to a compound SELECT, under SQLite's
-// limit of 500 arms.
+// covers: each adds at most five arms to a compound SELECT (parent fact,
+// parent message, parent tool call, and two kinds of child; see
+// messageRelativesQuery), so 250 at most, under SQLite's limit of 500
+// arms. Raise it only while five times it stays under that limit.
 const messageLookupChunk = 50
 
 // relativeKind tags a row of messageRelativesQuery. The parent kinds are

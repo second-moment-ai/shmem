@@ -186,9 +186,10 @@ call:
    piece of work, say, where only one step names what the question asks
    about. A fact with no `session_id` has no session links. These count
    toward the same 20, and a fact linked both ways gets its share once.
-   The lookups read the session-tracking index, two queries per ask
-   whatever the store's size, and link nothing until an upgraded store
-   has finished session tracking for its older facts.
+   The lookups read the session-tracking index, a few indexed queries per
+   ask whatever the store's size (a few more for each 50 top facts beyond
+   the first 50), and link nothing until an upgraded store has finished
+   session tracking for its older facts.
 
    With `SHMEM_QA_PARENT_LINKS=on` (off by default), each of those top
    facts also passes the same share to its parent and up to 3 of its
@@ -196,8 +197,9 @@ call:
    the tool call a result came from, the reply that follows. A fact
    captured without message ids has no parent links. These too count
    toward the same 20, and a fact linked more than one way gets its share
-   once. The lookups read the message-tree index, two queries per ask
-   whatever the store's size.
+   once. The lookups read the message-tree index, a few indexed queries
+   per ask whatever the store's size (a few more for each 50 top facts
+   beyond the first 50).
 4. The list is cut to the fact budget.
 
 In a retrieval study on labelled questions over real coding-agent stores,
