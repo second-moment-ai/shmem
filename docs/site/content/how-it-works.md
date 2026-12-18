@@ -176,10 +176,7 @@ call:
    question together, such as a change and the review that names the same
    file, can then enter the budget even when each matches the question
    weakly. At most 20 facts enter this way, none that repeats a fact
-   already ranked, and the budget does not grow. Recall scores tool
-   output and harness text lower for most questions, and what such a fact
-   receives through a link is scaled down the same way, so a seed's
-   neighbouring tool output does not crowd substantive facts out.
+   already ranked, and the budget does not grow.
 
    Same-session links are on by default, with a span of 10
    (`SHMEM_QA_SESSION_LINKS` sets another span from 1 to 100, or `off`):
@@ -189,6 +186,11 @@ call:
    piece of work, say, where only one step names what the question asks
    about. A fact with no `session_id` has no session links. These count
    toward the same 20, and a fact linked both ways gets its share once.
+   Recall scores tool output and harness text lower for most questions,
+   and what such a fact receives through a session link is scaled down
+   the same way, so a top fact's neighbouring tool output does not crowd
+   substantive facts out. What a fact receives through an identifier
+   link is never scaled, including a fact linked both ways.
    The lookups read the session-tracking index, a few indexed queries per
    ask whatever the store's size (a few more for each 50 top facts beyond
    the first 50), and link nothing until an upgraded store has finished
@@ -200,9 +202,11 @@ call:
    the tool call a result came from, the reply that follows. A fact
    captured without message ids has no parent links. These too count
    toward the same 20, and a fact linked more than one way gets its share
-   once. The lookups read the message-tree index, a few indexed queries
-   per ask whatever the store's size (a few more for each 50 top facts
-   beyond the first 50).
+   once. What a fact receives through a parent link is scaled down for
+   tool output and harness text, as through a session link. The lookups
+   read the message-tree index, a few indexed queries per ask whatever
+   the store's size (a few more for each 50 top facts beyond the first
+   50).
 4. The list is cut to the fact budget.
 
 In a retrieval study on labelled questions over real coding-agent stores,

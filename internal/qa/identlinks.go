@@ -29,20 +29,24 @@ import (
 // most store.IdentRowCap), once per
 // seed. A fact's new score is its own plus what it receives, and the list
 // is sorted again. A linked fact may come from outside the ranking; it
-// then has no score of its own and must pass the caller's filter. What a
-// fact receives is scaled by the question's read-time downweight (see
-// buildDownweight), the multiplier recall applies to its own score, so a
-// tool capture or harness boilerplate linked to a seed gets the same
-// demotion it would have had in recall; this matters most for session
-// links, whose neighbours in a captured agent session are often tool
-// output. At most Cap facts from below the cut (or outside the ranking)
-// enter the budget.
+// then has no score of its own and must pass the caller's filter. At most
+// Cap facts from below the cut (or outside the ranking) enter the budget.
 //
 // When Span is above 0, each seed also links to the facts of its own
 // session within Span places of it in the session's capture order
 // (store.SessionNeighbors), on the same terms: the same share of the
 // seed's score, once per seed whichever way a fact is linked, under the
 // same Cap. A seed with no session has no session links.
+//
+// A share that comes by a session or parent link (below) is scaled by
+// the question's read-time downweight (see buildDownweight), the
+// multiplier recall applies to a fact's own score, so a tool capture or
+// harness boilerplate next to a seed in its session gets the demotion it
+// would have had in recall. A share that comes by an identifier link is
+// not scaled, and a fact a seed links both by identifier and by session
+// or parent gets that seed's share once, unscaled: a shared rare
+// identifier is evidence of its own, and with session and parent links
+// off the result is what the identifier links alone always gave.
 //
 // When Parents is set, each seed also links, on the same terms, to its
 // parent in its session's message tree and to up to parentLinkChildren of
@@ -161,10 +165,11 @@ type identStore interface {
 // session neighbours and (Parents) to their parent and children, cut to
 // budget, and the facts that entered the budget from below the cut or
 // from outside the ranking. keep is the caller's filter for facts from
-// outside it; weight, when not nil, scales what each fact receives (the
-// question's downweight). A lookup that fails links nothing. With Span 0 and Parents
-// unset neither lookup is run, and the result is what the identifier
-// links alone give.
+// outside it; weight, when not nil, scales what each fact receives by a
+// session or parent link (the question's downweight), never what it
+// receives by an identifier link. A lookup that fails links nothing.
+// With Span 0 and Parents unset neither lookup is run, weight is not
+// used, and the result is what the identifier links alone give.
 func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[types.FactID]bool, budget int, keep func(types.Fact) bool, weight func(types.Fact) float64) ([]types.Fact, []types.FactID) {
 	if l == nil || s == nil || len(ranked) == 0 || budget <= 0 {
 		return cutTo(ranked, budget), nil
@@ -174,7 +179,10 @@ func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[
 		have bool // fact loaded
 		rank int  // -1 when outside the ranking
 		base float64
+		// got is what identifier links pass, near what session and
+		// parent links pass; only near is scaled by weight.
 		got  float64
+		near float64
 	}
 	byID := make(map[types.FactID]*cand, len(ranked))
 	order := make([]*cand, 0, len(ranked))
@@ -200,7 +208,9 @@ func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[
 	if l.Parents && len(seeds) > 0 {
 		kin, _ = s.MessageRelatives(seeds, parentLinkChildren)
 	}
-	link := func(id types.FactID, give float64, linked map[types.FactID]bool) {
+	// link credits id with give once per seed (linked), to got for an
+	// identifier link and to near for a session or parent link.
+	link := func(id types.FactID, give float64, linked map[types.FactID]bool, byIdent bool) {
 		if linked[id] {
 			return
 		}
@@ -211,7 +221,11 @@ func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[
 			byID[id] = c
 			order = append(order, c)
 		}
-		c.got += give
+		if byIdent {
+			c.got += give
+		} else {
+			c.near += give
+		}
 	}
 	hitsFor := map[string][]types.FactID{}
 	for i := 0; i < nSeeds; i++ {
@@ -221,12 +235,8 @@ func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[
 		}
 		give := l.Alpha / (linkRankK + float64(i))
 		linked := map[types.FactID]bool{seed.ID: true}
-		for _, id := range near[seed.ID] {
-			link(id, give, linked)
-		}
-		for _, id := range kin[seed.ID] {
-			link(id, give, linked)
-		}
+		// Identifier links first, so a fact this seed links both ways
+		// takes the unscaled identifier share.
 		for _, ident := range rankterms.Identifiers(seed.Content) {
 			hits, ok := hitsFor[ident]
 			if !ok {
@@ -242,8 +252,14 @@ func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[
 				continue
 			}
 			for _, id := range hits {
-				link(id, give, linked)
+				link(id, give, linked, true)
 			}
+		}
+		for _, id := range near[seed.ID] {
+			link(id, give, linked, false)
+		}
+		for _, id := range kin[seed.ID] {
+			link(id, give, linked, false)
 		}
 	}
 
@@ -270,8 +286,11 @@ func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[
 		if c.rank < 0 && (isBookkeeping(c.fact) || (keep != nil && !keep(c.fact))) {
 			continue
 		}
-		if weight != nil && c.got > 0 {
-			c.got *= weight(c.fact)
+		if c.near > 0 {
+			if weight != nil {
+				c.near *= weight(c.fact)
+			}
+			c.got += c.near
 		}
 		scored = append(scored, c)
 	}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -442,10 +443,10 @@ func sessFact(id, content, session string) types.Fact {
 	return f
 }
 
-// A linked fact's share is scaled by the question's downweight, so tool
-// captures and harness boilerplate next to a seed in its session get the
-// demotion recall gives them, whether they come from outside the ranking
-// or from below the cut.
+// A session-linked fact's share is scaled by the question's downweight,
+// so tool captures and harness boilerplate next to a seed in its session
+// get the demotion recall gives them, whether they come from outside the
+// ranking or from below the cut.
 func TestLinksApplyDownweight(t *testing.T) {
 	t.Setenv("SHMEM_QA_DOWNWEIGHT", "")
 	seed := sessFact("seed", "the seed fact", "S")
@@ -494,6 +495,254 @@ func TestLinksApplyDownweight(t *testing.T) {
 	if _, entered = ls.propagate(s, ranked, nil, 6, nil, weight); slices.Contains(entered, "below") {
 		t.Errorf("a demoted fact below the cut entered on its full share: %v", entered)
 	}
+}
+
+// A fact a seed links by identifier gets the full share whatever kind
+// of fact it is: the downweight scales only what session and parent links
+// pass. A tool capture next to the seed that also names the seed's file
+// enters on the unscaled share, where a session link alone would give it a
+// quarter.
+func TestIdentLinksNotDownweighted(t *testing.T) {
+	t.Setenv("SHMEM_QA_DOWNWEIGHT", "")
+	weight := buildDownweight(QuestionDefault)
+	if weight == nil {
+		t.Fatal("downweight is off")
+	}
+	seed := sessFact("seed", "see internal/qa/rerank.go", "S")
+	ranked := []types.Fact{seed}
+	for i := range 5 {
+		ranked = append(ranked, fact(fmt.Sprintf("r%d", i), fmt.Sprintf("ranked filler %c", 'a'+i)))
+	}
+	named := sessFact("named", "[Read] internal/qa/rerank.go", "S")
+	named.Source = types.SourceTool
+	ranked = append(ranked, named) // rank 6, below a budget of 6
+	s := newFakeIdents(ranked...)
+	s.order = []types.FactID{"named", "seed"}
+	for _, f := range ranked[1:6] {
+		s.order = append(s.order, f.ID)
+	}
+
+	// named: 1/66 + a/60 against r4's 1/65 needs a > 0.014 unscaled and
+	// a > 0.056 at a quarter; a = 0.025 lifts it only unscaled.
+	l := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 0.025, Cap: 5, Span: 2, Parents: true}
+	if _, entered := l.propagate(s, ranked, nil, 6, nil, weight); !slices.Equal(entered, []types.FactID{"named"}) {
+		t.Errorf("a tool capture linked by identifier and session entered %v, want [named] on the unscaled share", entered)
+	}
+	// Without the identifier, the session link alone passes a quarter.
+	plain := sessFact("named", "[Read] a file with no shared name", "S")
+	plain.Source = types.SourceTool
+	s.facts["named"] = plain
+	sessionOnly := slices.Clone(ranked)
+	sessionOnly[6] = plain
+	if _, entered := l.propagate(s, sessionOnly, nil, 6, nil, weight); len(entered) != 0 {
+		t.Errorf("a tool capture linked by session alone entered on a full share: %v", entered)
+	}
+}
+
+// With session and parent links off, the stage is the identifier links
+// alone, exactly as they were before session and parent links existed
+// (mainIdentPropagate): the downweight changes nothing, even on a fixture
+// whose linked facts are tool captures and harness boilerplate, below the
+// cut and outside the ranking, with session and parent data a lookup
+// would find.
+func TestIdentLinksAloneUnchanged(t *testing.T) {
+	t.Setenv("SHMEM_QA_DOWNWEIGHT", "")
+	weight := buildDownweight(QuestionDefault)
+	if weight == nil {
+		t.Fatal("downweight is off")
+	}
+	seed := sessFact("seed", "the fix is in internal/qa/rerank.go", "S")
+	ranked := []types.Fact{seed}
+	for i := range 5 {
+		ranked = append(ranked, sessFact(fmt.Sprintf("r%d", i), fmt.Sprintf("ranked filler %c", 'a'+i), "S"))
+	}
+	tool := func(id, content string) types.Fact {
+		f := sessFact(id, content, "S")
+		f.Source = types.SourceTool
+		return f
+	}
+	belowTool := tool("belowTool", "[Read] internal/qa/rerank.go")
+	belowBoiler := sessFact("belowBoiler", "<system-reminder> internal/qa/rerank.go was modified </system-reminder>", "S")
+	ranked = append(ranked, belowTool, belowBoiler) // ranks 6 and 7
+	outTool := tool("outTool", "[Bash] go test internal/qa/rerank.go")
+	outBoiler := sessFact("outBoiler", "<system-reminder> internal/qa/rerank.go is open </system-reminder>", "S")
+	// Session and parent neighbours of the seed that share no identifier.
+	nearTool := tool("nearTool", "[Bash] ls -la")
+	nearTool.Metadata["parent"] = "seed"
+	nearBoiler := sessFact("nearBoiler", "<system-reminder> the harness says </system-reminder>", "S")
+	all := append(append([]types.Fact{}, ranked...), outTool, outBoiler, nearTool, nearBoiler)
+	s := newFakeIdents(all...)
+	s.order = []types.FactID{"nearBoiler", "seed", "nearTool", "belowTool", "outTool"}
+	for _, f := range all {
+		if !slices.Contains(s.order, f.ID) {
+			s.order = append(s.order, f.ID)
+		}
+	}
+	keep := func(f types.Fact) bool { return true }
+
+	for _, l := range []*IdentLinks{
+		{Seeds: 1, MaxDF: 5, Alpha: 0.05, Cap: 5},
+		{Seeds: 20, MaxDF: 20, Alpha: 0.25, Cap: 20},
+		{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 5},
+		{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 1},
+	} {
+		for _, budget := range []int{4, 6, 7} {
+			wantFacts, wantEntered := mainIdentPropagate(l, s, ranked, nil, budget, keep)
+			s.sessionCalls, s.parentCalls = 0, 0
+			got, entered := l.propagate(s, ranked, nil, budget, keep, weight)
+			if !slices.Equal(ids(got), ids(wantFacts)) || !slices.Equal(entered, wantEntered) {
+				t.Errorf("%v budget %d: propagate = %v entered %v, want %v entered %v as before",
+					l, budget, ids(got), entered, ids(wantFacts), wantEntered)
+			}
+			if s.sessionCalls != 0 || s.parentCalls != 0 {
+				t.Errorf("%v: ran %d session and %d parent lookups, want none", l, s.sessionCalls, s.parentCalls)
+			}
+		}
+	}
+
+	// The fixture is one where scaling identifier shares would show: with
+	// a strong share, the tool capture and the boilerplate from outside
+	// the ranking enter, as they always have, where a quarter and a tenth
+	// of the share would leave them out.
+	strong := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 5}
+	_, entered := strong.propagate(s, ranked, nil, 6, keep, weight)
+	for _, id := range []types.FactID{"outTool", "outBoiler", "belowTool", "belowBoiler"} {
+		if !slices.Contains(entered, id) {
+			t.Errorf("identifier links entered %v, want %s among them", entered, id)
+		}
+	}
+}
+
+// mainIdentPropagate is IdentLinks.propagate as it was with identifier
+// links only, before session and parent links: the reference
+// TestIdentLinksAloneUnchanged holds the stage to when they are off.
+func mainIdentPropagate(l *IdentLinks, s identStore, ranked []types.Fact, unmatched map[types.FactID]bool, budget int, keep func(types.Fact) bool) ([]types.Fact, []types.FactID) {
+	if l == nil || s == nil || len(ranked) == 0 || budget <= 0 {
+		return cutTo(ranked, budget), nil
+	}
+	type cand struct {
+		fact types.Fact
+		have bool // fact loaded
+		rank int  // -1 when outside the ranking
+		base float64
+		got  float64
+	}
+	byID := make(map[types.FactID]*cand, len(ranked))
+	order := make([]*cand, 0, len(ranked))
+	for i, f := range ranked {
+		c := &cand{fact: f, have: true, rank: i, base: 1 / (linkRankK + float64(i))}
+		byID[f.ID] = c
+		order = append(order, c)
+	}
+	hitsFor := map[string][]types.FactID{}
+	for i := 0; i < min(l.Seeds, len(ranked)); i++ {
+		seed := ranked[i]
+		if unmatched[seed.ID] {
+			// Full-scan padding matched nothing in the question: its
+			// identifiers say nothing about what the question is after.
+			continue
+		}
+		give := l.Alpha / (linkRankK + float64(i))
+		linked := map[types.FactID]bool{seed.ID: true}
+		for _, ident := range rankterms.Identifiers(seed.Content) {
+			hits, ok := hitsFor[ident]
+			if !ok {
+				// One more than MaxDF tells a rare identifier from a
+				// common one without reading every fact that has it.
+				var common bool
+				if hits, common, _ = s.IdentFacts(ident, l.MaxDF+1); common {
+					hits = nil
+				}
+				hitsFor[ident] = hits
+			}
+			if len(hits) < 2 || len(hits) > l.MaxDF {
+				continue
+			}
+			for _, id := range hits {
+				if linked[id] {
+					continue
+				}
+				linked[id] = true
+				c, ok := byID[id]
+				if !ok {
+					c = &cand{rank: -1}
+					byID[id] = c
+					order = append(order, c)
+				}
+				c.got += give
+			}
+		}
+	}
+
+	// Load the outside facts, then check them.
+	var need []types.FactID
+	for id, c := range byID {
+		if !c.have {
+			need = append(need, id)
+		}
+	}
+	if len(need) > 0 {
+		slices.Sort(need)
+		if loaded, err := s.GetMany(need); err == nil {
+			for _, f := range loaded {
+				byID[f.ID].fact, byID[f.ID].have = f, true
+			}
+		}
+	}
+	scored := order[:0:0]
+	for _, c := range order {
+		if !c.have {
+			continue
+		}
+		if c.rank < 0 && (isBookkeeping(c.fact) || (keep != nil && !keep(c.fact))) {
+			continue
+		}
+		scored = append(scored, c)
+	}
+	score := func(c *cand) float64 { return c.base + c.got }
+	// Ties go to the ranking's order, then (outside facts) to the id, so
+	// the result does not depend on the order links were found in.
+	sort.SliceStable(scored, func(i, j int) bool {
+		a, b := scored[i], scored[j]
+		if sa, sb := score(a), score(b); sa != sb {
+			return sa > sb
+		}
+		if (a.rank < 0) != (b.rank < 0) {
+			return a.rank >= 0
+		}
+		if a.rank != b.rank {
+			return a.rank < b.rank
+		}
+		return a.fact.ID < b.fact.ID
+	})
+
+	// Fill the budget, letting at most Cap facts in from below the cut;
+	// the rest of those keep their own places behind it.
+	var out []types.Fact
+	var entered []types.FactID
+	in := make(map[types.FactID]bool, budget)
+	for _, c := range scored {
+		if len(out) == budget {
+			break
+		}
+		if c.rank < 0 || c.rank >= budget {
+			if len(entered) >= l.Cap {
+				continue
+			}
+			entered = append(entered, c.fact.ID)
+		}
+		in[c.fact.ID] = true
+		out = append(out, c.fact)
+	}
+	for _, f := range ranked {
+		if len(out) == budget {
+			break
+		}
+		if !in[f.ID] {
+			out = append(out, f)
+		}
+	}
+	return out, entered
 }
 
 func TestSessionLinksPropagate(t *testing.T) {
