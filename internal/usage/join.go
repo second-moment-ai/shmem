@@ -48,12 +48,14 @@ var CLIJoinWindow = 10 * time.Minute
 //
 // It returns the joined read's id, or "" when none was joined.
 func JoinCLIRead(x DBTX, toolUseID, sessionID, cwdHash, joinHash string, at time.Time) (string, error) {
-	return joinCLIRead(x, toolUseID, sessionID, cwdHash, joinHash, at, 0)
+	return joinCLIRead(x, toolUseID, sessionID, cwdHash, joinHash, at, false, 0)
 }
 
-// joinCLIRead is JoinCLIRead taking only reads that started at or after
-// afterMs (Unix milliseconds; 0 for no bound).
-func joinCLIRead(x DBTX, toolUseID, sessionID, cwdHash, joinHash string, at time.Time, afterMs int64) (string, error) {
+// joinCLIRead is JoinCLIRead, with a bound for a call whose command
+// names no read (see ClaimCLIReads): when unseen, the lone read it may
+// take must have started (ts_ms, when it was logged, less total_ms) at or
+// after afterMs, and must name sessionID or no session.
+func joinCLIRead(x DBTX, toolUseID, sessionID, cwdHash, joinHash string, at time.Time, unseen bool, afterMs int64) (string, error) {
 	if toolUseID == "" {
 		return "", nil
 	}
@@ -61,9 +63,6 @@ func joinCLIRead(x DBTX, toolUseID, sessionID, cwdHash, joinHash string, at time
 		at = now()
 	}
 	from, to := at.Add(-CLIJoinWindow).UnixMilli(), at.UnixMilli()
-	if afterMs > from {
-		from = afterMs
-	}
 	const local = `((? <> '' AND session_id = ?) OR (? <> '' AND cwd_hash = ?))`
 	var id string
 	if joinHash != "" {
@@ -82,9 +81,14 @@ func joinCLIRead(x DBTX, toolUseID, sessionID, cwdHash, joinHash string, at time
 		if sessionID == "" && cwdHash == "" {
 			return "", nil
 		}
-		rows, err := x.Query(`SELECT read_id FROM activity_log
-			WHERE read_id IS NOT NULL AND surface = ? AND tool_use_id = '' AND ts_ms BETWEEN ? AND ? AND `+local+` LIMIT 2`,
-			SurfaceCLI, from, to, sessionID, sessionID, cwdHash, cwdHash)
+		q := `SELECT read_id FROM activity_log
+			WHERE read_id IS NOT NULL AND surface = ? AND tool_use_id = '' AND ts_ms BETWEEN ? AND ? AND ` + local
+		args := []any{SurfaceCLI, from, to, sessionID, sessionID, cwdHash, cwdHash}
+		if unseen {
+			q += ` AND ts_ms - COALESCE(total_ms, 0) >= ? AND (session_id = '' OR session_id = ?)`
+			args = append(args, afterMs, sessionID)
+		}
+		rows, err := x.Query(q+` LIMIT 2`, args...)
 		if err != nil {
 			return "", err
 		}
@@ -137,15 +141,22 @@ type ClaimedRead struct {
 // claimed, in that order. Errors are swallowed.
 //
 // unseen is for a command whose text names no read at all (a script, a
-// make target): the hook passes [""], and the one read it may claim must
-// also have started after the latest hook run of sessionID for another
-// tool call or event. Calls in a session run one after another but for
-// parallel ones, so a read that started before the previous call's hook
-// came from elsewhere: a failed or backgrounded call, or a shell the user
-// ran in the same directory. That read is left unclaimed rather than
-// handed to a call that only lists files.
+// make target), or that the parser cannot follow: the hook passes [""],
+// and the one read it may claim must also have started at or after the
+// latest hook run of sessionID for another tool call or event, and must
+// name sessionID or no session. Calls in a session run one after another
+// but for parallel ones, so a read that started before the previous
+// call's hook came from elsewhere: a failed or backgrounded call, or a
+// shell the user ran in the same directory; and a read of another
+// session in the same directory is that session's. Such a read is left
+// unclaimed rather than handed to a call that only lists files. Without
+// that bound to go by (hook runs not recorded, SHMEM_HOOK_RUNS=off, or no
+// session id) nothing is claimed for such a command.
 func ClaimCLIReads(dir, toolUseID, sessionID, cwdHash string, joinHashes []string, unseen bool) []ClaimedRead {
 	if !Enabled() || dir == "" || toolUseID == "" || len(joinHashes) == 0 {
+		return nil
+	}
+	if unseen && (!HookRunsEnabled() || sessionID == "") {
 		return nil
 	}
 	d, err := OpenWriter(dir)
@@ -154,9 +165,10 @@ func ClaimCLIReads(dir, toolUseID, sessionID, cwdHash string, joinHashes []strin
 	}
 	defer d.Close()
 	var after int64
-	if unseen && sessionID != "" {
-		_ = d.db.QueryRow(`SELECT COALESCE(MAX(ts_ms), 0) FROM hook_runs WHERE session_id = ? AND tool_use_id <> ?`,
-			sessionID, toolUseID).Scan(&after)
+	if unseen {
+		// The newest first along idx_hook_runs_session.
+		_ = d.db.QueryRow(`SELECT ts_ms FROM hook_runs WHERE session_id = ? AND tool_use_id <> ?
+			ORDER BY ts_ms DESC LIMIT 1`, sessionID, toolUseID).Scan(&after)
 	}
 	var out []ClaimedRead
 	for _, unparsed := range []bool{false, true} {
@@ -164,7 +176,7 @@ func ClaimCLIReads(dir, toolUseID, sessionID, cwdHash string, joinHashes []strin
 			if (h == "") != unparsed {
 				continue
 			}
-			id, _ := joinCLIRead(d.db, toolUseID, sessionID, cwdHash, h, time.Time{}, after)
+			id, _ := joinCLIRead(d.db, toolUseID, sessionID, cwdHash, h, time.Time{}, unseen, after)
 			if id == "" {
 				continue
 			}

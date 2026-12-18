@@ -23,9 +23,11 @@ import (
 // It runs for every Bash call, not only those whose command names a read,
 // so a read made by a script, a function, a make target or another
 // program is found too. A read the command names is claimed by its
-// question's hash; one whose question the shell computes ($(...), say),
-// and the one read of a command that names none, are claimed only when
-// they are the lone unclaimed read in the window (see usage.JoinCLIRead).
+// question's hash; one whose question the shell computes ($(...), say)
+// only when it is the lone unclaimed read in the window (see
+// usage.JoinCLIRead); and the one read of a command that names none, or
+// that the parser cannot follow, only under the tighter bound of
+// usage.ClaimCLIReads.
 func claimBashRead(toolName string, toolInput json.RawMessage, toolUseID, sessionID, cwd string) []usage.ClaimedRead {
 	if toolName != "Bash" || toolUseID == "" {
 		return nil
@@ -36,11 +38,16 @@ func claimBashRead(toolName string, toolInput json.RawMessage, toolUseID, sessio
 	if json.Unmarshal(toolInput, &in) != nil {
 		return nil
 	}
+	// A command the parser cannot follow gives one read of unknown
+	// subcommand; it names no read any more than one with none does.
 	var hashes []string
-	for _, q := range bashReadQueries(in.Command) {
-		hashes = append(hashes, usage.HashCLIJoin(q))
+	unseen := true
+	for _, r := range bashReads(in.Command) {
+		hashes = append(hashes, usage.HashCLIJoin(r.query))
+		if r.sub != "" {
+			unseen = false
+		}
 	}
-	unseen := len(hashes) == 0
 	if unseen {
 		hashes = []string{""}
 	}

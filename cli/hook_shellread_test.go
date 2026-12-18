@@ -209,3 +209,52 @@ func TestHookShellRead_StaleReadNotTaken(t *testing.T) {
 		t.Errorf("shell_read = %q, want %q", got, usage.ShellReadNeither)
 	}
 }
+
+// A command the parser cannot follow (a heredoc with an odd apostrophe)
+// names no read, and takes a read left over from before the session's
+// previous hook no more than any other such command does.
+func TestHookShellRead_UntokenizableNotTakingStale(t *testing.T) {
+	dbPath := usageHookEnv(t)
+	cwd := t.TempDir()
+	recordCLIRead(t, dbPath, "r_stale", usage.KindAsk, "S", "what is the deploy window?", readFactA)
+	time.Sleep(2 * time.Millisecond)
+	if err := runHookCmd(t, newHookUserMessageCmd(), map[string]any{
+		"prompt": "write the notes file", "session_id": "S", "cwd": cwd,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	bashHook(t, cwd, "toolu_heredoc", "cat > notes.txt <<EOF\nit's done\nEOF", "")
+	wantNotRead(t, dbPath, "[Bash] cat > notes.txt")
+	if got := shellReadOf(t, dbPath, "toolu_heredoc"); got != usage.ShellReadNeither {
+		t.Errorf("shell_read = %q, want %q", got, usage.ShellReadNeither)
+	}
+}
+
+// Only Claude Code's Bash claims reads; other shell tools are labelled by
+// the parser alone, and their runs, like an MCP read's, record no
+// shell_read.
+func TestHookShellRead_OtherToolsParserOnly(t *testing.T) {
+	dbPath := usageHookEnv(t)
+	cwd := t.TempDir()
+	recordCLIRead(t, dbPath, "r_other", usage.KindAsk, "S", "what is the deploy window?", readFactA)
+	for _, c := range []struct {
+		tool, id string
+		input    map[string]any
+	}{
+		{"run_terminal_cmd", "toolu_cursor", map[string]any{"command": "./ask.sh"}},
+		{"mcp__shmem__ask_memory", "toolu_mcp", map[string]any{"question": "who owns the limiter?"}},
+	} {
+		if err := runHookCmd(t, newHookToolUseCmd(), map[string]any{
+			"tool_name": c.tool, "tool_input": c.input, "tool_response": "The platform team, since the reorg.",
+			"tool_use_id": c.id, "session_id": "S", "cwd": cwd,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := shellReadOf(t, dbPath, c.id); got != "" {
+			t.Errorf("%s shell_read = %q, want empty", c.tool, got)
+		}
+	}
+	wantNotRead(t, dbPath, "[run_terminal_cmd]")
+	wantRead(t, dbPath, "[mcp__shmem__ask_memory]", "ask_memory", "who owns the limiter?", "")
+}

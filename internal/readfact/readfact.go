@@ -34,15 +34,16 @@
 //     Code's Bash, and for facts written without a hook (imports, sync,
 //     the store's one-time relabel).
 //
-// The claim is best effort (usage.JoinCLIRead has the matching). A call
-// whose command names a read takes the read with that question's hash;
-// one whose question the shell computes takes the lone unclaimed read of
-// its session (or, failing that, directory) in the last few minutes. A
-// call whose command names no read takes that lone read only when it
-// started after the session's previous hook ran. When two calls run at
-// once and the one that made no read finishes first, it can still take
-// the other's. The parser alone also
-// labels a command that names a read but makes none (`shmem ask --help`).
+// The claim is best effort (usage.JoinCLIRead and usage.ClaimCLIReads
+// have the matching). A call whose command names a read takes the read
+// with that question's hash; one whose question the shell computes takes
+// the read only when it is the lone unclaimed one of its session and
+// directory in the last few minutes. A call whose command names no read
+// takes that lone read only when the read names the call's session (or
+// none) and started after the session's previous hook ran. When two
+// calls run at once and the one that made no read finishes first, it can
+// still take the other's. The parser alone also labels a command that
+// names a read but makes none (`shmem ask --help`).
 // The hook records both answers for each Bash call in hook_runs.shell_read.
 //
 // A read captured from Claude Code also sits in its session's message tree

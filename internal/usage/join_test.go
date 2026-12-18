@@ -154,6 +154,42 @@ func TestClaimCLIReads_UnseenOnlyAfterPreviousHook(t *testing.T) {
 	}
 }
 
+// The bound is on when a read started, not when it was logged: a long
+// or backgrounded read that began before the previous hook and finished
+// after it is not taken by a call that names no read. Nor is another
+// session's read in the same directory, nor anything when hook runs are
+// not recorded, since the bound then has nothing to go by.
+func TestClaimCLIReads_UnseenBounds(t *testing.T) {
+	f := newJoinFixture(t)
+	if err := InsertHookRun(f.d.db, HookRun{Time: f.base.Add(-2 * time.Minute), Event: "PostToolUse",
+		SessionID: "S", ToolUseID: "toolu_prev", Outcome: HookSaved}); err != nil {
+		t.Fatal(err)
+	}
+	// Logged a minute ago, started three minutes ago.
+	f.add("r_long", "long", -time.Minute, Read{SessionID: "S", TotalMs: (2 * time.Minute).Milliseconds()})
+	if got := ClaimCLIReads(f.dir, "toolu_ls", "S", "c1", []string{""}, true); len(got) != 0 {
+		t.Errorf("claimed %+v, want none: the read started before the previous hook", got)
+	}
+	if _, err := f.d.db.Exec(`UPDATE activity_log SET tool_use_id = 'toolu_bg' WHERE read_id = 'r_long'`); err != nil {
+		t.Fatal(err)
+	}
+
+	f.add("r_T", "other session", -30*time.Second, Read{SessionID: "T", CwdHash: "c1"})
+	if got := ClaimCLIReads(f.dir, "toolu_ls2", "S", "c1", []string{""}, true); len(got) != 0 {
+		t.Errorf("claimed %+v, want none: the read is session T's", got)
+	}
+
+	f.add("r_S", "own", -10*time.Second, Read{SessionID: "S"})
+	t.Setenv("SHMEM_HOOK_RUNS", "off")
+	if got := ClaimCLIReads(f.dir, "toolu_ls3", "S", "c1", []string{""}, true); len(got) != 0 {
+		t.Errorf("claimed %+v with hook runs off, want none", got)
+	}
+	t.Setenv("SHMEM_HOOK_RUNS", "")
+	if got := ClaimCLIReads(f.dir, "toolu_script", "S", "c1", []string{""}, true); len(got) != 1 || got[0].ID != "r_S" {
+		t.Errorf("claimed %+v, want r_S", got)
+	}
+}
+
 // Two sessions in one directory ask the same question: each call takes
 // its own session's read, not the older one from the other session.
 func TestJoinCLIRead_OwnSessionBeforeSameDirectory(t *testing.T) {
