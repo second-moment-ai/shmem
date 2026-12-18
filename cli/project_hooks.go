@@ -26,11 +26,13 @@ import (
 // init writes only .shmem/project, but nothing removed the old project
 // entries, so status points them out and install offers to remove them.
 //
-// Only a project entry the user level already covers counts: one for an
-// event the user-level settings register a shmem hook for, writing to
-// the same store (the same --root, or none). A project that is the only
-// place its hooks live, or that captures into another store on purpose,
-// is left alone.
+// Only a project entry the user level already covers counts: a plain
+// shmem hook command that does what a user-level one for the same event
+// does (see hookKey). A project that is the only place its hooks live,
+// or whose hook captures into another store, under another agent name,
+// or runs more than shmem, is left alone. So is a settings file reached
+// through a symlink: a cloned repo must not get install to edit a file
+// outside it.
 
 // projectSettingsFiles are the project-level Claude Code settings files
 // that can register hooks, relative to the launch directory.
@@ -55,8 +57,8 @@ var hookEventOrder = []string{"UserPromptSubmit", "PostToolUse", "Stop"}
 // that register shmem hooks the user-level Claude Code settings already
 // register. Fails quiet: an unreadable file reports nothing.
 func leftoverProjectHooks(dir string) []leftoverHookFile {
-	userRoots := userHookRoots()
-	if len(userRoots) == 0 {
+	userKeys := userHookKeys()
+	if len(userKeys) == 0 {
 		return nil
 	}
 	userSettings := ""
@@ -71,10 +73,13 @@ func leftoverProjectHooks(dir string) []leftoverHookFile {
 		if userSettings != "" && sameFile(path, userSettings) {
 			continue
 		}
+		if throughSymlink(dir, rel) {
+			continue
+		}
 		var events []string
 		for _, event := range hookEventOrder {
 			for _, cmd := range shmemHookCommandsForEvent(path, event) {
-				if userRoots[event][hookRoot(cmd)] {
+				if key, ok := hookKey(cmd); ok && userKeys[event][key] {
 					events = append(events, event)
 					break
 				}
@@ -93,10 +98,9 @@ func leftoverProjectHooks(dir string) []leftoverHookFile {
 	return out
 }
 
-// userHookRoots maps each hook event the user-level Claude Code
-// settings register a shmem hook for to the stores those hooks write to
-// (see hookRoot).
-func userHookRoots() map[string]map[string]bool {
+// userHookKeys maps each hook event the user-level Claude Code settings
+// register a shmem hook for to those hooks' keys (see hookKey).
+func userHookKeys() map[string]map[string]bool {
 	dir := claudeConfigDir()
 	if dir == "" {
 		return nil
@@ -105,32 +109,69 @@ func userHookRoots() map[string]map[string]bool {
 	out := map[string]map[string]bool{}
 	for _, event := range hookEventOrder {
 		for _, cmd := range shmemHookCommandsForEvent(path, event) {
+			key, ok := hookKey(cmd)
+			if !ok {
+				continue
+			}
 			if out[event] == nil {
 				out[event] = map[string]bool{}
 			}
-			out[event][hookRoot(cmd)] = true
+			out[event][key] = true
 		}
 	}
 	return out
 }
 
-// hookRoot is the store a normalized shmem hook command writes to: its
-// --root, or else the default root, ~/.shmem. Agents start hooks
-// without the SHMEM_ROOT of the shell that wired them, which is why
-// install writes a custom root as --root (see custom_root.go).
-func hookRoot(tokens []string) string {
+// hookKey says what a normalized shmem hook command does: its
+// subcommand, the store it writes to and the agent its facts are
+// labeled with. The store is --root, or else the default root,
+// ~/.shmem: agents start hooks without the SHMEM_ROOT of the shell that
+// wired them, which is why install writes a custom root as --root (see
+// custom_root.go). The agent is --caller-agent, or else claude-code,
+// which the hook detects in a Claude Code session; older inits wrote
+// the flag or left it out. ok is false for a command with any other
+// word, such as a chained "&& ./notify.sh", since removing it would
+// remove more than shmem's capture.
+func hookKey(tokens []string) (key string, ok bool) {
+	root, agent := "", "claude-code"
 	for i := 3; i < len(tokens); i++ {
-		if tokens[i] == "--root" && i+1 < len(tokens) {
-			return filepath.Clean(tokens[i+1])
-		}
-		if v, ok := strings.CutPrefix(tokens[i], "--root="); ok {
-			return filepath.Clean(v)
+		t := tokens[i]
+		switch {
+		case (t == "--root" || t == "--caller-agent") && i+1 < len(tokens):
+			if t == "--root" {
+				root = tokens[i+1]
+			} else {
+				agent = tokens[i+1]
+			}
+			i++
+		case strings.HasPrefix(t, "--root="):
+			root = strings.TrimPrefix(t, "--root=")
+		case strings.HasPrefix(t, "--caller-agent="):
+			agent = strings.TrimPrefix(t, "--caller-agent=")
+		default:
+			return "", false
 		}
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		return filepath.Join(home, ".shmem")
+	if root == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", false
+		}
+		root = filepath.Join(home, ".shmem")
 	}
-	return ""
+	return tokens[2] + "\x00" + filepath.Clean(root) + "\x00" + agent, true
+}
+
+// throughSymlink reports whether dir/rel, or its .claude directory, is
+// a symlink. A repo can check in .claude/settings.json as a link to a
+// file elsewhere, such as another agent's hooks file of the same shape.
+func throughSymlink(dir, rel string) bool {
+	for _, p := range []string{filepath.Dir(filepath.Join(dir, rel)), filepath.Join(dir, rel)} {
+		if fi, err := os.Lstat(p); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func sameFile(a, b string) bool {
@@ -208,7 +249,10 @@ func removeLeftoverHooks(f leftoverHookFile) error {
 	if !ok {
 		return nil
 	}
-	userRoots := userHookRoots()
+	if throughSymlink(filepath.Dir(filepath.Dir(f.Path)), f.Rel) {
+		return fmt.Errorf("%s is reached through a symlink; not editing it", f.Rel)
+	}
+	userKeys := userHookKeys()
 	for _, event := range f.Events {
 		groups, ok := hooks.vals[event].([]any)
 		if !ok {
@@ -228,7 +272,7 @@ func removeLeftoverHooks(f leftoverHookFile) error {
 			}
 			var kept []any
 			for _, h := range inner {
-				if !isCoveredShmemHook(h, event, userRoots) {
+				if !isCoveredShmemHook(h, event, userKeys) {
 					kept = append(kept, h)
 				}
 			}
@@ -263,24 +307,25 @@ func removeLeftoverHooks(f leftoverHookFile) error {
 }
 
 // isCoveredShmemHook reports whether h, a hook entry under event, is a
-// shmem capture hook the user level registers for the same store.
-func isCoveredShmemHook(h any, event string, userRoots map[string]map[string]bool) bool {
+// shmem capture hook that does what a user-level one does.
+func isCoveredShmemHook(h any, event string, userKeys map[string]map[string]bool) bool {
 	hm, ok := h.(*orderedObject)
 	if !ok {
 		return false
 	}
 	cmd, _ := hm.vals["command"].(string)
 	tokens := normalizeHookCommand(shellFields(cmd))
-	return tokens != nil && tokens[2] == hookEventSubcommand[event] && userRoots[event][hookRoot(tokens)]
+	if tokens == nil || tokens[2] != hookEventSubcommand[event] {
+		return false
+	}
+	key, ok := hookKey(tokens)
+	return ok && userKeys[event][key]
 }
 
 // replaceFile writes data over path through a temp file and a rename,
-// keeping the file's mode. A symlinked file stays a link: the write
-// goes to the file it points to.
+// keeping the file's mode. Callers have refused a path through a
+// symlink; the rename would replace a link, never write through it.
 func replaceFile(path string, data []byte) error {
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real
-	}
 	mode := os.FileMode(0o644)
 	if fi, err := os.Stat(path); err == nil {
 		mode = fi.Mode().Perm()

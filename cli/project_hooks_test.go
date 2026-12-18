@@ -277,19 +277,115 @@ func TestLeftoverProjectHooks_SkipsUserSettings(t *testing.T) {
 	}
 }
 
-// hookRoot reads --root in both spellings install and users write.
-func TestHookRoot(t *testing.T) {
+// hookKey treats commands that capture the same way as equal, however
+// they spell it, and refuses commands that do anything else.
+func TestHookKey(t *testing.T) {
 	t.Setenv("HOME", "/home/user")
-	for cmd, want := range map[string]string{
-		"shmem hook tool-use":                              "/home/user/.shmem",
-		"shmem hook tool-use --caller-agent claude-code":   "/home/user/.shmem",
-		"shmem hook tool-use --root /home/user/s":          "/home/user/s",
-		"shmem hook tool-use --root='/home/user/my store'": "/home/user/my store",
-		"shmem hook tool-use --root /home/user/s/":         "/home/user/s",
+	key := func(cmd string) (string, bool) { return hookKey(normalizeHookCommand(shellFields(cmd))) }
+	same, _ := key("/opt/bin/shmem hook tool-use --caller-agent claude-code")
+	for _, cmd := range []string{
+		"shmem hook tool-use",
+		"shmem hook tool-use --caller-agent=claude-code",
+		"shmem hook tool-use --root /home/user/.shmem/",
+		"shmem hook tool-use --root='/home/user/.shmem' --caller-agent claude-code",
 	} {
-		if got := hookRoot(normalizeHookCommand(shellFields(cmd))); got != want {
-			t.Errorf("hookRoot(%q) = %q, want %q", cmd, got, want)
+		if got, ok := key(cmd); !ok || got != same {
+			t.Errorf("%q should match the user-level tool-use hook", cmd)
 		}
+	}
+	for _, cmd := range []string{
+		"shmem hook tool-use --root /home/user/other",
+		"shmem hook tool-use --caller-agent codex",
+		"shmem hook response",
+	} {
+		if got, ok := key(cmd); ok && got == same {
+			t.Errorf("%q does something else and must not match", cmd)
+		}
+	}
+	for _, cmd := range []string{
+		"shmem hook tool-use && ./notify.sh",
+		"shmem hook tool-use --verbose",
+	} {
+		if _, ok := key(cmd); ok {
+			t.Errorf("%q runs more than shmem's capture; it must not be removable", cmd)
+		}
+	}
+}
+
+// Project hooks that run more than the user-level one, or label facts
+// with another agent, are kept; the plain duplicate beside them goes.
+func TestInstall_KeepsHooksThatDoMore(t *testing.T) {
+	defaultRootSandbox(t)
+	stubGitTracked(t, false)
+	path := projectWithHooks(t, filepath.Join(".claude", "settings.local.json"), `{
+  "hooks": {
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "shmem hook user-message"}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "shmem hook tool-use --caller-agent local-override"}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "shmem hook response && ./notify.sh"}]}]
+  }
+}
+`)
+	out := runInstallCaptured(t, installOpts{noPrompt: true, noImport: true})
+	if !strings.Contains(out, "removed shmem's UserPromptSubmit hooks from .claude/settings.local.json") {
+		t.Errorf("only the plain duplicate should be removed:\n%s", out)
+	}
+	got := readFile(t, path)
+	for _, want := range []string{"--caller-agent local-override", "shmem hook response && ./notify.sh"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("install removed %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "user-message") {
+		t.Errorf("the plain duplicate should be gone:\n%s", got)
+	}
+}
+
+// A settings file or .claude directory a repo ships as a symlink is
+// never read as the project's, nor edited: it could point at a file
+// outside the repo, such as another agent's hooks.
+func TestLeftoverProjectHooks_RefusesSymlinks(t *testing.T) {
+	claudeDir := defaultRootSandbox(t)
+	stubGitTracked(t, false)
+	wireUserHooks(t, claudeDir, "")
+	outside := filepath.Join(t.TempDir(), "hooks.json")
+	if err := os.WriteFile(outside, []byte(legacyProjectSettings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// The file is a link.
+	proj := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(proj, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(proj, ".claude", "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	// The directory is a link.
+	proj2 := t.TempDir()
+	if err := os.Symlink(filepath.Dir(outside), filepath.Join(proj2, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(outside, filepath.Join(filepath.Dir(outside), "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(filepath.Dir(outside), "settings.json"), outside); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, p := range []string{proj, proj2} {
+		if got := leftoverProjectHooks(p); len(got) != 0 {
+			t.Errorf("%s: a symlinked settings path must not count: %+v", p, got)
+		}
+		err := removeLeftoverHooks(leftoverHookFile{
+			Path: filepath.Join(p, ".claude", "settings.json"), Rel: filepath.Join(".claude", "settings.json"),
+			Events: hookEventOrder,
+		})
+		if err == nil {
+			t.Errorf("%s: removal through a symlink should be refused", p)
+		}
+	}
+	if got := readFile(t, outside); got != legacyProjectSettings {
+		t.Errorf("the file outside the repo changed:\n%s", got)
 	}
 }
 
