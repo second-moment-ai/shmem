@@ -56,6 +56,13 @@ var hookEventOrder = []string{"UserPromptSubmit", "PostToolUse", "Stop"}
 // leftoverProjectHooks returns the project settings files under dir
 // that register shmem hooks the user-level Claude Code settings already
 // register. Fails quiet: an unreadable file reports nothing.
+//
+// An event counts only when every shmem hook the project registers for
+// it, in either file, is covered. Otherwise removing the covered ones
+// would leave another project-level shmem hook as the most specific
+// registration, and the runtime dedup (deferToMoreSpecificHook) would
+// make the user-level hook defer to it: the event would stop reaching
+// the user-level store.
 func leftoverProjectHooks(dir string) []leftoverHookFile {
 	userKeys := userHookKeys()
 	if len(userKeys) == 0 {
@@ -65,19 +72,38 @@ func leftoverProjectHooks(dir string) []leftoverHookFile {
 	if cd := claudeConfigDir(); cd != "" {
 		userSettings = filepath.Join(cd, "settings.json")
 	}
+	// Launched from the home directory, the "project" settings file is
+	// the user-level one.
+	isUser := func(path string) bool { return userSettings != "" && sameFile(path, userSettings) }
+
+	// Events with a project shmem hook the user level doesn't cover,
+	// read from every project file Claude Code loads, links included.
+	blocked := map[string]bool{}
+	for _, rel := range projectSettingsFiles {
+		path := filepath.Join(dir, rel)
+		if isUser(path) {
+			continue
+		}
+		for _, event := range hookEventOrder {
+			for _, cmd := range shmemHookCommandsForEvent(path, event) {
+				if key, ok := hookKey(cmd); !ok || !userKeys[event][key] {
+					blocked[event] = true
+				}
+			}
+		}
+	}
+
 	var out []leftoverHookFile
 	for _, rel := range projectSettingsFiles {
 		path := filepath.Join(dir, rel)
-		// Launched from the home directory, the "project" settings
-		// file is the user-level one.
-		if userSettings != "" && sameFile(path, userSettings) {
-			continue
-		}
-		if throughSymlink(dir, rel) {
+		if isUser(path) || throughSymlink(dir, rel) {
 			continue
 		}
 		var events []string
 		for _, event := range hookEventOrder {
+			if blocked[event] {
+				continue
+			}
 			for _, cmd := range shmemHookCommandsForEvent(path, event) {
 				if key, ok := hookKey(cmd); ok && userKeys[event][key] {
 					events = append(events, event)

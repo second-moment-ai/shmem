@@ -325,6 +325,12 @@ func TestInstall_KeepsHooksThatDoMore(t *testing.T) {
   }
 }
 `)
+	// A plain duplicate of an event that also has a hook doing more
+	// stays: removing it would make that hook the most specific one.
+	if err := os.WriteFile(path, []byte(strings.Replace(readFile(t, path),
+		`"Stop": [`, `"Stop": [{"hooks": [{"type": "command", "command": "shmem hook response"}]}, `, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	out := runInstallCaptured(t, installOpts{noPrompt: true, noImport: true})
 	if !strings.Contains(out, "removed shmem's UserPromptSubmit hooks from .claude/settings.local.json") {
 		t.Errorf("only the plain duplicate should be removed:\n%s", out)
@@ -337,6 +343,29 @@ func TestInstall_KeepsHooksThatDoMore(t *testing.T) {
 	}
 	if strings.Contains(got, "user-message") {
 		t.Errorf("the plain duplicate should be gone:\n%s", got)
+	}
+	if !strings.Contains(got, `"shmem hook response"`) {
+		t.Errorf("the plain Stop hook beside one that does more should stay:\n%s", got)
+	}
+}
+
+// A covered entry in one project file stays while the other project
+// file has a shmem hook for the same event that does something else:
+// with the covered one gone, that hook would be the most specific
+// registration, and the user-level hook would defer to it.
+func TestLeftoverProjectHooks_OtherProjectFileBlocks(t *testing.T) {
+	claudeDir := defaultRootSandbox(t)
+	stubGitTracked(t, false)
+	wireUserHooks(t, claudeDir, "")
+	projectWithHooks(t, filepath.Join(".claude", "settings.local.json"), legacyProjectSettings)
+	if err := os.WriteFile(filepath.Join(".claude", "settings.json"), []byte(`{"hooks": {"Stop": [{"hooks": [
+  {"type": "command", "command": "shmem hook response --root /shared/team-store"}]}]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := leftoverProjectHooks(".")
+	if len(got) != 1 || got[0].Rel != filepath.Join(".claude", "settings.local.json") ||
+		strings.Join(got[0].Events, ",") != "UserPromptSubmit,PostToolUse" {
+		t.Errorf("Stop must not count while settings.json has another shmem Stop hook: %+v", got)
 	}
 }
 
