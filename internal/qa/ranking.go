@@ -31,6 +31,10 @@ const (
 	// same-session links (ParseSessionSpan), or off. Off when
 	// IdentLinksEnv is.
 	SessionLinksEnv = "SHMEM_QA_SESSION_LINKS"
+	// ParentLinksEnv: on or off (the default), the identifier-link
+	// stage's links to a seed's parent and children in its session's
+	// message tree. Off when IdentLinksEnv is.
+	ParentLinksEnv = "SHMEM_QA_PARENT_LINKS"
 	// FoldRepeatsEnv: on or off.
 	FoldRepeatsEnv = "SHMEM_QA_FOLD_REPEATS"
 )
@@ -99,23 +103,35 @@ func rankingFromEnv() Ranking {
 			span = 0
 		}
 		il.Span = span
+		il.Parents = onOffFromEnv(ParentLinksEnv, false)
 	}
 	r.IdentLinks = il
-	r.FoldRepeats = onOffFromEnv(FoldRepeatsEnv)
+	r.FoldRepeats = onOffFromEnv(FoldRepeatsEnv, true)
 	return r
 }
 
-// onOffFromEnv reads an on/off setting that defaults to on.
-func onOffFromEnv(name string) bool {
+// onOffFromEnv reads an on/off setting; unset, or an invalid value (which
+// warns), gives def.
+func onOffFromEnv(name string, def bool) bool {
 	switch v := strings.ToLower(strings.TrimSpace(os.Getenv(name))); v {
-	case "", "on":
+	case "":
+		return def
+	case "on":
 		return true
 	case settingOff:
 		return false
 	default:
-		warn.Warnf("config", "%s=%q is not on or off; leaving it on", name, v)
-		return true
+		warn.Warnf("config", "%s=%q is not on or off; leaving it %s", name, v, onOffString(def))
+		return def
 	}
+}
+
+// onOffString gives an on/off setting's value.
+func onOffString(b bool) string {
+	if b {
+		return "on"
+	}
+	return settingOff
 }
 
 // String gives the settings in the environment variables' syntax, for
@@ -125,18 +141,12 @@ func (r Ranking) String() string {
 	if r.RecencyHalfLife > 0 {
 		recency = r.RecencyHalfLife.String()
 	}
-	onOff := func(b bool) string {
-		if b {
-			return "on"
-		}
-		return settingOff
-	}
-	span := 0
+	span, parents := 0, false
 	if r.IdentLinks != nil {
-		span = r.IdentLinks.Span
+		span, parents = r.IdentLinks.Span, r.IdentLinks.Parents
 	}
-	return fmt.Sprintf("recency_prior=%s rerank=%s ident_links=%s session_links=%s fold_repeats=%s",
-		recency, r.Rerank, r.IdentLinks, spanString(span), onOff(r.FoldRepeats))
+	return fmt.Sprintf("recency_prior=%s rerank=%s ident_links=%s session_links=%s parent_links=%s fold_repeats=%s",
+		recency, r.Rerank, r.IdentLinks, spanString(span), onOffString(parents), onOffString(r.FoldRepeats))
 }
 
 // spanString gives a session span in ParseSessionSpan's syntax.

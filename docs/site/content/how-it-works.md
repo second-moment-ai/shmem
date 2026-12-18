@@ -188,6 +188,15 @@ call:
    The lookups read the session-tracking index, two queries per ask
    whatever the store's size, and link nothing until an upgraded store
    has finished session tracking for its older facts.
+
+   With `SHMEM_QA_PARENT_LINKS=on` (off by default), each of those top
+   facts also passes the same share to its parent and up to 3 of its
+   children in its session's message tree: the prompt a reply answers,
+   the tool call a result came from, the reply that follows. A fact
+   captured without message ids has no parent links. These too count
+   toward the same 20, and a fact linked more than one way gets its share
+   once. The lookups read the message-tree index, two queries per ask
+   whatever the store's size.
 4. The list is cut to the fact budget.
 
 In a retrieval study on labelled questions over real coding-agent stores,
@@ -195,7 +204,8 @@ measured with the others on, the identifier links added 2.5 points of
 essential-fact recall, the recency prior 1.6, the reranker 0.9 on one
 store, and repeat folding 0.2. Each stage has its own setting
 (`SHMEM_QA_RECENCY_PRIOR`, `SHMEM_QA_RERANK`, `SHMEM_QA_IDENT_LINKS`,
-`SHMEM_QA_SESSION_LINKS`, `SHMEM_QA_FOLD_REPEATS`; see
+`SHMEM_QA_SESSION_LINKS`, `SHMEM_QA_PARENT_LINKS`,
+`SHMEM_QA_FOLD_REPEATS`; see
 [Environment](environment.md)), and `off` turns it off.
 
 The reranker and the links read a **ranking index** kept in side tables of

@@ -37,6 +37,12 @@ import (
 // (store.SessionNeighbors), on the same terms: the same share of the
 // seed's score, once per seed whichever way a fact is linked, under the
 // same Cap. A seed with no session has no session links.
+//
+// When Parents is set, each seed also links, on the same terms, to its
+// parent in its session's message tree and to up to parentLinkChildren of
+// its children (store.MessageRelatives): the prompt a reply answers, the
+// tool call a result came from, the reply that follows. A seed with no
+// message-tree node has no parent links.
 type IdentLinks struct {
 	Seeds int     `json:"seeds"`
 	MaxDF int     `json:"max_df"`
@@ -46,7 +52,15 @@ type IdentLinks struct {
 	// capture order, a fact may sit and be linked; 0 turns session links
 	// off. Set by SHMEM_QA_SESSION_LINKS (ParseSessionSpan).
 	Span int `json:"span,omitempty"`
+	// Parents turns parent links on. Set by SHMEM_QA_PARENT_LINKS.
+	Parents bool `json:"parents,omitempty"`
 }
+
+// parentLinkChildren is how many of a seed's children in the message
+// tree parent links reach, the earliest first. A message usually has
+// one child (the next message of its turn); a tool call's results and a
+// prompt's replies can have a few.
+const parentLinkChildren = 3
 
 // linkRankK is the reciprocal-rank constant the link scores use.
 const linkRankK = 60.0
@@ -129,16 +143,18 @@ func (l *IdentLinks) pool(budget int) int {
 type identStore interface {
 	IdentFacts(ident string, limit int) (ids []types.FactID, common bool, err error)
 	SessionNeighbors(ids []types.FactID, span int) (map[types.FactID][]types.FactID, error)
+	MessageRelatives(ids []types.FactID, maxChildren int) (map[types.FactID][]types.FactID, error)
 	GetMany(ids []types.FactID) ([]types.Fact, error)
 }
 
 // propagate returns ranked re-ordered after the seeds pass score to the
-// facts that share a rare identifier with them and (Span above 0) to their
-// session neighbours, cut to budget, and the facts that entered the budget
-// from below the cut or from outside the ranking. keep is the caller's
-// filter for facts from outside it. A lookup that fails links nothing.
-// With Span 0 the session lookup is not run, and the result is what the
-// identifier links alone give.
+// facts that share a rare identifier with them, (Span above 0) to their
+// session neighbours and (Parents) to their parent and children, cut to
+// budget, and the facts that entered the budget from below the cut or
+// from outside the ranking. keep is the caller's filter for facts from
+// outside it. A lookup that fails links nothing. With Span 0 and Parents
+// unset neither lookup is run, and the result is what the identifier
+// links alone give.
 func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[types.FactID]bool, budget int, keep func(types.Fact) bool) ([]types.Fact, []types.FactID) {
 	if l == nil || s == nil || len(ranked) == 0 || budget <= 0 {
 		return cutTo(ranked, budget), nil
@@ -170,6 +186,10 @@ func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[
 	if l.Span > 0 && len(seeds) > 0 {
 		near, _ = s.SessionNeighbors(seeds, l.Span)
 	}
+	var kin map[types.FactID][]types.FactID
+	if l.Parents && len(seeds) > 0 {
+		kin, _ = s.MessageRelatives(seeds, parentLinkChildren)
+	}
 	link := func(id types.FactID, give float64, linked map[types.FactID]bool) {
 		if linked[id] {
 			return
@@ -192,6 +212,9 @@ func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[
 		give := l.Alpha / (linkRankK + float64(i))
 		linked := map[types.FactID]bool{seed.ID: true}
 		for _, id := range near[seed.ID] {
+			link(id, give, linked)
+		}
+		for _, id := range kin[seed.ID] {
 			link(id, give, linked)
 		}
 		for _, ident := range rankterms.Identifiers(seed.Content) {

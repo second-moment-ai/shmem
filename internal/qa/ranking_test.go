@@ -19,7 +19,7 @@ import (
 
 func clearRankingEnv(t *testing.T) {
 	t.Helper()
-	for _, e := range []string{RecencyPriorEnv, RerankEnv, IdentLinksEnv, SessionLinksEnv, FoldRepeatsEnv} {
+	for _, e := range []string{RecencyPriorEnv, RerankEnv, IdentLinksEnv, SessionLinksEnv, ParentLinksEnv, FoldRepeatsEnv} {
 		t.Setenv(e, "")
 	}
 }
@@ -27,15 +27,15 @@ func clearRankingEnv(t *testing.T) {
 func TestRankingDefaultsOnAndOff(t *testing.T) {
 	clearRankingEnv(t)
 	r := rankingFromEnv()
-	want := "recency_prior=6h0m0s rerank=300:0.5:150:0.25 ident_links=20:20:0.25:20 session_links=off fold_repeats=on"
+	want := "recency_prior=6h0m0s rerank=300:0.5:150:0.25 ident_links=20:20:0.25:20 session_links=off parent_links=off fold_repeats=on"
 	if got := r.String(); got != want {
 		t.Errorf("defaults = %q, want %q", got, want)
 	}
-	for _, e := range []string{RecencyPriorEnv, RerankEnv, IdentLinksEnv, SessionLinksEnv, FoldRepeatsEnv} {
+	for _, e := range []string{RecencyPriorEnv, RerankEnv, IdentLinksEnv, SessionLinksEnv, ParentLinksEnv, FoldRepeatsEnv} {
 		t.Setenv(e, "off")
 	}
 	r = rankingFromEnv()
-	want = "recency_prior=off rerank=off ident_links=off session_links=off fold_repeats=off"
+	want = "recency_prior=off rerank=off ident_links=off session_links=off parent_links=off fold_repeats=off"
 	if got := r.String(); got != want {
 		t.Errorf("all off = %q, want %q", got, want)
 	}
@@ -43,9 +43,11 @@ func TestRankingDefaultsOnAndOff(t *testing.T) {
 	t.Setenv(RerankEnv, "100:1:50:0")
 	t.Setenv(IdentLinksEnv, "10:5:0.5:3")
 	t.Setenv(SessionLinksEnv, "7")
+	t.Setenv(ParentLinksEnv, "on")
 	r = rankingFromEnv()
 	if r.RecencyHalfLife != 24*time.Hour || *r.Rerank != (Rerank{N: 100, BM25: 1, PriorScale: 50}) ||
-		*r.IdentLinks != (IdentLinks{Seeds: 10, MaxDF: 5, Alpha: 0.5, Cap: 3, Span: 7}) {
+		*r.IdentLinks != (IdentLinks{Seeds: 10, MaxDF: 5, Alpha: 0.5, Cap: 3, Span: 7, Parents: true}) ||
+		!strings.Contains(r.String(), "parent_links=on") {
 		t.Errorf("overrides = %s", r)
 	}
 	// "on" is the default span.
@@ -53,10 +55,11 @@ func TestRankingDefaultsOnAndOff(t *testing.T) {
 	if r = rankingFromEnv(); r.IdentLinks.Span != defaultSessionSpan || !strings.Contains(r.String(), "session_links=10") {
 		t.Errorf("session links on = %s, want span %d", r, defaultSessionSpan)
 	}
-	// Session links ride on the identifier-link stage: off with it.
+	// Session and parent links ride on the identifier-link stage: off
+	// with it.
 	t.Setenv(IdentLinksEnv, "off")
-	if r = rankingFromEnv(); r.IdentLinks != nil || !strings.Contains(r.String(), "session_links=off") {
-		t.Errorf("ident links off = %s, want session links off too", r)
+	if r = rankingFromEnv(); r.IdentLinks != nil || !strings.Contains(r.String(), "session_links=off parent_links=off") {
+		t.Errorf("ident links off = %s, want session and parent links off too", r)
 	}
 }
 
@@ -98,13 +101,15 @@ func TestRankingInvalidEnvWarns(t *testing.T) {
 		{SessionLinksEnv, "2.5"},
 		{SessionLinksEnv, "soon"},
 		{SessionLinksEnv, "-3"},
+		{ParentLinksEnv, "maybe"},
+		{ParentLinksEnv, "1"},
 		{FoldRepeatsEnv, "maybe"},
 	} {
 		stderr.Reset()
 		warn.Reset()
 		clearRankingEnv(t)
 		t.Setenv(c.env, c.val)
-		links := defaultIdentLinks // session links off
+		links := defaultIdentLinks // session and parent links off
 		if got := rankingFromEnv(); got.String() != (Ranking{
 			RecencyHalfLife: defaultRecencyHalfLife, Rerank: &defaultRerank, IdentLinks: &links,
 			FoldRepeats: true,
@@ -242,6 +247,34 @@ type fakeIdents struct {
 	order []types.FactID
 	// sessionCalls counts SessionNeighbors calls.
 	sessionCalls int
+	// parentCalls counts MessageRelatives calls.
+	parentCalls int
+}
+
+// MessageRelatives reads a fact's parent from its "parent" metadata (a
+// fact id); a fact with neither a parent nor children has no node.
+func (f *fakeIdents) MessageRelatives(ids []types.FactID, maxChildren int) (map[types.FactID][]types.FactID, error) {
+	f.parentCalls++
+	out := map[types.FactID][]types.FactID{}
+	for _, id := range ids {
+		var rel []types.FactID
+		if p := f.facts[id].Metadata["parent"]; p != "" {
+			if _, ok := f.facts[types.FactID(p)]; ok {
+				rel = append(rel, types.FactID(p))
+			}
+		}
+		kids := 0
+		for _, o := range f.order {
+			if kids < maxChildren && f.facts[o].Metadata["parent"] == string(id) {
+				rel = append(rel, o)
+				kids++
+			}
+		}
+		if len(rel) > 0 {
+			out[id] = rel
+		}
+	}
+	return out, nil
 }
 
 // SessionNeighbors reads session_id from metadata, as fact_session does.
@@ -774,5 +807,203 @@ func TestSessionLinksOffLeavesIdentLinksUnchanged(t *testing.T) {
 	}
 	if len(enteredOff) == 0 {
 		t.Errorf("no identifier links made; the comparison proves nothing: %v", ids(gotOff))
+	}
+}
+
+// kinFact is a fact whose parent in the fake message tree is parent.
+func kinFact(id, content, parent string) types.Fact {
+	f := fact(id, content)
+	if parent != "" {
+		f.Metadata = map[string]string{"parent": parent}
+	}
+	return f
+}
+
+func TestParentLinksPropagate(t *testing.T) {
+	// The seed is a reply: its parent is the prompt it answers (outside
+	// the ranking), its children a tool call below the cut and a later
+	// reply outside the ranking; hidden is a child the caller filters out.
+	seed := kinFact("seed", "the seed fact", "prompt")
+	ranked := []types.Fact{seed}
+	for i := range 5 {
+		ranked = append(ranked, fact(fmt.Sprintf("r%d", i), fmt.Sprintf("ranked filler %c", 'a'+i)))
+	}
+	call := kinFact("call", "the tool call", "seed")
+	ranked = append(ranked, call) // rank 6, below a budget of 6
+	prompt := fact("prompt", "the prompt")
+	hidden := kinFact("hidden", "a child, filtered out", "seed")
+	reply := kinFact("reply", "the next reply", "seed")
+	grand := kinFact("grand", "a grandchild", "reply")
+	all := append(append([]types.Fact{}, ranked...), prompt, hidden, reply, grand)
+	s := newFakeIdents(all...)
+	keep := func(f types.Fact) bool { return f.ID != "hidden" }
+
+	// A strong share: the parent and both kept children enter; the
+	// filtered child and the grandchild do not.
+	l := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 5, Parents: true}
+	got, entered := l.propagate(s, ranked, nil, 6, keep)
+	if len(got) != 6 {
+		t.Fatalf("propagate kept %d facts, want the budget of 6", len(got))
+	}
+	if !slices.Equal(slices.Sorted(slices.Values(entered)), []types.FactID{"call", "prompt", "reply"}) {
+		t.Errorf("entered = %v, want call, prompt and reply", entered)
+	}
+	for _, id := range []string{"hidden", "grand"} {
+		if slices.Contains(ids(got), id) {
+			t.Errorf("%s entered: %v", id, ids(got))
+		}
+	}
+	if s.parentCalls != 1 {
+		t.Errorf("ran %d parent lookups, want one batched lookup", s.parentCalls)
+	}
+	// Cap bounds parent entrants as it does identifier ones.
+	lc := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 1, Parents: true}
+	if _, entered = lc.propagate(s, ranked, nil, 6, keep); len(entered) != 1 {
+		t.Errorf("Cap 1 let %d facts in", len(entered))
+	}
+	// Off by default: the lookup is not run and nothing is linked.
+	l0 := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 2, Cap: 5}
+	s.parentCalls = 0
+	if _, entered = l0.propagate(s, ranked, nil, 6, keep); len(entered) != 0 {
+		t.Errorf("parent links off linked %v", entered)
+	}
+	if s.parentCalls != 0 {
+		t.Errorf("parent links off ran %d lookups, want none", s.parentCalls)
+	}
+	// A padded seed passes nothing to its relatives.
+	if _, entered = l.propagate(s, ranked, map[types.FactID]bool{"seed": true}, 6, keep); len(entered) != 0 {
+		t.Errorf("a padded seed linked %v", entered)
+	}
+	// A seed with no message-tree node (no fact_message row) has no
+	// parent links.
+	bare := fact("bare", "a seed with no node")
+	noNode := append([]types.Fact{bare}, ranked[1:]...)
+	s.facts["bare"] = bare
+	s.order = append(s.order, "bare")
+	if _, entered = l.propagate(s, noNode, nil, 6, keep); len(entered) != 0 {
+		t.Errorf("a seed without a node linked %v", entered)
+	}
+
+	// A fact linked by identifier, session and parent from one seed gets
+	// the seed's share once: call (rank 6) needs a share of more than
+	// 60*(1/65-1/66) ~ 0.014 to pass r4, so 0.012 counted once falls
+	// short and counted three times would pass.
+	idSeed := types.Fact{ID: "seed", Content: "see internal/qa/rerank.go",
+		Metadata: map[string]string{"parent": "prompt", "session_id": "S"}}
+	idCall := types.Fact{ID: "call", Content: "ran internal/qa/rerank.go",
+		Metadata: map[string]string{"parent": "seed", "session_id": "S"}}
+	s.facts["seed"], s.facts["call"] = idSeed, idCall
+	three := slices.Clone(ranked)
+	three[0], three[6] = idSeed, idCall
+	lb := &IdentLinks{Seeds: 1, MaxDF: 5, Alpha: 0.012, Cap: 5, Span: 5, Parents: true}
+	if got, _ = lb.propagate(s, three, nil, 6, keep); slices.Contains(ids(got), "call") {
+		t.Errorf("a fact linked three ways was credited more than once: %v", ids(got))
+	}
+	lb.Alpha = 0.025
+	if got, _ = lb.propagate(s, three, nil, 6, keep); !slices.Contains(ids(got), "call") {
+		t.Errorf("a share of 0.025 should lift call: %v", ids(got))
+	}
+}
+
+// Parent links on over facts with no message-tree node give exactly what
+// identifier links alone give, and off runs no lookup.
+func TestParentLinksOffLeavesIdentLinksUnchanged(t *testing.T) {
+	seed := fact("seed", "see internal/qa/rerank.go and #123")
+	ranked := []types.Fact{seed}
+	for i := range 8 {
+		ranked = append(ranked, fact(fmt.Sprintf("r%d", i), fmt.Sprintf("ranked filler %c", 'a'+i)))
+	}
+	ranked = append(ranked, fact("low", "below the cut, about internal/qa/rerank.go"))
+	out := fact("out", "outside the ranking, #123 again")
+	keep := func(types.Fact) bool { return true }
+	s := newFakeIdents(append(slices.Clone(ranked), out)...)
+	off := &IdentLinks{Seeds: 3, MaxDF: 5, Alpha: 2, Cap: 5}
+	gotOff, enteredOff := off.propagate(s, ranked, nil, 6, keep)
+	if s.parentCalls != 0 {
+		t.Fatalf("parent links off ran %d lookups", s.parentCalls)
+	}
+	on := *off
+	on.Parents = true
+	gotOn, enteredOn := on.propagate(s, ranked, nil, 6, keep)
+	if !slices.Equal(ids(gotOff), ids(gotOn)) || !slices.Equal(enteredOff, enteredOn) {
+		t.Errorf("off = %v (entered %v); nodeless on = %v (entered %v)", ids(gotOff), enteredOff, ids(gotOn), enteredOn)
+	}
+	if len(enteredOff) == 0 {
+		t.Errorf("no identifier links made; the comparison proves nothing: %v", ids(gotOff))
+	}
+}
+
+// End to end over a real store: the prompt the top fact answers, matching
+// none of the question's words, enters the budget with parent links on,
+// and stays out with them off, with identifier links off, when the
+// caller's filter excludes it, or when the top fact has no message ids.
+func TestAsk_ParentLinksLift(t *testing.T) {
+	clearRankingEnv(t)
+	t.Setenv(RerankEnv, "off")
+	ts := time.Date(2026, 5, 27, 10, 0, 0, 0, time.UTC)
+	mk := func(id, content, project string, i int, kv ...string) types.Fact {
+		meta := map[string]string{"project": project}
+		for j := 0; j+1 < len(kv); j += 2 {
+			meta[kv[j]] = kv[j+1]
+		}
+		return types.Fact{ID: types.FactID(id), Content: content, Source: types.SourceLLM, Timestamp: ts.Add(time.Duration(i) * time.Minute), Metadata: meta}
+	}
+	// The prompt is captured long before the reply, with unrelated
+	// facts of the session in between, so session links would not reach
+	// it either way.
+	msg := func(m, parent string) []string {
+		return []string{"session_id", "s1", types.MetaMessageID, m, types.MetaParentMessageID, parent}
+	}
+	facts := []types.Fact{
+		mk("ask", "ASKFACT please look into the retry loop", "p", 0, msg("u1", "")...),
+		mk("top", "TOPFACT zebracorn deploy failed, zebracorn deploy", "p", 40, msg("a1", "u1")...),
+		mk("x1", "X1FACT zebracorn deploy notes and zebracorn deploy plans", "p", 1),
+		mk("x2", "X2FACT zebracorn deploy rollout checklist", "p", 2),
+		mk("x3", "X3FACT zebracorn deploy dashboards", "p", 3),
+		mk("x4", "X4FACT zebracorn deploy owners list", "p", 4),
+		mk("x5", "X5FACT zebracorn deploy calendar for the quarter ahead", "p", 5),
+	}
+	q := "why did the zebracorn deploy fail?"
+	markers := []string{"ASKFACT", "TOPFACT", "X1FACT", "X2FACT", "X3FACT", "X4FACT", "X5FACT"}
+	send := func(t *testing.T, facts []types.Fact, opts AskOptions) []string {
+		t.Helper()
+		p, capture := newTestPipeline(t, facts, "a retry loop")
+		opts.MaxFactsExplicit = true
+		if _, err := p.Ask(q, 6, nil, opts); err != nil {
+			t.Fatal(err)
+		}
+		return promptOrder(capture.lastPrompt, markers...)
+	}
+
+	if got := send(t, facts, AskOptions{}); slices.Contains(got, "ASKFACT") {
+		t.Fatalf("parent links unset sent %v, want no ASKFACT", got)
+	}
+	t.Setenv(ParentLinksEnv, "on")
+	if got := send(t, facts, AskOptions{}); !slices.Contains(got, "ASKFACT") || len(got) != 6 {
+		t.Errorf("parent links on sent %v, want ASKFACT within the budget of 6", got)
+	}
+	t.Setenv(ParentLinksEnv, "off")
+	if got := send(t, facts, AskOptions{}); slices.Contains(got, "ASKFACT") {
+		t.Errorf("parent links off sent %v, want no ASKFACT", got)
+	}
+	t.Setenv(ParentLinksEnv, "on")
+	// Off whenever the identifier-link stage is off.
+	t.Setenv(IdentLinksEnv, "off")
+	if got := send(t, facts, AskOptions{}); slices.Contains(got, "ASKFACT") {
+		t.Errorf("identifier links off, parent links on sent %v, want no ASKFACT", got)
+	}
+	t.Setenv(IdentLinksEnv, "")
+	// The parent in another project is not linked into a project-scoped
+	// answer.
+	moved := slices.Clone(facts)
+	moved[0] = mk("ask", "ASKFACT please look into the retry loop", "q", 0, msg("u1", "")...)
+	if got := send(t, moved, AskOptions{Meta: types.MetaFilter{"project": {"p"}}}); slices.Contains(got, "ASKFACT") {
+		t.Errorf("a fact outside the project was linked in: %v", got)
+	}
+	// Without message ids the top fact has no node and links nothing.
+	bare := slices.Clone(facts)
+	bare[1] = mk("top", "TOPFACT zebracorn deploy failed, zebracorn deploy", "p", 40, "session_id", "s1")
+	if got := send(t, bare, AskOptions{}); slices.Contains(got, "ASKFACT") {
+		t.Errorf("a top fact with no node linked %v", got)
 	}
 }
