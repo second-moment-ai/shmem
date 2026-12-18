@@ -19,7 +19,9 @@ import (
 // real coding-agent stores, measured with the others on, they added
 // essential-fact recall as follows: identifier links +2.5 points, the
 // recency prior +1.6 (on questions about recent work), the reranker +0.9
-// (on one store), repeat folding +0.2.
+// (on one store), repeat folding +0.2. The identifier-link stage's
+// same-session links are on by default too (span 10; they added 3.8
+// points of evidence recall on LoCoMo); its parent links are off.
 const (
 	// RecencyPriorEnv: a half-life ("6h"), or off.
 	RecencyPriorEnv = "SHMEM_QA_RECENCY_PRIOR"
@@ -28,8 +30,8 @@ const (
 	// IdentLinksEnv: seeds:max_df:alpha:cap (ParseIdentLinks), or off.
 	IdentLinksEnv = "SHMEM_QA_IDENT_LINKS"
 	// SessionLinksEnv: the span of the identifier-link stage's
-	// same-session links (ParseSessionSpan), or off. Off when
-	// IdentLinksEnv is.
+	// same-session links (ParseSessionSpan, 10 by default), or off. Off
+	// when IdentLinksEnv is.
 	SessionLinksEnv = "SHMEM_QA_SESSION_LINKS"
 	// ParentLinksEnv: on or off (the default), the identifier-link
 	// stage's links to a seed's parent and children in its session's
@@ -47,8 +49,8 @@ var (
 	defaultRecencyHalfLife = 6 * time.Hour
 	defaultRerank          = Rerank{N: 300, BM25: 0.5, PriorScale: 150, Len: 0.25}
 	defaultIdentLinks      = IdentLinks{Seeds: 20, MaxDF: 20, Alpha: 0.25, Cap: 20}
-	// defaultSessionSpan is the span SHMEM_QA_SESSION_LINKS=on gives;
-	// the setting itself is off by default.
+	// defaultSessionSpan is the same-session link span when
+	// SHMEM_QA_SESSION_LINKS is unset or on.
 	defaultSessionSpan = 10
 )
 
@@ -101,8 +103,8 @@ func rankingFromEnv() Ranking {
 	// value warns whatever SHMEM_QA_IDENT_LINKS says.
 	span, err := ParseSessionSpan(os.Getenv(SessionLinksEnv))
 	if err != nil {
-		warn.Warnf("config", "%s is invalid (%v); using the default %s", SessionLinksEnv, err, settingOff)
-		span = 0
+		warn.Warnf("config", "%s is invalid (%v); using the default %d", SessionLinksEnv, err, defaultSessionSpan)
+		span = defaultSessionSpan
 	}
 	parents := onOffFromEnv(ParentLinksEnv, false)
 	if il != nil {

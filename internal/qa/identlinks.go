@@ -109,13 +109,13 @@ const maxSessionSpan = 100
 
 // ParseSessionSpan reads the session-link span: a number of places in
 // [1, 100], "on" (defaultSessionSpan), or "off" (0). An empty string is
-// off, the default.
+// defaultSessionSpan, the default.
 func ParseSessionSpan(v string) (int, error) {
 	v = strings.TrimSpace(v)
 	switch {
-	case v == "", strings.EqualFold(v, settingOff):
+	case strings.EqualFold(v, settingOff):
 		return 0, nil
-	case strings.EqualFold(v, "on"):
+	case v == "", strings.EqualFold(v, "on"):
 		return defaultSessionSpan, nil
 	}
 	n, err := strconv.Atoi(v)

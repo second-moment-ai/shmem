@@ -38,7 +38,7 @@ shmem is an external memory system for LLMs with multi-index retrieval. Single-b
 - **KeywordIndex**: Keyword retrieval over a persisted SQLite FTS5 index (BM25 ranking, porter stemming), maintained at write time by triggers — no rebuild-from-scan on load.
 - **TemporalIndex**: Time-sorted index for recency queries and context expansion (grep -C style).
 - **EmbeddingIndex**: Dense-vector similarity via a pluggable embedder, on by default with in-process POTION `potion-retrieval-32M` (`SHMEM_EMBED_MODEL` overrides; `off` disables; off under `go test` unless a test sets it). Vectors are persisted in SQLite and embedded incrementally (no re-embed on reload), at most `db.RecallEmbedBudget` per recall; `shmem admin embed` backfills. A missing model is fetched out of band and never blocks a read or write.
-- **QAPipeline**: Grounded QA over MemoryDB — classifies questions, retrieves facts, ranks them again without a model (`internal/qa/ranking.go`: recency prior, light reranker, repeat folding, identifier links, each with an `off` setting; the reranker and links read the store's ranking index, `internal/store/ranking.go`), formats context, generates answers via LLM.
+- **QAPipeline**: Grounded QA over MemoryDB — classifies questions, retrieves facts, ranks them again without a model (`internal/qa/ranking.go`: recency prior, light reranker, repeat folding, identifier links with same-session links (on) and parent links (off), each with an `off` setting; the reranker and links read the store's ranking index, `internal/store/ranking.go`), formats context, generates answers via LLM.
 
 ## Development Workflow
 

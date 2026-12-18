@@ -178,8 +178,9 @@ call:
    weakly. At most 20 facts enter this way, none that repeats a fact
    already ranked, and the budget does not grow.
 
-   With `SHMEM_QA_SESSION_LINKS` set to a span, or `on` for 10 (off by
-   default), each of those top facts also passes the same share to the
+   Same-session links are on by default, with a span of 10
+   (`SHMEM_QA_SESSION_LINKS` sets another span from 1 to 100, or `off`):
+   each of those top facts also passes the same share to the
    facts captured in its own session within that many places of it,
    before or after, in the order they were captured: the steps of one
    piece of work, say, where only one step names what the question asks
@@ -202,7 +203,10 @@ call:
 In a retrieval study on labelled questions over real coding-agent stores,
 measured with the others on, the identifier links added 2.5 points of
 essential-fact recall, the recency prior 1.6, the reranker 0.9 on one
-store, and repeat folding 0.2. Each stage has its own setting
+store, and repeat folding 0.2. On the LoCoMo benchmark, same-session
+links added 3.8 points of evidence recall over identifier links alone;
+parent links changed nothing there, since its facts carry no message
+tree. Each stage has its own setting
 (`SHMEM_QA_RECENCY_PRIOR`, `SHMEM_QA_RERANK`, `SHMEM_QA_IDENT_LINKS`,
 `SHMEM_QA_SESSION_LINKS`, `SHMEM_QA_PARENT_LINKS`,
 `SHMEM_QA_FOLD_REPEATS`; see

@@ -27,7 +27,7 @@ func clearRankingEnv(t *testing.T) {
 func TestRankingDefaultsOnAndOff(t *testing.T) {
 	clearRankingEnv(t)
 	r := rankingFromEnv()
-	want := "recency_prior=6h0m0s rerank=300:0.5:150:0.25 ident_links=20:20:0.25:20 session_links=off parent_links=off fold_repeats=on"
+	want := "recency_prior=6h0m0s rerank=300:0.5:150:0.25 ident_links=20:20:0.25:20 session_links=10 parent_links=off fold_repeats=on"
 	if got := r.String(); got != want {
 		t.Errorf("defaults = %q, want %q", got, want)
 	}
@@ -63,9 +63,24 @@ func TestRankingDefaultsOnAndOff(t *testing.T) {
 	}
 }
 
+// Same-session links are on by default, at a span of 10; parent links
+// are off.
+func TestRankingSessionLinksDefaultSpan(t *testing.T) {
+	clearRankingEnv(t)
+	r := rankingFromEnv()
+	if r.IdentLinks == nil || r.IdentLinks.Span != 10 || r.IdentLinks.Parents {
+		t.Fatalf("unset = %s, want session links at span 10 and parent links off", r)
+	}
+	t.Setenv(SessionLinksEnv, "off")
+	if r = rankingFromEnv(); r.IdentLinks == nil || r.IdentLinks.Span != 0 {
+		t.Errorf("%s=off = %s, want session links off", SessionLinksEnv, r)
+	}
+}
+
 func TestParseSessionSpan(t *testing.T) {
 	for v, want := range map[string]int{
-		"": 0, "off": 0, "OFF": 0, " off ": 0,
+		"off": 0, "OFF": 0, " off ": 0,
+		"": defaultSessionSpan, " ": defaultSessionSpan,
 		"on": defaultSessionSpan, "On": defaultSessionSpan,
 		"1": 1, "10": 10, " 25 ": 25, "100": 100,
 	} {
@@ -133,7 +148,8 @@ func TestRankingInvalidEnvWarns(t *testing.T) {
 		warn.Reset()
 		clearRankingEnv(t)
 		t.Setenv(c.env, c.val)
-		links := defaultIdentLinks // session and parent links off
+		links := defaultIdentLinks
+		links.Span = defaultSessionSpan // parent links off
 		if got := rankingFromEnv(); got.String() != (Ranking{
 			RecencyHalfLife: defaultRecencyHalfLife, Rerank: &defaultRerank, IdentLinks: &links,
 			FoldRepeats: true,
@@ -558,6 +574,9 @@ func TestAsk_SessionLinksLift(t *testing.T) {
 		return promptOrder(capture.lastPrompt, markers...)
 	}
 
+	if got := send(t, facts, AskOptions{}); !slices.Contains(got, "NEXTFACT") {
+		t.Errorf("session links unset (on by default) sent %v, want NEXTFACT", got)
+	}
 	t.Setenv(SessionLinksEnv, "off")
 	if got := send(t, facts, AskOptions{}); slices.Contains(got, "NEXTFACT") {
 		t.Fatalf("session links off sent %v, want no NEXTFACT", got)
@@ -805,10 +824,17 @@ func TestRankingIndexUsed(t *testing.T) {
 	}
 }
 
-// With session links off, the identifier-link stage ranks exactly as it
-// did before they existed: the same order and the same entrants as with a
-// span over a store whose facts have no session, which links nothing.
+// SHMEM_QA_SESSION_LINKS=off, with parent links off (their default),
+// leaves the identifier-link stage alone: its settings are the stage's
+// own, no session or parent lookup runs, and it ranks with the same order
+// and the same entrants as with a span over a store whose facts have no
+// session, which links nothing.
 func TestSessionLinksOffLeavesIdentLinksUnchanged(t *testing.T) {
+	clearRankingEnv(t)
+	t.Setenv(SessionLinksEnv, "off")
+	if r := rankingFromEnv(); r.IdentLinks == nil || *r.IdentLinks != defaultIdentLinks {
+		t.Fatalf("session links off = %s, want the identifier-link stage alone (%s)", r, &defaultIdentLinks)
+	}
 	seed := fact("seed", "see internal/qa/rerank.go and #123")
 	ranked := []types.Fact{seed}
 	for i := range 8 {
@@ -820,8 +846,8 @@ func TestSessionLinksOffLeavesIdentLinksUnchanged(t *testing.T) {
 	s := newFakeIdents(append(slices.Clone(ranked), out)...)
 	off := &IdentLinks{Seeds: 3, MaxDF: 5, Alpha: 2, Cap: 5}
 	gotOff, enteredOff := off.propagate(s, ranked, nil, 6, keep)
-	if s.sessionCalls != 0 {
-		t.Fatalf("span 0 ran %d session lookups", s.sessionCalls)
+	if s.sessionCalls != 0 || s.parentCalls != 0 {
+		t.Fatalf("span 0 and parent links off ran %d session and %d parent lookups", s.sessionCalls, s.parentCalls)
 	}
 	on := *off
 	on.Span = defaultSessionSpan
@@ -972,9 +998,10 @@ func TestAsk_ParentLinksLift(t *testing.T) {
 		}
 		return types.Fact{ID: types.FactID(id), Content: content, Source: types.SourceLLM, Timestamp: ts.Add(time.Duration(i) * time.Minute), Metadata: meta}
 	}
-	// The prompt is captured long before the reply, with unrelated
-	// facts of the session in between, so session links would not reach
-	// it either way.
+	// Session links are on by default and would reach the prompt, the
+	// reply's neighbour in the session; turn them off so the test pins
+	// only the parent links.
+	t.Setenv(SessionLinksEnv, "off")
 	msg := func(m, parent string) []string {
 		return []string{"session_id", "s1", types.MetaMessageID, m, types.MetaParentMessageID, parent}
 	}
