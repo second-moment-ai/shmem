@@ -39,8 +39,11 @@
 // with that question's hash; one whose question the shell computes takes
 // the read only when it is the lone unclaimed one of its session and
 // directory in the last few minutes. A call whose command names no read
-// takes that lone read only when the read names the call's session (or
-// none) and started after the session's previous hook ran. When two
+// takes that lone read only when the read took the call's session from
+// its own environment, as one run by the agent's shell does (not one
+// whose session was guessed from the directory, such as a `shmem ask` the
+// user ran in a terminal there), and started after the session's previous
+// hook ran. When two
 // calls run at once and the one that made no read finishes first, it can
 // still take the other's. The parser alone also labels a command that
 // names a read but makes none (`shmem ask --help`).

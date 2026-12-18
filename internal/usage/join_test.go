@@ -135,7 +135,7 @@ func TestClaimCLIReads_ParsedFirst(t *testing.T) {
 // came from a call no hook claimed, or a shell outside the agent.
 func TestClaimCLIReads_UnseenOnlyAfterPreviousHook(t *testing.T) {
 	f := newJoinFixture(t)
-	f.add("r_stale", "old", -5*time.Minute, Read{SessionID: "S"})
+	f.add("r_stale", "old", -5*time.Minute, Read{SessionID: "S", SessionSource: SessionEnv})
 	if err := InsertHookRun(f.d.db, HookRun{Time: f.base.Add(-2 * time.Minute), Event: "PostToolUse",
 		SessionID: "S", ToolUseID: "toolu_prev", Outcome: HookSaved}); err != nil {
 		t.Fatal(err)
@@ -143,7 +143,7 @@ func TestClaimCLIReads_UnseenOnlyAfterPreviousHook(t *testing.T) {
 	if got := ClaimCLIReads(f.dir, "toolu_ls", "S", "c1", []string{""}, true); len(got) != 0 {
 		t.Errorf("claimed %+v, want none: the read predates the previous hook", got)
 	}
-	f.add("r_new", "new", -time.Minute, Read{SessionID: "S"})
+	f.add("r_new", "new", -time.Minute, Read{SessionID: "S", SessionSource: SessionEnv})
 	// Two unclaimed reads, but only one is after the previous hook.
 	got := ClaimCLIReads(f.dir, "toolu_script", "S", "c1", []string{""}, true)
 	if len(got) != 1 || got[0].ID != "r_new" {
@@ -166,7 +166,7 @@ func TestClaimCLIReads_UnseenBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Logged a minute ago, started three minutes ago.
-	f.add("r_long", "long", -time.Minute, Read{SessionID: "S", TotalMs: (2 * time.Minute).Milliseconds()})
+	f.add("r_long", "long", -time.Minute, Read{SessionID: "S", SessionSource: SessionEnv, TotalMs: (2 * time.Minute).Milliseconds()})
 	if got := ClaimCLIReads(f.dir, "toolu_ls", "S", "c1", []string{""}, true); len(got) != 0 {
 		t.Errorf("claimed %+v, want none: the read started before the previous hook", got)
 	}
@@ -174,12 +174,12 @@ func TestClaimCLIReads_UnseenBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f.add("r_T", "other session", -30*time.Second, Read{SessionID: "T", CwdHash: "c1"})
+	f.add("r_T", "other session", -30*time.Second, Read{SessionID: "T", SessionSource: SessionEnv, CwdHash: "c1"})
 	if got := ClaimCLIReads(f.dir, "toolu_ls2", "S", "c1", []string{""}, true); len(got) != 0 {
 		t.Errorf("claimed %+v, want none: the read is session T's", got)
 	}
 
-	f.add("r_S", "own", -10*time.Second, Read{SessionID: "S"})
+	f.add("r_S", "own", -10*time.Second, Read{SessionID: "S", SessionSource: SessionEnv})
 	t.Setenv("SHMEM_HOOK_RUNS", "off")
 	if got := ClaimCLIReads(f.dir, "toolu_ls3", "S", "c1", []string{""}, true); len(got) != 0 {
 		t.Errorf("claimed %+v with hook runs off, want none", got)
@@ -187,6 +187,86 @@ func TestClaimCLIReads_UnseenBounds(t *testing.T) {
 	t.Setenv("SHMEM_HOOK_RUNS", "")
 	if got := ClaimCLIReads(f.dir, "toolu_script", "S", "c1", []string{""}, true); len(got) != 1 || got[0].ID != "r_S" {
 		t.Errorf("claimed %+v, want r_S", got)
+	}
+}
+
+// A call that names no read does not take a read whose process knew no
+// session, or whose session was guessed from the directory: a `shmem
+// ask` the user ran in a terminal in the agent's directory while a long
+// call ran. Nor does it take anything when the session has no earlier
+// hook run to bound the read's start.
+func TestClaimCLIReads_UnseenOnlyFromAgentShell(t *testing.T) {
+	f := newJoinFixture(t)
+	f.add("r_env", "env", -30*time.Second, Read{SessionID: "S", SessionSource: SessionEnv})
+	if got := ClaimCLIReads(f.dir, "toolu_first", "S", "c1", []string{""}, true); len(got) != 0 {
+		t.Errorf("claimed %+v, want none: no earlier hook run in the session", got)
+	}
+	if _, err := f.d.db.Exec(`UPDATE activity_log SET tool_use_id = 'toolu_other' WHERE read_id = 'r_env'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertHookRun(f.d.db, HookRun{Time: f.base.Add(-2 * time.Minute), Event: "UserPromptSubmit",
+		SessionID: "S", Outcome: HookSaved}); err != nil {
+		t.Fatal(err)
+	}
+	f.add("r_guess", "guessed", -time.Minute, Read{SessionID: "S", SessionSource: SessionCwdGuess, CwdHash: "c1"})
+	if got := ClaimCLIReads(f.dir, "toolu_test", "S", "c1", []string{""}, true); len(got) != 0 {
+		t.Errorf("claimed %+v, want none: the read's session was guessed", got)
+	}
+	if _, err := f.d.db.Exec(`UPDATE activity_log SET tool_use_id = 'toolu_x' WHERE read_id = 'r_guess'`); err != nil {
+		t.Fatal(err)
+	}
+	f.add("r_none", "no session", -time.Minute, Read{CwdHash: "c1"})
+	if got := ClaimCLIReads(f.dir, "toolu_test2", "S", "c1", []string{""}, true); len(got) != 0 {
+		t.Errorf("claimed %+v, want none: the read knew no session", got)
+	}
+}
+
+// Hooks registered at two settings levels both run for one call; the
+// one that loses the race to claim a read still reports it, so whichever
+// is picked to save the capture labels it.
+func TestClaimCLIReads_SiblingClaimedFirst(t *testing.T) {
+	f := newJoinFixture(t)
+	if err := InsertHookRun(f.d.db, HookRun{Time: f.base.Add(-2 * time.Minute), Event: "UserPromptSubmit",
+		SessionID: "S", Outcome: HookSaved}); err != nil {
+		t.Fatal(err)
+	}
+	f.add("r_a", "a", -time.Minute, Read{SessionID: "S", SessionSource: SessionEnv})
+	for _, tc := range []struct {
+		name   string
+		hashes []string
+		unseen bool
+	}{
+		{"parsed", []string{HashCLIJoin("a")}, false},
+		{"unseen", []string{""}, true},
+	} {
+		first := ClaimCLIReads(f.dir, "toolu_"+tc.name, "S", "c1", tc.hashes, tc.unseen)
+		second := ClaimCLIReads(f.dir, "toolu_"+tc.name, "S", "c1", tc.hashes, tc.unseen)
+		if len(first) != 1 || len(second) != 1 || first[0] != second[0] || first[0].ID != "r_a" {
+			t.Errorf("%s: first %+v, second %+v, want r_a both times", tc.name, first, second)
+		}
+		if _, err := f.d.db.Exec(`UPDATE activity_log SET tool_use_id = '', session_source = 'env' WHERE read_id = 'r_a'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Sibling hooks can split a command's reads: one claims the parsed
+// question's read, the other the computed one's. Both return the same
+// list, parsed question first, so the label does not depend on which
+// sibling saves.
+func TestClaimCLIReads_SiblingsSplitSameOrder(t *testing.T) {
+	f := newJoinFixture(t)
+	f.add("r_a", "a", -2*time.Minute, Read{SessionID: "S"})
+	f.add("r_b", "computed", -time.Minute, Read{SessionID: "S"})
+	hashes := []string{HashCLIJoin("a"), ""}
+	// Sibling B's hash join loses r_a to A, then its fallback takes r_b.
+	if _, err := f.d.db.Exec(`UPDATE activity_log SET tool_use_id = 'toolu_X' WHERE read_id = 'r_a'`); err != nil {
+		t.Fatal(err)
+	}
+	b := ClaimCLIReads(f.dir, "toolu_X", "S", "c1", hashes, false)
+	a := ClaimCLIReads(f.dir, "toolu_X", "S", "c1", hashes, false)
+	if len(a) != 2 || len(b) != 2 || a[0] != b[0] || a[1] != b[1] || a[0].ID != "r_a" || a[1].ID != "r_b" {
+		t.Errorf("A %+v, B %+v, want [r_a r_b] both", a, b)
 	}
 }
 

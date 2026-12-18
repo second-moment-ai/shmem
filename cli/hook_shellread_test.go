@@ -57,6 +57,20 @@ func bashHook(t *testing.T, cwd, toolUseID, command, stdout string) {
 	}
 }
 
+// promptHook runs the UserPromptSubmit hook in session S, as Claude Code
+// does before the turn's first tool call; a call whose command names no
+// read claims only a read that started after the session's previous hook
+// run. It sleeps a little after, so a read recorded next starts later.
+func promptHook(t *testing.T, cwd string) {
+	t.Helper()
+	if err := runHookCmd(t, newHookUserMessageCmd(), map[string]any{
+		"prompt": "check the deploy notes please", "session_id": "S", "cwd": cwd,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+}
+
 // shellReadOf returns the hook_runs.shell_read of the run for toolUseID.
 func shellReadOf(t *testing.T, dbPath, toolUseID string) string {
 	t.Helper()
@@ -112,6 +126,7 @@ func wantNotRead(t *testing.T, dbPath, prefix string) {
 func TestHookShellRead_Script(t *testing.T) {
 	dbPath := usageHookEnv(t)
 	cwd := t.TempDir()
+	promptHook(t, cwd)
 	recordCLIRead(t, dbPath, "r_script", usage.KindAsk, "S", "what is the deploy window?", readFactA)
 	bashHook(t, cwd, "toolu_script", "./ask.sh", "Tuesdays after the freeze lifts.")
 	wantRead(t, dbPath, "[Bash] ./ask.sh", "shmem ask", "what is the deploy window?", readFactA)
@@ -179,6 +194,7 @@ func TestHookShellRead_MentionIsNotRead(t *testing.T) {
 func TestHookShellRead_ParallelCallTakesOthersRead(t *testing.T) {
 	dbPath := usageHookEnv(t)
 	cwd := t.TempDir()
+	promptHook(t, cwd)
 	recordCLIRead(t, dbPath, "r_par", usage.KindAsk, "S", "what is the deploy window?", readFactA)
 	bashHook(t, cwd, "toolu_ls", "ls -la src", "total 0")
 	bashHook(t, cwd, "toolu_script", "./ask.sh", "Tuesdays after the freeze lifts.")
@@ -187,6 +203,23 @@ func TestHookShellRead_ParallelCallTakesOthersRead(t *testing.T) {
 	if got := shellReadOf(t, dbPath, "toolu_ls"); got != usage.ShellReadClaimed {
 		t.Errorf("ls shell_read = %q, want %q", got, usage.ShellReadClaimed)
 	}
+}
+
+// With shmem's hooks at both user and project level, Claude Code runs
+// two PostToolUse hooks for one call, and the one that claims the read
+// may not be the one picked to save the capture. The read is already
+// joined to the call when the saving hook runs; it is still labelled.
+func TestHookShellRead_SiblingClaimed(t *testing.T) {
+	dbPath := usageHookEnv(t)
+	cwd := t.TempDir()
+	promptHook(t, cwd)
+	recordCLIRead(t, dbPath, "r_sib", usage.KindAsk, "S", "what is the deploy window?", readFactA)
+	// The sibling hook claims the read first.
+	if got := usage.ClaimCLIReads(dbPath, "toolu_script", "S", usage.HashCwd(cwd), []string{""}, true); len(got) != 1 {
+		t.Fatalf("sibling claimed %+v, want r_sib", got)
+	}
+	bashHook(t, cwd, "toolu_script", "./ask.sh", "Tuesdays after the freeze lifts.")
+	wantRead(t, dbPath, "[Bash] ./ask.sh", "shmem ask", "what is the deploy window?", readFactA)
 }
 
 // A read left unclaimed from before the session's previous hook (a call
