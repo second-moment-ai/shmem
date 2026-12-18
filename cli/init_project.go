@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/scope"
 )
 
 func newInitCmd() *cobra.Command {
@@ -26,7 +27,12 @@ same project.
 
 That is all init changes in the repo. Capture hooks and the memory
 tools are set up once per machine, by ` + "`" + `shmem install` + "`" + `; init runs it
-first on a machine where shmem isn't set up yet.`,
+first on a machine where shmem isn't set up yet.
+
+On a machine in scoped mode (shmem install --scoped), init is also what
+turns capture on: it adds this folder to the machine's project list, and
+nothing is saved from a folder that isn't on it, whether or not the repo
+has a .shmem/project.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if global {
@@ -65,25 +71,42 @@ func runInitProject(name string, install installOpts) error {
 	if err != nil {
 		return err
 	}
+	scoped := scope.Load().Scoped
 	if name == "" {
 		existing, err := existingMarker(cwd)
 		if err != nil {
 			return err
 		}
-		if existing != "" {
+		if existing != "" && !scoped {
 			fmt.Printf("This directory is already the shmem project %q.\n", existing)
 			return nil
 		}
-		name = filepath.Base(cwd)
+		name = existing
+		if name == "" {
+			name = filepath.Base(cwd)
+		}
 	}
 	name = sanitizeProjectName(name)
 	if _, err := projects.CreateProject(name, "Memory for "+filepath.Base(cwd)); err != nil && !strings.Contains(err.Error(), "already exists") {
 		return fmt.Errorf("create project %q: %w", name, err)
 	}
-	if err := writeShmemProjectFile(cwd, name); err != nil {
-		return err
+	if readProjectMarker(cwd) != name {
+		if err := writeShmemProjectFile(cwd, name); err != nil {
+			return err
+		}
 	}
 	fmt.Println()
+	if scoped {
+		// The marker only names the project; in scoped mode the list is
+		// what turns capture on, so a marker someone else committed
+		// still needs this.
+		folder := scope.ProjectFolder(cwd)
+		if err := scope.Add(name, folder); err != nil {
+			return fmt.Errorf("add %q to the scoped-mode list: %w", name, err)
+		}
+		fmt.Printf("Sessions under %s are now captured, as project %q.\n", tildePath(folder), name)
+		return nil
+	}
 	fmt.Printf("Sessions under %s are now filed under project %q.\n", tildePath(cwd), name)
 	fmt.Println("Commit .shmem/project so teammates' sessions here land in it too.")
 	return nil

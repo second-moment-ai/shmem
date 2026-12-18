@@ -21,6 +21,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/scope"
 	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/update"
 )
@@ -78,7 +79,19 @@ func runStatus(version string, probe bool) error {
 	projectTag := projects.ResolveProjectTag()
 
 	fmt.Printf("DB path:    %s\n", dbPath)
-	fmt.Printf("Write tag:  %s  (project tag stamped on new writes from this cwd)\n", projectTag)
+	if sc := scope.Load(); sc.Scoped {
+		cwd, _ := os.Getwd()
+		if name, ok := sc.Match(cwd); ok {
+			fmt.Printf("Write tag:  %s  (scoped mode: this folder is on the project list)\n", name)
+		} else {
+			fmt.Printf("Write tag:  none  (scoped mode: nothing is saved from this folder; shmem init adds it)\n")
+		}
+		for _, l := range scopeLines(sc) {
+			fmt.Printf("Scope:      %s\n", strings.TrimSpace(l))
+		}
+	} else {
+		fmt.Printf("Write tag:  %s  (project tag stamped on new writes from this cwd)\n", projectTag)
+	}
 
 	// Open DB (read-only, mock LLM is fine)
 	memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
@@ -312,6 +325,15 @@ func runPlainStatus(version string, probe bool) error {
 		setupHelp = "Install Claude Code, Codex, Antigravity or OpenCode, then run 'shmem install' (from Muse: 'shmem install --for muse')."
 	}
 	fmt.Printf("%-9s%s\n", "Setup:", setup)
+	if sc := scope.Load(); sc.Scoped {
+		for i, l := range scopeLines(sc) {
+			label := "Scope:"
+			if i > 0 {
+				label = ""
+			}
+			fmt.Printf("%-9s%s\n", label, strings.TrimSpace(l))
+		}
+	}
 
 	memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
 	if err != nil {

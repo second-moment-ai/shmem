@@ -99,6 +99,17 @@ stamp_project_source when a record leaves them out. This is roughly
 			}
 			cwd, _ := os.Getwd()
 			projectTag, projectSource := projects.ResolveProjectWithSource(cwd)
+			// Scoped mode governs the user's own store, not one named
+			// with --tree.
+			if treePath == "" {
+				scoped, err := writeScope()
+				if err != nil {
+					return err
+				}
+				if scoped != "" {
+					projectTag, projectSource = scoped, projects.SourceScope
+				}
+			}
 
 			src := types.ParseSource(source)
 
@@ -222,6 +233,15 @@ func runAddBatch(treePath, defaultSource string) error {
 		dbPath = projects.GetActiveDBPath()
 	}
 	projectTag, projectSource := projects.ResolveProjectWithSource("")
+	if treePath == "" {
+		scoped, err := writeScope()
+		if err != nil {
+			return err
+		}
+		if scoped != "" {
+			projectTag, projectSource = scoped, projects.SourceScope
+		}
+	}
 
 	// Caller identity stamping — same defaults as the single-add path.
 	callerUser := os.Getenv("SHMEM_CALLER_USER")

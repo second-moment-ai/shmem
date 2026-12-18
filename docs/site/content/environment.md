@@ -105,6 +105,27 @@ SHMEM_INCOGNITO=1 shmem ask "what was the last thing we worked on?"
 
 When set, `shmem hook` subcommands return immediately without writing. `shmem ask`, `shmem query`, and MCP reads are unaffected — reads always work. Only writes are suppressed.
 
+## Scoped mode
+
+By default shmem captures every agent session on the machine. In scoped mode it captures only the projects you add. Install with `shmem install --scoped`, or through the install script:
+
+```bash
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_SCOPED=1 sh
+```
+
+A scoped install imports nothing. The capture hooks are installed as usual, and save nothing until you run `shmem init` in a project. That adds the project and its folder to a list, `scope.json` under `~/.shmem`, and from then on sessions in that folder, its subfolders and its git worktrees are saved. The memory tools and `shmem add` follow the same list.
+
+The list is your own: a `.shmem/project` file committed to a repository names the project, and doesn't turn capture on. Cloning such a repository captures nothing until you run `shmem init` in it.
+
+`scope.json` stores folders relative to your home directory, so it can be copied to another machine or kept with your dotfiles. A machine that has a list is in scoped mode, and `shmem install` there imports nothing. Once a machine is in scoped mode it stays in it: if the list goes missing or can't be read, nothing is captured.
+
+```bash
+shmem admin scope                 # the mode and the list
+shmem admin scope remove <name>   # stop capturing a project
+shmem admin scope everywhere      # leave scoped mode; the list is kept
+shmem admin scope projects        # turn scoped mode on
+```
+
 ## Telemetry
 
 **shmem sends no usage data unless you turn it on.** It is off by default, and nothing below happens until you opt in.
