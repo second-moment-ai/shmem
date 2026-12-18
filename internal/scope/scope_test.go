@@ -246,3 +246,102 @@ func TestRemove(t *testing.T) {
 		t.Fatal("Remove reported a project that wasn't listed")
 	}
 }
+
+// Leaving scoped mode changes this machine only: a list shared with
+// another machine still says what that machine captures.
+func TestDisableLeavesASharedListAlone(t *testing.T) {
+	_, home := setup(t)
+	api := mkdir(t, home, "work", "api")
+	if err := Add("api", api); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(ListPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Disable(); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.ReadFile(ListPath())
+	if string(after) != string(before) {
+		t.Fatalf("Disable rewrote the list:\n%s", after)
+	}
+	if s := Load(); s.Scoped {
+		t.Fatalf("the list put the machine back in scoped mode: %+v", s)
+	}
+	// Another machine with the same list and its own mode is scoped.
+	if err := os.WriteFile(modePath(), []byte(scopeProjects+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := Load().Match(api); !ok {
+		t.Fatal("a machine sharing the list lost its scope")
+	}
+}
+
+// A scoped machine whose list says something else about the mode still
+// uses it, and adding a project leaves a list any machine accepts.
+func TestAddRepairsTheListsMode(t *testing.T) {
+	root, home := setup(t)
+	api := mkdir(t, home, "work", "api")
+	web := mkdir(t, home, "work", "web")
+	write(t, filepath.Join(root, listFile), `{"scope":"everywhere","projects":[{"name":"api","folders":["~/work/api"]}]}`)
+	write(t, filepath.Join(root, modeFile), scopeProjects+"\n")
+	if _, ok := Load().Match(api); !ok {
+		t.Fatalf("a scoped machine ignored its list: %+v", Load())
+	}
+	if err := Add("web", web); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := readList(); err != nil || l.Scope != scopeProjects {
+		t.Fatalf("list after Add = %+v, %v; want scope projects", l, err)
+	}
+	if name, ok := Load().Match(web); !ok || name != "web" {
+		t.Fatalf("Match(web) = %q, %v", name, ok)
+	}
+}
+
+// A folder belongs to one project: listing it under a new name moves it.
+func TestAddMovesAFolderBetweenProjects(t *testing.T) {
+	_, home := setup(t)
+	api := mkdir(t, home, "work", "api")
+	web := mkdir(t, home, "work", "web")
+	for _, a := range [][2]string{{"api", api}, {"api", web}, {"zeta", api}} {
+		if err := Add(a[0], a[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if name, _ := Load().Match(api); name != "zeta" {
+		t.Errorf("Match(api folder) = %q, want zeta", name)
+	}
+	if name, _ := Load().Match(web); name != "api" {
+		t.Errorf("Match(web folder) = %q, want api", name)
+	}
+	// Moving its last folder takes a project off the list.
+	if err := Add("zeta", web); err != nil {
+		t.Fatal(err)
+	}
+	if s := Load(); s.Has("api") || len(s.Projects) != 1 {
+		t.Errorf("projects = %+v; want only zeta", s.Projects)
+	}
+}
+
+// On a disk that ignores case, a folder reached by another spelling is
+// the same folder.
+func TestMatchIgnoresCaseWhereTheDiskDoes(t *testing.T) {
+	_, home := setup(t)
+	api := mkdir(t, home, "Work", "Api")
+	other := filepath.Join(home, "work", "api")
+	if _, err := os.Stat(other); err != nil {
+		t.Skip("this disk tells case apart")
+	}
+	if err := Add("api", api); err != nil {
+		t.Fatal(err)
+	}
+	mkdir(t, api, "src")
+	if name, ok := Load().Match(filepath.Join(other, "src")); !ok || name != "api" {
+		t.Fatalf("Match(%s) = %q, %v; want api", filepath.Join(other, "src"), name, ok)
+	}
+	if _, ok := Load().Match(filepath.Join(home, "work")); ok {
+		t.Fatal("the listed folder's parent matched")
+	}
+}

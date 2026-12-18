@@ -975,7 +975,20 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 		return out, nil
 	}
 
+	// In scoped mode a server running outside the listed folders has no
+	// project of its own to write to, but a fact that names a listed
+	// project still goes there: only the facts that name none are left
+	// out, and the batch is refused when that is all of them.
 	projectTag, err := writeProjectTag(scope)
+	noDefault := false
+	if errors.Is(err, errOutOfScope) && scope.Project == "" {
+		for _, in := range inputs {
+			if in.Project != "" {
+				noDefault, err = true, nil
+				break
+			}
+		}
+	}
 	if err != nil {
 		return out, err
 	}
@@ -1018,6 +1031,10 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 				continue
 			}
 			if localScope.Scoped && in.Project != "" && !scopedProjectAllowed(localScope, in.Project) {
+				out.Skipped++
+				continue
+			}
+			if noDefault && in.Project == "" {
 				out.Skipped++
 				continue
 			}

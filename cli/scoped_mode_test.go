@@ -231,3 +231,106 @@ func TestInit_UnscopedLeavesNoList(t *testing.T) {
 		t.Error("init wrote a scoped-mode list on a machine that isn't scoped")
 	}
 }
+
+// A marker a teammate committed keeps its name, whatever init would
+// have made of it.
+func TestInit_ScopedKeepsACommittedMarkersName(t *testing.T) {
+	installSandbox(t)
+	runInstallCaptured(t, installOpts{scoped: true})
+	cloned := t.TempDir()
+	marker := filepath.Join(cloned, ".shmem", "project")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("Billing_API\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(cloned)
+	runInitCmdCaptured(t)
+	if data, _ := os.ReadFile(marker); string(data) != "Billing_API\n" {
+		t.Errorf("init rewrote the committed marker: %q", data)
+	}
+	if name, ok := scope.Load().Match(cloned); !ok || name != "Billing_API" {
+		t.Errorf("Match = %q, %v; want Billing_API", name, ok)
+	}
+}
+
+// In a git worktree the project is named after the main checkout, the
+// folder that gets listed.
+func TestInit_ScopedInWorktreeNamesTheMainCheckout(t *testing.T) {
+	installSandbox(t)
+	runInstallCaptured(t, installOpts{scoped: true})
+	base := t.TempDir()
+	if real, err := filepath.EvalSymlinks(base); err == nil {
+		base = real
+	}
+	main := filepath.Join(base, "api")
+	wt := filepath.Join(base, "api-fix-123")
+	gitdir := filepath.Join(main, ".git", "worktrees", "api-fix-123")
+	for _, d := range []string{gitdir, wt} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(gitdir, "commondir"), []byte("../..\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+gitdir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(wt)
+	runInitCmdCaptured(t)
+	if name, ok := scope.Load().Match(main); !ok || name != "api" {
+		t.Errorf("Match(main checkout) = %q, %v; want api", name, ok)
+	}
+}
+
+// A scoped install doesn't record a --no-import nobody gave.
+func TestInstall_ScopedDoesNotRecordNoImport(t *testing.T) {
+	installSandbox(t)
+	runInstallCaptured(t, installOpts{scoped: true})
+	if f, ok := loadAgentsSeen(); !ok || f.NoImport {
+		t.Errorf("agents file = %+v, %v; want no_import unset", f, ok)
+	}
+}
+
+// A batch record may name its own project only when the list has it.
+func TestScopedMode_BatchAddChecksEachRecordsProject(t *testing.T) {
+	root := envSandbox(t)
+	t.Setenv("SHMEM_TREE_PATH", "")
+	listed := t.TempDir()
+	if err := scope.Enable(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"api", "web"} {
+		dir := listed
+		if p == "web" {
+			dir = t.TempDir()
+		}
+		if err := scope.Add(p, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(listed)
+
+	cleanup := withStdin(t, `{"content":"for an unlisted project","metadata":{"project":"other"}}`+"\n")
+	err := runAddBatch("", "user")
+	cleanup()
+	if err == nil || !strings.Contains(err.Error(), `project "other" isn't on this machine's scoped-mode list`) {
+		t.Fatalf("batch naming an unlisted project: err = %v", err)
+	}
+
+	cleanup = withStdin(t, `{"content":"for another listed project","metadata":{"project":"web"}}`+"\n"+`{"content":"for this folder's project"}`+"\n")
+	err = runAddBatch("", "user")
+	cleanup()
+	if err != nil {
+		t.Fatalf("batch naming a listed project: %v", err)
+	}
+	got := map[string]int{}
+	for _, f := range scopedModeFacts(t, filepath.Join(root, "db")) {
+		got[f.Project]++
+	}
+	if got["web"] != 1 || got["api"] != 1 || len(got) != 2 {
+		t.Errorf("stored by project = %v; want one in web, one in api", got)
+	}
+}

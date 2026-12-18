@@ -66,7 +66,11 @@ func (f importFilter) take(sessionDir string) (project string, ok bool) {
 	if !f.active() {
 		return "", true
 	}
-	if sessionDir == "" {
+	// A folder that isn't an absolute path on this machine says nothing
+	// about where the session ran: Cursor records a remote window's (SSH,
+	// WSL, a dev container) as a vscode-remote:// URI, which would
+	// otherwise resolve to somewhere under the working directory.
+	if sessionDir == "" || !filepath.IsAbs(sessionDir) {
 		return "", false
 	}
 	if f.dir != "" && !scope.Inside(sessionDir, f.dir) {

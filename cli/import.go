@@ -143,11 +143,19 @@ Examples:
 			// detect+offer block in `shmem init` points here as the
 			// one-command bootstrap for new users.
 			filter, err := newImportFilter(importDir)
-			if err != nil {
+			// A snapshot restores memory as it was exported and is not
+			// checked against the list, so a list that can't be read
+			// (the reason to restore, perhaps) doesn't stop it.
+			if err != nil && (from != "snapshot" || importDir != "") {
 				return err
 			}
 			importScope = filter
 			defer func() { importScope = importFilter{} }()
+			// In scoped mode --project names a project on the list,
+			// whatever the source.
+			if filter.scoped.Scoped && targetProject != "" && from != "snapshot" && !filter.scoped.Has(targetProject) {
+				return fmt.Errorf("shmem is in scoped mode and %q isn't a project on its list. To add one: shmem init, in its folder", targetProject)
+			}
 			// --dir alone means every agent's history for that folder.
 			if importDir != "" && from == "" {
 				autoMode = true
@@ -156,6 +164,13 @@ Examples:
 				if from != "" {
 					return fmt.Errorf("--auto cannot be combined with --from (use one or the other)")
 				}
+				autoImport.dryRun, autoImport.project = dryRun, targetProject
+				if sinceStr != "" {
+					if autoImport.since, err = parseTimeArg(sinceStr); err != nil {
+						return fmt.Errorf("invalid --since: %w", err)
+					}
+				}
+				defer func() { autoImport.since, autoImport.dryRun, autoImport.project = time.Time{}, false, "" }()
 				probes := probeImportSources()
 				if len(probes) == 0 {
 					fmt.Fprintln(os.Stderr, "shmem import --auto: nothing detected on disk to import.")
