@@ -22,42 +22,32 @@ import os
 # Result sets, oldest first, each with whether its per-call times are fit to
 # publish. A model's accuracy comes from the newest set holding a complete
 # (n=500) run of it; its latency from the newest timed set that has one, else
-# the Anthropic latency sample. Every set uses the same oracle corpus,
-# max_facts=50 and the Claude Sonnet 5 judge, so accuracies compare across them.
+# the Anthropic latency sample.
+#
+# 2026-12-18: the page was re-measured from scratch in one run, every current
+# model on both corpora with retrieval through qa.Pipeline.Ask at its own
+# budgets (SHMEM_BENCH_RETRIEVAL=pipeline-own-budget) and whole replies
+# judged. Earlier sets used db.Recall and a cut-down answer, so they are not
+# comparable and no longer feed the page; benchmarks/rerun_2026_12 compares
+# the two (before_after.py) and holds the configs and runner.
 RESULT_SETS = [
-    ("results/study_2026_10_rejudge", True),
-    # 2026-11-09: Claude Sonnet 5.5 and Claude Haiku 5.5 through the Batch
-    # API, which records no per-call time; their latency comes from the
-    # 2026-11 sample below.
-    ("results/study_2026_11_refresh", False),
-    # 2026-11-10: four OpenAI models, synchronous at concurrency 6, one model
-    # at a time, as the 2026-09 OpenAI shard ran.
-    ("results/study_2026_11_openai", True),
-    # 2026-11-18: Gemini 4 Neon and Gemini 4 Carbon, synchronous at
-    # concurrency 8 under a 60 RPM cap, both models side by side. The timer
-    # covers only the API call, not the wait for the cap. Claude Fable 5.2
-    # ran through the Batch API; its latency comes from the 2026-11 sample.
-    ("results/study_2026_11_neon", True),
-    # 2026-12-01: Amazon Ergo 1.0 through OpenRouter, synchronous at
-    # concurrency 6, alongside its long-haystack run on the same machine.
-    ("results/study_2026_12_ergo", True),
+    # Anthropic through the Batch API (latency from the sample below); every
+    # other model synchronous, providers side by side.
+    ("results/study_2026_12_pipeline", True),
 ]
 # The charts are written next to the newest results.
 RESULTS_DIR = RESULT_SETS[-1][0]
-# Synchronous re-runs of Batch-API models over the same 101-question
-# stratified sample at concurrency 6, for latency only.
-LATENCY_SAMPLE_DIRS = ["results/study_2026_09_latency", "results/study_2026_11_latency"]
+# Synchronous re-runs of the Batch-API models over a 101-question stratified
+# sample at concurrency 6, for latency only.
+LATENCY_SAMPLE_DIRS = ["results/study_2026_12_pipeline_latency"]
 
 
 # The long-haystack study (longmemeval_s_cleaned, ~490 turns per question),
 # reported in its own section of the page: retrieval is part of what it
 # measures, so its numbers don't share a scale with the oracle leaderboard's.
-# Same judge; per-question-type retrieval budgets (SHMEM_BENCH_TYPE_BUDGETS=1),
-# POTION embeddings fused by rank with the keyword index. Anthropic models ran
-# through the Batch API, so their latency comes from a synchronous re-run over
-# the same 101-question sample the oracle latency runs use.
-LME_S_DIR = "results/lme_s_2026_11"
-LME_S_LATENCY_DIR = "results/lme_s_2026_11_latency"
+# Same judge, same retrieval path and run as the oracle set.
+LME_S_DIR = "results/lme_s_2026_12_pipeline"
+LME_S_LATENCY_DIR = "results/lme_s_2026_12_pipeline_latency"
 
 
 def load_lme_s(script_dir):
@@ -115,7 +105,11 @@ def load_result(script_dir, name):
             sampled = bool(lat)
     return {"data": data, "latencies_ms": lat, "sampled": sampled}
 
-# input $/M tokens, verified 2026-09-14
+# input $/M tokens, verified 2026-09-14; the 2026-12-18 rerun's 18 models
+# re-verified that day against each provider's rate card (OpenRouter models:
+# the route's first-party or cheapest standard line). All prompts sit inside
+# the standard tier: the longest is ~81K tokens, under Haiku 5.5's 100K and
+# OpenAI's 272K thresholds.
 PRICING = {
     # Anthropic — claude.com/pricing. Sonnet 5's introductory rate expired
     # 2026-08-31 and the standard rate landed on the same $2.00, so the
@@ -156,15 +150,18 @@ PRICING = {
     # 2026-11-30; it doubles to $4.00 on 2026-12-01. Re-check before
     # republishing.
     "gemini-4-neon":       3.00,
-    "gemini-4-carbon":     2.00,
+    # Introductory $2.00 ended 2026-11-30.
+    "gemini-4-carbon":     4.00,
+    # Added 2026-12-18, the day it went GA.
+    "gemini-helium":       1.50,
     # Open-weight, all served via OpenRouter in this run — openrouter.ai/api/v1/models
-    "kimi-k3":             2.65,
+    "kimi-k3":             3.00,
     "inkling":             1.00,
     "inkling-small":       0.45,
     "glm-5.3":             1.40,
     "glm-5.3-flash":       0.15,
     "glm-5.2":             0.68,
-    "gemma-4-31b":         0.09,
+    "gemma-4-31b":         0.10,
     "gemma-4-26b-a4b":     0.09,
     "deepseek-v4-pro":     0.66,
     "deepseek-v4.1-flash": 0.15,
@@ -194,6 +191,7 @@ PROVIDER = {
     "gpt-6-luna": "openai", "gpt-5.6-luna": "openai",
     "gemini-3.8-flash": "google", "gemini-3.1-pro": "google",
     "gemini-4-neon": "google", "gemini-4-carbon": "google",
+    "gemini-helium": "google",
     "kimi-k3": "openrouter", "inkling": "openrouter",
     "inkling-small": "openrouter", "glm-5.3": "openrouter",
     "glm-5.3-flash": "openrouter", "glm-5.2": "openrouter",

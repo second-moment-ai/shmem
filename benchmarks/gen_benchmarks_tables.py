@@ -31,6 +31,7 @@ DISPLAY = {
     "gpt-6-luna": "GPT-6 Luna", "gpt-5.6-luna": "GPT-5.6 Luna",
     "gemini-3.8-flash": "Gemini 3.8 Flash", "gemini-3.1-pro": "Gemini 3.1 Pro",
     "gemini-4-neon": "Gemini 4 Neon", "gemini-4-carbon": "Gemini 4 Carbon",
+    "gemini-helium": "Gemini Helium",
     "kimi-k3": "Kimi K3", "inkling": "Inkling", "inkling-small": "Inkling Small",
     "glm-5.3": "GLM-5.3", "glm-5.3-flash": "GLM-5.3 Flash", "glm-5.2": "GLM-5.2",
     "gemma-4-31b": "Gemma 4 31B", "gemma-4-26b-a4b": "Gemma 4 26B A4B",

@@ -21,154 +21,125 @@ The benchmark contains **500 questions** across six categories:
 | Single-session (assistant) | 56 | "What code did you suggest for parsing?" — retrieving agent responses |
 | Single-session (preference) | 30 | "What testing framework do I prefer?" — inferring preferences from patterns |
 
-Each question has a ground-truth answer. The system retrieves up to 50 facts, then a QA model generates an answer from them. An independent judge (Claude Sonnet 5) scores correctness.
+Each question has a ground-truth answer. shmem retrieves facts from the question's conversation history, a model answers from them, and an independent judge (Claude Sonnet 5) scores the answer.
 
 ## Setup
 
-**Retrieval**: shmem's multi-index retrieval (keyword + temporal + semantic) with `max_facts=50`. The memory database is built once per question set using a mock LLM, so retrieval is identical for every model — what varies is only the model reading the retrieved context.
+**Retrieval**: the same path `shmem ask` takes. Each question goes through shmem's QA pipeline, which fuses keyword, temporal and semantic ranks, then reranks, folds repeated facts together and pulls in facts linked to the ones it found, by session, by parent and by shared identifiers. The pipeline picks its own fact budget from the shape of the question, as it does in the product. The memory database is built once per question set using a mock LLM, so retrieval is identical for every model: what varies is only the model reading the retrieved context. Before this run, the harness called the store's recall directly with a fixed budget and skipped the pipeline's ranking stages, so earlier numbers on this page measured a path the product no longer takes (see [What changed](#what-changed-in-2026-12) below).
 
-**QA model**: each model answers from the same retrieved facts, so the comparison isolates reasoning over context rather than retrieval quality. Prompts average **10,400 input tokens**; answers are short, typically under 300 characters.
+**QA model**: each model answers from the same retrieved facts, so within a corpus the comparison isolates reasoning over context. On the oracle corpus the pipeline sends every session the question comes with, about 22 facts and 27,000 characters (roughly 7,000 tokens) per question.
 
-**Judge**: Claude Sonnet 5, with type-specific judging (preference questions accept superset answers; knowledge-update questions check for the most recent value). A shortcut that skips the judge now applies only when the answer equals the ground truth exactly. It used to apply whenever the ground truth appeared anywhere in the answer, which credited an answer for naming the right option while choosing the wrong one. On questions that offer a choice, the judge scores what the answer selects, not what it mentions.
+**Judge**: Claude Sonnet 5, with type-specific judging (preference questions accept superset answers; knowledge-update questions check for the most recent value). The judge grades the model's whole reply, with citation markers stripped. A shortcut that skips the judge applies only when the reply equals the ground truth exactly. On questions that offer a choice, the judge scores what the reply selects, not what it mentions.
 
-**Token budget**: every non-Anthropic model runs with a 16,384-token output budget. This matters more than it sounds. Models that reason before answering bill those reasoning tokens against the same budget as the answer, so too small a budget produces an empty answer rather than a wrong one — and an empty answer scores as wrong without ever looking like a failure. A handful of models still exhaust it (noted below).
+**Token budget**: Anthropic models run with a 4,096-token output budget and every other model with 16,384. This matters more than it sounds. Models that reason before answering bill those reasoning tokens against the same budget as the answer, so too small a budget produces an empty answer rather than a wrong one, and an empty answer scores as wrong without ever looking like a failure. A handful of models still exhaust it; they are listed under [Known limitations](#known-limitations).
 
-**Infrastructure**: Anthropic and OpenAI models via their own APIs, Gemini via the Gemini API, and every open-weight model via OpenRouter — one provider for that whole group, so a single rate card covers the cost axis.
+**Infrastructure**: Anthropic models through the Batch API, OpenAI models through OpenAI's API, Gemini models through the Gemini API, and every open-weight model through OpenRouter, one provider for that whole group, so a single rate card covers the cost axis.
 
 ## Results
 
-500 questions per model, 50 max facts, Claude Sonnet 5 judge. Answers generated 2026-09-14; every answer re-scored with the current judge 2026-10-26. The re-score moved each model by at most 1.4 points, and two re-scores of the same answers disagreed on 1 question in 500.
+500 questions per model, all 18 models run 2026-12-18 on the same code, corpus, settings and judge, on both corpora. Every number on this page comes from that one run; nothing is carried over from earlier ones.
 
-Six models were added 2026-11-09 and 10 with the same corpus, settings and judge: Claude Sonnet 5.5, Claude Haiku 5.5, GPT-6.1 Terra, GPT-5.6 Terra, GPT-6 Luna and GPT-5.6 Luna. The OpenAI models ran synchronously over all 500 questions, one model at a time at concurrency 6, as in the main run. Claude Sonnet 5.5 and Haiku 5.5 ran through the Batch API, with latency from the same 101-question sample as the other Anthropic models. Claude Haiku 4.5, re-run alongside them as a control, scored the same 90.2% it did in October.
+### What changed in 2026-12
 
-Three more were added 2026-11-18, again with the same corpus, settings and judge: Claude Fable 5.2, Gemini 4 Neon and Gemini 4 Carbon. The two Gemini models ran synchronously over all 500 questions at concurrency 8, side by side. Their first pass used an 8,192-token output budget by mistake; the 11 questions that came back empty were asked again at 16,384, which leaves every other answer as it would have been, since the budget only changes answers that reach it. Claude Fable 5.2 ran through the Batch API, with latency from the 101-question sample.
+Earlier versions of this page were assembled from runs between 2026-09 and 2026-12, with models added as they were released. This version replaces all of them, for two reasons.
 
-Amazon Ergo 1.0 was added 2026-12-01, again with the same corpus, settings and judge. It ran through OpenRouter, synchronously over all 500 questions at concurrency 6, alongside its long-haystack run on the same machine.
+- **Scoring.** Since 2026-12-10 the judge grades the whole reply. Before then the harness first cut each reply down to a short answer with fixed rules, which could drop part of a correct answer, such as every bullet after the first or a qualifier on a later line. Models that answer at length lost the most to the old rule.
+- **Retrieval.** The harness now retrieves through the QA pipeline, with its own budget, as described above. On the oracle corpus this barely changes what the model sees: the corpus holds only the evidence sessions, and both paths send nearly all of them. On the long haystack it changes a great deal (see [Long haystack](#long-haystack-longmemeval-s)).
 
-From 2026-12-10 the judge grades the model's whole reply, with citation markers stripped. Before then the harness first cut each reply down to a short answer with fixed rules, which could drop part of a correct answer, such as every bullet after the first or a qualifier on a later line. The numbers on this page were scored the old way and will be re-scored with whole replies.
+Across the 15 models that were on the previous oracle leaderboard, accuracy rose by 1.3 points on average, 14 up and 1 down. The biggest gains went to open-weight models with long replies: Qwen3.8 Max +4.6, DeepSeek V4 Pro +3.2, Kimi K3 +2.8. Since the oracle context is the same as before, that gain is the scoring fix, plus run-to-run noise of about a point per model. Claude Haiku 5.5, re-run on the new code with the old direct retrieval as a control, scored 95.8% against 95.4% through the pipeline, a difference within noise.
+
+Gemini Helium is new to the page, added the day it went GA. GPT-6.2 Astra and GPT-6.2 Sol, previously on the long-haystack table only, now appear on both, and six open-weight models join the long haystack for the first time. The previous page listed 34 models. This run covers the 18 that are each provider's current releases; superseded models (Claude Fable 5.1, GPT-6 Astra, GPT-5.6 Terra, Qwen3.5 397B, Gemini 3.8 Flash, Claude Haiku 4.5 and the rest) were not re-run and are no longer listed.
 
 | Model | Accuracy | Avg latency | Input $/Mt | Provider |
 |-------|----------|-------------|------------|----------|
-| Claude Fable 5.2 | **98.4%** | 4.7s\* | $8.00 | Anthropic |
-| Claude Fable 5.1 | 96.8% | 6.3s\* | $10.00 | Anthropic |
-| Gemini 4 Neon | 96.4% | 19.5s | $3.00 | Google |
-| Claude Sonnet 5.5 | 95.8% | 2.7s\* | $2.00 | Anthropic |
-| Gemini 4 Carbon | 95.6% | 14.6s | $2.00 | Google |
-| Claude Fable 5 | 95.0% | 6.8s\* | $10.00 | Anthropic |
-| Claude Haiku 5.5 | 95.0% | 2.4s\* | $0.10 | Anthropic |
-| Claude Opus 5 | 94.8% | 5.2s\* | $5.00 | Anthropic |
-| GLM-5.3 Flash | 94.4% | 7.8s | $0.15 | Z.ai (OpenRouter) |
-| Amazon Ergo 1.0 | 94.4% | 6.9s | $1.00 | Amazon (OpenRouter) |
-| GPT-6 Astra | 94.0% | 3.3s | $10.00 | OpenAI |
-| Inkling Small | 94.0% | 4.8s | $0.45 | Thinking Machines (OpenRouter) |
-| GLM-5.3 | 94.0% | 6.9s | $1.40 | Z.ai (OpenRouter) |
-| GPT-5.6 Terra | 93.8% | 1.9s | $2.00 | OpenAI |
-| GPT-6 Luna | 93.8% | 2.5s | $0.10 | OpenAI |
-| Kimi K3 | 93.8% | 18.4s | $2.65 | Moonshot AI (OpenRouter) |
-| Claude Sonnet 4.6 | 93.6% | 4.8s\* | $3.00 | Anthropic |
-| Claude Opus 4.8 | 93.4% | 3.3s\* | $5.00 | Anthropic |
-| Claude Sonnet 5 | 93.4% | 3.5s\* | $2.00 | Anthropic |
-| Claude Opus 4.5 | 93.2% | 4.5s\* | $5.00 | Anthropic |
-| GPT-5.6 Luna | 93.2% | 1.9s | $0.20 | OpenAI |
-| GLM-5.2 | 93.2% | 9.1s | $0.68 | Z.ai (OpenRouter) |
-| Inkling | 93.0% | 9.4s | $1.00 | Thinking Machines (OpenRouter) |
-| DeepSeek V4.1 Flash | 92.8% | 14.6s | $0.15 | DeepSeek (OpenRouter) |
-| Gemma 4 31B | 92.4% | 5.1s | $0.09 | Google (OpenRouter) |
-| GPT-5.6 Sol | 92.2% | 3.9s | $4.00 | OpenAI |
-| Gemini 3.8 Flash | 92.0% | 3.8s | $0.75 | Google |
-| Qwen3.5 397B | 92.0% | 70.7s | $0.55 | Alibaba (OpenRouter) |
-| Qwen3.8 Max | 92.0% | 33.7s | $2.00 | Alibaba (OpenRouter) |
-| GPT-6.1 Terra | 91.8% | 2.1s | $1.00 | OpenAI |
-| DeepSeek V4 Pro | 91.6% | 15.2s | $0.66 | DeepSeek (OpenRouter) |
-| Gemini 3.1 Pro | 90.6% | 9.8s | $2.00 | Google |
-| Claude Haiku 4.5 | 90.2% | 2.6s\* | $1.00 | Anthropic |
-| Gemma 4 26B A4B | 88.2% | 7.0s | $0.09 | Google (OpenRouter) |
+| Claude Fable 5.2 | **98.8%** | 2.9s\* | $8.00 | Anthropic |
+| Claude Sonnet 5.5 | 97.2% | 2.3s\* | $2.00 | Anthropic |
+| Gemini Helium | 96.8% | 4.1s | $1.50 | Google |
+| Gemini 4 Neon | 96.6% | 8.8s | $3.00 | Google |
+| Kimi K3 | 96.6% | 6.1s | $3.00 | Moonshot AI (OpenRouter) |
+| Qwen3.8 Max | 96.6% | 24.1s | $2.00 | Alibaba (OpenRouter) |
+| GLM-5.3 Flash | 96.0% | 3.4s | $0.15 | Z.ai (OpenRouter) |
+| Amazon Ergo 1.0 | 96.0% | 5.3s | $1.00 | Amazon (OpenRouter) |
+| GPT-6.2 Astra | 95.8% | 2.4s | $8.00 | OpenAI |
+| Gemini 4 Carbon | 95.8% | 9.9s | $4.00 | Google |
+| Claude Haiku 5.5 | 95.4% | 2.1s\* | $0.10 | Anthropic |
+| Claude Opus 5 | 95.0% | 5.0s\* | $5.00 | Anthropic |
+| GPT-6.2 Sol | 95.0% | 1.8s | $2.00 | OpenAI |
+| Inkling Small | 94.8% | 5.8s | $0.45 | Thinking Machines (OpenRouter) |
+| DeepSeek V4 Pro | 94.8% | 8.2s | $0.66 | DeepSeek (OpenRouter) |
+| Gemma 4 31B | 94.2% | 1.5s | $0.10 | Google (OpenRouter) |
+| GPT-6 Luna | 93.6% | 2.0s | $0.10 | OpenAI |
+| GPT-6.1 Terra | 92.4% | 2.4s | $1.00 | OpenAI |
 
 \* latency sampled over 101 questions; see below.
 
 ### Cost frontier
 
-Input-token pricing, verified against each provider's own rate card on the day of the run. Input dominates: prompts average 10,400 tokens against answers of a few hundred, so ranking by input price ranks by what a run actually costs.
+Input-token pricing, verified against each provider's own rate card on the day of the run. Input dominates: prompts run to thousands of tokens against answers of a few hundred, so ranking by input price ranks by what a run actually costs.
 
-The Pareto-optimal models — no other model is both cheaper *and* more accurate:
+The Pareto-optimal models, where no other model is both cheaper *and* more accurate:
 
-- **Gemma 4 31B** (92.4%, $0.09/Mt)
-- **Claude Haiku 5.5** (95.0%, $0.10/Mt)
-- **Claude Sonnet 5.5** (95.8%, $2.00/Mt)
-- **Gemini 4 Neon** (96.4%, $3.00/Mt)
-- **Claude Fable 5.2** (98.4%, $8.00/Mt)
+- **Claude Haiku 5.5** (95.4%, $0.10/Mt)
+- **GLM-5.3 Flash** (96.0%, $0.15/Mt)
+- **Gemini Helium** (96.8%, $1.50/Mt)
+- **Claude Sonnet 5.5** (97.2%, $2.00/Mt)
+- **Claude Fable 5.2** (98.8%, $8.00/Mt)
 
-**The interesting result is how little the top of this chart now costs.** Claude Haiku 5.5 answers 95.0% of the benchmark at **$0.10 per million input tokens**: level with Claude Fable 5 and 3.4 points behind Claude Fable 5.2, the most accurate model in the study, at one eightieth of its price. Spending 80× more buys about three more correct answers per hundred questions. Between them on the frontier sit Claude Sonnet 5.5 (95.8%, $2.00) and Gemini 4 Neon (96.4%, $3.00). GPT-6 Luna, also at $0.10, reaches 93.8%.
+**The top of this chart still costs little.** Claude Haiku 5.5 answers 95.4% of the benchmark at **$0.10 per million input tokens**, and GLM-5.3 Flash 96.0% at $0.15. Claude Fable 5.2, the most accurate model in the study at 98.8%, costs 80 times as much as Haiku for about three more correct answers per hundred questions.
 
-That is a different shape again from the previous version of this page, where the best model under $1 was GLM-5.3 Flash at 94.4% for $0.15, and before that, when the cheap end topped out around 91-93%. The sub-$1 tier now reaches 95%, and the remaining premium buys the last three points. Claude Fable 5.2 is the first model in the study to clear 98%, and it costs less than Fable 5.1 ($8.00 against $10.00) while answering 1.6 points more.
+**Gemini Helium joins the frontier at $1.50**, scoring 96.8%: above every model that costs less, and 0.4 points behind Claude Sonnet 5.5 at $2.00. It is the cheapest model to clear 96.5%, and it displaces Amazon Ergo 1.0 ($1.00, 96.0%), which now ties GLM-5.3 Flash at nearly seven times the price.
 
-Three caveats worth stating plainly, because they cut against the headline:
+The middle of the field is tight. Twelve of the 18 models score between 95.0% and 97.2%, a spread of eleven questions in 500, and run-to-run noise is about a point per model. Ranks inside that band are not stable; the frontier models are the ones to read.
 
-- **Gemini 3.8 Flash's $0.75 is promotional**, through the end of 2026. At its scheduled 2027 rate of $1.50 it moves off the value tier entirely at 92.0%.
-- **Gemini 4 Carbon's $2.00 is introductory**, through 2026-11-30. At $4.00 from December it sits further below the frontier than it already does (95.6%, below Claude Sonnet 5.5 at the same $2.00).
-- **Cheap and fast are not always the same axis.** Claude Haiku 5.5 happens to sit on both frontiers, at $0.10 and 2.4s, but GLM-5.3 Flash, the value leader before it, averages 7.8s per answer. If latency is the binding constraint rather than cost, read the latency chart, not this one.
+One caveat cuts against the headline. **Cheap and fast are not always the same axis.** Claude Haiku 5.5 sits on both frontiers, at $0.10 and 2.1s, but GLM-5.3 Flash averages 3.4s and Gemini Helium 4.1s. If latency is the binding constraint, read the latency chart.
 
 ### Latency frontier
 
-Anthropic models ran through the Batch API for the main sweep, which records no per-call timing. Their latency comes from a synchronous re-run over a 101-question stratified sample, at the same concurrency as every other model, and is marked with an asterisk in the table. Accuracy is always the full 500-question number.
+Anthropic models ran through the Batch API for the main run, which records no per-call timing. Their latency comes from a synchronous re-run over a 101-question stratified sample, at the same concurrency as every other model, and is marked with an asterisk in the table. Accuracy is always the full 500-question number.
 
-- **GPT-5.6 Terra** (93.8%, 1.9s)
-- **Claude Haiku 5.5** (95.0%, 2.4s)
-- **Claude Sonnet 5.5** (95.8%, 2.7s)
-- **Claude Fable 5.2** (98.4%, 4.7s)
+- **Gemma 4 31B** (94.2%, 1.5s)
+- **GPT-6.2 Sol** (95.0%, 1.8s)
+- **Claude Haiku 5.5** (95.4%, 2.1s)
+- **Claude Sonnet 5.5** (97.2%, 2.3s)
+- **Claude Fable 5.2** (98.8%, 2.9s)
 
-GPT-5.6 Terra is the fastest model in the study, at 1.9s for 93.8%. From there the frontier is short: Claude Haiku 5.5 adds 1.2pp for half a second, and Claude Sonnet 5.5 another 0.8pp at 2.7s. The top of the frontier is no longer slow: Claude Fable 5.2 reaches 98.4% at 4.7s, faster than Claude Fable 5.1 (6.3s) and Claude Opus 5 (5.2s), both of which it outscores.
+Gemma 4 31B is the fastest model in the study, at 1.5s for 94.2%. GPT-6.2 Sol adds 0.8 points at 1.8s, Claude Haiku 5.5 another 0.4 at 2.1s, and Claude Sonnet 5.5 reaches 97.2% at 2.3s. Claude Fable 5.2 tops the frontier at 98.8% in 2.9s, so the most accurate model is also among the quickest.
 
-The tail matters more than the average for anything interactive. Qwen3.5 397B averages 70.7s per answer and its p90 is worse; Kimi K3 averages 18.4s. Gemini 4 Neon sits on the cost frontier at 96.4% but averages 19.5s, and Gemini 4 Carbon 14.6s. All are respectable on accuracy and hard to use behind a prompt someone is waiting on.
+The tail matters more than the average for anything interactive. Qwen3.8 Max averages 24.1s per answer and scores 96.6%, level with Kimi K3 at 6.1s and Gemini 4 Neon at 8.8s. All three are respectable on accuracy, and Qwen is hard to use behind a prompt someone is waiting on.
 
 ### By question type
 
-Averaged across all models, the hardest categories are **multi-session** (89.5% — evidence spread across several conversations) and **preference** (87.5% — inferring a preference never stated outright). The easiest are **single-session assistant** (98.8%) and **single-session user** (97.6%): finding one statement in one conversation is close to solved.
+Averaged across all models, the hardest categories are **multi-session** (91.8%, evidence spread across several conversations) and **preference** (93.3%, inferring a preference never stated outright). The easiest are **single-session assistant** (99.7%) and **single-session user** (98.8%): finding one statement in one conversation is close to solved.
 
-Multi-session is where the spread between models is widest — from 77.4% to 97.7%. It is the category that most rewards a stronger model, and the one where retrieval and reasoning are hardest to separate: the facts that answer the question rarely share vocabulary with each other, so the model has to do the joining that keyword search cannot.
+Multi-session is where the spread between models is widest, from 86.5% to 97.7%. It is the category that most rewards a stronger model: the facts that answer the question rarely share vocabulary with each other, so the model has to do the joining that keyword search cannot. Preference is the noisiest, with only 30 questions, so one answer moves a model by 3.3 points.
 
 | Model | Temporal | Multi-session | Knowledge update | SS-User | SS-Asst | Preference |
 |-------|------|------|------|------|------|------|
-| Claude Fable 5.2 | 98.5% | 97.7% | 100.0% | 100.0% | 100.0% | 90.0% |
-| Claude Fable 5.1 | 97.0% | 94.0% | 98.7% | 100.0% | 100.0% | 90.0% |
-| Gemini 4 Neon | 97.0% | 94.0% | 100.0% | 98.6% | 98.2% | 86.7% |
-| Claude Sonnet 5.5 | 97.7% | 95.5% | 97.4% | 97.1% | 100.0% | 73.3% |
-| Gemini 4 Carbon | 98.5% | 91.7% | 100.0% | 97.1% | 98.2% | 80.0% |
-| Claude Fable 5 | 93.2% | 92.5% | 97.4% | 98.6% | 100.0% | 90.0% |
-| Claude Haiku 5.5 | 94.0% | 89.5% | 98.7% | 97.1% | 100.0% | 100.0% |
-| Claude Opus 5 | 93.2% | 93.2% | 94.9% | 98.6% | 98.2% | 93.3% |
-| GLM-5.3 Flash | 94.0% | 91.7% | 97.4% | 97.1% | 98.2% | 86.7% |
-| Amazon Ergo 1.0 | 94.7% | 91.7% | 94.9% | 100.0% | 98.2% | 83.3% |
-| GPT-6 Astra | 95.5% | 91.7% | 89.7% | 98.6% | 98.2% | 90.0% |
-| Inkling Small | 97.0% | 90.2% | 92.3% | 98.6% | 100.0% | 80.0% |
-| GLM-5.3 | 94.7% | 89.5% | 93.6% | 95.7% | 100.0% | 96.7% |
-| GPT-5.6 Terra | 94.7% | 90.2% | 92.3% | 98.6% | 100.0% | 86.7% |
-| GPT-6 Luna | 95.5% | 86.5% | 93.6% | 98.6% | 98.2% | 100.0% |
-| Kimi K3 | 93.2% | 90.2% | 94.9% | 100.0% | 100.0% | 83.3% |
-| Claude Sonnet 4.6 | 97.0% | 89.5% | 91.0% | 95.7% | 100.0% | 86.7% |
-| Claude Opus 4.8 | 94.7% | 88.7% | 91.0% | 97.1% | 100.0% | 93.3% |
-| Claude Sonnet 5 | 94.7% | 90.2% | 91.0% | 95.7% | 98.2% | 93.3% |
-| Claude Opus 4.5 | 94.7% | 85.7% | 93.6% | 100.0% | 98.2% | 93.3% |
-| GPT-5.6 Luna | 96.2% | 91.0% | 91.0% | 100.0% | 96.4% | 73.3% |
-| GLM-5.2 | 93.2% | 88.7% | 93.6% | 97.1% | 98.2% | 93.3% |
-| Inkling | 94.7% | 88.7% | 88.5% | 100.0% | 100.0% | 86.7% |
-| DeepSeek V4.1 Flash | 94.7% | 88.7% | 89.7% | 97.1% | 100.0% | 86.7% |
-| Gemma 4 31B | 93.2% | 86.5% | 93.6% | 98.6% | 96.4% | 90.0% |
-| GPT-5.6 Sol | 92.5% | 91.0% | 91.0% | 92.9% | 96.4% | 90.0% |
-| Gemini 3.8 Flash | 95.5% | 87.2% | 89.7% | 95.7% | 98.2% | 83.3% |
-| Qwen3.5 397B | 91.7% | 90.2% | 92.3% | 92.9% | 98.2% | 86.7% |
-| Qwen3.8 Max | 91.7% | 87.2% | 91.0% | 95.7% | 100.0% | 93.3% |
-| GPT-6.1 Terra | 92.5% | 83.5% | 96.2% | 98.6% | 98.2% | 86.7% |
-| DeepSeek V4 Pro | 90.2% | 88.0% | 88.5% | 98.6% | 100.0% | 90.0% |
-| Gemini 3.1 Pro | 94.0% | 85.7% | 91.0% | 94.3% | 98.2% | 73.3% |
-| Claude Haiku 4.5 | 90.2% | 85.7% | 88.5% | 98.6% | 96.4% | 83.3% |
-| Gemma 4 26B A4B | 94.0% | 77.4% | 85.9% | 97.1% | 98.2% | 76.7% |
+| Claude Fable 5.2 | 97.7% | 97.7% | 100.0% | 100.0% | 100.0% | 100.0% |
+| Claude Sonnet 5.5 | 98.5% | 94.7% | 97.4% | 97.1% | 100.0% | 96.7% |
+| Gemini Helium | 98.5% | 93.2% | 98.7% | 98.6% | 100.0% | 90.0% |
+| Gemini 4 Neon | 97.7% | 94.0% | 98.7% | 95.7% | 100.0% | 93.3% |
+| Kimi K3 | 97.0% | 92.5% | 96.2% | 100.0% | 100.0% | 100.0% |
+| Qwen3.8 Max | 95.5% | 94.0% | 97.4% | 100.0% | 100.0% | 96.7% |
+| GLM-5.3 Flash | 96.2% | 90.2% | 98.7% | 100.0% | 100.0% | 96.7% |
+| Amazon Ergo 1.0 | 97.0% | 92.5% | 96.2% | 100.0% | 98.2% | 93.3% |
+| GPT-6.2 Astra | 96.2% | 92.5% | 94.9% | 100.0% | 100.0% | 93.3% |
+| Gemini 4 Carbon | 97.0% | 90.2% | 100.0% | 95.7% | 100.0% | 96.7% |
+| Claude Haiku 5.5 | 94.0% | 91.0% | 100.0% | 98.6% | 98.2% | 96.7% |
+| Claude Opus 5 | 94.0% | 93.2% | 97.4% | 97.1% | 100.0% | 86.7% |
+| GPT-6.2 Sol | 93.2% | 92.5% | 97.4% | 97.1% | 100.0% | 93.3% |
+| Inkling Small | 96.2% | 91.0% | 92.3% | 100.0% | 100.0% | 90.0% |
+| DeepSeek V4 Pro | 95.5% | 91.0% | 96.2% | 100.0% | 100.0% | 83.3% |
+| Gemma 4 31B | 94.7% | 87.2% | 96.2% | 100.0% | 98.2% | 96.7% |
+| GPT-6 Luna | 93.2% | 88.7% | 97.4% | 98.6% | 100.0% | 83.3% |
+| GPT-6.1 Terra | 89.5% | 86.5% | 94.9% | 100.0% | 100.0% | 93.3% |
 
 ### Known limitations
 
-- **A few models still exhaust the output budget.** At 16,384 tokens, Qwen3.5 397B returns an empty answer on 1.4% of questions (7 of 500) and DeepSeek V4.1 Flash on 1.0% (5 of 500), after 30-240 seconds of reasoning. Gemini 4 Carbon does it 3 times, and GLM-5.3, DeepSeek V4 Pro and Gemini 4 Neon once or twice each. Those count as wrong, so those models are understated by roughly that much, and the budget is held uniform across models rather than tuned per model, because a per-model budget would make the column mean different things in different rows.
+- **A few models still exhaust the output budget.** Reasoning models bill their thinking against the same budget as the answer, and a few run out before answering, mostly on multi-session questions. On the oracle corpus Gemini 4 Carbon returns an empty answer 5 times in 500, DeepSeek V4 Pro 3 times, and Gemini 4 Neon and GLM-5.3 Flash once each. On the long haystack, with eight times the context to reason over, Gemini 4 Neon does it 12 times, Gemini 4 Carbon 4, GLM-5.3 Flash 3, DeepSeek V4 Pro 2, and Claude Opus 5 and Qwen3.8 Max once each. Empty answers count as wrong, so those models are understated by roughly that much. The budget is held uniform across models rather than tuned per model, because a per-model budget would make the column mean different things in different rows.
 - **Latency for Anthropic models is sampled**, not measured over the full 500 (see above).
-- **One benchmark, one retrieval configuration.** LongMemEval at 50 facts measures reading comprehension over retrieved context. It does not measure retrieval on a corpus where the right facts are hard to find — see LoCoMo below, where they are.
+- **One run per model.** Repeating a run with identical settings moves a model by about a point, so differences under two points between neighbours in the table are not meaningful on their own.
+- **Benchmark labels set the answer prompt.** The question type that picks the answer prompt and the judge's rubric comes from the benchmark. In the product, shmem's question classifier assigns it, so these scores assume it assigns the type correctly.
 
 ## Long haystack (LongMemEval-S)
 
@@ -178,43 +149,56 @@ The leaderboard above uses the oracle corpus, which hands every model only the s
 
 ![Long haystack: accuracy vs average latency](../img/lme_s_efficient_frontier.png)
 
-500 questions per model, run 2026-11-19; Amazon Ergo 1.0 was added 2026-12-01 under the same settings. Retrieval sends a budget of facts per question type, from 15 for single-session-user questions to 110 for multi-session ones, ranked by fusing keyword and POTION embedding ranks. The answer prompt and the Claude Sonnet 5 judge are the same as above. The question type is the benchmark's own label for each question: it picks the budget and, as in the leaderboard above, the answer prompt and the judge's rubric. In the product shmem's question classifier assigns the type, with a coarser default budget table (25 facts for knowledge-update, 85 for temporal, 120 otherwise), so these scores assume the type is known. Claude Opus 5 was re-run as a control against the previous best on this corpus, a 2026-10 run under an earlier prompt and retrieval setup: it scored 94.8% against 94.2% then, a difference within noise.
+500 questions per model, run 2026-12-18 alongside the oracle run, with the same retrieval path, answer prompt and judge. The pipeline sends about 219 facts per question, roughly 218,000 characters or 55,000 tokens, and the largest prompt is about 82,000 tokens, below every provider's long-context price tier. The question type is the benchmark's own label for each question and picks the answer prompt and the judge's rubric, as in the leaderboard above; the pipeline's budget comes from the question text, as in the product.
 
 | Model | Accuracy | Avg latency | Input $/Mt |
 |-------|----------|-------------|------------|
-| Claude Fable 5.2 | **97.4%** | 3.2s\* | $8.00 |
-| Claude Sonnet 5.5 | 94.8% | 3.4s\* | $2.00 |
-| Claude Opus 5 | 94.8% | 6.5s\* | $5.00 |
-| Gemini 4 Neon | 94.6% | 14.1s | $3.00 |
-| Gemini 4 Carbon | 93.6% | 15.3s | $2.00 |
-| Amazon Ergo 1.0 | 93.4% | 8.6s | $1.00 |
-| GPT-6.2 Sol | 92.2% | 2.2s | $2.00 |
-| GPT-6.2 Astra | 92.2% | 3.3s | $8.00 |
-| Claude Haiku 5.5 | 91.6% | 2.6s\* | $0.10 |
-| GPT-6 Luna | 89.6% | 2.9s | $0.10 |
-| GPT-6.1 Terra | 88.8% | 2.4s | $1.00 |
+| Claude Fable 5.2 | **99.2%** | 4.0s\* | $8.00 |
+| Claude Sonnet 5.5 | 97.0% | 3.6s\* | $2.00 |
+| Kimi K3 | 95.2% | 10.2s | $3.00 |
+| Gemini 4 Carbon | 95.0% | 12.9s | $4.00 |
+| Gemini 4 Neon | 94.6% | 14.6s | $3.00 |
+| Gemini Helium | 94.4% | 6.6s | $1.50 |
+| Qwen3.8 Max | 94.4% | 39.3s | $2.00 |
+| Claude Opus 5 | 94.0% | 7.4s\* | $5.00 |
+| GPT-6.2 Astra | 93.8% | 3.1s | $8.00 |
+| Amazon Ergo 1.0 | 93.6% | 7.5s | $1.00 |
+| GLM-5.3 Flash | 93.0% | 6.4s | $0.15 |
+| GPT-6.2 Sol | 93.0% | 2.0s | $2.00 |
+| Claude Haiku 5.5 | 92.0% | 3.1s\* | $0.10 |
+| DeepSeek V4 Pro | 92.0% | 13.1s | $0.66 |
+| Inkling Small | 89.4% | 14.0s | $0.45 |
+| GPT-6.1 Terra | 89.4% | 2.6s | $1.00 |
+| GPT-6 Luna | 89.2% | 2.5s | $0.10 |
+| Gemma 4 31B | 85.0% | 5.3s | $0.10 |
 
 \* latency sampled over the same 101 questions as above, synchronously; the full runs went through the Batch API.
 
 Cost frontier:
 
-- **Claude Haiku 5.5** (91.6%, $0.10/Mt)
-- **Amazon Ergo 1.0** (93.4%, $1.00/Mt)
-- **Claude Sonnet 5.5** (94.8%, $2.00/Mt)
-- **Claude Fable 5.2** (97.4%, $8.00/Mt)
+- **Claude Haiku 5.5** (92.0%, $0.10/Mt)
+- **GLM-5.3 Flash** (93.0%, $0.15/Mt)
+- **Amazon Ergo 1.0** (93.6%, $1.00/Mt)
+- **Gemini Helium** (94.4%, $1.50/Mt)
+- **Claude Sonnet 5.5** (97.0%, $2.00/Mt)
+- **Claude Fable 5.2** (99.2%, $8.00/Mt)
 
 Latency frontier:
 
-- **GPT-6.2 Sol** (92.2%, 2.2s)
-- **Claude Fable 5.2** (97.4%, 3.2s)
+- **GPT-6.2 Sol** (93.0%, 2.0s)
+- **GPT-6.2 Astra** (93.8%, 3.1s)
+- **Claude Sonnet 5.5** (97.0%, 3.6s)
+- **Claude Fable 5.2** (99.2%, 4.0s)
 
-**Claude Fable 5.2 leads at 97.4%**, ahead of Gemini 4 Neon (94.6%) by a margin that holds up on a paired test of the same questions, and it answers in 3.2s. Claude Sonnet 5.5, Claude Opus 5 and Gemini 4 Neon form a second tier within a few questions of each other, but Neon takes 14 seconds per answer.
+**Claude Fable 5.2 leads at 99.2%**, as high as on the oracle corpus, in 4.0s. Claude Sonnet 5.5 follows at 97.0%, and then a pack of six models between 94.0% and 95.2%, led by Kimi K3 and Gemini 4 Carbon.
 
-**The cheaper models lose the most when the haystack is real.** Claude Haiku 5.5 drops from 95.0% on the oracle corpus to 91.6% here, GPT-6 Luna from 93.8% to 89.6%, and GPT-6.1 Terra from 91.8% to 88.8%. Claude Sonnet 5.5 and Claude Fable 5.2 each lose about a point. With fifty to a hundred retrieved facts and distractors among them, the reader has to do more of the work, and the stronger models do it better. If your memory store is large, read this table rather than the one above.
+**Retrieval now finds nearly all the evidence.** Measured without any model, 99.6% of the benchmark's gold evidence turns reach the context through the pipeline, against 96.9% through the direct recall the harness used before. The pipeline gets there by sending more: about 2.4 times the context of the old fixed budgets. That raises input cost per question by the same factor. At $0.10 per million tokens, Claude Haiku 5.5 costs about half a cent per question; Claude Fable 5.2 about 44 cents.
 
-Amazon Ergo 1.0 also loses about a point, from 94.4% to 93.4%, and at $1.00 it joins the cost frontier between Claude Haiku 5.5 and Claude Sonnet 5.5.
+**What is left is the reader.** With the evidence in context, the gap between the oracle and long-haystack scores is the cost of reading through 200-odd facts with distractors among them. The strongest models barely pay it: Claude Fable 5.2 and Claude Sonnet 5.5 score within half a point of their oracle numbers. The cheaper ones pay the most. Claude Haiku 5.5 drops from 95.4% to 92.0%, GPT-6 Luna from 93.6% to 89.2%, Inkling Small from 94.8% to 89.4%, and Gemma 4 31B from 94.2% to 85.0%. If your memory store is large, read this table rather than the one above.
 
-A few answers came back empty and count as wrong: 3 for Claude Fable 5.2, 3 for Gemini 4 Neon, 4 for Gemini 4 Carbon and 1 for Amazon Ergo 1.0.
+**Against the previous long-haystack run**, which used direct recall with per-type budgets, the eleven models in both runs rose by 0.7 points on average, 8 up, 2 down and 1 flat. The gains concentrate at the top: Claude Fable 5.2 +1.8 and Claude Sonnet 5.5 +2.2, both significant on a paired test of the same questions. Claude Haiku 5.5 run both ways on the new code isolates the retrieval change: 90.0% through direct recall, 92.0% through the pipeline.
+
+On cost, Claude Sonnet 5.5 is the step worth noticing: 2.6 points over Gemini Helium for a third more per token.
 
 ---
 
@@ -222,7 +206,7 @@ A few answers came back empty and count as wrong: 3 for Claude Fable 5.2, 3 for 
 
 [LoCoMo](https://arxiv.org/abs/2402.11753) is a second benchmark for conversational memory, with 1,540 questions across 10 multi-session conversations (5,882 facts total). It tests four categories: open-domain, temporal, single-hop, and multi-hop retrieval.
 
-LoCoMo is a harder retrieval challenge than LongMemEval because evidence is scattered across sessions and often uses different vocabulary than the question. At 50 retrieved facts, keyword search misses critical evidence — 93% of evidence turns share no keywords with the question. Sending all facts (400–700 per conversation) bypasses this retrieval bottleneck.
+LoCoMo is a harder retrieval challenge than LongMemEval's oracle corpus because evidence is scattered across sessions and often uses different vocabulary than the question. At 50 retrieved facts, keyword search misses critical evidence — 93% of evidence turns share no keywords with the question. Sending all facts (400–700 per conversation) bypasses this retrieval bottleneck.
 
 **These LoCoMo numbers are from an earlier run and were not re-measured for this refresh** — they are reported here for the retrieval finding, not for model comparison.
 

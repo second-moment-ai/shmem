@@ -1,0 +1,884 @@
+[
+  {
+    "model_name": "claude-fable-5-2",
+    "provider": "anthropic",
+    "model_id": "claude-fable-5-2",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.992,
+    "avg_qa_latency_ms": 0,
+    "total_time_s": 409.009866084,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9849624060150376,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9849624060150376,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "claude-sonnet-5-5",
+    "provider": "anthropic",
+    "model_id": "claude-sonnet-5-5",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.97,
+    "avg_qa_latency_ms": 0,
+    "total_time_s": 303.732698917,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9871794871794872,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9548872180451128,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9666666666666667,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9473684210526315,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "kimi-k3",
+    "provider": "openrouter",
+    "model_id": "moonshotai/kimi-k3",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.952,
+    "avg_qa_latency_ms": 10237.319084000008,
+    "total_time_s": 1036.848287583,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9487179487179487,
+        "avg_latency_ms": 5539.713730769231
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9022556390977443,
+        "avg_latency_ms": 16726.647421052636
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 4830.804982142856
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9666666666666667,
+        "avg_latency_ms": 14386.6537
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 3943.5254142857148
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9548872180451128,
+        "avg_latency_ms": 11155.98718045113
+      }
+    }
+  },
+  {
+    "model_name": "gemini-4-carbon",
+    "provider": "gemini",
+    "model_id": "gemini-4-carbon",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.95,
+    "avg_qa_latency_ms": 12920.013395999997,
+    "total_time_s": 1526.005263792,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 1,
+        "avg_latency_ms": 7183.118666666667
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9022556390977443,
+        "avg_latency_ms": 21828.42197744362
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 5419.602357142857
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9,
+        "avg_latency_ms": 15962.6168
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9428571428571428,
+        "avg_latency_ms": 8867.723385714287
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9699248120300752,
+        "avg_latency_ms": 11980.64996992481
+      }
+    }
+  },
+  {
+    "model_name": "gemini-4-neon",
+    "provider": "gemini",
+    "model_id": "gemini-4-neon",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.946,
+    "avg_qa_latency_ms": 14576.962072,
+    "total_time_s": 1537.838976166,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9871794871794872,
+        "avg_latency_ms": 8690.049397435894
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9097744360902256,
+        "avg_latency_ms": 22265.80565413535
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 5348.52775
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9666666666666667,
+        "avg_latency_ms": 18325.547766666663
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9428571428571428,
+        "avg_latency_ms": 8454.973085714288
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9323308270676691,
+        "avg_latency_ms": 16602.80396992482
+      }
+    }
+  },
+  {
+    "model_name": "gemini-helium",
+    "provider": "gemini",
+    "model_id": "gemini-helium",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.944,
+    "avg_qa_latency_ms": 6595.705770000006,
+    "total_time_s": 1566.804783958,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9743589743589743,
+        "avg_latency_ms": 3479.2536282051287
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8947368421052632,
+        "avg_latency_ms": 10039.991902255635
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 2854.5140535714286
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.8333333333333334,
+        "avg_latency_ms": 11456.082033333332
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9571428571428572,
+        "avg_latency_ms": 3440.737685714286
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9699248120300752,
+        "avg_latency_ms": 7118.536037593985
+      }
+    }
+  },
+  {
+    "model_name": "qwen3.8-max",
+    "provider": "openrouter",
+    "model_id": "qwen/qwen3.8-max-0902",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.944,
+    "avg_qa_latency_ms": 39253.69296400003,
+    "total_time_s": 4326.754405541,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9615384615384616,
+        "avg_latency_ms": 15704.948448717943
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9172932330827067,
+        "avg_latency_ms": 57447.841398496195
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 9960.39369642857
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9,
+        "avg_latency_ms": 54859.18030000001
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 8143.249899999997
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9172932330827067,
+        "avg_latency_ms": 60057.98983458646
+      }
+    }
+  },
+  {
+    "model_name": "claude-opus-5",
+    "provider": "anthropic",
+    "model_id": "claude-opus-5",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.94,
+    "avg_qa_latency_ms": 0,
+    "total_time_s": 1470.189757667,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9487179487179487,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8947368421052632,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.8666666666666667,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9857142857142858,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9473684210526315,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "gpt-6.2-astra",
+    "provider": "openai",
+    "model_id": "gpt-6.2-astra",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.938,
+    "avg_qa_latency_ms": 3053.5965280000023,
+    "total_time_s": 406.32653725,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9230769230769231,
+        "avg_latency_ms": 2226.7887948717953
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8872180451127819,
+        "avg_latency_ms": 3734.629353383459
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 2447.424160714286
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9333333333333333,
+        "avg_latency_ms": 6988.220566666667
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 2196.907428571428
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9398496240601504,
+        "avg_latency_ms": 2676.0687518796994
+      }
+    }
+  },
+  {
+    "model_name": "amazon-ergo-1.0",
+    "provider": "openrouter",
+    "model_id": "amazon/ergo-1.0",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.936,
+    "avg_qa_latency_ms": 7548.469608000003,
+    "total_time_s": 754.663033459,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9487179487179487,
+        "avg_latency_ms": 4029.333474358973
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8796992481203008,
+        "avg_latency_ms": 10088.328639097746
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 3369.633196428571
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9666666666666667,
+        "avg_latency_ms": 15211.247333333333
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 3223.511628571428
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.924812030075188,
+        "avg_latency_ms": 9379.822488721804
+      }
+    }
+  },
+  {
+    "model_name": "glm-5.3-flash",
+    "provider": "openrouter",
+    "model_id": "z-ai/glm-5.3-flash",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.93,
+    "avg_qa_latency_ms": 6440.35158,
+    "total_time_s": 727.960256416,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9358974358974359,
+        "avg_latency_ms": 3220.6217435897447
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8872180451127819,
+        "avg_latency_ms": 9605.38862406015
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 3368.0917678571427
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9666666666666667,
+        "avg_latency_ms": 9626.065133333332
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9857142857142858,
+        "avg_latency_ms": 2984.5618000000004
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9097744360902256,
+        "avg_latency_ms": 7557.414947368419
+      }
+    }
+  },
+  {
+    "model_name": "gpt-6.2-sol",
+    "provider": "openai",
+    "model_id": "gpt-6.2-sol",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.93,
+    "avg_qa_latency_ms": 2032.18382,
+    "total_time_s": 284.352680875,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9487179487179487,
+        "avg_latency_ms": 1407.3835
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8721804511278195,
+        "avg_latency_ms": 2508.6594736842108
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 1444.7802857142856
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9666666666666667,
+        "avg_latency_ms": 4601.030066666667
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9857142857142858,
+        "avg_latency_ms": 1324.0810999999997
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9097744360902256,
+        "avg_latency_ms": 1962.7068571428567
+      }
+    }
+  },
+  {
+    "model_name": "deepseek-v4-pro",
+    "provider": "openrouter",
+    "model_id": "deepseek/deepseek-v4-pro-0813",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.92,
+    "avg_qa_latency_ms": 13053.955730000005,
+    "total_time_s": 1277.77256275,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9358974358974359,
+        "avg_latency_ms": 7433.156602564102
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8796992481203008,
+        "avg_latency_ms": 19291.422045112802
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 3696.3175892857153
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.8666666666666667,
+        "avg_latency_ms": 22276.467766666665
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 4214.927957142855
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.8872180451127819,
+        "avg_latency_ms": 16624.81009774436
+      }
+    }
+  },
+  {
+    "model_name": "claude-haiku-5-5",
+    "provider": "anthropic",
+    "model_id": "claude-haiku-5-5",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.92,
+    "avg_qa_latency_ms": 0,
+    "total_time_s": 386.52335075,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9743589743589743,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.849624060150376,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 0.9714285714285714,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9022556390977443,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "gpt-6.1-terra",
+    "provider": "openai",
+    "model_id": "gpt-6.1-terra",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.894,
+    "avg_qa_latency_ms": 2560.10479,
+    "total_time_s": 330.754212375,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9358974358974359,
+        "avg_latency_ms": 1846.2868461538462
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.7969924812030075,
+        "avg_latency_ms": 3441.657037593986
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 1666.1944107142856
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9666666666666667,
+        "avg_latency_ms": 4007.324
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 1564.7867142857137
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.849624060150376,
+        "avg_latency_ms": 2670.9771278195494
+      }
+    }
+  },
+  {
+    "model_name": "inkling-small",
+    "provider": "openrouter",
+    "model_id": "thinkingmachines/inkling-small",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.894,
+    "avg_qa_latency_ms": 13977.628632000014,
+    "total_time_s": 1327.632360583,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.8974358974358975,
+        "avg_latency_ms": 9299.25491025641
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.849624060150376,
+        "avg_latency_ms": 16418.67048872181
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 6708.461125000001
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9333333333333333,
+        "avg_latency_ms": 27485.18263333333
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 6162.139814285714
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.8345864661654135,
+        "avg_latency_ms": 18407.595255639102
+      }
+    }
+  },
+  {
+    "model_name": "gpt-6-luna",
+    "provider": "openai",
+    "model_id": "gpt-6-luna",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.892,
+    "avg_qa_latency_ms": 2454.4461280000032,
+    "total_time_s": 300.904626333,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.9487179487179487,
+        "avg_latency_ms": 1922.0207307692315
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8421052631578947,
+        "avg_latency_ms": 2931.431857142858
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 1460.8141607142861
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.9,
+        "avg_latency_ms": 3706.7391
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 1519.0334285714284
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.8045112781954887,
+        "avg_latency_ms": 2917.931609022557
+      }
+    }
+  },
+  {
+    "model_name": "gemma-4-31b",
+    "provider": "openrouter",
+    "model_id": "google/gemma-4-31b-it",
+    "corpus": {
+      "name": "longmemeval_s_cleaned.json",
+      "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
+      "bytes": 277383467,
+      "questions": 500,
+      "sessions": 23867,
+      "turns": 246750,
+      "upstream": "longmemeval_s_cleaned"
+    },
+    "overall_accuracy": 0.85,
+    "avg_qa_latency_ms": 5285.254911999997,
+    "total_time_s": 626.146813375,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 0.8717948717948718,
+        "avg_latency_ms": 4081.5945897435895
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.8345864661654135,
+        "avg_latency_ms": 5861.591345864663
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
+        "avg_latency_ms": 4605.972964285714
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 0.8666666666666667,
+        "avg_latency_ms": 6276.940233333333
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 4495.829857142857
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.7142857142857143,
+        "avg_latency_ms": 5892.636436090227
+      }
+    }
+  }
+]
