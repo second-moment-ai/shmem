@@ -28,9 +28,15 @@ func clearRankingEnv(t *testing.T) {
 func TestRankingDefaultsOnAndOff(t *testing.T) {
 	clearRankingEnv(t)
 	r := rankingFromEnv()
-	want := "recency_prior=6h0m0s rerank=300:0.5:150:0.25 ident_links=20:20:0.25:20 session_links=10 parent_links=off fold_repeats=on"
+	want := "recency_prior=6h0m0s rerank=300:0.5:150:0.25 ident_links=off session_links=10 parent_links=off fold_repeats=on"
 	if got := r.String(); got != want {
 		t.Errorf("defaults = %q, want %q", got, want)
+	}
+	// Identifier links are off by default; "on" gives their default values.
+	t.Setenv(IdentLinksEnv, "on")
+	if r = rankingFromEnv(); r.IdentLinks == nil || r.IdentLinks.NoIdents ||
+		!strings.Contains(r.String(), "ident_links=20:20:0.25:20 session_links=10") {
+		t.Errorf("ident links on = %s, want 20:20:0.25:20 with session links", r)
 	}
 	for _, e := range []string{RecencyPriorEnv, RerankEnv, IdentLinksEnv, SessionLinksEnv, ParentLinksEnv, FoldRepeatsEnv} {
 		t.Setenv(e, "off")
@@ -56,11 +62,17 @@ func TestRankingDefaultsOnAndOff(t *testing.T) {
 	if r = rankingFromEnv(); r.IdentLinks.Span != defaultSessionSpan || !strings.Contains(r.String(), "session_links=10") {
 		t.Errorf("session links on = %s, want span %d", r, defaultSessionSpan)
 	}
-	// Session and parent links ride on the identifier-link stage: off
-	// with it.
+	// Identifier links off keeps the session and parent links, at the
+	// stage's defaults; all three off turns the stage off.
 	t.Setenv(IdentLinksEnv, "off")
-	if r = rankingFromEnv(); r.IdentLinks != nil || !strings.Contains(r.String(), "session_links=off parent_links=off") {
-		t.Errorf("ident links off = %s, want session and parent links off too", r)
+	if r = rankingFromEnv(); r.IdentLinks == nil || !r.IdentLinks.NoIdents ||
+		!strings.Contains(r.String(), "ident_links=off session_links=10 parent_links=on") {
+		t.Errorf("ident links off = %s, want session and parent links still on", r)
+	}
+	t.Setenv(SessionLinksEnv, "off")
+	t.Setenv(ParentLinksEnv, "off")
+	if r = rankingFromEnv(); r.IdentLinks != nil {
+		t.Errorf("all links off = %s, want the stage off", r)
 	}
 }
 
@@ -72,9 +84,14 @@ func TestRankingSessionLinksDefaultSpan(t *testing.T) {
 	if r.IdentLinks == nil || r.IdentLinks.Span != 10 || r.IdentLinks.Parents {
 		t.Fatalf("unset = %s, want session links at span 10 and parent links off", r)
 	}
+	// With identifier links off (their default) too, the stage is off.
 	t.Setenv(SessionLinksEnv, "off")
+	if r = rankingFromEnv(); r.IdentLinks != nil {
+		t.Errorf("%s=off = %s, want the link stage off", SessionLinksEnv, r)
+	}
+	t.Setenv(IdentLinksEnv, "on")
 	if r = rankingFromEnv(); r.IdentLinks == nil || r.IdentLinks.Span != 0 {
-		t.Errorf("%s=off = %s, want session links off", SessionLinksEnv, r)
+		t.Errorf("%s=off with identifier links on = %s, want session links off", SessionLinksEnv, r)
 	}
 }
 
@@ -111,7 +128,7 @@ func TestRankingInvalidLinkEnvWarnsWithIdentLinksOff(t *testing.T) {
 		clearRankingEnv(t)
 		t.Setenv(IdentLinksEnv, "off")
 		t.Setenv(c.env, c.val)
-		if got := rankingFromEnv(); got.IdentLinks != nil {
+		if got := rankingFromEnv(); got.IdentLinks.String() != settingOff {
 			t.Errorf("%s=%q: identifier links = %s, want off", c.env, c.val, got.IdentLinks)
 		}
 		if !strings.Contains(stderr.String(), c.env) {
@@ -150,6 +167,7 @@ func TestRankingInvalidEnvWarns(t *testing.T) {
 		clearRankingEnv(t)
 		t.Setenv(c.env, c.val)
 		links := defaultIdentLinks
+		links.NoIdents = true           // identifier links off by default
 		links.Span = defaultSessionSpan // parent links off
 		if got := rankingFromEnv(); got.String() != (Ranking{
 			RecencyHalfLife: defaultRecencyHalfLife, Rerank: &defaultRerank, IdentLinks: &links,
@@ -892,10 +910,10 @@ func TestAsk_SessionLinksLift(t *testing.T) {
 	if got := send(t, facts, AskOptions{}); !slices.Contains(got, "NEXTFACT") {
 		t.Errorf("session links on (default span) sent %v, want NEXTFACT", got)
 	}
-	// Off whenever the identifier-link stage is off.
+	// Still on with identifier links off.
 	t.Setenv(IdentLinksEnv, "off")
-	if got := send(t, facts, AskOptions{}); slices.Contains(got, "NEXTFACT") {
-		t.Errorf("identifier links off, session links on sent %v, want no NEXTFACT", got)
+	if got := send(t, facts, AskOptions{}); !slices.Contains(got, "NEXTFACT") {
+		t.Errorf("identifier links off, session links on sent %v, want NEXTFACT", got)
 	}
 	t.Setenv(IdentLinksEnv, "")
 	t.Setenv(SessionLinksEnv, "1")
@@ -971,7 +989,7 @@ func TestAsk_IdentLinksLift(t *testing.T) {
 		t.Fatalf("links off sent %v; want the top 6 by recall, without the linked fact", without)
 	}
 
-	t.Setenv(IdentLinksEnv, "")
+	t.Setenv(IdentLinksEnv, "on")
 	if _, err := p.Ask(q, 6, nil, AskOptions{MaxFactsExplicit: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -1113,11 +1131,13 @@ func TestRankingIndexUsed(t *testing.T) {
 		want          bool
 	}{
 		{"", "", true},
-		{"off", "", true},
+		{"off", "", false}, // identifier links are off by default
+		{"off", "on", true},
 		{"", "off", true},
 		{"off", "off", false},
 		{"OFF", " off ", false},
-		{"off", "bogus", true}, // an invalid setting keeps its default, on
+		{"off", "bogus", false}, // an invalid setting keeps its default, off
+		{"bogus", "off", true},  // the reranker's default is on
 	} {
 		t.Setenv(RerankEnv, c.rerank)
 		t.Setenv(IdentLinksEnv, c.links)
@@ -1134,6 +1154,7 @@ func TestRankingIndexUsed(t *testing.T) {
 // session, which links nothing.
 func TestSessionLinksOffLeavesIdentLinksUnchanged(t *testing.T) {
 	clearRankingEnv(t)
+	t.Setenv(IdentLinksEnv, "on")
 	t.Setenv(SessionLinksEnv, "off")
 	if r := rankingFromEnv(); r.IdentLinks == nil || *r.IdentLinks != defaultIdentLinks {
 		t.Fatalf("session links off = %s, want the identifier-link stage alone (%s)", r, &defaultIdentLinks)
@@ -1341,10 +1362,10 @@ func TestAsk_ParentLinksLift(t *testing.T) {
 		t.Errorf("parent links off sent %v, want no ASKFACT", got)
 	}
 	t.Setenv(ParentLinksEnv, "on")
-	// Off whenever the identifier-link stage is off.
+	// Still on with identifier links off.
 	t.Setenv(IdentLinksEnv, "off")
-	if got := send(t, facts, AskOptions{}); slices.Contains(got, "ASKFACT") {
-		t.Errorf("identifier links off, parent links on sent %v, want no ASKFACT", got)
+	if got := send(t, facts, AskOptions{}); !slices.Contains(got, "ASKFACT") {
+		t.Errorf("identifier links off, parent links on sent %v, want ASKFACT", got)
 	}
 	t.Setenv(IdentLinksEnv, "")
 	// The parent in another project is not linked into a project-scoped

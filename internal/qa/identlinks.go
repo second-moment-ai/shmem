@@ -19,7 +19,9 @@ import (
 // that answer a question together, such as a change and the review that
 // names the same file, can enter the budget even when each matches the
 // question weakly on its own. The budget does not grow: facts lifted
-// above the cut push the lowest-scored ones out.
+// above the cut push the lowest-scored ones out. Identifier links are off
+// by default (SHMEM_QA_IDENT_LINKS=on turns them on); the stage still
+// runs for the session and parent links below, with NoIdents set.
 //
 // Scores are rank based: the fact at place r (from 0) scores 1/(60+r),
 // the reciprocal-rank form recall's fusion uses. Each of the top Seeds
@@ -64,6 +66,9 @@ type IdentLinks struct {
 	Span int `json:"span,omitempty"`
 	// Parents turns parent links on. Set by SHMEM_QA_PARENT_LINKS.
 	Parents bool `json:"parents,omitempty"`
+	// NoIdents turns the identifier links off and keeps the session and
+	// parent links: SHMEM_QA_IDENT_LINKS=off with either of those on.
+	NoIdents bool `json:"no_idents,omitempty"`
 }
 
 // parentLinkChildren is how many of a seed's children in the message
@@ -76,16 +81,16 @@ const parentLinkChildren = 3
 const linkRankK = 60.0
 
 // ParseIdentLinks reads "seeds:max_df:alpha:cap", for example
-// "20:20:0.25:20" (the default). "off" turns links off (nil); an empty
-// string is the default.
+// "20:20:0.25:20", or "on" for that default. An empty string or "off"
+// leaves identifier links off (nil), the default.
 func ParseIdentLinks(v string) (*IdentLinks, error) {
 	v = strings.TrimSpace(v)
-	if v == "" {
+	if v == "" || strings.EqualFold(v, settingOff) {
+		return nil, nil
+	}
+	if strings.EqualFold(v, "on") {
 		d := defaultIdentLinks
 		return &d, nil
-	}
-	if strings.EqualFold(v, settingOff) {
-		return nil, nil
 	}
 	f, err := parseFields(v, 4)
 	if err != nil {
@@ -107,6 +112,9 @@ func ParseIdentLinks(v string) (*IdentLinks, error) {
 
 // String gives the setting in ParseIdentLinks' syntax, "off" for nil.
 func (l *IdentLinks) String() string {
+	if l != nil && l.NoIdents {
+		return settingOff
+	}
 	if l == nil {
 		return settingOff
 	}
@@ -237,7 +245,7 @@ func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[
 		linked := map[types.FactID]bool{seed.ID: true}
 		// Identifier links first, so a fact this seed links both ways
 		// takes the unscaled identifier share.
-		for _, ident := range rankterms.Identifiers(seed.Content) {
+		for _, ident := range seedIdents(l, seed) {
 			hits, ok := hitsFor[ident]
 			if !ok {
 				// One more than MaxDF tells a rare identifier from a
@@ -380,4 +388,13 @@ func outsideKeep(keep func(types.Fact) bool, win store.TimeWindow, pool []types.
 		}
 		return true
 	}
+}
+
+// seedIdents gives the identifiers a seed links through: none when the
+// identifier links are off.
+func seedIdents(l *IdentLinks, seed types.Fact) []string {
+	if l.NoIdents {
+		return nil
+	}
+	return rankterms.Identifiers(seed.Content)
 }
