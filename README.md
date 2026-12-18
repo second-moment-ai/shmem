@@ -82,7 +82,7 @@ curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_SCOPED=1 sh
 
 Nothing is imported or captured until you run `shmem init` in a project, which
 starts capture there. To add that project's past sessions, run
-`shmem import --dir .` there. Only projects you have added can sync.
+`shmem import` there. Only projects you have added can sync.
 
 Already installed? `shmem upgrade` updates in place.
 

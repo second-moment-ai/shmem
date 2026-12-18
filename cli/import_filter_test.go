@@ -248,3 +248,19 @@ func TestImport_ScopedProjectAndSnapshot(t *testing.T) {
 		t.Fatalf("a snapshot with the list gone was stopped by the list: err = %v", err)
 	}
 }
+
+// With no flags, import takes the folder it is run in.
+func TestImport_BareMeansThisFolder(t *testing.T) {
+	api, _ := importFilterHome(t)
+	t.Chdir(api)
+	out, err := runImportCmd(t)
+	if err != nil {
+		t.Fatalf("shmem import: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "shmem import --dir .") {
+		t.Errorf("output doesn't say what a bare import does:\n%s", out)
+	}
+	if got := sessionsImported(importedFacts(t)); got != "ab" {
+		t.Errorf("imported sessions %q, want ab (this folder and its subfolder)", got)
+	}
+}

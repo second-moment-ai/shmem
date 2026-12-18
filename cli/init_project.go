@@ -122,7 +122,7 @@ func runInitProject(name string, install installOpts) error {
 			// brought in step with the account now.
 			syncAddedProject(name)
 		}
-		fmt.Printf("To add this project's past sessions: %s\n", cyan("shmem import --dir ."))
+		fmt.Printf("To add this project's past sessions: %s\n", cyan("shmem import"))
 		return nil
 	}
 	fmt.Printf("Sessions under %s are now filed under project %q.\n", tildePath(cwd), name)

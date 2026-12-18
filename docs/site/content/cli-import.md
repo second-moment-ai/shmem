@@ -27,10 +27,13 @@ Common flags:
 ## One folder's history
 
 ```bash
-shmem import --dir .                          # this folder's sessions, from every agent
+shmem import                                  # this folder's sessions, from every agent
+shmem import --dir ~/work/api                 # another folder's
 shmem import --from codex-cli --dir ~/work/api
-shmem import --dir . --dry-run                # preview
+shmem import --dry-run                        # preview
 ```
+
+With no `--from`, `--auto` or `--dir`, `shmem import` means `shmem import --dir .`: the folder it is run in. `shmem import --auto` takes every folder's history.
 
 A session is matched by the folder it was started in. A session in a git worktree counts as its main checkout while the worktree still exists; one whose worktree has been deleted is matched only if the worktree was inside the folder. Cursor workspaces with more than one root folder, and Cline tasks that record no folder, are left out.
 

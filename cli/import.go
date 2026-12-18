@@ -142,6 +142,14 @@ Examples:
 			// each importer with per-source-default routing. The
 			// detect+offer block in `shmem init` points here as the
 			// one-command bootstrap for new users.
+			// With nothing said about what to import, it is this folder's
+			// history, from every agent: `shmem import` is
+			// `shmem import --dir .`.
+			if from == "" && !autoMode && importDir == "" && len(args) == 0 {
+				importDir = "."
+				defer func() { importDir = "" }()
+				fmt.Println("Importing this folder's past sessions from every agent (shmem import --dir .). For everything on this machine: shmem import --auto")
+			}
 			filter, err := newImportFilter(importDir)
 			// A snapshot restores memory as it was exported and is not
 			// checked against the list, so a list that can't be read
@@ -305,7 +313,7 @@ Examples:
 		},
 	}
 
-	cmd.Flags().StringVar(&from, "from", "", "Source to import from (required unless --auto: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, github, or agentgateway)")
+	cmd.Flags().StringVar(&from, "from", "", "Source to import from (default: every agent's history for this folder: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, github, or agentgateway)")
 	cmd.Flags().BoolVar(&autoMode, "auto", false, "Run every detected importer (claude-code, cursor, codex-cli, cline, opencode, chatgpt) with per-source defaults. Skips sources that need extra config (github needs --repo/--org; files needs paths).")
 	cmd.Flags().StringVarP(&targetProject, "project", "p", "", "Target shmem project (default: current project via .shmem/project walk-up)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be imported without writing")

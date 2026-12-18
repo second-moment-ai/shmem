@@ -118,7 +118,7 @@ A scoped install imports nothing. The capture hooks are installed as usual, and 
 `shmem init` doesn't import the project's history. To add it, from every agent that has any:
 
 ```bash
-shmem import --dir .
+shmem import
 ```
 
 In scoped mode an import takes only sessions that ran in a project on the list, files them under that project, and refuses a `--dir` or `--project` that isn't on it.
