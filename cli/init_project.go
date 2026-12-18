@@ -105,6 +105,7 @@ func runInitProject(name string, install installOpts) error {
 			return fmt.Errorf("add %q to the scoped-mode list: %w", name, err)
 		}
 		fmt.Printf("Sessions under %s are now captured, as project %q.\n", tildePath(folder), name)
+		fmt.Printf("To add this project's past sessions: %s\n", cyan("shmem import --dir ."))
 		return nil
 	}
 	fmt.Printf("Sessions under %s are now filed under project %q.\n", tildePath(cwd), name)

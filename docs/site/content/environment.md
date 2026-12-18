@@ -115,6 +115,14 @@ curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_SCOPED=1 sh
 
 A scoped install imports nothing. The capture hooks are installed as usual, and save nothing until you run `shmem init` in a project. That adds the project and its folder to a list, `scope.json` under `~/.shmem`, and from then on sessions in that folder, its subfolders and its git worktrees are saved. The memory tools and `shmem add` follow the same list.
 
+`shmem init` doesn't import the project's history. To add it, from every agent that has any:
+
+```bash
+shmem import --dir .
+```
+
+In scoped mode an import takes only sessions that ran in a project on the list, files them under that project, and refuses a `--dir` or `--project` that isn't on it.
+
 The list is your own: a `.shmem/project` file committed to a repository names the project, and doesn't turn capture on. Cloning such a repository captures nothing until you run `shmem init` in it.
 
 `scope.json` stores folders relative to your home directory, so it can be copied to another machine or kept with your dotfiles. A machine that has a list is in scoped mode, and `shmem install` there imports nothing. Once a machine is in scoped mode it stays in it: if the list goes missing or can't be read, nothing is captured.

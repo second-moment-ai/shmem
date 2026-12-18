@@ -333,6 +333,12 @@ func runAllImports(probes []importProbe, w io.Writer) error {
 			fmt.Fprintf(w, "Needs explicit config; run manually:\n  %s\n", p.hint)
 			continue
 		}
+		if importScope.active() && !folderImportHints[p.hint] {
+			// Nothing in this source says which folder it belongs to.
+			fmt.Fprintf(w, "\n=== %s ===\n", p.label)
+			fmt.Fprintf(w, "Not tied to a folder; to import it into a project, run:\n  %s --project <name>\n", p.hint)
+			continue
+		}
 		fmt.Fprintf(w, "\n=== %s ===\n", p.label)
 		if err := fn(); err != nil {
 			fmt.Fprintf(w, "  error: %v\n", err)

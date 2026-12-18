@@ -106,10 +106,7 @@ func (s State) Match(dir string) (string, bool) {
 	if !s.Scoped || s.Err != nil || dir == "" {
 		return "", false
 	}
-	candidates := []string{resolve(dir)}
-	if main := mainCheckoutPath(candidates[0]); main != "" {
-		candidates = append(candidates, main)
-	}
+	candidates := candidatePaths(dir)
 	name, depth := "", -1
 	for _, p := range s.Projects {
 		for _, f := range p.Folders {
@@ -122,6 +119,31 @@ func (s State) Match(dir string) (string, bool) {
 		}
 	}
 	return name, depth >= 0
+}
+
+// candidatePaths is dir as it is matched against a folder: itself, and
+// the same path in the main checkout when dir is in a git worktree.
+func candidatePaths(dir string) []string {
+	paths := []string{resolve(dir)}
+	if main := mainCheckoutPath(paths[0]); main != "" {
+		paths = append(paths, main)
+	}
+	return paths
+}
+
+// Inside reports whether dir is folder or inside it, a git worktree
+// counting as the same path in its main checkout.
+func Inside(dir, folder string) bool {
+	if dir == "" || folder == "" {
+		return false
+	}
+	folder = resolve(folder)
+	for _, c := range candidatePaths(dir) {
+		if within(c, folder) {
+			return true
+		}
+	}
+	return false
 }
 
 // Has reports whether project is on the list.

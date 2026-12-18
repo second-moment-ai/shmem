@@ -25,6 +25,7 @@ import (
 
 func newImportCmd() *cobra.Command {
 	var from string
+	var importDir string
 	var claudeProject string
 	var sinceStr string
 	var dryRun bool
@@ -124,6 +125,10 @@ Examples:
   # Or via stdin (no positional args → read newline-separated paths)
   find ~/notes -name '*.md' | shmem import --from files --project notes
 
+  # Only the sessions that ran in this folder, from every agent
+  shmem import --dir .
+  shmem import --from codex-cli --dir ~/work/api
+
   # Filter by extension
   shmem import --from files --include .md,.org ~/notes
 
@@ -137,6 +142,16 @@ Examples:
 			// each importer with per-source-default routing. The
 			// detect+offer block in `shmem init` points here as the
 			// one-command bootstrap for new users.
+			filter, err := newImportFilter(importDir)
+			if err != nil {
+				return err
+			}
+			importScope = filter
+			defer func() { importScope = importFilter{} }()
+			// --dir alone means every agent's history for that folder.
+			if importDir != "" && from == "" {
+				autoMode = true
+			}
 			if autoMode {
 				if from != "" {
 					return fmt.Errorf("--auto cannot be combined with --from (use one or the other)")
@@ -161,6 +176,21 @@ Examples:
 				source = "gemini-cli"
 			case "open-code", "open_code":
 				source = "opencode"
+			}
+			if !folderImportHints["shmem import --from "+source] {
+				if importDir != "" {
+					return fmt.Errorf("--dir applies to agent history (claude-code, cursor, codex-cli, cline, opencode), not %q", from)
+				}
+				// No session folder to check: in scoped mode the
+				// import has to land in a project on the list.
+				if source != "" && source != "snapshot" {
+					if ghPerRepo && filter.scoped.Scoped {
+						return fmt.Errorf("--per-repo isn't available in scoped mode: name a project on the list with --project")
+					}
+					if targetProject, err = scopedImportTarget(targetProject); err != nil {
+						return err
+					}
+				}
 			}
 			switch source {
 			case "claude-code":
@@ -266,7 +296,8 @@ Examples:
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be imported without writing")
 
 	// --from claude flags
-	cmd.Flags().StringVar(&claudeProject, "claude-project", "", "Filter to a specific Claude project directory name (--from claude-code)")
+	cmd.Flags().StringVar(&importDir, "dir", "", "Only sessions that ran in this folder, its subfolders or its git worktrees (--from claude-code, cursor, codex-cli, cline, opencode, or --auto)")
+	cmd.Flags().StringVar(&claudeProject, "claude-project", "", "Filter to a specific Claude project directory name (--from claude-code); --dir does this for every agent")
 	cmd.Flags().StringVar(&sinceStr, "since", "", "Only import items after this time (--from claude-code, cursor, codex-cli, cline, opencode, chatgpt, agentgateway, or github): "+timeArgHelp)
 
 	// --from files flags
@@ -314,6 +345,23 @@ func runImportClaude(claudeProject string, since time.Time, dryRun bool, targetP
 	// Group sessions by Claude project (used for per-Claude-dir routing and
 	// for human-readable per-project progress output).
 	byProject := make(map[string][]sessionInfo)
+	// listedProject is the scoped-mode project for a Claude project
+	// directory, whose sessions all ran in one folder.
+	listedProject := make(map[string]string)
+	if importScope.active() {
+		kept := sessions[:0]
+		for _, s := range sessions {
+			listed, ok := importScope.take(readCwdFromSession(s.Path))
+			if !ok {
+				continue
+			}
+			if listed != "" {
+				listedProject[s.Project] = listed
+			}
+			kept = append(kept, s)
+		}
+		sessions = kept
+	}
 	for _, s := range sessions {
 		byProject[s.Project] = append(byProject[s.Project], s)
 	}
@@ -365,10 +413,9 @@ func runImportClaude(claudeProject string, since time.Time, dryRun bool, targetP
 	for claudeDir, projSessions := range byProject {
 		// Destination project tag: --project override wins, otherwise derive
 		// from the Claude project directory name.
-		shmemProject := targetProject
-		if shmemProject == "" {
-			shmemProject = claudeDirToProjectName(claudeDir, projSessions)
-		}
+		shmemProject := importProject(targetProject, listedProject[claudeDir], func() string {
+			return claudeDirToProjectName(claudeDir, projSessions)
+		})
 
 		// Load .shmemignore for THIS project tag — different Claude
 		// projects can have different sensitive-content rules.

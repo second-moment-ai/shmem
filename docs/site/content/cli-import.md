@@ -21,7 +21,20 @@ Common flags:
 |------|-------------|---------|------------|
 | `-p, --project` | Target shmem project (creates if missing) | Current project (via `.shmem/project` walk-up), then `default` | all |
 | `--dry-run` | Show what would be imported without writing | — | all |
+| `--dir FOLDER` | Only sessions that ran in this folder, its subfolders or its git worktrees. Without `--from`, imports from every agent that has history there | — | `claude-code`, `cursor`, `codex-cli`, `cline`, `opencode` |
 | `--since TIME` | Only import items after this time: a date such as `2026-01-01` (local midnight), an RFC3339 time, or a window such as `30d` (see [Time arguments](../cli/#time-arguments)) | — | `claude-code`, `cursor`, `codex-cli`, `cline`, `opencode`, `chatgpt`, `github`, `agentgateway` |
+
+## One folder's history
+
+```bash
+shmem import --dir .                          # this folder's sessions, from every agent
+shmem import --from codex-cli --dir ~/work/api
+shmem import --dir . --dry-run                # preview
+```
+
+A session is matched by the folder it was started in. A session in a git worktree counts as its main checkout while the worktree still exists; one whose worktree has been deleted is matched only if the worktree was inside the folder. Cursor workspaces with more than one root folder, and Cline tasks that record no folder, are left out.
+
+In [scoped mode](../environment/#scoped-mode) every import is kept to the projects on the machine's list: agent history is taken only from listed folders and filed under the list's project names, and an import with no folder of its own (`files`, `chatgpt`, `github`, `agentgateway`, `muse`) goes to the listed project named with `--project`, or the one the command is run in.
 
 ## `--from agentgateway`
 
@@ -79,7 +92,7 @@ shmem import --from claude-code --claude-project "-Users-me-repos-myrepo"  # fil
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `--claude-project` | Filter to a specific Claude project directory name | — |
+| `--claude-project` | Filter to a specific Claude project directory name. `--dir` does the same by folder, for every agent | — |
 
 Without `--project`, each Claude project directory becomes its own shmem project. With `--project`, all sessions land in one project. Parse-and-insert — no LLM calls, so it's fast.
 
