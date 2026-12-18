@@ -159,3 +159,92 @@ func TestImport_ScopedTargetForFolderlessSources(t *testing.T) {
 		t.Error("no --project in an unlisted folder was accepted")
 	}
 }
+
+// runImportCmd runs `shmem import` with args.
+func runImportCmd(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	cmd := newImportCmd()
+	cmd.SetArgs(args)
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	var err error
+	out := captureStdout(t, func() { err = cmd.Execute() })
+	return out, err
+}
+
+// A bare --dir runs every agent's importer, and they get the flags
+// given with it: a dry run writes nothing.
+func TestImport_DirPassesFlagsToEverySource(t *testing.T) {
+	api, _ := importFilterHome(t)
+	if out, err := runImportCmd(t, "--dir", api, "--dry-run"); err != nil {
+		t.Fatalf("import --dir --dry-run: %v\n%s", err, out)
+	}
+	if facts := importedFacts(t); len(facts) != 0 {
+		t.Fatalf("a dry run stored %d facts", len(facts))
+	}
+	if out, err := runImportCmd(t, "--dir", api, "--since", "2099-01-01"); err != nil {
+		t.Fatalf("import --dir --since: %v\n%s", err, out)
+	}
+	if facts := importedFacts(t); len(facts) != 0 {
+		t.Fatalf("--since after the sessions stored %d facts", len(facts))
+	}
+	if out, err := runImportCmd(t, "--dir", api, "--project", "chosen"); err != nil {
+		t.Fatalf("import --dir --project: %v\n%s", err, out)
+	}
+	facts := importedFacts(t)
+	if got := sessionsImported(facts); got != "ab" {
+		t.Errorf("imported sessions %q, want ab", got)
+	}
+	for _, f := range facts {
+		if f.Project != "chosen" {
+			t.Errorf("%q filed under %q, want --project's chosen", f.Content, f.Project)
+		}
+	}
+}
+
+// A session folder that isn't an absolute path here (a remote Cursor
+// window's URI) is in no local folder.
+func TestImport_FilterLeavesOutNonLocalFolders(t *testing.T) {
+	api, _ := importFilterHome(t)
+	t.Chdir(api)
+	f, err := newImportFilter(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"vscode-remote://ssh-remote%2Bhost/home/user/proj", "proj", ""} {
+		if _, ok := f.take(dir); ok {
+			t.Errorf("take(%q) accepted a folder that isn't on this machine", dir)
+		}
+	}
+	if _, ok := f.take(filepath.Join(api, "cmd")); !ok {
+		t.Error("take left out a subfolder of --dir")
+	}
+}
+
+// In scoped mode --project has to be on the list for agent history too,
+// and a snapshot still restores when the list can't be read.
+func TestImport_ScopedProjectAndSnapshot(t *testing.T) {
+	api, _ := importFilterHome(t)
+	if err := scope.Enable(); err != nil {
+		t.Fatal(err)
+	}
+	if err := scope.Add("backend", api); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runImportCmd(t, "--from", "codex-cli", "--project", "scratch"); err == nil || !strings.Contains(err.Error(), `"scratch" isn't a project on its list`) {
+		t.Fatalf("an unlisted --project for agent history: err = %v", err)
+	}
+	if facts := importedFacts(t); len(facts) != 0 {
+		t.Fatalf("the refused import stored %d facts", len(facts))
+	}
+
+	if err := os.Remove(scope.ListPath()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runImportCmd(t, "--from", "codex-cli"); err == nil || !strings.Contains(err.Error(), "project list can't be used") {
+		t.Fatalf("agent history with the list gone: err = %v", err)
+	}
+	_, err := runImportCmd(t, "--from", "snapshot", filepath.Join(t.TempDir(), "missing.ndjson"))
+	if err == nil || strings.Contains(err.Error(), "project list can't be used") {
+		t.Fatalf("a snapshot with the list gone was stopped by the list: err = %v", err)
+	}
+}
