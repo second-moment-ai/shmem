@@ -346,3 +346,132 @@ func TestKeysRootFlagAnywhere(t *testing.T) {
 		t.Errorf("create with --root around it printed %q", out)
 	}
 }
+
+// create names the file it wrote, and when it made keys.json, warns that
+// a server already running on the root isn't checking keys until it is
+// restarted (the server looks for keys.json only at startup).
+func TestKeysCreateNotes(t *testing.T) {
+	root := t.TempDir()
+	path, _ := filepath.Abs(filepath.Join(root, "keys.json"))
+	_, note := mustKeys(t, root, "create", "a")
+	if !strings.Contains(note, "Wrote "+path) {
+		t.Errorf("first create doesn't name %s: %q", path, note)
+	}
+	if !strings.Contains(note, "Restart") {
+		t.Errorf("first create doesn't say to restart a running server: %q", note)
+	}
+	_, note = mustKeys(t, root, "create", "b")
+	if strings.Contains(note, "Restart") {
+		t.Errorf("create into an existing keys.json says to restart: %q", note)
+	}
+	_, note = mustKeys(t, root, "rotate", keyIDRe.FindString(note))
+	if !strings.Contains(note, "Wrote "+path) {
+		t.Errorf("rotate doesn't name %s: %q", path, note)
+	}
+	_, note = mustKeys(t, root, "revoke", keyIDRe.FindAllString(note, -1)[1])
+	if !strings.Contains(note, "Wrote "+path) {
+		t.Errorf("revoke doesn't name %s: %q", path, note)
+	}
+}
+
+// Without --expires, a rotated key keeps the old key's lifetime, counted
+// from the rotation; --expires overrides it.
+func TestKeysRotateKeepsLifetime(t *testing.T) {
+	t0 := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	clock := t0
+	defer func(f func() time.Time) { keysNow = f }(keysNow)
+	keysNow = func() time.Time { return clock }
+
+	root := t.TempDir()
+	_, note := mustKeys(t, root, "create", "alice", "--expires", "30d")
+	id := keyIDRe.FindString(note)
+
+	clock = t0.Add(10 * 24 * time.Hour)
+	_, note = mustKeys(t, root, "rotate", id)
+	newID := keyIDRe.FindAllString(note, -1)[1]
+	f, _ := keysfile.Load(filepath.Join(root, "keys.json"))
+	if e := f.HashedKeys[newID]; e.Expires == nil || !e.Expires.Equal(clock.Add(30*24*time.Hour)) {
+		t.Errorf("rotated key expires %v, want %v", e.Expires, clock.Add(30*24*time.Hour))
+	}
+
+	_, note = mustKeys(t, root, "rotate", newID, "--expires", "5d")
+	newer := keyIDRe.FindAllString(note, -1)[1]
+	f, _ = keysfile.Load(filepath.Join(root, "keys.json"))
+	if e := f.HashedKeys[newer]; e.Expires == nil || !e.Expires.Equal(clock.Add(5*24*time.Hour)) {
+		t.Errorf("--expires 5d: rotated key expires %v", e.Expires)
+	}
+
+	// A hand-written entry with an expiry but no creation time keeps
+	// that expiry; one without an expiry still gets none.
+	exp := t0.Add(100 * 24 * time.Hour)
+	f.HashedKeys["k_aaaaaaaaaaaa"] = keysfile.HashedEntry{SHA256: keysfile.HashToken("x"), User: "bob", Expires: &exp}
+	f.HashedKeys["k_bbbbbbbbbbbb"] = keysfile.HashedEntry{SHA256: keysfile.HashToken("y"), User: "carol"}
+	if err := keysfile.Save(filepath.Join(root, "keys.json"), f); err != nil {
+		t.Fatal(err)
+	}
+	for old, want := range map[string]*time.Time{"k_aaaaaaaaaaaa": &exp, "k_bbbbbbbbbbbb": nil} {
+		_, note = mustKeys(t, root, "rotate", old)
+		got := keyIDRe.FindAllString(note, -1)[1]
+		f, _ = keysfile.Load(filepath.Join(root, "keys.json"))
+		e := f.HashedKeys[got]
+		if (want == nil) != (e.Expires == nil) || (want != nil && !e.Expires.Equal(*want)) {
+			t.Errorf("rotate %s: new key expires %v, want %v", old, e.Expires, want)
+		}
+	}
+}
+
+// migrate flags every token `shmem-mcp keys` didn't issue: its hash is
+// only as hard to crack as the token is to guess.
+func TestKeysMigrateFlagsHandPickedTokens(t *testing.T) {
+	root := t.TempDir()
+	good, err := keysfile.NewToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeKeys(t, root, map[string]keysfile.Entry{
+		"sk-alice-abc123": {User: "alice"},
+		good:              {User: "bob"},
+	})
+	_, note := mustKeys(t, root, "migrate", "--no-backup")
+	f, _ := keysfile.Load(filepath.Join(root, "keys.json"))
+	for id, e := range f.HashedKeys {
+		warned := strings.Contains(note, "key "+id+" ("+e.User+")") && strings.Contains(note, "keys rotate "+id)
+		if want := e.User == "alice"; warned != want {
+			t.Errorf("%s (%s): warned = %v, want %v\n%s", id, e.User, warned, want, note)
+		}
+	}
+}
+
+// An explicit --root on keys or accounts wins over SHMEM_ROOT, with a
+// note; ApplyRootFlag's rule (the variable wins) still holds elsewhere.
+func TestApplyOperatorRoot(t *testing.T) {
+	for _, c := range []struct {
+		env    string
+		args   []string
+		want   string
+		noted  bool
+		failed bool
+	}{
+		{"/env", []string{"keys", "create", "a", "--root", "./keys"}, "./keys", true, false},
+		{"/env", []string{"keys", "--root=/env/"}, "/env/", false, false},
+		{"", []string{"keys", "-root", "/x"}, "/x", false, false},
+		{"/env", []string{"accounts", "--root", "/x"}, "/x", true, false},
+		{"/env", []string{"keys", "list"}, "/env", false, false},
+		{"/env", []string{"--transport", "stdio", "--root", "/x"}, "/env", false, false},
+		{"/env", []string{"keys", "--", "--root", "/x"}, "/env", false, false},
+		{"/env", []string{"keys", "--root="}, "/env", false, true},
+	} {
+		t.Setenv("SHMEM_ROOT", c.env)
+		var note bytes.Buffer
+		err := applyOperatorRoot(c.args, &note)
+		if (err != nil) != c.failed {
+			t.Errorf("%v: err = %v", c.args, err)
+		}
+		if got := os.Getenv("SHMEM_ROOT"); got != c.want {
+			t.Errorf("%v with SHMEM_ROOT=%q: SHMEM_ROOT = %q, want %q", c.args, c.env, got, c.want)
+		}
+		if noted := note.Len() > 0; noted != c.noted {
+			t.Errorf("%v: note = %q", c.args, note.String())
+		}
+	}
+}

@@ -20,10 +20,12 @@
 //
 // hashed_keys is the current format: the file holds only a SHA-256
 // digest of each token, so a copy of the file (a backup, a leaked
-// Secret) does not hand out working tokens. Tokens are 256-bit random
-// values (see NewToken), so a plain SHA-256 is enough; a slow KDF buys
-// nothing against a search space that size. `shmem-mcp keys` issues,
-// rotates and revokes them.
+// Secret) does not hand out working tokens. Issued tokens are 256-bit
+// random values (see NewToken), so a plain SHA-256 is enough; a slow KDF
+// buys nothing against a search space that size. A hand-picked token
+// migrated from the plaintext format is only as strong as itself, which
+// is why `shmem-mcp keys migrate` flags those for rotation.
+// `shmem-mcp keys` issues, rotates and revokes them.
 //
 // keys is the original format, a plaintext token per entry. It is still
 // honored so existing deployments keep working, but the server logs a
@@ -46,6 +48,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -126,6 +129,18 @@ func NewToken() (string, error) {
 		return "", fmt.Errorf("generate token: %w", err)
 	}
 	return tokenPrefix + base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// Generated reports whether token has the shape NewToken gives: the
+// prefix and 32 base64url-encoded bytes. Other tokens were chosen by
+// hand and may be guessable, which a plain hash does not protect.
+func Generated(token string) bool {
+	rest, ok := strings.CutPrefix(token, tokenPrefix)
+	if !ok {
+		return false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(rest)
+	return err == nil && len(b) == 32
 }
 
 // NewID returns a fresh public key id.

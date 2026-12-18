@@ -45,7 +45,7 @@ shmem-mcp --transport streamable-http --port 8705
 
 ### API keys
 
-Issue, list, rotate and revoke keys with `shmem-mcp keys`, run as the server's user with the same root (`SHMEM_ROOT` or `--root`). One key is enough for a single user:
+Issue, list, rotate and revoke keys with `shmem-mcp keys`, run as the server's user with the same root (`SHMEM_ROOT` or `--root`; an explicit `--root` wins). Each command that changes `keys.json` prints its path. One key is enough for a single user:
 
 ```bash
 shmem-mcp keys create alice@macbook --agent claude-code     # prints the token, once
@@ -54,11 +54,13 @@ shmem-mcp keys rotate k_3f9a1c0d2e4b --grace 24h            # new token; the old
 shmem-mcp keys revoke k_3f9a1c0d2e4b                        # stops working within a few seconds
 ```
 
-`create` takes `--agent`, `--data-root` (the user's own data root on a multi-user server; omit it to serve the server root), `--label` (a note such as `ci`), and `--expires` (`90d`, `12h`, or a date such as `2027-03-01`). `rotate` copies the identity and label to the new key and takes `--grace` and `--expires`. Only the token goes to stdout, so `TOKEN=$(shmem-mcp keys create ci-bot)` captures it; notes go to stderr. Last-used times are not recorded.
+`create` takes `--agent`, `--data-root` (the user's own data root on a multi-user server; omit it to serve the server root), `--label` (a note such as `ci`), and `--expires` (`90d`, `12h`, or a date such as `2027-03-01`). `rotate` copies the identity and label to the new key and takes `--grace` and `--expires`; without `--expires`, the new key gets the old one's lifetime, counted from now. Only the token goes to stdout, so `TOKEN=$(shmem-mcp keys create ci-bot)` captures it; notes go to stderr. Last-used times are not recorded.
+
+A running server picks up changes to `keys.json` within a few seconds only if the file existed when it started. A server started without one is not checking keys: restart it after creating the first key.
 
 The server stamps facts with the authenticated caller — callers cannot impersonate each other.
 
-**keys.json** stores a SHA-256 hash of each token, never the token, so a copy of the file (a backup, a leaked Secret) can't be used to sign in. Tokens are 256 random bits, which is why a plain hash is enough. Revoked keys stay in the file, marked with when they were revoked:
+**keys.json** stores a SHA-256 hash of each token, never the token, so a copy of the file (a backup, a leaked Secret) can't be used to sign in. Tokens issued by `shmem-mcp keys` are 256 random bits, which is why a plain hash is enough; a hand-picked token migrated from a plaintext file (below) is only as strong as itself. Revoked keys stay in the file, marked with when they were revoked:
 
 ```json
 {
@@ -72,7 +74,7 @@ The server stamps facts with the authenticated caller — callers cannot imperso
 }
 ```
 
-**Plaintext keys.** Before hashed keys, `keys.json` mapped each token itself to an identity, under `"keys"`. Those entries still work, and the server logs a warning at every load while any remain. `shmem-mcp keys migrate` replaces each with its hash, in place: existing tokens keep working, nothing needs reissuing, and the file is backed up first to `keys.json.plaintext-<time>.bak` (mode 0600; `--no-backup` skips it). That backup still holds the plaintext tokens, so delete it once the server is working. Plaintext keys have no id, so migrate them before rotating or revoking them with `shmem-mcp keys`. An older shmem-mcp can't read hashed keys: given a migrated file it finds no keys and refuses every request, rather than running open.
+**Plaintext keys.** Before hashed keys, `keys.json` mapped each token itself to an identity, under `"keys"`. Those entries still work, and the server logs a warning at every load while any remain. `shmem-mcp keys migrate` replaces each with its hash, in place: existing tokens keep working and the file is backed up first to `keys.json.plaintext-<time>.bak` (mode 0600; `--no-backup` skips it). That backup still holds the plaintext tokens, so delete it once the server is working. A hash of a short or hand-picked token (such as `sk-alice-abc123`) can be cracked offline, so `migrate` names every key that `keys create` didn't issue; replace those with `shmem-mcp keys rotate <id>`. Plaintext keys have no id, so migrate them before rotating or revoking them with `shmem-mcp keys`. An older shmem-mcp can't read hashed keys: given a migrated file it finds no keys and refuses every request, rather than running open.
 
 `shmem-mcp keys` rewrites `keys.json` atomically and refuses to write if the file changed while it ran, so run one at a time and rerun if told to. To edit the file by hand instead, get the hash with `printf %s "$TOKEN" | shasum -a 256`; a malformed `sha256` makes the whole file fail to load.
 

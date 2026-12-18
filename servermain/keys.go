@@ -25,12 +25,15 @@ const keysUsage = `usage:
       --expires WHEN      a duration (90d, 12h) or a date (2027-03-01, RFC 3339)
   shmem-mcp keys rotate <id> [flags]          issue a replacement for key <id> and retire it
       --grace DURATION    keep the old key working this long (default: retire it now)
-      --expires WHEN      expiry for the new key
+      --expires WHEN      expiry for the new key (default: the old key's
+                          lifetime, counted from now)
   shmem-mcp keys revoke <id>                  stop key <id> working
   shmem-mcp keys migrate [--no-backup]        store every plaintext token in keys.json as a hash
 
-Keys live in <root>/keys.json, stored as SHA-256 hashes. A running server
-picks up changes within a few seconds; no restart is needed.`
+Keys live in <root>/keys.json, stored as SHA-256 hashes. --root DIR
+picks the root, and wins over SHMEM_ROOT. A server that found keys.json
+when it started picks up changes within a few seconds; one started
+before keys.json existed is not checking keys, and must be restarted.`
 
 // runKeys is the keys subcommand: issue, list, rotate and revoke the
 // bearer tokens in <root>/keys.json. Tokens go to out and nowhere else;
@@ -63,8 +66,8 @@ func runKeys(out, note io.Writer, root string, args []string) error {
 
 // withoutRootFlag drops --root (or -root, with its value as the next
 // argument or after "="), which picks the server root and has already
-// been applied (config.ApplyRootFlag), so it may appear anywhere,
-// before the subcommand included.
+// been applied (applyOperatorRoot), so it may appear anywhere, before
+// the subcommand included.
 func withoutRootFlag(args []string) []string {
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
@@ -222,6 +225,16 @@ func saveKeys(root string, f *keysfile.File, read fileStamp) error {
 	return keysfile.Save(path, f)
 }
 
+// wroteNote names the file a command changed, so an operator whose root
+// isn't the one they meant finds out.
+func wroteNote(note io.Writer, root string) {
+	path := keysPath(root)
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	fmt.Fprintf(note, "Wrote %s.\n", path)
+}
+
 func newHashedKey(f *keysfile.File, e keysfile.HashedEntry) (id, token string, err error) {
 	if token, err = keysfile.NewToken(); err != nil {
 		return "", "", err
@@ -267,6 +280,10 @@ func createKey(out, note io.Writer, root string, args []string) error {
 		return err
 	}
 	fmt.Fprintf(note, "Created key %s for %s%s. The token below is shown only this once; keys.json stores only its hash.\n", id, pos[0], expiryNote(exp))
+	wroteNote(note, root)
+	if !stamp.exists {
+		fmt.Fprintln(note, "keys.json is new: a server already running on this root is not checking keys. Restart it to start enforcing them.")
+	}
 	fmt.Fprintln(out, token)
 	return nil
 }
@@ -312,6 +329,9 @@ func rotateKey(out, note io.Writer, root string, args []string) error {
 	if !old.Active(now) {
 		return fmt.Errorf("key %s is already revoked or expired; issue a new one with `shmem-mcp keys create %s`", oldID, old.User)
 	}
+	if exp == nil {
+		exp = carriedExpiry(old, now)
+	}
 	newID, token, err := newHashedKey(f, keysfile.HashedEntry{
 		User: old.User, Agent: old.Agent, Root: old.Root, Label: old.Label, Expires: exp,
 	})
@@ -334,8 +354,27 @@ func rotateKey(out, note io.Writer, root string, args []string) error {
 		return err
 	}
 	fmt.Fprintf(note, "Rotated %s: new key %s for %s%s; %s %s. The token below is shown only this once.\n", oldID, newID, old.User, expiryNote(exp), oldID, retired)
+	wroteNote(note, root)
 	fmt.Fprintln(out, token)
 	return nil
+}
+
+// carriedExpiry is the expiry a rotated key gets when --expires isn't
+// given: the old key's lifetime, counted from now, so routine rotation
+// doesn't turn an expiring key into one that never expires. Without a
+// creation time to measure the lifetime from, the old expiry itself.
+func carriedExpiry(old keysfile.HashedEntry, now time.Time) *time.Time {
+	if old.Expires == nil {
+		return nil
+	}
+	if old.Created != nil {
+		if life := old.Expires.Sub(*old.Created); life > 0 {
+			t := now.Add(life).UTC().Truncate(time.Second)
+			return &t
+		}
+	}
+	t := *old.Expires
+	return &t
 }
 
 func revokeKey(note io.Writer, root string, args []string) error {
@@ -366,6 +405,7 @@ func revokeKey(note io.Writer, root string, args []string) error {
 		return err
 	}
 	fmt.Fprintf(note, "Revoked key %s (%s). A running server stops accepting it within a few seconds.\n", id, e.User)
+	wroteNote(note, root)
 	return nil
 }
 
@@ -412,12 +452,14 @@ func migrateKeys(note io.Writer, root string, args []string) error {
 	}
 	sort.Strings(tokens) // deterministic id assignment order
 	now := keysNow()
+	migratedIDs := make(map[string]string, len(tokens))
 	for _, tok := range tokens {
 		e := f.Keys[tok]
 		id, err := keysfile.FreshID(f)
 		if err != nil {
 			return err
 		}
+		migratedIDs[tok] = id
 		f.HashedKeys[id] = keysfile.HashedEntry{
 			SHA256: keysfile.HashToken(tok),
 			User:   e.User, Agent: e.Agent, Root: e.Root,
@@ -434,6 +476,13 @@ func migrateKeys(note io.Writer, root string, args []string) error {
 		return err
 	}
 	fmt.Fprintf(note, "Stored %d plaintext key(s) as hashes. Existing tokens keep working unchanged.\n", n)
+	wroteNote(note, root)
+	for _, tok := range tokens {
+		if !keysfile.Generated(tok) {
+			e := f.HashedKeys[migratedIDs[tok]]
+			fmt.Fprintf(note, "Warning: key %s (%s) was not issued by `shmem-mcp keys`, so it may be guessable, and its hash in keys.json can be cracked offline. Replace it with `shmem-mcp keys rotate %s`.\n", migratedIDs[tok], e.User, migratedIDs[tok])
+		}
+	}
 	if backup != "" {
 		fmt.Fprintf(note, "The previous file is at %s. It still holds the plaintext tokens: delete it once the server is working.\n", backup)
 	}

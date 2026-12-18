@@ -28,7 +28,7 @@ shmem-mcp keys create alice@macbook --agent antigravity --data-root /data/shmem/
 shmem-mcp keys create bob@workstation --agent claude-code --data-root /data/shmem/users/bob --expires 90d
 ```
 
-The keys go into `keys.json` in the server's root (`~/.shmem`, or `$SHMEM_ROOT`), which stores only a SHA-256 hash of each token, and a running server picks them up within a few seconds. `shmem-mcp keys list` shows them (never the tokens), `shmem-mcp keys rotate <id>` issues a replacement and retires the old one (`--grace 24h` keeps the old one working while clients move over), and `shmem-mcp keys revoke <id>` stops one at once. See [Transports](../transports/#api-keys) for the file format and for migrating a `keys.json` written by hand.
+The keys go into `keys.json` in the server's root (`~/.shmem`, or `$SHMEM_ROOT`), which stores only a SHA-256 hash of each token. A server that found `keys.json` when it started picks up changes within a few seconds. One started before the file existed, as in step 1, is not checking keys at all: restart it after creating the first key (`keys create` says so when it creates the file). `shmem-mcp keys list` shows them (never the tokens), `shmem-mcp keys rotate <id>` issues a replacement and retires the old one (`--grace 24h` keeps the old one working while clients move over), and `shmem-mcp keys revoke <id>` stops one at once. See [Transports](../transports/#api-keys) for the file format and for migrating a `keys.json` written by hand.
 
 Each key maps to a user identity. The server extracts identity from the auth token — callers cannot impersonate each other. Same user can have multiple tokens (one per client), all pointing to the same root. Different users get fully isolated databases.
 

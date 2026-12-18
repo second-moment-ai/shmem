@@ -123,12 +123,14 @@ reporting.
 - **Auth.** Bearer tokens from `keys.json` (or the deprecated single shared
   `SHMEM_API_KEY`, which gives every caller the same identity and so no
   per-account isolation) are compared in constant time. `keys.json` stores
-  a SHA-256 hash of each 256-bit random token rather than the token, and
-  honors per-key expiry and revocation; plaintext entries from older
-  versions still work, with a warning, until `shmem-mcp keys migrate`; OIDC
-  access tokens are checked for signature, issuer, audience, expiry, and a
-  verified email. Configured auth that fails to load refuses every request
-  rather than running open.
+  a SHA-256 hash of each token rather than the token, and honors per-key
+  expiry and revocation. Tokens issued by `shmem-mcp keys` are 256 random
+  bits, so the plain hash can't be reversed; plaintext entries from older
+  versions still work, with a warning, until `shmem-mcp keys migrate`, which
+  flags any hand-picked token for rotation, since its hash is only as hard
+  to crack as the token is to guess. OIDC access tokens are checked for
+  signature, issuer, audience, expiry, and a verified email. Configured
+  auth that fails to load refuses every request rather than running open.
 - **Auth can't silently disappear.** A data root served with authentication
   gets an `.auth-required` marker. A later start of that root with no
   authentication configured stops instead of running open.

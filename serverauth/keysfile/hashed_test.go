@@ -190,3 +190,25 @@ func TestSaveRoundTripAndMode(t *testing.T) {
 		t.Errorf("temp files left behind: %v", entries)
 	}
 }
+
+func TestGenerated(t *testing.T) {
+	tok, err := NewToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !Generated(tok) {
+		t.Errorf("Generated(%q) = false for a NewToken token", tok)
+	}
+	for _, s := range []string{
+		"sk-alice-abc123",
+		"shmem_",
+		"shmem_short",
+		strings.TrimPrefix(tok, "shmem_"), // right length, no prefix
+		tok[:len(tok)-1],                  // one character short
+		tok + "A",                         // one character long
+	} {
+		if Generated(s) {
+			t.Errorf("Generated(%q) = true", s)
+		}
+	}
+}
