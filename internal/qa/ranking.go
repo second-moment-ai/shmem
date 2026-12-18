@@ -30,8 +30,8 @@ const (
 	// IdentLinksEnv: seeds:max_df:alpha:cap (ParseIdentLinks), or off.
 	IdentLinksEnv = "SHMEM_QA_IDENT_LINKS"
 	// SessionLinksEnv: the span of the identifier-link stage's
-	// same-session links (ParseSessionSpan, 10 by default), or off. Off
-	// when IdentLinksEnv is.
+	// same-session links (ParseSessionSpan, 10 by default), or off (or
+	// 0). Off when IdentLinksEnv is.
 	SessionLinksEnv = "SHMEM_QA_SESSION_LINKS"
 	// ParentLinksEnv: on or off (the default), the identifier-link
 	// stage's links to a seed's parent and children in its session's

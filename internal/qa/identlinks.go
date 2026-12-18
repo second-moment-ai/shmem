@@ -114,8 +114,8 @@ func (l *IdentLinks) String() string {
 const maxSessionSpan = 100
 
 // ParseSessionSpan reads the session-link span: a number of places in
-// [1, 100], "on" (defaultSessionSpan), or "off" (0). An empty string is
-// defaultSessionSpan, the default.
+// [1, 100], "on" (defaultSessionSpan), or "off" or "0" (0, off). An empty
+// string is defaultSessionSpan, the default.
 func ParseSessionSpan(v string) (int, error) {
 	v = strings.TrimSpace(v)
 	switch {
@@ -125,8 +125,11 @@ func ParseSessionSpan(v string) (int, error) {
 		return defaultSessionSpan, nil
 	}
 	n, err := strconv.Atoi(v)
+	if err == nil && n == 0 {
+		return 0, nil
+	}
 	if err != nil || n < 1 || n > maxSessionSpan {
-		return 0, fmt.Errorf("session links %q: want a span in [1, %d], on or off", v, maxSessionSpan)
+		return 0, fmt.Errorf("session links %q: want a span in [1, %d], on, or off (0)", v, maxSessionSpan)
 	}
 	return n, nil
 }

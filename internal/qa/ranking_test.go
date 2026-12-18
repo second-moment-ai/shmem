@@ -79,7 +79,7 @@ func TestRankingSessionLinksDefaultSpan(t *testing.T) {
 
 func TestParseSessionSpan(t *testing.T) {
 	for v, want := range map[string]int{
-		"off": 0, "OFF": 0, " off ": 0,
+		"off": 0, "OFF": 0, " off ": 0, "0": 0, " 0 ": 0, "00": 0,
 		"": defaultSessionSpan, " ": defaultSessionSpan,
 		"on": defaultSessionSpan, "On": defaultSessionSpan,
 		"1": 1, "10": 10, " 25 ": 25, "100": 100,
@@ -88,7 +88,7 @@ func TestParseSessionSpan(t *testing.T) {
 			t.Errorf("ParseSessionSpan(%q) = %d, %v; want %d", v, got, err, want)
 		}
 	}
-	for _, v := range []string{"0", "-1", "101", "2.5", "1e1", "soon", "10:2"} {
+	for _, v := range []string{"-1", "101", "2.5", "1e1", "soon", "10:2"} {
 		if got, err := ParseSessionSpan(v); err == nil {
 			t.Errorf("ParseSessionSpan(%q) = %d, want an error", v, got)
 		}
@@ -135,7 +135,7 @@ func TestRankingInvalidEnvWarns(t *testing.T) {
 		{IdentLinksEnv, "20:1:0.25:20"},
 		{IdentLinksEnv, "20:20:NaN:20"},
 		{IdentLinksEnv, "20:65:0.25:20"},
-		{SessionLinksEnv, "0"},
+		{SessionLinksEnv, "-0.5"},
 		{SessionLinksEnv, "101"},
 		{SessionLinksEnv, "2.5"},
 		{SessionLinksEnv, "soon"},
