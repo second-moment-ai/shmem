@@ -189,6 +189,10 @@ func runInstall(opts installOpts) error {
 	// Scoped mode is asked for here, or already this machine's (a
 	// later install, or a project list brought from another machine).
 	scoped := opts.scoped || scope.Load().Scoped
+	// What the person asked for, as later runs should remember it: a
+	// scoped install skips this run's import without recording a
+	// --no-import nobody gave, so leaving scoped mode brings imports back.
+	askedNoImport := opts.noImport
 	if scoped {
 		if err := scope.Enable(); err != nil {
 			return fmt.Errorf("scoped mode: %w", err)
@@ -254,7 +258,7 @@ func runInstall(opts installOpts) error {
 	}
 	// Later runs connect agents installed after this one, and retry any
 	// that failed here.
-	recordPresentAgents(opts.noImport, failed)
+	recordPresentAgents(askedNoImport, failed)
 	if wired == 0 && len(failed) == 0 {
 		fmt.Printf("  %s no supported agents found (Claude Code, Codex, Antigravity, OpenCode, Muse).\n", markNote())
 		fmt.Println(dim("    Install one and shmem connects it the next time it runs."))
