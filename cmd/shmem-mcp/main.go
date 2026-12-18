@@ -5,9 +5,11 @@
 //	shmem-mcp                                          # STDIO transport (default)
 //	shmem-mcp --transport streamable-http              # HTTP transport
 //	shmem-mcp --transport sse --port 9000              # SSE on custom port
+//	shmem-mcp keys create <user>                       # issue an API key (also list, rotate, revoke, migrate)
+//	shmem-mcp accounts                                 # list accounts and how each signs in
 //
-// HTTP auth: per-key bearer tokens from <SHMEM_ROOT>/keys.json when it
-// exists, and per-user OIDC login when SHMEM_OAUTH_ISSUER is set.
+// HTTP auth: per-key bearer tokens from <SHMEM_ROOT>/keys.json (stored
+// as SHA-256 hashes; see `shmem-mcp keys`) when it exists, and per-user OIDC login when SHMEM_OAUTH_ISSUER is set.
 //
 // Environment variables:
 //

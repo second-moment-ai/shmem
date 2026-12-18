@@ -88,14 +88,30 @@ including every share, is checked against, and what `owner_user` records.
 `root` gives that user their own data root — omit it and everyone shares one
 store, which is almost never what you want. `agent` is optional.
 
-Generate tokens with something like `openssl rand -hex 32`. Create the
-Secret out of band so the tokens never enter your values file:
+That is the original, plaintext format, which still works. Prefer a file
+that stores only hashes of the tokens, so the Secret itself doesn't hand out
+working tokens. The mounted file is read-only, so build it outside the
+cluster with `shmem-mcp keys`, pointing `--root` at a local directory
+(each `create` prints its token once, to hand to its user):
 
 ```bash
-kubectl -n shmem create secret generic shmem-keys --from-file=keys.json
+mkdir -p keys && chmod 700 keys
+shmem-mcp keys create alice@example.com --root ./keys --agent claude-code --data-root /data/users/alice
+shmem-mcp keys create bob@example.com --root ./keys --data-root /data/users/bob
+```
+
+`shmem-mcp keys migrate --root ./keys` converts an existing plaintext
+`keys.json` there instead (delete the `.bak` it leaves once you're done).
+Then create the Secret out of band so nothing secret enters your values file:
+
+```bash
+kubectl -n shmem create secret generic shmem-keys --from-file=keys.json=keys/keys.json
 ```
 
 then set `auth.existingSecret=shmem-keys`.
+
+To rotate or revoke, run `shmem-mcp keys rotate|revoke <id> --root ./keys`
+on the same local directory and replace the Secret's contents.
 
 **Rotating a token needs a pod restart.** `keys.json` has to live inside the
 server root — that directory also holds `groups.json`, `auth.db` and the

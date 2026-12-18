@@ -88,12 +88,23 @@ func Main(o Options) {
 	// The deprecation that applies to the `shmem` CLI does not apply here.
 	projects.SuppressShmemProjectWarning = true
 
+	if err := applyOperatorRoot(os.Args[1:], os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	config.ApplyRootFlag(os.Args[1:])
 	config.LoadShmemEnv()
 	applyRankBuilds()
 
 	if len(os.Args) > 1 && os.Args[1] == "accounts" {
 		if err := runAccounts(os.Stdout, shmemRoot(), os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "keys" {
+		if err := runKeys(os.Stdout, os.Stderr, shmemRoot(), os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -237,6 +248,29 @@ func Main(o Options) {
 	if err != nil {
 		log.Fatalf("Server error: %v", err)
 	}
+}
+
+// applyOperatorRoot gives an explicit --root on the keys and accounts
+// subcommands precedence over SHMEM_ROOT. ApplyRootFlag lets the
+// variable win because install writes --root into commands that a
+// session's SHMEM_ROOT should override; these subcommands are typed by
+// an operator, so a --root there names the root to change, and quietly
+// editing another one would be worse than surprising.
+func applyOperatorRoot(args []string, note io.Writer) error {
+	if len(args) == 0 || (args[0] != "keys" && args[0] != "accounts") {
+		return nil
+	}
+	root, ok := config.RootFlag(args[1:])
+	if !ok {
+		return nil
+	}
+	if root == "" {
+		return fmt.Errorf("shmem-mcp %s: --root needs a directory", args[0])
+	}
+	if env := os.Getenv("SHMEM_ROOT"); env != "" && filepath.Clean(env) != filepath.Clean(root) {
+		fmt.Fprintf(note, "Using --root %s, not SHMEM_ROOT (%s).\n", root, env)
+	}
+	return os.Setenv("SHMEM_ROOT", root)
 }
 
 // keysFilePath returns the keys file to load: <root>/keys.json when it

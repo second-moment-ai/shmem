@@ -43,18 +43,40 @@ shmem-mcp --transport streamable-http --port 8705
 | `--host` | Bind address (HTTP transports) | `127.0.0.1` |
 | `--port` | Bind port (HTTP transports) | `8705` |
 
-**keys.json** (one entry is enough for a single user):
+### API keys
+
+Issue, list, rotate and revoke keys with `shmem-mcp keys`, run as the server's user with the same root (`SHMEM_ROOT` or `--root`; an explicit `--root` wins). Each command that changes `keys.json` prints its path. One key is enough for a single user:
+
+```bash
+shmem-mcp keys create alice@macbook --agent claude-code     # prints the token, once
+shmem-mcp keys list                                         # ids, users, labels, dates; never tokens
+shmem-mcp keys rotate k_3f9a1c0d2e4b --grace 24h            # new token; the old one works for 24h more
+shmem-mcp keys revoke k_3f9a1c0d2e4b                        # stops working within a few seconds
+```
+
+`create` takes `--agent`, `--data-root` (the user's own data root on a multi-user server; omit it to serve the server root), `--label` (a note such as `ci`), and `--expires` (`90d`, `12h`, or a date such as `2027-03-01`). `rotate` copies the identity and label to the new key and takes `--grace` and `--expires`; without `--expires`, the new key gets the old one's lifetime, counted from now. Only the token goes to stdout, so `TOKEN=$(shmem-mcp keys create ci-bot)` captures it; notes go to stderr. Last-used times are not recorded.
+
+A running server picks up changes to `keys.json` within a few seconds only if the file existed when it started. A server started without one is not checking keys: restart it after creating the first key.
+
+The server stamps facts with the authenticated caller — callers cannot impersonate each other.
+
+**keys.json** stores a SHA-256 hash of each token, never the token, so a copy of the file (a backup, a leaked Secret) can't be used to sign in. Tokens issued by `shmem-mcp keys` are 256 random bits, which is why a plain hash is enough; a hand-picked token migrated from a plaintext file (below) is only as strong as itself. Revoked keys stay in the file, marked with when they were revoked:
 
 ```json
 {
-  "keys": {
-    "sk-alice-abc123": { "user": "alice@macbook", "agent": "claude-code" },
-    "sk-bob-def456":   { "user": "bob@workstation", "agent": "claude-code" }
+  "hashed_keys": {
+    "k_3f9a1c0d2e4b": {
+      "sha256": "<hex SHA-256 of the token>",
+      "user": "alice@macbook", "agent": "claude-code", "label": "laptop",
+      "created": "2026-12-17T10:00:00Z", "expires": "2027-03-17T10:00:00Z"
+    }
   }
 }
 ```
 
-The server stamps facts with the authenticated caller — callers cannot impersonate each other.
+**Plaintext keys.** Before hashed keys, `keys.json` mapped each token itself to an identity, under `"keys"`. Those entries still work, and the server logs a warning at every load while any remain. `shmem-mcp keys migrate` replaces each with its hash, in place: existing tokens keep working and the file is backed up first to `keys.json.plaintext-<time>.bak` (mode 0600; `--no-backup` skips it). That backup still holds the plaintext tokens, so delete it once the server is working. A hash of a short or hand-picked token (such as `sk-alice-abc123`) can be cracked offline, so `migrate` names every key that `keys create` didn't issue; replace those with `shmem-mcp keys rotate <id>`. Plaintext keys have no id, so migrate them before rotating or revoking them with `shmem-mcp keys`. An older shmem-mcp can't read hashed keys: given a migrated file it finds no keys and refuses every request, rather than running open.
+
+`shmem-mcp keys` rewrites `keys.json` atomically and refuses to write if the file changed while it ran, so run one at a time and rerun if told to. To edit the file by hand instead, get the hash with `printf %s "$TOKEN" | shasum -a 256`; a malformed `sha256` makes the whole file fail to load.
 
 The keys file is always `keys.json` in the root; `SHMEM_KEYS_FILE` is no longer read. A leftover `SHMEM_KEYS_FILE` naming any other file stops the server at startup, rather than leaving it to run without the keys it was pointed at.
 
@@ -67,7 +89,7 @@ Accounts need `streamable-http`. The `sse` transport can't pass the signed-in ac
 - Uptime and health probes need no token: `GET /health` is served without auth and returns `{"status":"ok","version":...}`.
 - Load balancers and orchestrators should use `GET /ready`, also served without auth. It answers `200 {"status":"ready"}` only while the server can take requests, and `503 {"status":"unavailable","reason":...}` while it is shutting down, when configured auth failed to start, or when the data directory can't be written (checked at most every 5 seconds). The log says why. `/health` answers whenever the process is up.
 - On SIGTERM or Ctrl-C the server first keeps serving for `SHMEM_SHUTDOWN_DRAIN` (5 seconds by default) with `/ready` failing, so load balancers stop sending it traffic. Then it stops accepting connections, ends event streams, and gives other in-flight requests up to `SHMEM_SHUTDOWN_TIMEOUT` (20 seconds by default) to finish before closing what is left. The two add up: keep drain plus timeout (25 seconds by default) under the time your orchestrator waits before killing the process, often 30 seconds. A second signal stops the server at once.
-- A service that does need to call MCP (a script, a CI job) gets its own `keys.json` entry rather than sharing a person's token. Give it the same `user` (and `root`, if the existing entry sets one) and it reads and writes the same memory. It can be revoked on its own by deleting its entry; `keys.json` hot-reloads, so no restart is needed. A reload that fails (invalid JSON, such as a trailing comma left behind, or no keys left) keeps the previous keys in force, revoked one included, so confirm the server logged `keys.json reloaded` rather than `keys.json auto-reload failed` before treating the token as gone.
+- A service that does need to call MCP (a script, a CI job) gets its own `keys.json` entry rather than sharing a person's token. Give it the same `user` (and `root`, if the existing entry sets one) and it reads and writes the same memory. It can be revoked on its own with `shmem-mcp keys revoke`; `keys.json` hot-reloads, so no restart is needed. A reload that fails (invalid JSON, such as a trailing comma left behind by a hand edit, or no entries left) keeps the previous keys in force, revoked one included, so confirm the server logged `keys.json reloaded` rather than `keys.json auto-reload failed` before treating the token as gone.
 
 If any auth is configured but none of it loads (for example, an unreadable `keys.json` and no other provider), the server refuses every request rather than run unauthenticated.
 

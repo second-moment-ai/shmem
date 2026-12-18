@@ -80,7 +80,7 @@ The machine stays signed in until `shmem logout`, or until the provider ends the
 
 Sign-in needs a server with OIDC configured (`SHMEM_OAUTH_ISSUER`), reached over https (plain http only on a loopback host); the identity provider's endpoints must be https too. For a server without it, `--token` uses a token from its `keys.json`.
 
-`shmem logout` ends this machine's session at the identity provider (through the server, or by revoking the token, whichever the provider supports) and removes the remote. Memory already on the machine stays and keeps saving; it no longer syncs, and logout says how many recent memories hadn't uploaded yet (they upload if you sign in again as the same account). A token that wasn't issued by sign-in can't be revoked this way; the server's operator removes it from `keys.json`.
+`shmem logout` ends this machine's session at the identity provider (through the server, or by revoking the token, whichever the provider supports) and removes the remote. Memory already on the machine stays and keeps saving; it no longer syncs, and logout says how many recent memories hadn't uploaded yet (they upload if you sign in again as the same account). A token that wasn't issued by sign-in can't be revoked this way; the server's operator revokes it with `shmem-mcp keys revoke`.
 
 ## `shmem remote add | list | remove | show | set-default | set-token`
 

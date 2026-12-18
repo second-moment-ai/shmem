@@ -28,6 +28,7 @@ first sign-in gets a new, empty account.`
 // email to an existing keys.json account before its owner first signs
 // in.
 func runAccounts(w io.Writer, root string, args []string) error {
+	args = withoutRootFlag(args) // already applied as root (applyOperatorRoot)
 	switch {
 	case len(args) == 0:
 		return listAccounts(w, root)
@@ -66,7 +67,7 @@ func keysAccounts(root string) (map[string]keysAccount, error) {
 	if f == nil {
 		return out, nil
 	}
-	for _, e := range f.Keys {
+	for _, e := range f.Accounts() {
 		if e.User == "" {
 			continue
 		}
