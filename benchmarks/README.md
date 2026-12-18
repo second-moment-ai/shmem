@@ -121,16 +121,27 @@ The published page is regenerated from that output with
 `TestLoCoMoEvidenceRecall` measures retrieval alone: for each LoCoMo question,
 how much of its annotated evidence reaches the context the production ask path
 builds. It needs no API key and makes no model calls, so a full run over all
-ten conversations takes about 15 seconds.
+ten conversations takes about 30 seconds.
 
 It builds one store per conversation (one fact per turn, tagged with its
 session in `session_id`), runs `qa.Pipeline.Ask` on every question with a stub
 LLM, and writes one JSON line per question: its evidence turns, the turns in
-the context in prompt order, recall at the budget Ask chose, recall within the
-first 10, 25, 50 and 100 turns, and retrieval time.
+the context in relevance order, recall at the budget Ask chose, recall within
+the 10, 25, 50 and 100 most relevant turns, and retrieval time. Relevance
+order is the order of `Result.FactIDs`, not the order of the prompt, which
+`qa.FormatContext` renders by date, then session; so `evidence_ranks` and
+recall@k describe the ranking, not positions in the prompt.
+
+Retrieval is hybrid, as in production. `go test` normally leaves the
+embedding index off, so when neither `SHMEM_EMBED_MODEL` nor
+`SHMEM_EMBED_PROVIDER` is set the test turns on the production default
+embedder (`potion-retrieval-32M`, fetched on first use). Set
+`SHMEM_EMBED_MODEL=off` for a keyword-only run. The package's `TestMain` lifts
+the per-recall embedding budget, so every fact is embedded before it is
+measured.
 
 The test measures whatever the environment configures, so an arm is just a
-set of `SHMEM_QA_*` settings and a name:
+set of `SHMEM_QA_*` or `SHMEM_EMBED_*` settings and a name:
 
 ```bash
 export LOCOMO_PATH=/path/to/locomo10.json LOCOMO_EVIDENCE_OUT=$PWD/out/evidence
@@ -142,7 +153,8 @@ python3 benchmarks/compare_evidence_runs.py out/evidence/baseline.jsonl out/evid
 ```
 
 Each run writes `<run>.jsonl` and `<run>.meta.json`, which records the
-dataset's SHA-256 and every `SHMEM_QA_*` setting in effect. Give absolute
+dataset's SHA-256, the embedder in effect, and every `SHMEM_*` setting in the
+environment (names that look like credentials are left out). Give absolute
 paths: `go test` runs in `./benchmarks/`, and relative ones resolve there.
 `compare_evidence_runs.py` pairs two runs by question and prints the mean
 per-question difference for each metric, overall and per category, with a 95%
@@ -153,10 +165,10 @@ questions whose context is identical in both runs.
 LoCoMo loader derives each fact's ID from its conversation and position
 instead of drawing a random one. Every field but `retrieval_ms` is then the
 same on every run of the same code, settings and dataset. Tie order is not
-negligible: deriving the IDs from a different name moves baseline recall
-from 88.54% to 88.19%, with no change to the code that ranks. On the
-published `locomo10.json`, the default settings score 88.54% recall over 1,536
-questions.
+negligible: in a keyword-only run, deriving the IDs from a different name
+moved recall from 88.54% to 88.19%, with no change to the code that ranks. On
+the published `locomo10.json`, default (hybrid) retrieval scores 87.80% recall
+over 1,536 questions, and keyword-only retrieval 88.81%.
 
 Reading the numbers:
 
@@ -164,17 +176,25 @@ Reading the numbers:
   open-domain, 4 single-hop. Category 5 (adversarial, questions with no answer
   in the conversation) is excluded, as in the answer-scoring LoCoMo tests.
   That leaves 1,540 questions, of which 4 have no evidence and are not scored.
-- **Some evidence IDs are malformed.** Nine match no stored turn: several IDs
-  run together in one string (`"D8:6; D9:17"`), typos (`"D:11:26"`,
-  `"D30:05"`, `"D"`), and turns that do not exist. They are kept as written
-  and count as missed in every run, which caps recall slightly below 100%;
-  each line lists them under `evidence_missing`.
+  The numbering follows the dataset (category 4 holds 841 questions, all
+  single-hop). `loadLocomoQueries`, used by `TestLOCOMOBenchmark`, labels the
+  same integers differently (1 `single_hop`, 3 `multi_hop`, 4 `open_domain`),
+  and the published benchmark tables carry those labels; read its per-category
+  output by number, not by name.
+- **Some evidence IDs are malformed.** The harness normalizes them: entries
+  holding several IDs (`"D8:6; D9:17"`, `"D9:1 D4:4 D4:6"`) are split, padded
+  or mistyped IDs are repaired (`"D30:05"` to `D30:5`, `"D:11:26"` to
+  `D11:26`), and repeats are counted once. A line whose list changed keeps
+  the dataset's under `evidence_raw`. Three IDs still match no stored turn
+  (`"D"`, and two turns that do not exist); they count as missed in every
+  run, which caps recall slightly below 100%, and each line lists them under
+  `evidence_missing`.
 - **Image turns are stored without their captions.** A turn that shares a
   photo is stored as its text alone; the dataset's `blip_caption` is dropped,
   so a question answered by what a photo shows can retrieve the right turn
   without the content that answers it.
 - **Session tags do not change baseline retrieval.** Every question's context
-  is identical with and without `session_id`. The tags matter only to
+  is identical with and without `session_id`, keyword-only and hybrid. The tags matter only to
   features that read session structure. The answer-scoring LoCoMo tests leave
   them off, because `qa.FormatContext` groups the context by session and the
   tags would change their prompts.

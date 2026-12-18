@@ -196,6 +196,9 @@ func loadLocomoFacts(conv map[string]interface{}, convIdx int) []types.Fact {
 }
 
 func loadLocomoQueries(qas []locomoQA) []evalQuery {
+	// These labels do not match the dataset's numbering (1 multi-hop,
+	// 2 temporal, 3 open-domain, 4 single-hop; see benchmarks/README.md).
+	// They are kept because published result tables use them.
 	categoryNames := map[int]string{
 		1: "single_hop",
 		2: "temporal",
