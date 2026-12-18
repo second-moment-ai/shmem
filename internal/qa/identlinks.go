@@ -64,6 +64,9 @@ type IdentLinks struct {
 	Span int `json:"span,omitempty"`
 	// Parents turns parent links on. Set by SHMEM_QA_PARENT_LINKS.
 	Parents bool `json:"parents,omitempty"`
+	// NoIdents turns the identifier links off and keeps the session and
+	// parent links: SHMEM_QA_IDENT_LINKS=off with either of those on.
+	NoIdents bool `json:"no_idents,omitempty"`
 }
 
 // parentLinkChildren is how many of a seed's children in the message
@@ -107,6 +110,9 @@ func ParseIdentLinks(v string) (*IdentLinks, error) {
 
 // String gives the setting in ParseIdentLinks' syntax, "off" for nil.
 func (l *IdentLinks) String() string {
+	if l != nil && l.NoIdents {
+		return settingOff
+	}
 	if l == nil {
 		return settingOff
 	}
@@ -237,7 +243,7 @@ func (l *IdentLinks) propagate(s identStore, ranked []types.Fact, unmatched map[
 		linked := map[types.FactID]bool{seed.ID: true}
 		// Identifier links first, so a fact this seed links both ways
 		// takes the unscaled identifier share.
-		for _, ident := range rankterms.Identifiers(seed.Content) {
+		for _, ident := range seedIdents(l, seed) {
 			hits, ok := hitsFor[ident]
 			if !ok {
 				// One more than MaxDF tells a rare identifier from a
@@ -380,4 +386,13 @@ func outsideKeep(keep func(types.Fact) bool, win store.TimeWindow, pool []types.
 		}
 		return true
 	}
+}
+
+// seedIdents gives the identifiers a seed links through: none when the
+// identifier links are off.
+func seedIdents(l *IdentLinks, seed types.Fact) []string {
+	if l.NoIdents {
+		return nil
+	}
+	return rankterms.Identifiers(seed.Content)
 }

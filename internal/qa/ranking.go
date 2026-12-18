@@ -98,15 +98,22 @@ func rankingFromEnv() Ranking {
 		warn.Warnf("config", "%s is invalid (%v); using the default %s", IdentLinksEnv, err, &d)
 		il = &d
 	}
-	// The session and parent links ride on the identifier-link stage, so
-	// they are off when it is; they are read either way, so an invalid
-	// value warns whatever SHMEM_QA_IDENT_LINKS says.
+	// The session and parent links run in the identifier-link stage.
+	// With SHMEM_QA_IDENT_LINKS=off they still run, unless they are off
+	// too; an invalid value warns whatever SHMEM_QA_IDENT_LINKS says.
 	span, err := ParseSessionSpan(os.Getenv(SessionLinksEnv))
 	if err != nil {
 		warn.Warnf("config", "%s is invalid (%v); using the default %d", SessionLinksEnv, err, defaultSessionSpan)
 		span = defaultSessionSpan
 	}
 	parents := onOffFromEnv(ParentLinksEnv, false)
+	if il == nil && (span > 0 || parents) {
+		// Identifier links off, session or parent links on: run the
+		// stage at its defaults with no identifier links.
+		d := defaultIdentLinks
+		d.NoIdents = true
+		il = &d
+	}
 	if il != nil {
 		il.Span = span
 		il.Parents = parents
