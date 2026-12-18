@@ -80,6 +80,30 @@ func TestParseSessionSpan(t *testing.T) {
 	}
 }
 
+// The session and parent link settings are read, and an invalid value
+// warns, even when identifier links, which they ride on, are off.
+func TestRankingInvalidLinkEnvWarnsWithIdentLinksOff(t *testing.T) {
+	var stderr bytes.Buffer
+	warn.SetOutput(&stderr)
+	t.Cleanup(func() { warn.SetOutput(os.Stderr); warn.Reset() })
+	for _, c := range []struct{ env, val string }{
+		{SessionLinksEnv, "soon"},
+		{ParentLinksEnv, "maybe"},
+	} {
+		stderr.Reset()
+		warn.Reset()
+		clearRankingEnv(t)
+		t.Setenv(IdentLinksEnv, "off")
+		t.Setenv(c.env, c.val)
+		if got := rankingFromEnv(); got.IdentLinks != nil {
+			t.Errorf("%s=%q: identifier links = %s, want off", c.env, c.val, got.IdentLinks)
+		}
+		if !strings.Contains(stderr.String(), c.env) {
+			t.Errorf("%s=%q: stderr = %q, want a warning naming it", c.env, c.val, stderr.String())
+		}
+	}
+}
+
 // An invalid value warns and keeps that stage's default rather than
 // turning it off silently.
 func TestRankingInvalidEnvWarns(t *testing.T) {
