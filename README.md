@@ -32,12 +32,12 @@ already knows what earlier ones decided.
 On [LongMemEval](https://arxiv.org/abs/2410.10813)'s long-haystack set
 (`longmemeval_s`: 500 questions, each buried in about 48 sessions of
 distractors, so shmem has to find the evidence before a model can read it),
-shmem answers **97.4%** correctly with Claude Fable 5.2, **94.8%** with Claude
-Sonnet 5.5, and **91.6%** with Claude Haiku 5.5, judged by Claude Sonnet 5
-(as of 2026-12-01).
+shmem answers **99.2%** correctly with Claude Fable 5.2, **97.0%** with Claude
+Sonnet 5.5, and **92.0%** with Claude Haiku 5.5, judged by Claude Sonnet 5
+(as of 2026-12-18).
 
 The [benchmarks page](https://shmem.secondmoment.ai/docs/latest/benchmarks/) is
-the source for these numbers. It has the full leaderboard of more than twenty
+the source for these numbers. It has the full leaderboard of eighteen
 models, the oracle-corpus results that measure the answering model alone,
 per-question-type breakdowns, accuracy-versus-cost and latency frontiers, and
 LoCoMo.
