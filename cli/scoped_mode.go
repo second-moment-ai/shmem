@@ -91,11 +91,7 @@ machine's list. ` + "`shmem init`" + ` adds the project in the current folder.
 			Short: "Capture in every folder, as a default install does",
 			Args:  cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, args []string) error {
-				if err := scope.Disable(); err != nil {
-					return err
-				}
-				printScope(scope.Load())
-				return nil
+				return leaveScopedMode()
 			},
 		},
 		&cobra.Command{
@@ -225,4 +221,56 @@ func syncAddedProject(name string) {
 	if err := runPushAll(r.Name, 100, 4, []string{name}); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: %v\nTo retry: shmem push --all --project %s\n", err, shellQuote(name))
 	}
+}
+
+// leaveScopedMode is `shmem admin scope everywhere`. On a signed-in
+// machine the list was also what synced, so leaving it has two sides.
+// Memory this machine kept in projects off the list is not uploaded
+// just because the mode changed: those projects are marked local-only,
+// and named, for the person to sync the ones they choose. And what the
+// account holds in projects this machine skipped is downloaded, since
+// the regular pull has already moved past it.
+func leaveScopedMode() error {
+	before := scope.LoadLocal()
+	if !before.Scoped() {
+		printScope(scope.Load())
+		return nil
+	}
+	var remote remotes.Remote
+	signedIn := false
+	if s, err := remotes.Load(); err == nil {
+		remote, signedIn = s.DefaultRemote()
+	}
+	var held []string
+	if signedIn {
+		counts, err := localProjectCounts()
+		if err != nil {
+			return fmt.Errorf("still in scoped mode: couldn't see which projects have memory here: %w", err)
+		}
+		for name, n := range counts {
+			if n > 0 && before.Unlisted(name) && !projects.IsLocalOnly(name) {
+				if err := projects.SetLocalOnly(name, true); err != nil {
+					return fmt.Errorf("still in scoped mode: keeping %q on this machine: %w", name, err)
+				}
+				held = append(held, name)
+			}
+		}
+		sort.Strings(held)
+	}
+	if err := scope.Disable(); err != nil {
+		return err
+	}
+	printScope(scope.Load())
+	if !signedIn {
+		return nil
+	}
+	if len(held) > 0 {
+		fmt.Printf("\nMemory already here in %s wasn't synced while this machine was scoped, and still isn't: %s local-only. To sync one: shmem admin project sync <name>\n",
+			strings.Join(held, ", "), map[bool]string{true: "it is", false: "they are"}[len(held) == 1])
+	}
+	fmt.Printf("\nDownloading what your account on %s holds in the projects this machine left out:\n\n", login.HostOf(remote.URL))
+	if err := runPullAll(remote.Name, loginPullTimeout, ""); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: %v\nTo retry: shmem pull --all\n", err)
+	}
+	return nil
 }

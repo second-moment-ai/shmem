@@ -317,6 +317,10 @@ func (s *SyncedMemoryDB) DownloadHistory(ctx context.Context, onPage func(Histor
 		return ErrHistoryBusy
 	}
 	defer release()
+	// As the regular pull: a scoped machine without a usable list waits.
+	if scope.LoadLocal().Unusable() {
+		return nil
+	}
 	if s.remote == nil {
 		err := ErrNoRemote
 		if s.refused != nil {

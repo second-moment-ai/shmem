@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 
@@ -224,5 +225,95 @@ func TestScopedSync_QuestionPickKeepsTheRestLocal(t *testing.T) {
 	}
 	if !projects.IsLocalOnly("api") {
 		t.Error("the project left out isn't marked local-only")
+	}
+}
+
+// A scoped machine whose list can't be read waits: the pull doesn't
+// walk past the account's memory, so it is still there to take once
+// the list is back.
+func TestScopedSync_UnreadableListPausesThePull(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	defaultMachineUploads(t, iss, base, map[string]int{"old-job": 3, "work": 2})
+
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	seedMachine(t, "dana@agent", 0)
+	scopedMachine(t)
+	noTerminal(t)
+	approveWhenAsked(t, iss, "dana@example.com")
+	loginHere(t, base, loginOptions{})
+
+	if err := os.Remove(scope.ListPath()); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := pullSinceCursor("", loginPullTimeout, false, nil); err != nil || n != 0 {
+		t.Fatalf("pull without a list: %d, %v; want nothing", n, err)
+	}
+	if err := scope.Add("work", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := pullSinceCursor("", loginPullTimeout, false, nil); err != nil || n != 2 {
+		t.Fatalf("pull once the list is back: %d, %v; want work's 2", n, err)
+	}
+}
+
+// Leaving scoped mode while signed in keeps what the list kept here on
+// this machine, and brings down what the list kept out.
+func TestScopedSync_LeavingScopedMode(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	defaultMachineUploads(t, iss, base, map[string]int{"elsewhere": 2})
+
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	seedProjects(t, "dana@desktop", map[string]int{"old-job": 3, "work": 1})
+	scopedMachine(t, "work")
+	noTerminal(t)
+	approveWhenAsked(t, iss, "dana@example.com")
+	loginHere(t, base, loginOptions{})
+
+	var err error
+	out := captureStdout(t, func() { err = leaveScopedMode() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scope.Load().Scoped {
+		t.Fatal("still scoped")
+	}
+	if !strings.Contains(out, "old-job") || !projects.IsLocalOnly("old-job") || projects.IsLocalOnly("work") {
+		t.Errorf("local-only = %v; want old-job only\n%s", projects.LocalOnlyProjects(), out)
+	}
+	if got := accountCounts(t); got["old-job"] != 0 || got["work"] != 1 {
+		t.Errorf("account = %v; leaving scoped mode uploaded what the list kept here", got)
+	}
+	counts, cerr := localProjectCounts()
+	if cerr != nil {
+		t.Fatal(cerr)
+	}
+	if counts["elsewhere"] != 2 {
+		t.Errorf("this machine = %v; want the account's elsewhere downloaded", counts)
+	}
+}
+
+// A choice left pending before the machine was scoped is settled for
+// every project it held: one that is off the list now is released, not
+// left marked local-only.
+func TestScopedSync_PendingChoiceFromBeforeScopedMode(t *testing.T) {
+	iss := oidctest.New(t)
+	base := loginServer(t, iss, nil)
+	seedProjects(t, "dana@laptop", map[string]int{"old-job": 3, "work": 1})
+	noTerminal(t)
+	approveWhenAsked(t, iss, "dana@example.com")
+	loginHere(t, base, loginOptions{})
+	if !projects.IsLocalOnly("old-job") || !projects.IsLocalOnly("work") {
+		t.Fatalf("held = %v; want both projects held for the choice", projects.LocalOnlyProjects())
+	}
+
+	scopedMachine(t, "work")
+	loginHere(t, base, loginOptions{Sync: syncAll})
+	if marks := projects.LocalOnlyProjects(); len(marks) != 0 {
+		t.Errorf("local-only after the choice = %v; want none", marks)
+	}
+	if got := accountCounts(t); got["work"] != 1 || got["old-job"] != 0 {
+		t.Errorf("account = %v; want work 1, no old-job", got)
 	}
 }

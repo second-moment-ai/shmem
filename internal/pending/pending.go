@@ -495,6 +495,30 @@ func (q *Queue) RemoveProject(project string) (int, error) {
 	return int(rowsAffected(res)), nil
 }
 
+// Projects names the projects that have writes queued, as written ("" is
+// the default project).
+func (q *Queue) Projects() ([]string, error) {
+	if q == nil || q.db == nil {
+		return nil, fmt.Errorf("pending: Projects on closed queue")
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	rows, err := q.db.Query(`SELECT DISTINCT project FROM queue`)
+	if err != nil {
+		return nil, fmt.Errorf("pending: projects: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, fmt.Errorf("pending: projects: %w", err)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // --- helpers ---
 
 // drainLockPath is the cross-process lock serializing drains.

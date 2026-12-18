@@ -37,8 +37,13 @@ func (l LocalSet) Unlisted(project string) bool {
 	return !l.state.Has(projects.DisplayName(project))
 }
 
-// Empty reports whether no project stays on this machine.
-func (l LocalSet) Empty() bool { return len(l.marked) == 0 && !l.state.Scoped }
+// Scoped reports whether the machine is in scoped mode.
+func (l LocalSet) Scoped() bool { return l.state.Scoped }
+
+// Unusable reports whether the machine is scoped and its list can't be
+// read. Every project is unlisted then, the listed ones included, so
+// what would otherwise skip the unlisted should wait for the list.
+func (l LocalSet) Unusable() bool { return l.state.Scoped && l.state.Err != nil }
 
 // StaysLocal reports whether project's memory stays on this machine.
 func StaysLocal(project string) bool { return LoadLocal().Has(project) }

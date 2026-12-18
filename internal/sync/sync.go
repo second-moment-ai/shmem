@@ -418,6 +418,13 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 		}
 		return nil
 	}
+	// A scoped machine whose list can't be read doesn't know what it
+	// may take. Wait for the list instead of walking past the account's
+	// memory as if none of it were wanted: the cursor stays where it is,
+	// and the next pull after the list is back picks up from there.
+	if scope.LoadLocal().Unusable() {
+		return nil
+	}
 	var opt PullOptions
 	if len(opts) > 0 {
 		opt = opts[0]
@@ -661,6 +668,9 @@ func (s *SyncedMemoryDB) pullOwnMemberships(ctx context.Context) {
 			return
 		}
 		// A scoped machine mirrors only the rows of projects on its list.
+		// The page is done when the server's page is, however many rows
+		// of it were kept.
+		fetched := len(rows)
 		local := scope.LoadLocal()
 		kept := rows[:0:0]
 		for _, m := range rows {
@@ -702,7 +712,7 @@ func (s *SyncedMemoryDB) pullOwnMemberships(ctx context.Context) {
 		s.state.MembershipCursor = cursor
 		_ = s.state.Save()
 		s.mu.Unlock()
-		if !hasMore || len(rows) == 0 {
+		if !hasMore || fetched == 0 {
 			return
 		}
 	}
@@ -792,6 +802,23 @@ func (s *SyncedMemoryDB) FlushPending(ctx context.Context, opts ...pending.Drain
 			return pending.DrainResult{}, fmt.Errorf("sync: push: %w", s.refused)
 		}
 		return pending.DrainResult{}, nil
+	}
+	// Writes queued before their project left a scoped machine's list
+	// (or before the machine was scoped) are withdrawn, not sent: the
+	// list is checked when a write queues, and may have changed since.
+	// With no usable list nothing is known to be wanted: the queue waits.
+	local := scope.LoadLocal()
+	if local.Unusable() {
+		return pending.DrainResult{}, nil
+	}
+	if local.Scoped() {
+		if queued, err := s.queue.Projects(); err == nil {
+			for _, p := range queued {
+				if local.Unlisted(p) {
+					_, _ = s.queue.RemoveProject(p)
+				}
+			}
+		}
 	}
 	var opt pending.DrainOptions
 	if len(opts) > 0 {

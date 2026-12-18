@@ -17,8 +17,8 @@ func TestLocalSet_DefaultMode(t *testing.T) {
 	if !l.Has("old-job") || l.Has("work") || l.Has("") {
 		t.Errorf("Has: old-job=%v work=%v default=%v; want true false false", l.Has("old-job"), l.Has("work"), l.Has(""))
 	}
-	if l.Unlisted("work") || l.Empty() {
-		t.Errorf("Unlisted(work)=%v Empty=%v; want false false", l.Unlisted("work"), l.Empty())
+	if l.Unlisted("work") || l.Scoped() || l.Unusable() {
+		t.Errorf("Unlisted(work)=%v Scoped=%v Unusable=%v; want all false", l.Unlisted("work"), l.Scoped(), l.Unusable())
 	}
 }
 
@@ -44,8 +44,8 @@ func TestLocalSet_Scoped(t *testing.T) {
 			t.Errorf("Has(%q) = %v, want %v", project, got, want)
 		}
 	}
-	if l.Unlisted("api") || !l.Unlisted("old-job") || l.Empty() {
-		t.Errorf("Unlisted: api=%v old-job=%v, Empty=%v; want false true false", l.Unlisted("api"), l.Unlisted("old-job"), l.Empty())
+	if l.Unlisted("api") || !l.Unlisted("old-job") || !l.Scoped() || l.Unusable() {
+		t.Errorf("Unlisted: api=%v old-job=%v, Scoped=%v Unusable=%v; want false true true false", l.Unlisted("api"), l.Unlisted("old-job"), l.Scoped(), l.Unusable())
 	}
 }
 
@@ -61,7 +61,7 @@ func TestLocalSet_ScopedWithoutList(t *testing.T) {
 	if err := os.Remove(ListPath()); err != nil {
 		t.Fatal(err)
 	}
-	if !StaysLocal("work") {
+	if !StaysLocal("work") || !LoadLocal().Unusable() {
 		t.Error("a project synced though the list is gone")
 	}
 }

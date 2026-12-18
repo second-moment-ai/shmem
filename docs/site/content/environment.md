@@ -139,6 +139,12 @@ Once the machine is signed in (`shmem login`), the list also says what syncs, in
 - `shmem init` on a signed-in machine downloads what the account has in that project and uploads what the machine already holds in it.
 - To capture a listed project without syncing it, leave it out at login's question, or run `shmem admin project unsync <name>`, which takes it off the account and keeps it on this machine.
 
+- `shmem pull --project <name>` and `shmem admin project sync <name>` refuse a project that isn't on the list.
+- If the list can't be read, sync waits: nothing uploads or downloads until it is back, and then it carries on from where it stopped.
+- Deleting a memory on another machine still deletes this machine's copy, whatever project it is in.
+
+Leaving scoped mode on a signed-in machine (`shmem admin scope everywhere`) doesn't upload what the list kept here: projects with memory that were off the list are marked local-only, and named, and `shmem admin project sync <name>` syncs the ones you choose. It does download what the account holds in the projects this machine had left out.
+
 So a machine set up in scoped mode with one project on its list (an agent in a cloud sandbox, say, whose setup script writes `scope.json` before signing in) gets that project's memory and nothing else from the account. The list is per machine: another machine on the same account in the default mode still syncs every project.
 
 ```bash

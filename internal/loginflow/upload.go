@@ -62,6 +62,12 @@ type ProjectCount struct {
 // row can't be read (an odd timestamp) is left out rather than failing
 // the count, as a full upload leaves it out.
 func LocalProjects(account string) ([]ProjectCount, int, error) {
+	return localProjects(account, false)
+}
+
+// localProjects is LocalProjects, counting the projects off a scoped
+// machine's list too when unlisted is set.
+func localProjects(account string, unlisted bool) ([]ProjectCount, int, error) {
 	s, err := openStore()
 	if os.IsNotExist(err) {
 		return nil, 0, nil
@@ -79,7 +85,7 @@ func LocalProjects(account string) ([]ProjectCount, int, error) {
 	total := 0
 	local := scope.LoadLocal()
 	for _, f := range facts {
-		if shsync.UploadableFact(f, account, stamp) && !local.Unlisted(f.Project) {
+		if shsync.UploadableFact(f, account, stamp) && (unlisted || !local.Unlisted(f.Project)) {
 			counts[ProjectLabel(f.Project)]++
 			total++
 		}
@@ -185,12 +191,23 @@ func PendingChoiceNotice(how string) string {
 // it syncs lose the local-only mark, the rest keep it. It returns both
 // sets, largest first.
 func ApplySyncChoice(account string, c SyncChoice) (synced, kept []ProjectCount, err error) {
-	local, _, err := LocalProjects(account)
+	// Every project, not only the listed ones: a hold placed before the
+	// machine was scoped (or before a project left its list) is released
+	// here, or it would stand as a local-only mark nobody chose. The
+	// list keeps an unlisted project on this machine either way.
+	local, _, err := localProjects(account, true)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer clearPending()
+	stays := scope.LoadLocal()
 	for _, p := range local {
+		if stays.Unlisted(p.Name) {
+			if err := projects.SetLocalOnly(p.Name, false); err != nil {
+				return synced, kept, err
+			}
+			continue
+		}
 		on := !c.Syncs(p.Name)
 		if err := projects.SetLocalOnly(p.Name, on); err != nil {
 			return synced, kept, err
