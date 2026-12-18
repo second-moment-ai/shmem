@@ -225,6 +225,8 @@ func runStatus(version string, probe bool) error {
 	cwd, _ := os.Getwd()
 	hooksOk := checkHooks(cwd)
 	mcpOk := checkMCP(cwd)
+	// Duplicate hooks are shown whatever the verdict below says.
+	defer printLeftoverHooks(os.Stdout, cwd)
 
 	fmt.Println()
 
@@ -358,6 +360,7 @@ func runPlainStatus(version string, probe bool) error {
 		fmt.Println()
 		fmt.Println(setupHelp)
 	}
+	printLeftoverHooks(os.Stdout, cwd)
 	if notice := sync.LostSpaceNotice(time.Now()); notice != "" {
 		fmt.Println()
 		fmt.Println(notice)
@@ -512,6 +515,21 @@ func checkHooks(cwd string) bool {
 		return false
 	}
 	return hasShmemHooks(filepath.Join(dir, "settings.json"))
+}
+
+// printLeftoverHooks warns about project settings files under cwd that
+// repeat shmem's user-level hooks (see project_hooks.go).
+func printLeftoverHooks(w io.Writer, cwd string) {
+	for _, f := range leftoverProjectHooks(cwd) {
+		fmt.Fprintln(w)
+		for i, l := range leftoverHooksWarning(f) {
+			mark := "  "
+			if i == 0 {
+				mark = markWarn() + " "
+			}
+			fmt.Fprintln(w, mark+l)
+		}
+	}
 }
 
 func hasShmemHooks(path string) bool {

@@ -19,9 +19,10 @@ import (
 
 // newInstallCmd is the one setup command, for humans and agents alike:
 // create the memory store, wire every agent it detects, import their past
-// sessions, and find an LLM to answer with. It asks at most two questions,
-// only on a terminal (allowing Claude Code's memory tools, and signing in,
-// for someone who already uses shmem in the Claude app), so the same run
+// sessions, and find an LLM to answer with. It asks at most three
+// questions, only on a terminal (allowing Claude Code's memory tools;
+// signing in, for someone who already uses shmem in the Claude app; and
+// removing shmem's hooks an older init left in the project), so the same run
 // works in a terminal, under `curl | sh`, or from an agent following
 // llms.txt; and it is idempotent, so re-running it is how a user picks up
 // a newly installed agent or a newly added API key.
@@ -56,7 +57,7 @@ func newInstallCmd() *cobra.Command {
     with a server, a local Ollama with a model pulled (with a warning
     that local answers are slower and weaker)
 
-It is safe to re-run, and asks at most two things, on a terminal and
+It is safe to re-run, and asks at most three things, on a terminal and
 without --yes (otherwise it says how):
 
   - whether Claude Code may run shmem's memory tools without review.
@@ -67,6 +68,10 @@ without --yes (otherwise it says how):
     removes the rules shmem wrote.
   - when you already use shmem in the Claude app and this machine isn't
     signed in, whether to sign it in to the same account.
+  - when the project it runs in still has shmem's hooks in
+    .claude/settings.json or settings.local.json, left by an older
+    shmem init, whether to remove them: the user-level hooks already
+    run, so each event would run shmem twice. --yes removes them.
 
 --statusline sets Claude Code's status line to "shmem statusline" (this
 session's saves and asks) when no other status line is configured; with
@@ -106,7 +111,7 @@ Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
 	cmd.Flags().StringVar(&hostFlag, "for", "",
 		"Wire only this agent: "+strings.Join(autoInstallableHosts, " | ")+
 			" (cursor, cowork, nanoclaw and openclaw need manual wiring — see the install docs)")
-	cmd.Flags().BoolVar(&yes, "yes", false, "Never ask; print the sign-in suggestion instead")
+	cmd.Flags().BoolVar(&yes, "yes", false, "Never ask: remove leftover project-level shmem hooks, and print the other suggestions instead")
 	cmd.Flags().StringVar(&provider, "provider", "auto", "LLM provider: auto | anthropic | openai | gemini | openrouter | ollama | claude-cli | codex-cli | mock")
 	cmd.Flags().BoolVar(&noImport, "no-import", false, "Skip importing past agent sessions")
 	cmd.Flags().StringVar(&allowMem, "allow-memory-tools", "",

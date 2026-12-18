@@ -158,6 +158,8 @@ This means globally-installed hooks route correctly even across many directories
 
 Claude Code merges hook configs from every settings level (`~/.claude/settings.json`, the project's `.claude/settings.json`, and `.claude/settings.local.json`) and runs **all** of them per event — so shmem hooks installed both globally and in a project would capture every fact twice. shmem dedupes this at runtime: only the **most specific** registration captures. When the registered commands differ, the less specific invocation detects the more specific one and exits; when they're identical, sibling invocations race for an atomic per-event claim marker (under `~/.shmem/hook-dedup/`) and only the first captures. Set `SHMEM_HOOK_DEDUP=off` to disable — e.g. if two registrations intentionally write to different databases via env wrappers.
 
+Today's `shmem init` writes only `.shmem/project`, but older versions also wrote shmem's hooks into the project's `.claude/settings.json`, and those entries stay until removed. `shmem status` names a project file whose shmem hooks repeat the user-level ones (same event, same store), and `shmem install` run in that directory offers to remove them, or removes them with `--yes`. It removes only shmem's hook entries and leaves the rest of the file, its order included. When the file is checked in, commit the change; teammates whose hooks lived only there run `shmem install` to keep capturing.
+
 ## shmem ask
 
 Ask a question and get a grounded answer from memory. Runs the full question-answering pipeline.

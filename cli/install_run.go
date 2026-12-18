@@ -231,6 +231,9 @@ func runInstall(opts installOpts) error {
 		wired++
 		wiredNames[h.name] = true
 	}
+	if wiredNames["claude-code"] {
+		installRemoveLeftoverHooks(opts)
+	}
 	if wiredNames["claude-code"] || opts.allowMemory == "no" {
 		installMemoryToolsAllow(opts)
 	}
