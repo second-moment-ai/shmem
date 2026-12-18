@@ -116,6 +116,45 @@ parallel `go test` processes and writes to `results/study_2026_09_refresh/`.
 The published page is regenerated from that output with
 `gen_benchmarks_tables.py` and `assemble_benchmarks_page.py`.
 
+### How the LongMemEval harness retrieves
+
+`SHMEM_BENCH_RETRIEVAL` picks how each question's facts are chosen. The
+answer prompt, the answering model and the judge are the same in every mode:
+
+| mode | facts come from | budget |
+|---|---|---|
+| `direct` (default) | `db.Recall`, no ranking stages | the harness's: `max_facts`, or per question type with `SHMEM_BENCH_TYPE_BUDGETS=1` |
+| `pipeline` | `qa.Pipeline.Ask`, with its ranking stages (rerank, fold repeats, identifier and session links) | the harness's, so the ranking is the only difference from `direct` |
+| `pipeline-own-budget` | `qa.Pipeline.Ask` | the pipeline's own, from the question's shape, as `shmem ask` routes it |
+
+`direct` is what every published number before 2026-12 used. Only the
+pipeline modes measure the ranking stages: `db.Recall` never runs them.
+`SHMEM_QA_*` settings shape the pipeline modes as they would `shmem ask`.
+One difference from the product remains: `Pipeline.Ask` cuts each fact to
+its size limit in its own context, and the harness formats the facts whole.
+
+Every result file records its mode under `retrieval` (a file without one
+predates the field and was `direct`), and a run will not resume across a mode
+change. Each answered question also records `context_facts` and
+`context_chars`, the size of the fact context its prompt carried: the context
+is nearly all of the prompt, so these track input cost per question (about
+four characters to a token) where modes send very different amounts.
+
+`TestLMEPipelineRetrievalCompare` compares the modes without a model: it asks
+every question through `direct` and through the pipeline against the same
+store and reports, by question type, how much of the gold evidence reaches the
+context each way and how many facts each sends. It takes about a minute and a
+half on `longmemeval_s_cleaned`:
+
+```bash
+SHMEM_BENCH_PIPELINE_COMPARE=1 SHMEM_BENCH_TYPE_BUDGETS=1 \
+  LONGMEMEVAL_PATH=../data/longmemeval/longmemeval_s_cleaned.json \
+  go test -tags sqlite_fts5 -run TestLMEPipelineRetrievalCompare -v -timeout 0 ./benchmarks/
+```
+
+The pipeline arm uses the harness's budget, or its own with
+`SHMEM_BENCH_RETRIEVAL=pipeline-own-budget`.
+
 ### LoCoMo evidence recall (no model)
 
 `TestLoCoMoEvidenceRecall` measures retrieval alone: for each LoCoMo question,

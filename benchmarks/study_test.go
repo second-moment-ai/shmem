@@ -98,7 +98,10 @@ type StudyModelResult struct {
 	Corpus corpusInfo `json:"corpus"`
 	// Scoring names how the judge's input was formed from each reply (see
 	// currentScoring). Like the corpus, it must match for a run to resume.
-	Scoring         string                     `json:"scoring,omitempty"`
+	Scoring string `json:"scoring,omitempty"`
+	// Retrieval names how each question's facts were chosen (see
+	// retrievalMode). Like scoring, it must match for a run to resume.
+	Retrieval       string                     `json:"retrieval,omitempty"`
 	OverallAccuracy float64                    `json:"overall_accuracy"`
 	AvgQALatencyMs  float64                    `json:"avg_qa_latency_ms"`
 	TotalTimeS      float64                    `json:"total_time_s"`
@@ -124,6 +127,19 @@ func checkResumeScoring(saved string) error {
 	return fmt.Errorf("its answers were graded under scoring %s, and this run grades under %s", saved, currentScoring)
 }
 
+// checkResumeRetrieval reports whether rows saved under retrieval mode
+// saved may be kept alongside rows answered now. A file with no mode
+// predates the field, when direct was the only path, so it reads as direct.
+func checkResumeRetrieval(saved string) error {
+	if saved == "" {
+		saved = retrievalDirect
+	}
+	if now := retrievalMode(); saved != now {
+		return fmt.Errorf("its answers came from retrieval %s, and this run retrieves with %s (%s)", saved, now, retrievalEnv)
+	}
+	return nil
+}
+
 type StudyTypeResult struct {
 	Count        int     `json:"count"`
 	Accuracy     float64 `json:"accuracy"`
@@ -139,6 +155,11 @@ type StudyQuestionResult struct {
 	QALatencyMs     float64 `json:"qa_latency_ms"`
 	JudgeLatencyMs  float64 `json:"judge_latency_ms"`
 	Recall          float64 `json:"recall"`
+	// ContextFacts and ContextChars size the fact context the answer
+	// prompt carried (see contextSize). Absent in files written before
+	// they were recorded.
+	ContextFacts int `json:"context_facts,omitempty"`
+	ContextChars int `json:"context_chars,omitempty"`
 	// JudgeFallback marks a verdict that came from string matching after a
 	// failed judge call. It is persisted so a resumed run still fails on it.
 	JudgeFallback bool `json:"judge_fallback,omitempty"`
@@ -346,7 +367,8 @@ func buildAllDBs(t *testing.T, items []longMemEvalItem) []prebuiltDB {
 // publish one accuracy over two different haystacks, labelled as one. A
 // pre-corpus-key file (anything written before results recorded a digest) is
 // unknown rather than matching, and is treated the same way. It refuses a
-// scoring change for the same reason: see currentScoring.
+// scoring or retrieval change for the same reason: see currentScoring and
+// retrievalMode.
 func loadExistingResults(t *testing.T, path string) map[string]StudyQuestionResult {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -376,6 +398,11 @@ func loadExistingResults(t *testing.T, path string) map[string]StudyQuestionResu
 		t.Fatalf("refusing to resume %s (%d answers): %v\n"+
 			"Delete the file to start this arm over.",
 			path, len(existing.PerQuestion), err)
+	}
+	if err := checkResumeRetrieval(existing.Retrieval); err != nil {
+		t.Fatalf("refusing to resume %s (%d answers): %v\n"+
+			"Delete the file to start this arm over, or set %s to match.",
+			path, len(existing.PerQuestion), err, retrievalEnv)
 	}
 
 	results := make(map[string]StudyQuestionResult, len(existing.PerQuestion))
@@ -487,11 +514,15 @@ func TestLongMemEvalStudy(t *testing.T) {
 	generateComparison(t, cfg)
 }
 
-// Design choice: the LongMemEval harness calls qa.FormatContext +
-// qa.BuildPrompt + db.Recall directly instead of qa.Pipeline.Ask, and
-// it never wired qa.Pipeline.Classifier. Keeping the benchmark on the
-// fixed-cap path lets us regression-check production wiring against a
-// stable floor (May 2026 Sonnet 4.6 = 89.0%).
+// Design choice: by default the LongMemEval harness calls
+// qa.FormatContext + qa.BuildPrompt + db.Recall directly instead of
+// qa.Pipeline.Ask, and it never wired qa.Pipeline.Classifier. Keeping the
+// benchmark on the fixed-cap path lets us regression-check production
+// wiring against a stable floor (May 2026 Sonnet 4.6 = 89.0%).
+// SHMEM_BENCH_RETRIEVAL=pipeline or pipeline-own-budget takes the facts
+// from qa.Pipeline.Ask instead, with its ranking stages (see
+// retrievalMode); the prompt and judge stay the same, and the classifier
+// gate is still never exercised.
 //
 // A consequence worth stating plainly, because it was easy to misread:
 // this harness never exercised the memory-relevance classifier, so no
@@ -723,6 +754,7 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			if fallback {
 				fmt.Fprintf(os.Stderr, "    [%s] q%d judge failed, scored by string match: %s\n", model.Name, w.idx, explanation)
 			}
+			nFacts, nChars := contextSize(w.facts)
 
 			results[i] = StudyQuestionResult{
 				QuestionID:      w.item.QuestionID,
@@ -733,6 +765,8 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 				QALatencyMs:     qaLatency,
 				JudgeLatencyMs:  judgeLatency,
 				Recall:          w.recall,
+				ContextFacts:    nFacts,
+				ContextChars:    nChars,
 				JudgeFallback:   fallback,
 			}
 
@@ -953,6 +987,7 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 			JudgeLatencyMs:  judgeLatency,
 			Recall:          result.Recall,
 		}
+		qr.ContextFacts, qr.ContextChars = contextSize(recallResult.Facts)
 		allResults = append(allResults, qr)
 
 		// Progress (every 10 new questions)
@@ -1307,6 +1342,7 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 	for _, w := range work {
 		answer := qaExtracted[w.item.QuestionID]
 		correct := judgeResults[w.item.QuestionID]
+		nFacts, nChars := contextSize(w.facts)
 
 		newResults = append(newResults, StudyQuestionResult{
 			QuestionID:      w.item.QuestionID,
@@ -1315,6 +1351,8 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			GeneratedAnswer: answer,
 			QACorrect:       correct,
 			Recall:          w.recall,
+			ContextFacts:    nFacts,
+			ContextChars:    nChars,
 			JudgeFallback:   judgeFallbacks[w.item.QuestionID],
 		})
 	}
@@ -1429,6 +1467,7 @@ func saveStudyResults(t *testing.T, path string, model ModelEntry,
 		ModelID:         model.Model,
 		Corpus:          loadedCorpus,
 		Scoring:         currentScoring,
+		Retrieval:       retrievalMode(),
 		OverallAccuracy: float64(qaCorrect) / float64(len(results)),
 		AvgQALatencyMs:  totalQALatency / float64(len(results)),
 		TotalTimeS:      totalTime.Seconds(),
