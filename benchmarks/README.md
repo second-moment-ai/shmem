@@ -135,7 +135,9 @@ recall@k describe the ranking, not positions in the prompt.
 Retrieval is hybrid, as in production. `go test` normally leaves the
 embedding index off, so when neither `SHMEM_EMBED_MODEL` nor
 `SHMEM_EMBED_PROVIDER` is set the test turns on the production default
-embedder (`potion-retrieval-32M`, fetched on first use). Set
+embedder (`potion-retrieval-32M`, fetched before the run if it is not
+cached). If the configured embedder cannot be fetched, loaded or used, the
+test fails rather than quietly measuring keyword-only retrieval. Set
 `SHMEM_EMBED_MODEL=off` for a keyword-only run. The package's `TestMain` lifts
 the per-recall embedding budget, so every fact is embedded before it is
 measured.
@@ -153,8 +155,10 @@ python3 benchmarks/compare_evidence_runs.py out/evidence/baseline.jsonl out/evid
 ```
 
 Each run writes `<run>.jsonl` and `<run>.meta.json`, which records the
-dataset's SHA-256, the embedder in effect, and every `SHMEM_*` setting in the
-environment (names that look like credentials are left out). Give absolute
+dataset's SHA-256, the embedder in use, and the `SHMEM_QA_*` and
+`SHMEM_EMBED_*` settings in the environment (names that look like credentials
+are left out). Other `SHMEM_*` settings do not change what is measured and are
+not recorded. Give absolute
 paths: `go test` runs in `./benchmarks/`, and relative ones resolve there.
 `compare_evidence_runs.py` pairs two runs by question and prints the mean
 per-question difference for each metric, overall and per category, with a 95%

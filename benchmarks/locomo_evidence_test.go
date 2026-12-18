@@ -1,6 +1,7 @@
 package benchmarks
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -71,8 +72,9 @@ func TestLoCoMoEvidenceRecall(t *testing.T) {
 	if os.Getenv("SHMEM_EMBED_MODEL") == "" && os.Getenv("SHMEM_EMBED_PROVIDER") == "" {
 		t.Setenv("SHMEM_EMBED_MODEL", llm.DefaultPotionModel)
 	}
+	embedder := requireEmbedder(t)
 	sum := sha256.Sum256(raw)
-	writeEvidenceMeta(t, filepath.Join(outDir, run+".meta.json"), filepath.Base(path), hex.EncodeToString(sum[:]))
+	writeEvidenceMeta(t, filepath.Join(outDir, run+".meta.json"), filepath.Base(path), hex.EncodeToString(sum[:]), embedder)
 
 	f, err := os.Create(filepath.Join(outDir, run+".jsonl"))
 	if err != nil {
@@ -269,14 +271,46 @@ func evidenceRecallWithin(ranks []int, k int) float64 {
 	return float64(n) / float64(len(ranks))
 }
 
+// requireEmbedder returns the label of the embedder the run will use, or
+// "off". When embeddings are configured it fails the test unless the
+// embedder loads and embeds: if the model cannot be fetched or loaded,
+// shmem quietly falls back to keyword-only retrieval, and the run would
+// measure that while its meta.json claimed the embedder.
+func requireEmbedder(t *testing.T) string {
+	t.Helper()
+	cfg := llm.EmbedConfigFromEnv()
+	if cfg.Off {
+		return cfg.Label()
+	}
+	e := llm.EmbedderFromEnv()
+	if e == nil {
+		t.Fatalf("embedder %s is configured but could not be created; set SHMEM_EMBED_MODEL=off for a keyword-only run", cfg.Label())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	if err := llm.FetchEmbedder(ctx, e); err != nil {
+		t.Fatalf("fetch embedding model for %s: %v", cfg.Label(), err)
+	}
+	if _, err := e.Embed([]string{"probe"}); err != nil {
+		t.Fatalf("embedder %s does not embed: %v", cfg.Label(), err)
+	}
+	return cfg.Label()
+}
+
+// recordedSettingPrefixes are the settings that shape retrieval, the only
+// ones meta.json records. Others (base URLs, user names, paths) do not
+// change what is measured and may hold private values.
+var recordedSettingPrefixes = []string{"SHMEM_QA_", "SHMEM_EMBED_"}
+
 // writeEvidenceMeta records what a run measured: the dataset, the
-// embedder in effect, and every SHMEM_* setting in the environment except
-// ones that look like credentials.
-func writeEvidenceMeta(t *testing.T, path, dataset, sha string) {
+// embedder in use, and the retrieval settings in the environment
+// (SHMEM_QA_* and SHMEM_EMBED_*, less any whose name looks like a
+// credential).
+func writeEvidenceMeta(t *testing.T, path, dataset, sha, embedder string) {
 	t.Helper()
 	settings := map[string]string{}
 	for _, kv := range os.Environ() {
-		if k, v, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(k, "SHMEM_") && !looksSecret(k) {
+		if k, v, ok := strings.Cut(kv, "="); ok && recordedSetting(k) {
 			settings[k] = v
 		}
 	}
@@ -285,7 +319,6 @@ func writeEvidenceMeta(t *testing.T, path, dataset, sha string) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	embedder := llm.EmbedConfigFromEnv().Label()
 	t.Logf("dataset %s sha256 %s; embedder %s; settings: %v", dataset, sha, embedder, keys)
 	b, err := json.MarshalIndent(map[string]any{
 		"dataset":        dataset,
@@ -299,6 +332,21 @@ func writeEvidenceMeta(t *testing.T, path, dataset, sha string) {
 	if err := os.WriteFile(path, append(b, '\n'), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// recordedSetting reports whether meta.json records the environment
+// variable name: a retrieval setting whose name does not look like a
+// credential.
+func recordedSetting(name string) bool {
+	if looksSecret(name) {
+		return false
+	}
+	for _, p := range recordedSettingPrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // looksSecret reports whether an environment variable's name suggests a
@@ -378,6 +426,19 @@ func TestNormalizeEvidence(t *testing.T) {
 	} {
 		if got := normalizeEvidence(c.raw); !slices.Equal(got, c.want) {
 			t.Errorf("normalizeEvidence(%q) = %q, want %q", c.raw, got, c.want)
+		}
+	}
+}
+
+func TestRecordedSetting(t *testing.T) {
+	for name, want := range map[string]bool{
+		"SHMEM_QA_MAX_FACTS": true, "SHMEM_EMBED_MODEL": true,
+		"SHMEM_OPENAI_BASE_URL": false, "SHMEM_TELEMETRY_FORWARD_URL": false,
+		"SHMEM_CALLER_USER": false, "SHMEM_DB_PATH": false,
+		"SHMEM_EMBED_API_KEY": false, "SHMEM_API_KEY": false,
+	} {
+		if got := recordedSetting(name); got != want {
+			t.Errorf("recordedSetting(%q) = %v, want %v", name, got, want)
 		}
 	}
 }
