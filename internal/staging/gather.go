@@ -2,8 +2,6 @@ package staging
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/db"
@@ -151,12 +149,10 @@ type deltaState struct {
 	LastDelivered time.Time `json:"last_delivered"`
 }
 
-func deltaStatePath(root string) string { return filepath.Join(root, "scan-delta.json") }
-
 // LastDelivered returns when a scan delta was last handed to an agent.
 func LastDelivered(root string) time.Time {
-	data, err := os.ReadFile(deltaStatePath(root))
-	if err != nil {
+	data, ok, err := readState(root, deliveredState)
+	if err != nil || !ok {
 		return time.Time{}
 	}
 	var st deltaState
@@ -169,7 +165,7 @@ func LastDelivered(root string) time.Time {
 // SetLastDelivered records a delta delivery.
 func SetLastDelivered(root string, t time.Time) error {
 	data, _ := json.Marshal(deltaState{LastDelivered: t.UTC()})
-	return os.WriteFile(deltaStatePath(root), data, 0600)
+	return writeState(root, deliveredState, data)
 }
 
 // Delta lists what changed since a moment: pending drafts to offer and

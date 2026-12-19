@@ -2,9 +2,8 @@ package projects
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
+	"github.com/second-moment-ai/shmem/internal/accountdb"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -41,32 +40,55 @@ func canonical(project string) string { return DisplayName(project) }
 // LocalOnlyProjects returns the local-only projects, sorted. A missing
 // or unreadable list is empty.
 func LocalOnlyProjects() []string {
-	data, err := os.ReadFile(localOnlyPath())
+	list, _ := readLocalOnly()
+	return list
+}
+
+// readLocalOnly is LocalOnlyProjects for a caller about to change the
+// list: it says when the list could not be read, since saving a change
+// made to an empty stand-in would drop every other project's mark and
+// let those projects sync.
+func readLocalOnly() ([]string, error) {
+	data, ok, err := accountdb.ReadState(LocationOf(GetShmemRoot()), LocalOnlyState)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("read the local-only list: %w", err)
+	}
+	if !ok {
+		return nil, nil
 	}
 	var l localOnlyList
 	if json.Unmarshal(data, &l) != nil {
-		return nil
+		return nil, nil
 	}
 	sort.Strings(l.Projects)
-	return l.Projects
+	return l.Projects, nil
 }
 
 // LocalOnlySet is LocalOnlyProjects as a set, for checking many facts.
 type LocalOnlySet map[string]bool
 
-// LoadLocalOnly reads the local-only projects into a set.
+// unreadable marks a set whose list could not be read. No project can
+// have the name (see ValidTag).
+const unreadable = "\x00unreadable"
+
+// LoadLocalOnly reads the local-only projects into a set. The set is
+// what keeps a project's memory on this machine, so when the list cannot
+// be read every project counts as local-only: memory held back is sent
+// by a later push, and memory sent cannot be called back.
 func LoadLocalOnly() LocalOnlySet {
 	set := LocalOnlySet{}
-	for _, p := range LocalOnlyProjects() {
+	list, err := readLocalOnly()
+	if err != nil {
+		set[unreadable] = true
+	}
+	for _, p := range list {
 		set[p] = true
 	}
 	return set
 }
 
 // Has reports whether project ("" for default) is local-only.
-func (s LocalOnlySet) Has(project string) bool { return s[canonical(project)] }
+func (s LocalOnlySet) Has(project string) bool { return s[unreadable] || s[canonical(project)] }
 
 // IsLocalOnly reports whether project ("" for default) is local-only
 // on this machine.
@@ -102,7 +124,14 @@ func SetLocalOnly(project string, on bool) error {
 		return fmt.Errorf("lock the local-only list: %w", err)
 	}
 	defer unlock()
-	set := LoadLocalOnly()
+	list, err := readLocalOnly()
+	if err != nil {
+		return err
+	}
+	set := LocalOnlySet{}
+	for _, p := range list {
+		set[p] = true
+	}
 	if set[project] == on {
 		return nil
 	}
@@ -120,16 +149,5 @@ func SetLocalOnly(project string, on bool) error {
 	if err != nil {
 		return err
 	}
-	path := localOnlyPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return errors.Join(err, os.Remove(tmp))
-	}
-	return nil
+	return accountdb.WriteState(LocationOf(GetShmemRoot()), LocalOnlyState, append(data, '\n'))
 }

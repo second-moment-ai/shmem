@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"bytes"
 	"errors"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"log"
 	"os"
 	"path/filepath"
@@ -447,7 +448,7 @@ func TestSetSharingLeavesATrace(t *testing.T) {
 			t.Errorf("log %q; want a line containing %q", logged.String(), want)
 		}
 	}
-	data, err := os.ReadFile(filepath.Join(rootOf(solo), "sharing.json"))
+	data, _, err := projects.ReadAccountStateAt(rootOf(solo), "sharing.json")
 	if err != nil {
 		t.Fatal(err)
 	}

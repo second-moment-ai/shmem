@@ -24,7 +24,11 @@ func newMigrateCmd() *cobra.Command {
 		Use:   "migrate",
 		Short: "Bring this machine's memory up to the layout this version uses, now",
 		Long: `Brings what an older version of shmem left on disk into the database:
-the share log and staged nominations become tables of it.
+the share log and staged nominations become tables of it, and so do your
+share rules, project list, grants and other account settings. What
+belongs to this machine alone (the queue of unsent writes, sync state)
+stays in the files it is in, and so do groups, your .env and
+.shmemignore.
 
 You don't need to run this. Every shmem command does the same when it
 first opens your memory; 'shmem upgrade' runs it so the first command
@@ -81,6 +85,21 @@ func sideStores(loc storeloc.Location) []sideStore {
 			return err
 		}, func() (bool, error) { return staging.Revert(loc) }},
 	}
+}
+
+// accountStateNames are the small files older versions kept in the shmem
+// root for the account, now rows of its database (see
+// accountdb.ReadState). Each is brought in when it is
+// first read; migrate brings them all in at once.
+func accountStateNames(loc storeloc.Location) []string {
+	names := append([]string{}, staging.StateNames...)
+	names = append(names, projects.RegistryState, projects.LocalOnlyState, accountdb.StoreMetaState)
+	// Each project's grants.
+	grants, _ := filepath.Glob(filepath.Join(loc.Root, "projects", "*", ".permissions.json"))
+	for _, path := range grants {
+		names = append(names, "projects/"+filepath.Base(filepath.Dir(path))+"/.permissions.json")
+	}
+	return names
 }
 
 // factsElsewhere returns the directory of the fact store SHMEM_DB_PATH
@@ -155,6 +174,14 @@ func runMigrate(w io.Writer, loc storeloc.Location, quiet bool) error {
 		}
 	}
 
+	files, err := accountdb.ImportState(loc, accountStateNames(loc)...)
+	if err != nil {
+		return fmt.Errorf("migrate settings and state: %w", err)
+	}
+	if len(files) > 0 {
+		did = append(did, "imported "+stateFiles(len(files)))
+	}
+
 	if len(did) == 0 {
 		if !quiet {
 			fmt.Fprintln(w, "Already up to date; nothing to migrate.")
@@ -220,6 +247,13 @@ func runMigrateRevert(w io.Writer, loc storeloc.Location) error {
 			did = append(did, s.name)
 		}
 	}
+	wrote, err := accountdb.RevertState(loc)
+	if err != nil {
+		return fmt.Errorf("revert settings and state: %w", err)
+	}
+	if len(wrote) > 0 {
+		did = append(did, stateFiles(len(wrote)))
+	}
 	if v < store.CurrentSchemaVersion && len(did) == 0 {
 		fmt.Fprintln(w, "This memory store is already in the older layout; nothing to revert.")
 		return nil
@@ -236,6 +270,13 @@ func runMigrateRevert(w io.Writer, loc storeloc.Location) error {
 	fmt.Fprintln(w, "until you do, this version refuses the database rather than migrate it again.")
 	fmt.Fprintln(w, "To come back to this version instead, run 'shmem admin migrate'.")
 	return nil
+}
+
+func stateFiles(n int) string {
+	if n == 1 {
+		return "1 settings or state file"
+	}
+	return fmt.Sprintf("%d settings and state files", n)
 }
 
 func joinAnd(items []string) string {

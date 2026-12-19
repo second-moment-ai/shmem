@@ -42,6 +42,12 @@ func (l Location) StoreFile() string {
 	return filepath.Join(l.Root, "db", "facts", "shmem.db")
 }
 
+// FactStoreFile returns the database file that holds the facts: the
+// account's own database unless SHMEM_DB_PATH names another.
+func (l Location) FactStoreFile() string {
+	return filepath.Join(l.FactDBPath(), "facts", "shmem.db")
+}
+
 // FactsElsewhere reports whether the facts are in a database other than
 // the account's own (see StoreFile).
 func (l Location) FactsElsewhere() bool {
