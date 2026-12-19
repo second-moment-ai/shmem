@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -160,7 +161,24 @@ func errorText(err error) string {
 	if errors.As(err, &p) {
 		return p.msg
 	}
-	return "Error: " + err.Error()
+	return "Error: " + err.Error() + tlsTrustBlockedHint(err)
+}
+
+// sandboxTrustBlocked is the macOS Security framework status a TLS
+// handshake reports when the process may not reach the system's
+// certificate trust service, as in an agent's sandboxed shell. Go shows
+// it as "x509: OSStatus -26276".
+const sandboxTrustBlocked = "OSStatus -26276"
+
+// tlsTrustBlockedHint explains an error caused by a sandbox blocking
+// certificate verification, which otherwise reads like a bad certificate
+// on the server. Empty for any other error.
+func tlsTrustBlockedHint(err error) string {
+	if !strings.Contains(err.Error(), sandboxTrustBlocked) {
+		return ""
+	}
+	return "\nThis command's sandbox is blocking the certificate check, not the server. " +
+		"Allow network access for this command, or use the shmem MCP tools instead of the CLI."
 }
 
 // sendHeartbeat reports the daily usage heartbeat from the CLI.
