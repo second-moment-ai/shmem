@@ -318,3 +318,53 @@ func TestReplicateKeepsAuthorAgent(t *testing.T) {
 		}
 	}
 }
+
+// Pushes from before author_agent stored every capture under the key's
+// agent. Replaying them with the stamp (shmem push --all) repairs the
+// label, matched by dedup_key or by id, on both replicate paths.
+func TestReplayRelabelsAuthorAgent(t *testing.T) {
+	localInstall(t)
+	cs := hostedSessionAs(t, "key-agent")
+	id1, id2 := string(types.NewFactID()), string(types.NewFactID())
+	old := []struct {
+		tool string
+		args map[string]any
+	}{
+		{"replicate_memory", map[string]any{"content": "old single", "dedup_key": "r1"}},
+		{"replicate_memory_batch", map[string]any{"facts": []map[string]any{
+			{"content": "old batch", "dedup_key": "r2"},
+			{"content": "old by id", "id": id1},
+			{"content": "old single by id", "id": id2},
+		}}},
+	}
+	stamp := map[string]any{types.AuthorAgentKey: "other-agent"}
+	replay := []struct {
+		tool string
+		args map[string]any
+	}{
+		{"replicate_memory", map[string]any{"content": "old single", "dedup_key": "r1", "metadata": stamp}},
+		{"replicate_memory_batch", map[string]any{"facts": []map[string]any{
+			{"content": "old batch", "dedup_key": "r2", "metadata": stamp},
+			{"content": "old by id", "id": id1, "metadata": stamp},
+		}}},
+		{"replicate_memory", map[string]any{"content": "old single by id", "id": id2, "metadata": stamp}},
+	}
+	for _, c := range append(old, replay...) {
+		if res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: c.tool, Arguments: c.args}); err != nil || res.IsError {
+			t.Fatalf("%s: %v %+v", c.tool, err, res)
+		}
+	}
+	n := 0
+	for _, f := range localFacts(t) {
+		if !strings.HasPrefix(f.Content, "old ") {
+			continue
+		}
+		n++
+		if f.CallerAgent != "other-agent" || f.Metadata["caller_agent"] != "other-agent" {
+			t.Errorf("%q: caller_agent column %q, metadata %q, want other-agent", f.Content, f.CallerAgent, f.Metadata["caller_agent"])
+		}
+	}
+	if n != 4 {
+		t.Errorf("found %d facts, want 4 (a replay must not insert)", n)
+	}
+}
