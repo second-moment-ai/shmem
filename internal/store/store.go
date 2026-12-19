@@ -283,7 +283,14 @@ func isReadOnlyErr(err error) bool {
 // vec0 tables (see vectors.go), whose delete triggers need the vec0 module
 // that older binaries lack: a v3 binary would fail to delete a fact, and
 // would re-embed every fact it no longer finds a vector for.
-const CurrentSchemaVersion = 4
+//
+// v5: the share ledger and staging are tables of this database; the files
+// that held them are imported and set aside. A v4 binary reads those
+// files, so it would share and stage against copies nothing reads any
+// more. `shmem
+// admin migrate --revert` writes the files back and stamps the store v4
+// again (see revert.go).
+const CurrentSchemaVersion = 5
 
 // newerSchemaErr is the refusal returned when a database is stamped with
 // a schema version this binary does not understand.
@@ -381,6 +388,19 @@ func openStore(dir string) (*FactStore, error) {
 	} else if onDiskVersion > CurrentSchemaVersion {
 		db.Close()
 		return nil, newerSchemaErr(dir, onDiskVersion)
+	}
+
+	// A store handed back to an older release stays that release's until
+	// the user says otherwise (see revert.go). Only an older stamp can
+	// carry the mark, so a current store pays nothing for the check.
+	if onDiskVersion < CurrentSchemaVersion {
+		if err := admitReverted(db); err != nil && !isReadOnlyErr(err) {
+			db.Close()
+			if errors.Is(err, ErrReverted) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("check for a reverted store: %w", err)
+		}
 	}
 
 	// A store the process cannot write is still perfectly readable, and

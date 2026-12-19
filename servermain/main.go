@@ -62,6 +62,7 @@ type Options struct {
 // accounts subcommand. cmd/shmem-mcp is the standard build; a build
 // for a specific identity provider calls Main with its OIDCProvider.
 func Main(o Options) {
+	store.SetBinaryVersion(o.Version)
 	version, commit := o.Version, o.Commit
 	if o.OIDCProvider != nil {
 		mcpserver.SetOIDCProvider(o.OIDCProvider)

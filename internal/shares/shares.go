@@ -7,14 +7,14 @@
 // immutable HISTORY, and the only place snippets are recorded — the
 // audience-visible event stream carries ids and counts only.
 //
-// The ledger lives in its own SQLite file (<shmem-root>/shares.db) so it
-// can be adopted without touching the fact store's schema, and so a
-// server can keep one per user root. Entries are immutable: the only
-// mutations are inserts. Revocation is a new entry referencing the
+// The ledger is the share_log table of the account's database (older
+// releases kept it in a file of its own, <shmem-root>/shares.db; see
+// OpenAt). Entries are immutable: the only mutations are inserts. Revocation is a new entry referencing the
 // original, never a deletion.
 package shares
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -23,8 +23,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/second-moment-ai/shmem/internal/accountdb"
 	"github.com/second-moment-ai/shmem/internal/projects"
-	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
 	"github.com/second-moment-ai/shmem/internal/storeloc"
 )
 
@@ -101,81 +101,97 @@ type Ledger struct {
 	db *sql.DB
 }
 
-// Path returns the ledger file path under root.
+// Path returns the path of shares.db under root: the file the ledger had
+// to itself in older releases.
 func Path(root string) string {
 	return storeloc.Location{Root: root}.LedgerPath()
 }
 
-// CurrentSchemaVersion is the on-disk schema this binary writes to
-// shares.db, stamped via PRAGMA user_version. Open refuses a ledger
-// stamped higher — it was migrated by a newer shmem, so running our own
-// schema against a shape we don't understand could corrupt it.
-//
-// Bump this ONLY when a release changes the ledger schema in a way an
-// older binary cannot safely operate on (a dropped/renamed column, a new
-// table older code's migrations would fight). A plain IF-NOT-EXISTS
-// addition an older binary simply ignores does not warrant a bump. A
-// bump is a one-way gate: once a ledger is stamped vN, no shmem older
-// than vN will open it. The fact store learned this lesson the hard way
-// by shipping unstamped binaries first (see internal/store); the ledger
-// stamps from its first release so the gate exists before it's needed.
-const CurrentSchemaVersion = 1
+// Exists reports whether the account at loc can have a ledger: it has a
+// database, or a shares.db an older release wrote. Callers use it to skip
+// work for an account that has never stored anything, without creating a
+// database for it.
+func Exists(loc storeloc.Location) bool {
+	if loc.Root == "" {
+		return false
+	}
+	if _, err := os.Stat(loc.StoreFile()); err == nil {
+		return true
+	}
+	_, err := os.Stat(loc.LedgerPath())
+	return err == nil
+}
+
+// legacySchemaVersion is the newest schema of shares.db, the file the
+// ledger had to itself before it became a table of the account database.
+const legacySchemaVersion = 1
 
 // Open opens (creating if needed) the ledger under the given shmem root.
 func Open(root string) (*Ledger, error) {
 	return OpenAt(projects.LocationOf(root))
 }
 
-// OpenAt opens (creating if needed) the ledger of the account at loc.
+// OpenAt opens (creating if needed) the ledger of the account at loc: the
+// share_log table of its database. Rows an older release wrote to
+// shares.db are brought in on the first open.
 func OpenAt(loc storeloc.Location) (*Ledger, error) {
-	path := loc.LedgerPath()
-	if err := os.MkdirAll(loc.Root, 0700); err != nil {
-		return nil, fmt.Errorf("create shmem root: %w", err)
+	if loc.Root == "" {
+		return nil, fmt.Errorf("open shares ledger: no shmem root")
 	}
-	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	db, err := accountdb.Open(loc)
 	if err != nil {
 		return nil, fmt.Errorf("open shares ledger: %w", err)
 	}
-
-	// Schema-version guard, mirroring the fact store. A ledger stamped by
-	// a newer shmem may have a shape our DDL would fight, so refuse it
-	// rather than migrate it into an inconsistent state. A fresh ledger
-	// reads 0, which is never newer, and stamps up normally below.
-	var onDisk int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&onDisk); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("read shares ledger schema version: %w", err)
-	}
-	// The first query opened the database in WAL mode, creating its
-	// files under the umask; it holds memory content, so keep it private.
-	sqlitedrv.RestrictFileModes(path)
-	if onDisk > CurrentSchemaVersion {
-		db.Close()
-		return nil, fmt.Errorf(
-			"shares ledger at %s was created by a newer version of shmem "+
-				"(on-disk schema v%d, this binary understands v%d) — "+
-				"upgrade shmem to open it: shmem upgrade",
-			path, onDisk, CurrentSchemaVersion)
-	}
-
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init shares ledger schema: %w", err)
 	}
-
-	// Stamp only when it changed: PRAGMA user_version = N is a real write
-	// (it bumps data_version), so a ledger already at the current version
-	// is left untouched. A fresh ledger reads 0 and gets stamped here.
-	if onDisk != CurrentSchemaVersion {
-		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", CurrentSchemaVersion)); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("stamp shares ledger schema version: %w", err)
-		}
+	if err := accountdb.Import(db, loc, accountdb.Legacy{
+		Name:       "shares.db",
+		Path:       loc.LedgerPath(),
+		MaxVersion: legacySchemaVersion,
+		Copy: func(ctx context.Context, c *sql.Conn, _ int) error {
+			// A shares.db that never got its table has nothing to bring.
+			var has int
+			if err := c.QueryRowContext(ctx, `SELECT count(*) FROM legacy.sqlite_master WHERE type = 'table' AND name = 'share_log'`).Scan(&has); err != nil || has == 0 {
+				return err
+			}
+			_, err := c.ExecContext(ctx, `INSERT OR IGNORE INTO main.share_log
+				(id, ts, actor_user, actor_agent, action, unit, selector, target, source_ids, refs, note)
+				SELECT id, ts, actor_user, actor_agent, action, unit, selector, target, source_ids, refs, note
+				FROM legacy.share_log`)
+			return err
+		},
+	}); err != nil {
+		db.Close()
+		return nil, err
 	}
-
-	// User-private, matching the rest of the shmem data files.
-	os.Chmod(path, 0600)
 	return &Ledger{db: db}, nil
+}
+
+// Revert writes the ledger of the account at loc back to shares.db, the
+// file releases before the single-database layout read, and drops the
+// table. It reports whether there was a ledger to write.
+func Revert(loc storeloc.Location) (bool, error) {
+	db, err := accountdb.OpenAsIs(loc)
+	if err != nil || db == nil {
+		return false, err
+	}
+	defer db.Close()
+	return accountdb.Revert(db, accountdb.Export{
+		Name:    "shares.db",
+		Path:    loc.LedgerPath(),
+		Version: legacySchemaVersion,
+		Schema:  schema,
+		Table:   "share_log",
+		Copy: func(ctx context.Context, c *sql.Conn) error {
+			_, err := c.ExecContext(ctx, `INSERT INTO legacy.share_log
+				(id, ts, actor_user, actor_agent, action, unit, selector, target, source_ids, refs, note)
+				SELECT id, ts, actor_user, actor_agent, action, unit, selector, target, source_ids, refs, note
+				FROM main.share_log`)
+			return err
+		},
+	})
 }
 
 const schema = `
