@@ -826,6 +826,7 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 			meta["caller_agent"] = identity.Agent
 		}
 	}
+	adoptAuthorAgent(meta)
 
 	projectTag, err := writeProjectTag(scope)
 	if err != nil {
@@ -923,6 +924,22 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 		drainSoon()
 	}
 	return result, err
+}
+
+// adoptAuthorAgent labels a replicated write with the agent that captured
+// it. A device syncs captures from several agents through one key, so the
+// key's agent, stamped just before, would relabel them all. The stamp only
+// survives on sync's replicate paths (types.CheckClientMeta drops it from an
+// agent's own write), and the agent label gates no access.
+func adoptAuthorAgent(meta map[string]string) {
+	a, ok := meta[types.AuthorAgentKey]
+	if !ok {
+		return
+	}
+	delete(meta, types.AuthorAgentKey)
+	if a != "" {
+		meta["caller_agent"] = a
+	}
 }
 
 // BatchAddInput is the request schema for the `add_memory_batch` and
@@ -1103,6 +1120,7 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 					meta["caller_agent"] = identity.Agent
 				}
 			}
+			adoptAuthorAgent(meta)
 			fact := types.Fact{
 				ID:          id,
 				Content:     content,

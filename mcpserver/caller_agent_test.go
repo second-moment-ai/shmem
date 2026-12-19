@@ -271,3 +271,50 @@ func TestAddMembershipPayloadReservedMetaKey(t *testing.T) {
 		t.Errorf("hosted payload stored with kind %q, want read kept", got["a replicated read"])
 	}
 }
+
+// A device syncs captures from several agents through one key. A push
+// carries each fact's capturing agent as author_agent, and the replicate
+// paths label the fact with it, not with the key's agent; an agent's own
+// add_memory can't relabel itself that way.
+func TestReplicateKeepsAuthorAgent(t *testing.T) {
+	localInstall(t)
+	cs := hostedSessionAs(t, "key-agent")
+	stamp := map[string]any{types.AuthorAgentKey: "other-agent"}
+	for _, c := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"replicate_memory", map[string]any{"content": "pushed one", "dedup_key": "k1", "metadata": stamp}},
+		{"replicate_memory_batch", map[string]any{"facts": []map[string]any{{"content": "pushed in a batch", "dedup_key": "k2", "metadata": stamp}}}},
+		{"replicate_memory", map[string]any{"content": "pushed unstamped", "dedup_key": "k3"}},
+		{"add_memory", map[string]any{"content": "an agent's own note", "metadata": stamp}},
+	} {
+		if res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: c.tool, Arguments: c.args}); err != nil || res.IsError {
+			t.Fatalf("%s: %v %+v", c.tool, err, res)
+		}
+	}
+	want := map[string]string{
+		"pushed one":          "other-agent",
+		"pushed in a batch":   "other-agent",
+		"pushed unstamped":    "key-agent",
+		"an agent's own note": "key-agent",
+	}
+	got := map[string]string{}
+	for _, f := range localFacts(t) {
+		if _, ok := want[f.Content]; !ok {
+			continue
+		}
+		got[f.Content] = f.CallerAgent
+		if f.Metadata["caller_agent"] != f.CallerAgent {
+			t.Errorf("%q: metadata caller_agent = %q, column %q", f.Content, f.Metadata["caller_agent"], f.CallerAgent)
+		}
+		if _, ok := f.Metadata[types.AuthorAgentKey]; ok {
+			t.Errorf("%q: author_agent was stored", f.Content)
+		}
+	}
+	for content, agent := range want {
+		if got[content] != agent {
+			t.Errorf("%q: caller_agent = %q, want %q", content, got[content], agent)
+		}
+	}
+}

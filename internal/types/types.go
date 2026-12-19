@@ -133,6 +133,13 @@ func (f Fact) Person() string {
 // (user@host) when caller_user was canonicalized to an account.
 const AuthorStampKey = "author_stamp"
 
+// AuthorAgentKey carries the agent that captured a fact through a sync
+// push. The server labels a write with the agent its key names, but one
+// device syncs captures from several agents through one key, so a
+// replicated write takes caller_agent from this stamp instead. Only sync's
+// replicate paths keep stamped keys, so an agent can't set it on add_memory.
+const AuthorAgentKey = "author_agent"
+
 // Machine is the machine a fact was written on, from its author stamp
 // (user@host), or "" when it doesn't say: an account's email, or a write
 // with no device behind it, names no machine.
