@@ -1,36 +1,34 @@
 ### Known limitations
 
-- **A few models still exhaust the output budget.** At 16,384 tokens, Qwen3.5 397B returns an empty answer on 1.4% of questions (7 of 500) and DeepSeek V4.1 Flash on 1.0% (5 of 500), after 30-240 seconds of reasoning. Gemini 4 Carbon does it 3 times, and GLM-5.3, DeepSeek V4 Pro and Gemini 4 Neon once or twice each. Those count as wrong, so those models are understated by roughly that much, and the budget is held uniform across models rather than tuned per model, because a per-model budget would make the column mean different things in different rows.
+- **A few models still exhaust the output budget.** Reasoning models bill their thinking against the same budget as the answer, and a few run out before answering, mostly on multi-session questions. On the oracle corpus Gemini 4 Carbon returns an empty answer 5 times in 500, DeepSeek V4 Pro 3 times, and Gemini 4 Neon and GLM-5.3 Flash once each. On the long haystack, with eight times the context to reason over, Gemini 4 Neon does it 12 times, Gemini 4 Carbon 4, GLM-5.3 Flash 3, DeepSeek V4 Pro 2, and Claude Opus 5 and Qwen3.8 Max once each. Empty answers count as wrong, so those models are understated by roughly that much. The budget is held uniform across models rather than tuned per model, because a per-model budget would make the column mean different things in different rows.
 - **Latency for Anthropic models is sampled**, not measured over the full 500 (see above).
-- **One benchmark, one retrieval configuration.** LongMemEval at 50 facts measures reading comprehension over retrieved context. It does not measure retrieval on a corpus where the right facts are hard to find — see LoCoMo below, where they are.
+- **One run per model.** Repeating a run with identical settings moves a model by about a point, so differences under two points between neighbours in the table are not meaningful on their own.
+- **Benchmark labels set the answer prompt.** The question type that picks the answer prompt and the judge's rubric comes from the benchmark. In the product, shmem's question classifier assigns it, so these scores assume it assigns the type correctly.
 
 ---
 
 ## LoCoMo
 
-[LoCoMo](https://arxiv.org/abs/2402.11753) is a second benchmark for conversational memory, with 1,540 questions across 10 multi-session conversations (5,882 facts total). It tests four categories: open-domain, temporal, single-hop, and multi-hop retrieval.
+[LoCoMo](https://arxiv.org/abs/2402.11753) is a second benchmark for conversational memory: 10 long conversations between two people, 5,882 turns in all, and 1,540 questions about them once the adversarial category (questions with no answer in the conversation) is left out. It has four categories: single-hop (841 questions), temporal (321), multi-hop (282) and open-domain (96). Its evidence is scattered across sessions and often worded differently from the question, which makes it a harder retrieval test than LongMemEval's oracle corpus.
 
-LoCoMo is a harder retrieval challenge than LongMemEval because evidence is scattered across sessions and often uses different vocabulary than the question. At 50 retrieved facts, keyword search misses critical evidence — 93% of evidence turns share no keywords with the question. Sending all facts (400–700 per conversation) bypasses this retrieval bottleneck.
+Run 2026-12-18 with the same setup as LongMemEval: retrieval through shmem's QA pipeline at its own budget, the model's whole reply graded by Claude Sonnet 5. The pipeline sends about 220 facts per question, roughly 42,000 characters. Claude Haiku 5.5 was also run on the old path, which sends every fact of the conversation (369 to 689, roughly 123,000 characters), as a control.
 
-**These LoCoMo numbers are from an earlier run and were not re-measured for this refresh** — they are reported here for the retrieval finding, not for model comparison.
+| Model | Overall | Single-hop | Temporal | Multi-hop | Open-domain |
+|-------|---------|------------|----------|-----------|-------------|
+| Claude Fable 5.2 | **89.5%** | 91.4% | 92.5% | 79.4% | 92.7% |
+| Claude Sonnet 5.5 | 85.3% | 90.0% | 87.9% | 72.7% | 71.9% |
+| Claude Opus 5 | 84.9% | 90.0% | 84.7% | 74.8% | 70.8% |
+| GLM-5.3 Flash | 83.3% | 90.1% | 84.4% | 67.7% | 65.6% |
+| Amazon Ergo 1.0 | 83.2% | 89.9% | 86.0% | 67.0% | 63.5% |
+| Gemini Helium | 83.0% | 88.9% | 83.5% | 70.6% | 65.6% |
+| Claude Haiku 5.5 | 81.4% | 87.8% | 83.2% | 67.0% | 62.5% |
+| *Claude Haiku 5.5, every fact* | *87.1%* | *91.6%* | *88.8%* | *78.7%* | *67.7%* |
 
-### Results
+### Findings
 
-| Config | Overall | open_domain | temporal | single_hop | multi_hop |
-|--------|---------|-------------|----------|------------|-----------|
-| shmem + Opus (all facts) | **84.1%** | 90.2% | 87.2% | 71.6% | 56.2% |
-| shmem + Sonnet (all facts) | 79.8% | 87.7% | 79.5% | 69.4% | 44.9% |
-| shmem + Opus (50 facts) | 71.8% | 80.0% | 78.5% | 47.2% | 50.0% |
-| shmem + Sonnet (50 facts) | 68.3% | 76.2% | 74.8% | 45.0% | 45.8% |
-| Letta | 74.0% | — | — | — | — |
-| Mem0 | 68.5% | — | — | — | — |
-| Zep | 63.8% | — | — | — | — |
+- **Claude Fable 5.2 reaches 89.5%**, the best LoCoMo score shmem has recorded. The previous best, 84.1%, came from an older Opus model sending every fact.
+- **On conversations this small, sending everything still wins.** Claude Haiku 5.5 scores 87.1% with every fact and 81.4% through the pipeline. On a paired test of the same questions, every-fact answers are right on 126 questions the pipeline gets wrong, against 38 the other way. Multi-hop questions lose the most (11.7 points). A whole LoCoMo conversation fits easily in the answer model's context, but the pipeline caps its budget by the shape of the question, so it never sends a small store whole.
+- **Retrieval finds more of the evidence than before.** Measured without a model, the share of LoCoMo's annotated evidence that reaches the context rose from 87.80% to 91.54% between v0.3.53 and this run, with no change in how many facts are sent.
+- **Multi-hop remains the hardest category**, from 67.0% to 79.4%: these questions join facts from different sessions that share little vocabulary.
 
-With all facts, shmem beats Letta by 10pp (84.1% vs 74.0%) and Mem0 by 16pp. The biggest gain is single_hop (+24pp), where the retrieval fix surfaces evidence that keyword search missed.
-
-### Key findings
-
-- **Date context matters**: Using conversation-era dates instead of today's date improved temporal accuracy by 9pp
-- **Retrieval is the bottleneck**: 98% of LoCoMo's "single_hop" questions require evidence from 2+ sessions, and keyword IDF can't find evidence that uses different vocabulary than the question
-- **All-facts mode works for small conversations**: For conversations under 1,000 facts (~25K tokens), sending everything outperforms selective retrieval
-- **Multi-hop remains hardest**: Even with all facts and Opus, multi-hop is 56.2% — these require cross-topic reasoning that's genuinely difficult
+Scores published for other memory systems use different answer models, judges and judge prompts, and judge prompts alone can move a LoCoMo score by several points, so we do not set them beside these.

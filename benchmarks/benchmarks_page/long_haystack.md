@@ -6,7 +6,7 @@ The leaderboard above uses the oracle corpus, which hands every model only the s
 
 ![Long haystack: accuracy vs average latency](../img/lme_s_efficient_frontier.png)
 
-500 questions per model, run 2026-11-19; Amazon Ergo 1.0 was added 2026-12-01 under the same settings. Retrieval sends a budget of facts per question type, from 15 for single-session-user questions to 110 for multi-session ones, ranked by fusing keyword and POTION embedding ranks. The answer prompt and the Claude Sonnet 5 judge are the same as above. The question type is the benchmark's own label for each question: it picks the budget and, as in the leaderboard above, the answer prompt and the judge's rubric. In the product shmem's question classifier assigns the type, with a coarser default budget table (25 facts for knowledge-update, 85 for temporal, 120 otherwise), so these scores assume the type is known. Claude Opus 5 was re-run as a control against the previous best on this corpus, a 2026-10 run under an earlier prompt and retrieval setup: it scored 94.8% against 94.2% then, a difference within noise.
+500 questions per model, run 2026-12-18 alongside the oracle run, with the same retrieval path, answer prompt and judge. The pipeline sends about 219 facts per question, roughly 218,000 characters or 55,000 tokens, and the largest prompt is about 82,000 tokens, below every provider's long-context price tier. The question type is the benchmark's own label for each question and picks the answer prompt and the judge's rubric, as in the leaderboard above; the pipeline's budget comes from the question text, as in the product.
 
 PLACEHOLDER_S_LEADERBOARD
 
@@ -14,10 +14,12 @@ PLACEHOLDER_S_LEADERBOARD
 
 PLACEHOLDER_S_FRONTIERS
 
-**Claude Fable 5.2 leads at 97.4%**, ahead of Gemini 4 Neon (94.6%) by a margin that holds up on a paired test of the same questions, and it answers in 3.2s. Claude Sonnet 5.5, Claude Opus 5 and Gemini 4 Neon form a second tier within a few questions of each other, but Neon takes 14 seconds per answer.
+**Claude Fable 5.2 leads at 99.2%**, as high as on the oracle corpus, in 4.0s. Claude Sonnet 5.5 follows at 97.0%, and then a pack of six models between 94.0% and 95.2%, led by Kimi K3 and Gemini 4 Carbon.
 
-**The cheaper models lose the most when the haystack is real.** Claude Haiku 5.5 drops from 95.0% on the oracle corpus to 91.6% here, GPT-6 Luna from 93.8% to 89.6%, and GPT-6.1 Terra from 91.8% to 88.8%. Claude Sonnet 5.5 and Claude Fable 5.2 each lose about a point. With fifty to a hundred retrieved facts and distractors among them, the reader has to do more of the work, and the stronger models do it better. If your memory store is large, read this table rather than the one above.
+**Retrieval now finds nearly all the evidence.** Measured without any model, 99.6% of the benchmark's gold evidence turns reach the context through the pipeline, against 96.9% through the direct recall the harness used before. The pipeline gets there by sending more: about 2.4 times the context of the old fixed budgets. That raises input cost per question by the same factor. At $0.10 per million tokens, Claude Haiku 5.5 costs about half a cent per question; Claude Fable 5.2 about 44 cents.
 
-Amazon Ergo 1.0 also loses about a point, from 94.4% to 93.4%, and at $1.00 it joins the cost frontier between Claude Haiku 5.5 and Claude Sonnet 5.5.
+**What is left is the reader.** With the evidence in context, the gap between the oracle and long-haystack scores is the cost of reading through 200-odd facts with distractors among them. The strongest models barely pay it: Claude Fable 5.2 and Claude Sonnet 5.5 score within half a point of their oracle numbers. The cheaper ones pay the most. Claude Haiku 5.5 drops from 95.4% to 92.0%, GPT-6 Luna from 93.6% to 89.2%, Inkling Small from 94.8% to 89.4%, and Gemma 4 31B from 94.2% to 85.0%. If your memory store is large, read this table rather than the one above.
 
-A few answers came back empty and count as wrong: 3 for Claude Fable 5.2, 3 for Gemini 4 Neon, 4 for Gemini 4 Carbon and 1 for Amazon Ergo 1.0.
+**Against the previous long-haystack run**, which used direct recall with per-type budgets, the eleven models in both runs rose by 0.7 points on average, 8 up, 2 down and 1 flat. The gains concentrate at the top: Claude Fable 5.2 +1.8 and Claude Sonnet 5.5 +2.2, both significant on a paired test of the same questions. Claude Haiku 5.5 run both ways on the new code isolates the retrieval change: 90.0% through direct recall, 92.0% through the pipeline.
+
+On cost, Claude Sonnet 5.5 is the step worth noticing: 2.6 points over Gemini Helium for a third more per token.

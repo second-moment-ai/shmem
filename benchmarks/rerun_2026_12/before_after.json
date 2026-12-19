@@ -1,0 +1,840 @@
+{
+  "models": {
+    "claude-fable-5-2": {
+      "oracle": {
+        "after": 98.8,
+        "after_by_type": {
+          "temporal-reasoning": 97.74436090225564,
+          "multi-session": 97.74436090225564,
+          "knowledge-update": 100.0,
+          "single-session-preference": 100.0,
+          "single-session-assistant": 100.0,
+          "single-session-user": 100.0
+        },
+        "after_ctx_chars": 26873.78,
+        "before": 98.4,
+        "before_by_type": {
+          "temporal-reasoning": 98.49624060150376,
+          "multi-session": 97.74436090225564,
+          "knowledge-update": 100.0,
+          "single-session-preference": 90.0,
+          "single-session-assistant": 100.0,
+          "single-session-user": 100.0
+        },
+        "gain": 6,
+        "loss": 4,
+        "p": 0.75390625
+      },
+      "lme_s": {
+        "after": 99.2,
+        "after_by_type": {
+          "single-session-user": 100.0,
+          "multi-session": 98.49624060150376,
+          "single-session-preference": 100.0,
+          "temporal-reasoning": 98.49624060150376,
+          "knowledge-update": 100.0,
+          "single-session-assistant": 100.0
+        },
+        "after_ctx_chars": 217959.222,
+        "before": 97.4,
+        "before_by_type": {
+          "single-session-user": 100.0,
+          "multi-session": 96.2406015037594,
+          "single-session-preference": 93.33333333333333,
+          "temporal-reasoning": 95.48872180451127,
+          "knowledge-update": 100.0,
+          "single-session-assistant": 100.0
+        },
+        "gain": 11,
+        "loss": 2,
+        "p": 0.0224609375
+      }
+    },
+    "claude-opus-5": {
+      "oracle": {
+        "after": 95.0,
+        "after_by_type": {
+          "temporal-reasoning": 93.98496240601504,
+          "multi-session": 93.23308270676692,
+          "knowledge-update": 97.43589743589743,
+          "single-session-preference": 86.66666666666667,
+          "single-session-assistant": 100.0,
+          "single-session-user": 97.14285714285714
+        },
+        "after_ctx_chars": 26873.78,
+        "before": 94.8,
+        "before_by_type": {
+          "temporal-reasoning": 93.23308270676692,
+          "multi-session": 93.23308270676692,
+          "knowledge-update": 94.87179487179488,
+          "single-session-preference": 93.33333333333333,
+          "single-session-assistant": 98.21428571428571,
+          "single-session-user": 98.57142857142857
+        },
+        "gain": 16,
+        "loss": 15,
+        "p": 1.0
+      },
+      "lme_s": {
+        "after": 94.0,
+        "after_by_type": {
+          "single-session-user": 98.57142857142857,
+          "multi-session": 89.47368421052632,
+          "single-session-preference": 86.66666666666667,
+          "temporal-reasoning": 94.73684210526316,
+          "knowledge-update": 94.87179487179488,
+          "single-session-assistant": 100.0
+        },
+        "after_ctx_chars": 217959.222,
+        "before": 94.8,
+        "before_by_type": {
+          "single-session-user": 97.14285714285714,
+          "multi-session": 90.97744360902256,
+          "single-session-preference": 96.66666666666667,
+          "temporal-reasoning": 96.2406015037594,
+          "knowledge-update": 94.87179487179488,
+          "single-session-assistant": 96.42857142857143
+        },
+        "gain": 11,
+        "loss": 15,
+        "p": 0.557197093963623
+      }
+    },
+    "claude-sonnet-5-5": {
+      "oracle": {
+        "after": 97.2,
+        "after_by_type": {
+          "temporal-reasoning": 98.49624060150376,
+          "multi-session": 94.73684210526316,
+          "knowledge-update": 97.43589743589743,
+          "single-session-preference": 96.66666666666667,
+          "single-session-assistant": 100.0,
+          "single-session-user": 97.14285714285714
+        },
+        "after_ctx_chars": 26873.78,
+        "before": 95.8,
+        "before_by_type": {
+          "temporal-reasoning": 97.74436090225564,
+          "multi-session": 95.48872180451127,
+          "knowledge-update": 97.43589743589743,
+          "single-session-preference": 73.33333333333333,
+          "single-session-assistant": 100.0,
+          "single-session-user": 97.14285714285714
+        },
+        "gain": 12,
+        "loss": 5,
+        "p": 0.143463134765625
+      },
+      "lme_s": {
+        "after": 97.0,
+        "after_by_type": {
+          "single-session-user": 100.0,
+          "multi-session": 95.48872180451127,
+          "single-session-preference": 96.66666666666667,
+          "temporal-reasoning": 94.73684210526316,
+          "knowledge-update": 98.71794871794872,
+          "single-session-assistant": 100.0
+        },
+        "after_ctx_chars": 217959.222,
+        "before": 94.8,
+        "before_by_type": {
+          "single-session-user": 100.0,
+          "multi-session": 92.4812030075188,
+          "single-session-preference": 70.0,
+          "temporal-reasoning": 96.99248120300751,
+          "knowledge-update": 97.43589743589743,
+          "single-session-assistant": 98.21428571428571
+        },
+        "gain": 18,
+        "loss": 7,
+        "p": 0.043285250663757324
+      }
+    },
+    "claude-haiku-5-5": {
+      "oracle": {
+        "after": 95.4,
+        "after_by_type": {
+          "temporal-reasoning": 93.98496240601504,
+          "multi-session": 90.97744360902256,
+          "knowledge-update": 100.0,
+          "single-session-preference": 96.66666666666667,
+          "single-session-assistant": 98.21428571428571,
+          "single-session-user": 98.57142857142857
+        },
+        "after_ctx_chars": 26873.78,
+        "before": 95.0,
+        "before_by_type": {
+          "temporal-reasoning": 93.98496240601504,
+          "multi-session": 89.47368421052632,
+          "knowledge-update": 98.71794871794872,
+          "single-session-preference": 100.0,
+          "single-session-assistant": 100.0,
+          "single-session-user": 97.14285714285714
+        },
+        "gain": 10,
+        "loss": 8,
+        "p": 0.8145294189453125
+      },
+      "lme_s": {
+        "after": 92.0,
+        "after_by_type": {
+          "single-session-user": 97.14285714285714,
+          "multi-session": 84.9624060150376,
+          "single-session-preference": 90.0,
+          "temporal-reasoning": 90.22556390977444,
+          "knowledge-update": 97.43589743589743,
+          "single-session-assistant": 100.0
+        },
+        "after_ctx_chars": 217959.222,
+        "before": 91.6,
+        "before_by_type": {
+          "single-session-user": 98.57142857142857,
+          "multi-session": 84.9624060150376,
+          "single-session-preference": 86.66666666666667,
+          "temporal-reasoning": 90.22556390977444,
+          "knowledge-update": 94.87179487179488,
+          "single-session-assistant": 100.0
+        },
+        "gain": 20,
+        "loss": 18,
+        "p": 0.8714146793645341
+      }
+    },
+    "gpt-6.2-astra": {
+      "oracle": {
+        "after": 95.8,
+        "after_by_type": {
+          "temporal-reasoning": 96.2406015037594,
+          "multi-session": 92.4812030075188,
+          "knowledge-update": 94.87179487179488,
+          "single-session-preference": 93.33333333333333,
+          "single-session-assistant": 100.0,
+          "single-session-user": 100.0
+        },
+        "after_ctx_chars": 26873.78
+      },
+      "lme_s": {
+        "after": 93.8,
+        "after_by_type": {
+          "single-session-user": 100.0,
+          "multi-session": 88.7218045112782,
+          "single-session-preference": 93.33333333333333,
+          "temporal-reasoning": 93.98496240601504,
+          "knowledge-update": 92.3076923076923,
+          "single-session-assistant": 100.0
+        },
+        "after_ctx_chars": 217914.666,
+        "before": 92.2,
+        "before_by_type": {
+          "single-session-user": 100.0,
+          "multi-session": 87.96992481203007,
+          "single-session-preference": 73.33333333333333,
+          "temporal-reasoning": 93.23308270676692,
+          "knowledge-update": 93.58974358974359,
+          "single-session-assistant": 98.21428571428571
+        },
+        "gain": 15,
+        "loss": 7,
+        "p": 0.13380050659179688
+      }
+    },
+    "gpt-6.2-sol": {
+      "oracle": {
+        "after": 95.0,
+        "after_by_type": {
+          "temporal-reasoning": 93.23308270676692,
+          "multi-session": 92.4812030075188,
+          "knowledge-update": 97.43589743589743,
+          "single-session-preference": 93.33333333333333,
+          "single-session-assistant": 100.0,
+          "single-session-user": 97.14285714285714
+        },
+        "after_ctx_chars": 26873.78
+      },
+      "lme_s": {
+        "after": 93.0,
+        "after_by_type": {
+          "single-session-user": 98.57142857142857,
+          "multi-session": 87.21804511278195,
+          "single-session-preference": 96.66666666666667,
+          "temporal-reasoning": 90.97744360902256,
+          "knowledge-update": 94.87179487179488,
+          "single-session-assistant": 100.0
+        },
+        "after_ctx_chars": 217914.666,
+        "before": 92.2,
+        "before_by_type": {
+          "single-session-user": 98.57142857142857,
+          "multi-session": 85.71428571428571,
+          "single-session-preference": 83.33333333333333,
+          "temporal-reasoning": 92.4812030075188,
+          "knowledge-update": 96.15384615384616,
+          "single-session-assistant": 98.21428571428571
+        },
+        "gain": 15,
+        "loss": 11,
+        "p": 0.557197093963623
+      }
+    },
+    "gpt-6.1-terra": {
+      "oracle": {
+        "after": 92.4,
+        "after_by_type": {
+          "temporal-reasoning": 89.47368421052632,
+          "multi-session": 86.46616541353383,
+          "knowledge-update": 94.87179487179488,
+          "single-session-preference": 93.33333333333333,
+          "single-session-assistant": 100.0,
+          "single-session-user": 100.0
+        },
+        "after_ctx_chars": 26873.78,
+        "before": 91.8,
+        "before_by_type": {
+          "temporal-reasoning": 92.4812030075188,
+          "multi-session": 83.45864661654136,
+          "knowledge-update": 96.15384615384616,
+          "single-session-preference": 86.66666666666667,
+          "single-session-assistant": 98.21428571428571,
+          "single-session-user": 98.57142857142857
+        },
+        "gain": 15,
+        "loss": 12,
+        "p": 0.7011080384254456
+      },
+      "lme_s": {
+        "after": 89.4,
+        "after_by_type": {
+          "single-session-user": 100.0,
+          "multi-session": 79.69924812030075,
+          "single-session-preference": 96.66666666666667,
+          "temporal-reasoning": 84.9624060150376,
+          "knowledge-update": 93.58974358974359,
+          "single-session-assistant": 100.0
+        },
+        "after_ctx_chars": 217914.666,
+        "before": 88.8,
+        "before_by_type": {
+          "single-session-user": 98.57142857142857,
+          "multi-session": 77.44360902255639,
+          "single-session-preference": 90.0,
+          "temporal-reasoning": 87.96992481203007,
+          "knowledge-update": 93.58974358974359,
+          "single-session-assistant": 98.21428571428571
+        },
+        "gain": 21,
+        "loss": 18,
+        "p": 0.7492586247608415
+      }
+    },
+    "gpt-6-luna": {
+      "oracle": {
+        "after": 93.6,
+        "after_by_type": {
+          "temporal-reasoning": 93.23308270676692,
+          "multi-session": 88.7218045112782,
+          "knowledge-update": 97.43589743589743,
+          "single-session-preference": 83.33333333333333,
+          "single-session-assistant": 100.0,
+          "single-session-user": 98.57142857142857
+        },
+        "after_ctx_chars": 26873.78,
+        "before": 93.8,
+        "before_by_type": {
+          "temporal-reasoning": 95.48872180451127,
+          "multi-session": 86.46616541353383,
+          "knowledge-update": 93.58974358974359,
+          "single-session-preference": 100.0,
+          "single-session-assistant": 98.21428571428571,
+          "single-session-user": 98.57142857142857
+        },
+        "gain": 11,
+        "loss": 12,
+        "p": 1.0
+      },
+      "lme_s": {
+        "after": 89.2,
+        "after_by_type": {
+          "single-session-user": 100.0,
+          "multi-session": 84.21052631578948,
+          "single-session-preference": 90.0,
+          "temporal-reasoning": 80.45112781954887,
+          "knowledge-update": 94.87179487179488,
+          "single-session-assistant": 100.0
+        },
+        "after_ctx_chars": 217914.666,
+        "before": 89.6,
+        "before_by_type": {
+          "single-session-user": 97.14285714285714,
+          "multi-session": 86.46616541353383,
+          "single-session-preference": 80.0,
+          "temporal-reasoning": 84.9624060150376,
+          "knowledge-update": 93.58974358974359,
+          "single-session-assistant": 98.21428571428571
+        },
+        "gain": 19,
+        "loss": 21,
+        "p": 0.8746293123804207
+      }
+    },
+    "gemini-helium": {
+      "oracle": {
+        "after": 96.8,
+        "after_by_type": {
+          "temporal-reasoning": 98.49624060150376,
+          "multi-session": 93.23308270676692,
+          "knowledge-update": 98.71794871794872,
+          "single-session-preference": 90.0,
+          "single-session-assistant": 100.0,
+          "single-session-user": 98.57142857142857
+        },
+        "after_ctx_chars": 26873.78
+      },
+      "lme_s": {
+        "after": 94.4,
+        "after_by_type": {
+          "single-session-user": 95.71428571428571,
+          "multi-session": 89.47368421052632,
+          "single-session-preference": 83.33333333333333,
+          "temporal-reasoning": 96.99248120300751,
+          "knowledge-update": 97.43589743589743,
+          "single-session-assistant": 100.0
+        },
+        "after_ctx_chars": 217913.32
+      }
+    },
+    "gemini-4-neon": {
+      "oracle": {
+        "after": 96.6,
+        "after_by_type": {
+          "temporal-reasoning": 97.74436090225564,
+          "multi-session": 93.98496240601504,
+          "knowledge-update": 98.71794871794872,
+          "single-session-preference": 93.33333333333333,
+          "single-session-assistant": 100.0,
+          "single-session-user": 95.71428571428571
+        },
+        "after_ctx_chars": 26873.78,
+        "before": 96.4,
+        "before_by_type": {
+          "temporal-reasoning": 96.99248120300751,
+          "multi-session": 93.98496240601504,
+          "knowledge-update": 100.0,
+          "single-session-preference": 86.66666666666667,
+          "single-session-assistant": 98.21428571428571,
+          "single-session-user": 98.57142857142857
+        },
+        "gain": 8,
+        "loss": 7,
+        "p": 1.0
+      },
+      "lme_s": {
+        "after": 94.6,
+        "after_by_type": {
+          "single-session-user": 94.28571428571429,
+          "multi-session": 90.97744360902256,
+          "single-session-preference": 96.66666666666667,
+          "temporal-reasoning": 93.23308270676692,
+          "knowledge-update": 98.71794871794872,
+          "single-session-assistant": 100.0
+        },
+        "after_ctx_chars": 217913.32,
+        "before": 94.6,
+        "before_by_type": {
+          "single-session-user": 92.85714285714286,
+          "multi-session": 93.23308270676692,
+          "single-session-preference": 76.66666666666667,
+          "temporal-reasoning": 96.99248120300751,
+          "knowledge-update": 98.71794871794872,
+          "single-session-assistant": 98.21428571428571
+        },
+        "gain": 12,
+        "loss": 12,
+        "p": 1.0
+      }
+    },
+    "gemini-4-carbon": {
+      "oracle": {
+        "after": 95.8,
+        "after_by_type": {
+          "temporal-reasoning": 96.99248120300751,
+          "multi-session": 90.22556390977444,
+          "knowledge-update": 100.0,
+          "single-session-preference": 96.66666666666667,
+          "single-session-assistant": 100.0,
+          "single-session-user": 95.71428571428571
+        },
+        "after_ctx_chars": 26873.78,
+        "before": 95.6,
+        "before_by_type": {
+          "temporal-reasoning": 98.49624060150376,
+          "multi-session": 91.72932330827068,
+          "knowledge-update": 100.0,
+          "single-session-preference": 80.0,
+          "single-session-assistant": 98.21428571428571,
+          "single-session-user": 97.14285714285714
+        },
+        "gain": 7,
+        "loss": 6,
+        "p": 1.0
+      },
+      "lme_s": {
+        "after": 95.0,
+        "after_by_type": {
+          "single-session-user": 94.28571428571429,
+          "multi-session": 90.22556390977444,
+          "single-session-preference": 90.0,
+          "temporal-reasoning": 96.99248120300751,
+          "knowledge-update": 100.0,
+          "single-session-assistant": 98.21428571428571
+        },
+        "after_ctx_chars": 217913.32,
+        "before": 93.6,
+        "before_by_type": {
+          "single-session-user": 95.71428571428571,
+          "multi-session": 87.21804511278195,
+          "single-session-preference": 80.0,
+          "temporal-reasoning": 96.99248120300751,
+          "knowledge-update": 98.71794871794872,
+          "single-session-assistant": 98.21428571428571
+        },
+        "gain": 14,
+        "loss": 7,
+        "p": 0.18924713134765625
+      }
+    },
+    "amazon-ergo-1.0": {
+      "oracle": {
+        "after": 96.0,
+        "after_by_type": {
+          "temporal-reasoning": 96.99248120300751,
+          "multi-session": 92.4812030075188,
+          "knowledge-update": 96.15384615384616,
+          "single-session-preference": 93.33333333333333,
+          "single-session-assistant": 98.21428571428571,
+          "single-session-user": 100.0
+        },
+        "after_ctx_chars": 26873.78,
+        "before": 94.4,
+        "before_by_type": {
+          "temporal-reasoning": 94.73684210526316,
+          "multi-session": 91.72932330827068,
+          "knowledge-update": 94.87179487179488,
+          "single-session-preference": 83.33333333333333,
+          "single-session-assistant": 98.21428571428571,
+          "single-session-user": 100.0
+        },
+        "gain": 13,
+        "loss": 5,
+        "p": 0.09625244140625
+      },
+      "lme_s": {
+        "after": 93.6,
+        "after_by_type": {
+          "single-session-user": 100.0,
+          "multi-session": 87.96992481203007,
+          "single-session-preference": 96.66666666666667,
+          "temporal-reasoning": 92.4812030075188,
+          "knowledge-update": 94.87179487179488,
+          "single-session-assistant": 98.21428571428571
+        },
+        "after_ctx_chars": 217975.004,
+        "before": 93.4,
+        "before_by_type": {
+          "single-session-user": 100.0,
+          "multi-session": 87.96992481203007,
+          "single-session-preference": 93.33333333333333,
+          "temporal-reasoning": 94.73684210526316,
+          "knowledge-update": 92.3076923076923,
+          "single-session-assistant": 96.42857142857143
+        },
+        "gain": 14,
+        "loss": 13,
+        "p": 1.0
+      }
+    },
+    "gemma-4-31b": {
+      "oracle": {
+        "after": 94.2,
+        "after_by_type": {
+          "temporal-reasoning": 94.73684210526316,
+          "multi-session": 87.21804511278195,
+          "knowledge-update": 96.15384615384616,
+          "single-session-preference": 96.66666666666667,
+          "single-session-assistant": 98.21428571428571,
+          "single-session-user": 100.0
+        },
+        "after_ctx_chars": 26873.78,
+        "before": 92.4,
+        "before_by_type": {
+          "temporal-reasoning": 93.23308270676692,
+          "multi-session": 86.46616541353383,
+          "knowledge-update": 93.58974358974359,
+          "single-session-preference": 90.0,
+          "single-session-assistant": 96.42857142857143,
+          "single-session-user": 98.57142857142857
+        },
+        "gain": 17,
+        "loss": 8,
+        "p": 0.10775214433670044
+      },
+      "lme_s": {
+        "after": 85.0,
+        "after_by_type": {
+          "single-session-user": 100.0,
+          "multi-session": 83.45864661654136,
+          "single-session-preference": 86.66666666666667,
+          "temporal-reasoning": 71.42857142857143,
+          "knowledge-update": 87.17948717948718,
+          "single-session-assistant": 98.21428571428571
+        },
+        "after_ctx_chars": 217906.706
+      }
+    },
+    "glm-5.3-flash": {
+      "oracle": {
+        "after": 96.0,
+        "after_by_type": {
+          "temporal-reasoning": 96.2406015037594,
+          "multi-session": 90.22556390977444,
+          "knowledge-update": 98.71794871794872,
+          "single-session-preference": 96.66666666666667,
+          "single-session-assistant": 100.0,
+          "single-session-user": 100.0
+        },
+        "after_ctx_chars": 26873.78,
+        "before": 94.4,
+        "before_by_type": {
+          "temporal-reasoning": 93.98496240601504,
+          "multi-session": 91.72932330827068,
+          "knowledge-update": 97.43589743589743,
+          "single-session-preference": 86.66666666666667,
+          "single-session-assistant": 98.21428571428571,
+          "single-session-user": 97.14285714285714
+        },
+        "gain": 18,
+        "loss": 10,
+        "p": 0.1849333420395851
+      },
+      "lme_s": {
+        "after": 93.0,
+        "after_by_type": {
+          "single-session-user": 98.57142857142857,
+          "multi-session": 88.7218045112782,
+          "single-session-preference": 96.66666666666667,
+          "temporal-reasoning": 90.97744360902256,
+          "knowledge-update": 93.58974358974359,
+          "single-session-assistant": 98.21428571428571
+        },
+        "after_ctx_chars": 217961.552
+      }
+    },
+    "inkling-small": {
+      "oracle": {
+        "after": 94.8,
+        "after_by_type": {
+          "temporal-reasoning": 96.2406015037594,
+          "multi-session": 90.97744360902256,
+          "knowledge-update": 92.3076923076923,
+          "single-session-preference": 90.0,
+          "single-session-assistant": 100.0,
+          "single-session-user": 100.0
+        },
+        "after_ctx_chars": 26873.78,
+        "before": 94.0,
+        "before_by_type": {
+          "temporal-reasoning": 96.99248120300751,
+          "multi-session": 90.22556390977444,
+          "knowledge-update": 92.3076923076923,
+          "single-session-preference": 80.0,
+          "single-session-assistant": 100.0,
+          "single-session-user": 98.57142857142857
+        },
+        "gain": 18,
+        "loss": 14,
+        "p": 0.5966148958541453
+      },
+      "lme_s": {
+        "after": 89.4,
+        "after_by_type": {
+          "single-session-user": 100.0,
+          "multi-session": 84.9624060150376,
+          "single-session-preference": 93.33333333333333,
+          "temporal-reasoning": 83.45864661654136,
+          "knowledge-update": 89.74358974358974,
+          "single-session-assistant": 98.21428571428571
+        },
+        "after_ctx_chars": 217979.756
+      }
+    },
+    "kimi-k3": {
+      "oracle": {
+        "after": 96.6,
+        "after_by_type": {
+          "temporal-reasoning": 96.99248120300751,
+          "multi-session": 92.4812030075188,
+          "knowledge-update": 96.15384615384616,
+          "single-session-preference": 100.0,
+          "single-session-assistant": 100.0,
+          "single-session-user": 100.0
+        },
+        "after_ctx_chars": 26873.78,
+        "before": 93.8,
+        "before_by_type": {
+          "temporal-reasoning": 93.23308270676692,
+          "multi-session": 90.22556390977444,
+          "knowledge-update": 94.87179487179488,
+          "single-session-preference": 83.33333333333333,
+          "single-session-assistant": 100.0,
+          "single-session-user": 100.0
+        },
+        "gain": 18,
+        "loss": 4,
+        "p": 0.004343509674072266
+      },
+      "lme_s": {
+        "after": 95.2,
+        "after_by_type": {
+          "single-session-user": 100.0,
+          "multi-session": 90.22556390977444,
+          "single-session-preference": 96.66666666666667,
+          "temporal-reasoning": 95.48872180451127,
+          "knowledge-update": 94.87179487179488,
+          "single-session-assistant": 100.0
+        },
+        "after_ctx_chars": 217931.448
+      }
+    },
+    "deepseek-v4-pro": {
+      "oracle": {
+        "after": 94.8,
+        "after_by_type": {
+          "temporal-reasoning": 95.48872180451127,
+          "multi-session": 90.97744360902256,
+          "knowledge-update": 96.15384615384616,
+          "single-session-preference": 83.33333333333333,
+          "single-session-assistant": 100.0,
+          "single-session-user": 100.0
+        },
+        "after_ctx_chars": 26873.78,
+        "before": 91.6,
+        "before_by_type": {
+          "temporal-reasoning": 90.22556390977444,
+          "multi-session": 87.96992481203007,
+          "knowledge-update": 88.46153846153847,
+          "single-session-preference": 90.0,
+          "single-session-assistant": 100.0,
+          "single-session-user": 98.57142857142857
+        },
+        "gain": 27,
+        "loss": 11,
+        "p": 0.013852965261321515
+      },
+      "lme_s": {
+        "after": 92.0,
+        "after_by_type": {
+          "single-session-user": 100.0,
+          "multi-session": 87.96992481203007,
+          "single-session-preference": 86.66666666666667,
+          "temporal-reasoning": 88.7218045112782,
+          "knowledge-update": 93.58974358974359,
+          "single-session-assistant": 100.0
+        },
+        "after_ctx_chars": 217948.742
+      }
+    },
+    "qwen3.8-max": {
+      "oracle": {
+        "after": 96.6,
+        "after_by_type": {
+          "temporal-reasoning": 95.48872180451127,
+          "multi-session": 93.98496240601504,
+          "knowledge-update": 97.43589743589743,
+          "single-session-preference": 96.66666666666667,
+          "single-session-assistant": 100.0,
+          "single-session-user": 100.0
+        },
+        "after_ctx_chars": 26873.78,
+        "before": 92.0,
+        "before_by_type": {
+          "temporal-reasoning": 91.72932330827068,
+          "multi-session": 87.21804511278195,
+          "knowledge-update": 91.02564102564102,
+          "single-session-preference": 93.33333333333333,
+          "single-session-assistant": 100.0,
+          "single-session-user": 95.71428571428571
+        },
+        "gain": 26,
+        "loss": 3,
+        "p": 1.5236437320709229e-05
+      },
+      "lme_s": {
+        "after": 94.4,
+        "after_by_type": {
+          "single-session-user": 100.0,
+          "multi-session": 91.72932330827068,
+          "single-session-preference": 90.0,
+          "temporal-reasoning": 91.72932330827068,
+          "knowledge-update": 96.15384615384616,
+          "single-session-assistant": 100.0
+        },
+        "after_ctx_chars": 217944.644
+      }
+    }
+  },
+  "controls": {
+    "oracle": {
+      "before": 95.0,
+      "control": 95.8,
+      "after": 95.4,
+      "control_ctx_chars": 26924.534,
+      "after_ctx_chars": 26873.78,
+      "non_retrieval": {
+        "delta": 0.7999999999999972,
+        "gain": 11,
+        "loss": 7,
+        "p": 0.480682373046875
+      },
+      "retrieval": {
+        "delta": -0.3999999999999915,
+        "gain": 8,
+        "loss": 10,
+        "p": 0.8145294189453125
+      }
+    },
+    "lme_s": {
+      "before": 91.6,
+      "control": 90.0,
+      "after": 92.0,
+      "control_ctx_chars": 90441.19,
+      "after_ctx_chars": 217959.222,
+      "non_retrieval": {
+        "delta": -1.5999999999999943,
+        "gain": 15,
+        "loss": 23,
+        "p": 0.2558750795433298
+      },
+      "retrieval": {
+        "delta": 2.0,
+        "gain": 22,
+        "loss": 12,
+        "p": 0.12144948495551944
+      }
+    }
+  },
+  "summary": {
+    "oracle": {
+      "n": 15,
+      "mean_delta": 1.3066666666666653,
+      "up": 14,
+      "down": 1,
+      "p": 0.0009765625
+    },
+    "lme_s": {
+      "n": 11,
+      "mean_delta": 0.7090909090909101,
+      "up": 8,
+      "down": 2,
+      "p": 0.109375
+    }
+  }
+}

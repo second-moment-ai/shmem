@@ -204,7 +204,16 @@ func evaluateRetrieval(memDB *db.MemoryDB, item longMemEvalItem, maxFacts int) (
 	}
 
 	start := time.Now()
-	recallResult, err := memDB.Recall(item.Question, effectiveMax, 0)
+	var recallResult types.RecallResult
+	var err error
+	switch retrievalMode() {
+	case retrievalPipeline:
+		recallResult, err = pipelineRecall(memDB, item, effectiveMax, false)
+	case retrievalPipelineOwnBudget:
+		recallResult, err = pipelineRecall(memDB, item, effectiveMax, true)
+	default:
+		recallResult, err = memDB.Recall(item.Question, effectiveMax, 0)
+	}
 	latencyMs := float64(time.Since(start).Microseconds()) / 1000.0
 
 	if err != nil {
@@ -977,4 +986,97 @@ func printRetrievalResults(t *testing.T, items []longMemEvalItem, resultsByType 
 	t.Logf("Avg latency:  %.1fms", overallLatency/float64(overallCount))
 	t.Logf("Avg build:    %.1fms", overallBuild/float64(overallCount))
 	t.Logf("Total time:   %.1fs", totalTime.Seconds())
+}
+
+// SHMEM_BENCH_RETRIEVAL picks how the harness gets each question's facts.
+// Only retrieval changes between modes: the answer prompt, the answering
+// model and the judge are the same.
+//
+//	direct (default)     db.Recall at the harness's budget: the fixed path
+//	                     every published number before 2026-12 used.
+//	pipeline             qa.Pipeline.Ask at the harness's budget, so its
+//	                     ranking stages are the only difference from direct.
+//	pipeline-own-budget  qa.Pipeline.Ask routing its own budget from the
+//	                     question's shape, as `shmem ask` does.
+//
+// The mode is recorded in every result file, and a run will not resume
+// across a mode change (see checkResumeRetrieval).
+const (
+	retrievalEnv               = "SHMEM_BENCH_RETRIEVAL"
+	retrievalDirect            = "direct"
+	retrievalPipeline          = "pipeline"
+	retrievalPipelineOwnBudget = "pipeline-own-budget"
+)
+
+// retrievalMode returns the mode SHMEM_BENCH_RETRIEVAL names. TestMain has
+// already refused an unknown value, so anything else here is direct.
+func retrievalMode() string {
+	switch m := os.Getenv(retrievalEnv); m {
+	case retrievalPipeline, retrievalPipelineOwnBudget:
+		return m
+	}
+	return retrievalDirect
+}
+
+// validRetrievalMode reports whether v names a mode ("" is direct).
+func validRetrievalMode(v string) bool {
+	switch v {
+	case "", retrievalDirect, retrievalPipeline, retrievalPipelineOwnBudget:
+		return true
+	}
+	return false
+}
+
+// pipelineRecall gets a question's facts the way the product does: through
+// qa.Pipeline.Ask and its model-free ranking stages (rerank, fold repeats,
+// identifier and session links). With ownBudget false it asks for exactly
+// maxFacts, the harness's budget; with ownBudget true the pipeline routes
+// the budget itself. A stub LLM answers; the harness reads only which facts
+// reached the context, in order, and answers with its own prompt.
+//
+// One difference from the product remains: Pipeline.Ask cuts each fact to
+// its size limit (SHMEM_QA_SIZE_LIMIT) when it builds its own context, and
+// the harness formats the facts itself, whole. LongMemEval turns rarely
+// reach the limit.
+func pipelineRecall(memDB *db.MemoryDB, item longMemEvalItem, maxFacts int, ownBudget bool) (types.RecallResult, error) {
+	return pipelineFacts(memDB, item.Question, parseLMEDate(item.QuestionDate), maxFacts, ownBudget)
+}
+
+// pipelineFacts asks question through qa.Pipeline.Ask with a stub answer
+// model and returns the facts it would put in the prompt, in its order.
+// With ownBudget the pipeline picks the budget from the question, as
+// `shmem ask` does; otherwise maxFacts is the budget. now is the date the
+// question is asked on, for the pipeline's recency and date handling.
+func pipelineFacts(memDB *db.MemoryDB, question string, now time.Time, maxFacts int, ownBudget bool) (types.RecallResult, error) {
+	p, err := qa.NewPipeline(memDB, stubAnswerLLM{llm.NewMockLLM()})
+	if err != nil {
+		return types.RecallResult{}, err
+	}
+	if ownBudget {
+		maxFacts = 0
+	}
+	res, err := p.Ask(question, maxFacts, nil, qa.AskOptions{
+		Now: now, MaxFactsExplicit: !ownBudget, SkipTrimWarning: true,
+	})
+	if err != nil {
+		return types.RecallResult{}, err
+	}
+	out := types.RecallResult{Facts: make([]types.Fact, 0, len(res.FactIDs))}
+	for _, id := range res.FactIDs {
+		f, err := memDB.Get(types.FactID(id))
+		if err != nil || f == nil {
+			return out, fmt.Errorf("fact %s from the pipeline: %v", id, err)
+		}
+		out.Facts = append(out.Facts, *f)
+	}
+	return out, nil
+}
+
+// contextSize measures the fact context an answer prompt carries, as
+// answerQuestion formats it: the number of facts and its length in
+// characters. The context is nearly all of the prompt, so the characters
+// track input cost per question (roughly four to a token) without needing
+// token counts from every provider.
+func contextSize(facts []types.Fact) (int, int) {
+	return len(facts), len(qa.FormatContext(facts, 0))
 }
