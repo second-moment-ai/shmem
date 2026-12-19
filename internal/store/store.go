@@ -445,7 +445,7 @@ func openStore(dir string) (*FactStore, error) {
 	// continuing would produce confusing errors later.
 	pace := &openPace{}
 	if !readOnly {
-		if err := createTables(db, pace); err != nil {
+		if err := migrateSchema(db, onDiskVersion, pace); err != nil {
 			if !isReadOnlyErr(err) {
 				db.Close()
 				return nil, fmt.Errorf("create tables: %w", err)
@@ -454,28 +454,9 @@ func openStore(dir string) (*FactStore, error) {
 		}
 	}
 
-	// Version-gated data migrations: run once, on the open that moves a
-	// store across the version, never again (they scan whole tables, so
-	// running them on every open would cost every read).
-	if !readOnly && onDiskVersion < 2 {
-		if err := migrateMemberships(db); err != nil {
-			if !isReadOnlyErr(err) {
-				db.Close()
-				return nil, err
-			}
-			readOnly = true
-		}
-	}
-	if !readOnly && onDiskVersion < 3 {
-		if err := migrateRedundantBareMemberships(db); err != nil {
-			if !isReadOnlyErr(err) {
-				db.Close()
-				return nil, err
-			}
-			readOnly = true
-		}
-	}
-
+	// migrateSchema stamps a store it upgraded as soon as its steps are
+	// recorded (applySchemaSteps); this covers the rest.
+	//
 	// Stamp the schema version after a successful upgrade, so an OLDER
 	// shmem refuses this database (see the guard above) instead of
 	// migrating it into an inconsistent shape. Only when it actually
@@ -539,10 +520,11 @@ func openStore(dir string) (*FactStore, error) {
 	}, nil
 }
 
-// createTables creates and migrates the schema. It sets *p to the open's
-// pace once the paced steps start, so the open's later paced work
-// (catchUpUptake) draws on the same budget.
-func createTables(db *sql.DB, p *openPace) error {
+// createTables is the schema as it stood when numbered steps began (see
+// schemaSteps). It runs once per store and is frozen: a schema change
+// after it is a new step, since a store already past this one never runs
+// it again. TestBaselineSchemaFrozen fails when it changes.
+func createTables(db *sql.DB) error {
 	_, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS facts (
 			id         TEXT PRIMARY KEY,
@@ -638,6 +620,24 @@ func createTables(db *sql.DB, p *openPace) error {
 	if err := migrateFactArrivals(db); err != nil {
 		return err
 	}
+	if err := migrateRankIndex(db); err != nil {
+		return err
+	}
+	if err := migrateEmbeddings(db); err != nil {
+		return err
+	}
+	return migrateVecModels(db)
+}
+
+// openTasks is the schema work every open checks: additions that retry on
+// a later open when they fail, backfills paced across opens, and the log
+// prune. Each probes first, so a store with nothing pending only reads.
+// It sets *p to the open's pace once the paced steps start, so the open's
+// later paced work (catchUpUptake) draws on the same budget.
+func openTasks(db *sql.DB, p *openPace) error {
+	if err := ensureReadIndexes(db); err != nil {
+		return err
+	}
 	// One budget for every paced step below (see openBudget).
 	*p = *newOpenPace()
 	if err := migrateFactSession(db, p); err != nil {
@@ -655,16 +655,7 @@ func createTables(db *sql.DB, p *openPace) error {
 	if err := migrateUsageLog(db); err != nil {
 		return err
 	}
-	if err := pruneLogs(db, p); err != nil {
-		return err
-	}
-	if err := migrateRankIndex(db); err != nil {
-		return err
-	}
-	if err := migrateEmbeddings(db); err != nil {
-		return err
-	}
-	return migrateVecModels(db)
+	return pruneLogs(db, p)
 }
 
 // migrateFactTimes creates fact_times, each fact's timestamp as UTC
@@ -958,6 +949,29 @@ func readIndexMissing(db *sql.DB) (bool, error) {
 		return false, fmt.Errorf("probe %s: %w", readIndex, err)
 	}
 	return n == 0, nil
+}
+
+// ensureReadIndexes creates the indexes on the read label's keys in a
+// store that lacks one. The baseline makes both, but a store whose
+// baseline ran before the label moved to its current key (a development
+// build's) has only the earlier one, and the baseline never runs again.
+// It probes first, so a store that has both only reads.
+func ensureReadIndexes(db *sql.DB) error {
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN (?, ?)`,
+		readIndex, oldReadIndex).Scan(&n); err != nil {
+		return fmt.Errorf("probe read indexes: %w", err)
+	}
+	if n == 2 {
+		return nil
+	}
+	_, err := db.Exec(`
+		CREATE INDEX IF NOT EXISTS ` + readIndex + ` ON facts(` + types.MetaKeyExpr("metadata", readfact.Key) + `);
+		CREATE INDEX IF NOT EXISTS ` + oldReadIndex + ` ON facts(` + types.MetaKeyExpr("metadata", oldReadKey) + `);`)
+	if err != nil {
+		return fmt.Errorf("create read indexes: %w", err)
+	}
+	return nil
 }
 
 // PreCut returns the exclusion a search should apply before its top-N cut
