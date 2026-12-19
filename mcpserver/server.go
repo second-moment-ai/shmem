@@ -826,6 +826,7 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 			meta["caller_agent"] = identity.Agent
 		}
 	}
+	authorAgent := adoptAuthorAgent(meta)
 
 	projectTag, err := writeProjectTag(scope)
 	if err != nil {
@@ -863,6 +864,7 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 		// branch is only reached for hosted-sync replays.
 		if dedupKey != "" {
 			if existing, qErr := memDB.Store.FindByDedupKey(dedupKey); qErr == nil && existing != nil {
+				relabelReplay(memDB.Store, existing, authorAgent, identity.User)
 				result = fmt.Sprintf("Memory already stored (id=%s, dedup_key=%s).", existing.ID, dedupKey)
 				return nil
 			}
@@ -878,6 +880,7 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 				if scope.CrossUser && existing.OwnerUser != scope.User {
 					return fmt.Errorf("%w: fact id %s can't be written here", permissions.ErrPermissionDenied, id)
 				}
+				relabelReplay(memDB.Store, existing, authorAgent, identity.User)
 				result = fmt.Sprintf("Memory already stored (id=%s).", existing.ID)
 				return nil
 			}
@@ -923,6 +926,38 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 		drainSoon()
 	}
 	return result, err
+}
+
+// adoptAuthorAgent labels a replicated write with the agent that captured
+// it. A device syncs captures from several agents through one key, so the
+// key's agent, stamped just before, would relabel them all. The stamp only
+// survives on sync's replicate paths (types.CheckClientMeta drops it from an
+// agent's own write), and the agent label gates no access.
+//
+// It returns the adopted agent, or "" when the write carried none.
+func adoptAuthorAgent(meta map[string]string) string {
+	a, ok := meta[types.AuthorAgentKey]
+	if !ok {
+		return ""
+	}
+	delete(meta, types.AuthorAgentKey)
+	if a != "" {
+		meta["caller_agent"] = a
+	}
+	return a
+}
+
+// relabelReplay repairs the agent label of a fact a sync push replays.
+// Pushes from before author_agent existed stored every capture under the
+// pushing key's agent; replaying them (shmem push --all) with the stamp
+// fixes the label. Only the writing account's own fact is relabeled.
+func relabelReplay(st *store.FactStore, existing *types.Fact, agent, user string) {
+	if agent == "" || existing.CallerAgent == agent || existing.CallerUser != user {
+		return
+	}
+	if _, err := st.SetCallerAgent(existing.ID, agent); err != nil {
+		log.Printf("relabel %s: %v", existing.ID, err)
+	}
 }
 
 // BatchAddInput is the request schema for the `add_memory_batch` and
@@ -1050,6 +1085,7 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 			in.DedupKey = writerDedupKey(scope, in.DedupKey)
 			if in.DedupKey != "" {
 				if existing, qErr := memDB.Store.FindByDedupKey(in.DedupKey); qErr == nil && existing != nil {
+					relabelReplay(memDB.Store, existing, in.Metadata[types.AuthorAgentKey], identity.User)
 					out.Deduped++
 					continue
 				}
@@ -1073,6 +1109,7 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 					continue
 				}
 				if existing, qErr := memDB.Store.Get(types.FactID(in.ID)); qErr == nil && existing != nil {
+					relabelReplay(memDB.Store, existing, in.Metadata[types.AuthorAgentKey], identity.User)
 					out.Deduped++
 					continue
 				}
@@ -1103,6 +1140,7 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 					meta["caller_agent"] = identity.Agent
 				}
 			}
+			adoptAuthorAgent(meta)
 			fact := types.Fact{
 				ID:          id,
 				Content:     content,

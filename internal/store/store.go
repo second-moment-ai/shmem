@@ -2859,6 +2859,27 @@ func (s *FactStore) RenameOwner(from, to string) (renamed, skipped int, err erro
 	return int(rows), skipped, nil
 }
 
+// SetCallerAgent relabels fact id with the agent that captured it, in the
+// caller_agent column and its metadata, when the label differs. A sync
+// replay uses it to repair facts an earlier push left under the pushing
+// key's agent. Reports whether the fact changed.
+func (s *FactStore) SetCallerAgent(id types.FactID, agent string) (bool, error) {
+	if agent == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result, err := s.db.Exec(`UPDATE facts SET caller_agent = ?1,
+		metadata = CASE WHEN json_valid(metadata) THEN json_set(metadata, '$.caller_agent', ?1)
+			ELSE json_object('caller_agent', ?1) END
+		WHERE id = ?2 AND caller_agent IS NOT ?1`, agent, string(id))
+	if err != nil {
+		return false, fmt.Errorf("set caller agent: %w", err)
+	}
+	rows, _ := result.RowsAffected()
+	return rows > 0, nil
+}
+
 // FactsByDay returns daily fact counts for the last N days, leaving out
 // share events, optionally scoped to a project. Pass project="" for the
 // whole store.

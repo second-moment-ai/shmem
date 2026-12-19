@@ -257,7 +257,8 @@ func (r *RemoteMemoryDB) Insert(content string, source types.Source, ts time.Tim
 	if id, ok := metadata["id"]; ok && id != "" {
 		args["id"] = id
 	}
-	if cleaned := withAuthorStamp(cleanClientMetadata(metadata), metadata["caller_user"]); len(cleaned) > 0 {
+	cleaned := withAuthorStamp(cleanClientMetadata(metadata), metadata["caller_user"])
+	if cleaned = withAuthorAgent(cleaned, metadata["caller_agent"]); len(cleaned) > 0 {
 		args["metadata"] = cleaned
 	}
 
@@ -536,7 +537,12 @@ func batchEntry(f types.Fact) map[string]any {
 	if callerUser == "" {
 		callerUser = f.Metadata["caller_user"]
 	}
-	if m := withAuthorStamp(cleanClientMetadata(f.Metadata), callerUser); len(m) > 0 {
+	callerAgent := f.CallerAgent
+	if callerAgent == "" {
+		callerAgent = f.Metadata["caller_agent"]
+	}
+	m := withAuthorStamp(cleanClientMetadata(f.Metadata), callerUser)
+	if m = withAuthorAgent(m, callerAgent); len(m) > 0 {
 		entry["metadata"] = m
 	}
 	return entry
