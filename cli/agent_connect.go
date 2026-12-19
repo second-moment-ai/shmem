@@ -39,6 +39,26 @@ type agentsSeenFile struct {
 	// suggested, never wired unasked. Files from before this field get
 	// legacyKnownHosts.
 	Hosts []string `json:"hosts,omitempty"`
+	// Notices are lines for a person that a run with nobody to tell (a
+	// hook's) found; the next run that has someone prints and clears them.
+	Notices []string `json:"notices,omitempty"`
+}
+
+// notify queues a line for the user. deliverNotices prints the queue.
+func (f *agentsSeenFile) notify(line string) {
+	f.Notices = append(f.Notices, line)
+}
+
+// deliverNotices prints queued notices to out and clears them, unless out
+// is io.Discard: a hook's run keeps them for the next run a person sees.
+func (f *agentsSeenFile) deliverNotices(out io.Writer) {
+	if out == io.Discard || len(f.Notices) == 0 {
+		return
+	}
+	for _, line := range f.Notices {
+		fmt.Fprintln(out, line)
+	}
+	f.Notices = nil
 }
 
 // legacyKnownHosts are the agents shmem could wire before agents.json
@@ -170,7 +190,9 @@ func freshAgents(f agentsSeenFile) []installHost {
 // recorded as seen only once it's wired, so a failure is retried (and
 // reported) on the next run. A machine shmem has never recorded (set up
 // before this existed) is only recorded: the agents on it were already
-// there, wired or not by the user's choice.
+// there, wired or not by the user's choice; each one that isn't wired is
+// mentioned once, so a missing capture doesn't go unnoticed. Notices found
+// by a hook's run (out is io.Discard) wait for the next run a person sees.
 func connectNewAgents(out io.Writer) {
 	unlock := lockAgentsSeen()
 	if unlock == nil {
@@ -181,13 +203,22 @@ func connectNewAgents(out io.Writer) {
 	f, known := loadAgentsSeen()
 	now := time.Now().UTC()
 	if !known {
+		wired := map[string]bool{}
+		for _, name := range detectConfiguredHosts() {
+			wired[name] = true
+		}
 		for _, h := range installHosts() {
-			if h.present() {
-				f.Seen[h.name] = now
+			if !h.present() {
+				continue
+			}
+			f.Seen[h.name] = now
+			if !wired[h.name] {
+				f.notify(unwiredNotice(h))
 			}
 		}
 		f.CheckedAt = now
 		f.Hosts = installHostNames()
+		f.deliverNotices(out)
 		saveAgentsSeen(f)
 		return
 	}
@@ -200,9 +231,10 @@ func connectNewAgents(out io.Writer) {
 		}
 		if _, seen := f.Seen[h.name]; !seen && h.present() {
 			f.Seen[h.name] = now
-			fmt.Fprintf(out, "shmem: %s is now supported. To save its sessions to memory: shmem install --for %s\n", h.label, h.name)
+			f.notify(fmt.Sprintf("shmem: %s is now supported. To save its sessions to memory: shmem install --for %s", h.label, h.name))
 		}
 	}
+	f.deliverNotices(out)
 	fresh := freshAgents(f)
 	f.Hosts = installHostNames()
 	if len(fresh) == 0 {
@@ -248,6 +280,15 @@ func connectNewAgents(out io.Writer) {
 		fmt.Fprintln(out, msg+".")
 	}
 	saveAgentsSeen(f)
+}
+
+// unwiredNotice tells the user that h is on the machine but not saving to
+// memory, and how to connect it.
+func unwiredNotice(h installHost) string {
+	if h.next != nil {
+		return fmt.Sprintf("shmem: found %s, but it isn't saving to memory. To connect it, have its agent run: shmem install --for %s", h.label, h.name)
+	}
+	return fmt.Sprintf("shmem: found %s, but it isn't saving to memory. To connect it: shmem install --for %s", h.label, h.name)
 }
 
 // connectAgentsCmdName is the hidden command a hook spawns to connect
