@@ -2,8 +2,10 @@ package cli
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -54,16 +56,33 @@ func TestConnectNewAgents_WiresAgentInstalledSinceSetup(t *testing.T) {
 	}
 }
 
-// A machine set up before shmem recorded its agents is only recorded:
-// whatever is on it was there already, wired or not by the user's choice.
+// A machine set up before shmem recorded its agents is recorded, not
+// wired: whatever is on it was there already, wired or not by the user's
+// choice. An agent on it that isn't saving to memory is mentioned once,
+// so a missing capture doesn't go unnoticed.
 func TestConnectNewAgents_UnrecordedMachineOnlyRecords(t *testing.T) {
-	_, _, binDir := installSandbox(t)
+	_, claudeDir, binDir := installSandbox(t)
+	if err := os.WriteFile(filepath.Join(claudeDir, "settings.json"),
+		[]byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"shmem hook claude-stop"}]}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	plantBin(t, binDir, "codex")
 
 	var out bytes.Buffer
 	connectNewAgents(&out)
-	if out.Len() != 0 || codexHooksWired(t) {
-		t.Errorf("first look should only record; out=%q wired=%v", out.String(), codexHooksWired(t))
+	if codexHooksWired(t) {
+		t.Error("first look must not wire anything")
+	}
+	got := out.String()
+	want := "shmem: found Codex, but it isn't saving to memory. To connect it: shmem install --for codex-cli\n"
+	if got != want {
+		t.Errorf("want one line for the unwired agent only\n got %q\nwant %q", got, want)
+	}
+
+	out.Reset()
+	connectNewAgents(&out)
+	if out.Len() != 0 {
+		t.Errorf("the notice is shown once; got %q", out.String())
 	}
 	f, ok := loadAgentsSeen()
 	if !ok {
@@ -71,6 +90,40 @@ func TestConnectNewAgents_UnrecordedMachineOnlyRecords(t *testing.T) {
 	}
 	if _, seen := f.Seen["codex-cli"]; !seen {
 		t.Errorf("Codex should be recorded as seen: %+v", f.Seen)
+	}
+}
+
+// A hook's connect run has nobody to tell, so a notice it finds waits for
+// the next run a person sees, and is shown there once.
+func TestConnectNewAgents_NoticeFromHookWaitsForAPerson(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	plantBin(t, binDir, "codex")
+
+	connectNewAgents(io.Discard)
+
+	var out bytes.Buffer
+	connectNewAgents(&out)
+	if !strings.Contains(out.String(), "found Codex, but it isn't saving to memory") {
+		t.Errorf("the hook's notice should reach the next interactive run; got %q", out.String())
+	}
+	out.Reset()
+	connectNewAgents(&out)
+	if out.Len() != 0 {
+		t.Errorf("a delivered notice isn't repeated; got %q", out.String())
+	}
+}
+
+// A wired OpenCode counts as configured, so it isn't reported as unwired.
+func TestDetectConfiguredHosts_OpenCode(t *testing.T) {
+	installSandbox(t)
+	if slices.Contains(detectConfiguredHosts(), "opencode") {
+		t.Fatal("nothing is wired yet")
+	}
+	if err := writeOpenCodeMCPConfig(filepath.Join(openCodeConfigDir(), "opencode.json"), "/usr/local/bin/shmem-mcp", true); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(detectConfiguredHosts(), "opencode") {
+		t.Errorf("wired OpenCode missing from configured hosts: %v", detectConfiguredHosts())
 	}
 }
 
@@ -329,5 +382,31 @@ func TestConnectNewAgents_MuseIsSuggestedNotWired(t *testing.T) {
 	connectNewAgents(&out)
 	if out.Len() != 0 {
 		t.Errorf("Muse is suggested once; got %q", out.String())
+	}
+}
+
+// Hooks start detached runs with stderr on the null device; their notices
+// wait in the queue instead of printing to nowhere.
+func TestNoticeOut_NullStderrQueues(t *testing.T) {
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	saved := os.Stderr
+	defer func() { os.Stderr = saved }()
+
+	os.Stderr = null
+	if noticeOut() != io.Discard {
+		t.Error("stderr on the null device: want io.Discard")
+	}
+	f, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	os.Stderr = f
+	if noticeOut() == io.Discard {
+		t.Error("stderr on a file: want it printed")
 	}
 }

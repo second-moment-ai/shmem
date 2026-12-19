@@ -305,6 +305,12 @@ func detectConfiguredHosts() []string {
 	if dir := antigravityConfigDir(); dir != "" {
 		mark(filepath.Join(dir, "hooks.json"), "antigravity")
 	}
+	// OpenCode captures through a plugin rather than hooks.
+	if dir := openCodeConfigDir(); dir != "" {
+		if data, err := os.ReadFile(filepath.Join(dir, "opencode.json")); err == nil && strings.Contains(string(data), "shmem-opencode") {
+			hosts = append(hosts, "opencode")
+		}
+	}
 	if museConfigured() {
 		hosts = append(hosts, "muse")
 	}
