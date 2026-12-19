@@ -384,3 +384,29 @@ func TestConnectNewAgents_MuseIsSuggestedNotWired(t *testing.T) {
 		t.Errorf("Muse is suggested once; got %q", out.String())
 	}
 }
+
+// Hooks start detached runs with stderr on the null device; their notices
+// wait in the queue instead of printing to nowhere.
+func TestNoticeOut_NullStderrQueues(t *testing.T) {
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	saved := os.Stderr
+	defer func() { os.Stderr = saved }()
+
+	os.Stderr = null
+	if noticeOut() != io.Discard {
+		t.Error("stderr on the null device: want io.Discard")
+	}
+	f, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	os.Stderr = f
+	if noticeOut() == io.Discard {
+		t.Error("stderr on a file: want it printed")
+	}
+}

@@ -291,6 +291,26 @@ func unwiredNotice(h installHost) string {
 	return fmt.Sprintf("shmem: found %s, but it isn't saving to memory. To connect it: shmem install --for %s", h.label, h.name)
 }
 
+// noticeOut is where a run outside a hook prints agent notices: stderr,
+// unless stderr is the null device. Hooks start detached runs (a
+// background pull, a share fetch) with stderr there; io.Discard keeps
+// their notices queued for a run someone reads.
+func noticeOut() io.Writer {
+	if stderrIsNull() {
+		return io.Discard
+	}
+	return os.Stderr
+}
+
+func stderrIsNull() bool {
+	errInfo, err := os.Stderr.Stat()
+	if err != nil {
+		return false
+	}
+	nullInfo, err := os.Stat(os.DevNull)
+	return err == nil && os.SameFile(errInfo, nullInfo)
+}
+
 // connectAgentsCmdName is the hidden command a hook spawns to connect
 // agents outside its own time budget.
 const connectAgentsCmdName = "connect-agents"
@@ -333,7 +353,7 @@ func maybeConnectNewAgents(cmd *cobra.Command) {
 		}
 	}
 	if !inHook {
-		connectNewAgents(os.Stderr)
+		connectNewAgents(noticeOut())
 		return
 	}
 
