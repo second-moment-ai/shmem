@@ -1039,6 +1039,15 @@ func validRetrievalMode(v string) bool {
 // the harness formats the facts itself, whole. LongMemEval turns rarely
 // reach the limit.
 func pipelineRecall(memDB *db.MemoryDB, item longMemEvalItem, maxFacts int, ownBudget bool) (types.RecallResult, error) {
+	return pipelineFacts(memDB, item.Question, parseLMEDate(item.QuestionDate), maxFacts, ownBudget)
+}
+
+// pipelineFacts asks question through qa.Pipeline.Ask with a stub answer
+// model and returns the facts it would put in the prompt, in its order.
+// With ownBudget the pipeline picks the budget from the question, as
+// `shmem ask` does; otherwise maxFacts is the budget. now is the date the
+// question is asked on, for the pipeline's recency and date handling.
+func pipelineFacts(memDB *db.MemoryDB, question string, now time.Time, maxFacts int, ownBudget bool) (types.RecallResult, error) {
 	p, err := qa.NewPipeline(memDB, stubAnswerLLM{llm.NewMockLLM()})
 	if err != nil {
 		return types.RecallResult{}, err
@@ -1046,8 +1055,8 @@ func pipelineRecall(memDB *db.MemoryDB, item longMemEvalItem, maxFacts int, ownB
 	if ownBudget {
 		maxFacts = 0
 	}
-	res, err := p.Ask(item.Question, maxFacts, nil, qa.AskOptions{
-		Now: parseLMEDate(item.QuestionDate), MaxFactsExplicit: !ownBudget, SkipTrimWarning: true,
+	res, err := p.Ask(question, maxFacts, nil, qa.AskOptions{
+		Now: now, MaxFactsExplicit: !ownBudget, SkipTrimWarning: true,
 	})
 	if err != nil {
 		return types.RecallResult{}, err

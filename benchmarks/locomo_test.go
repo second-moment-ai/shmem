@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -492,6 +493,7 @@ type locomoQAResult struct {
 	QALatencyMs     float64 `json:"qa_latency_ms"`
 	JudgeLatencyMs  float64 `json:"judge_latency_ms"`
 	NumFacts        int     `json:"num_facts"`
+	ContextChars    int     `json:"context_chars,omitempty"`
 }
 
 // locomoQAOutput is the JSON output format for benchmark results.
@@ -500,6 +502,8 @@ type locomoQAOutput struct {
 	Provider        string                    `json:"provider"`
 	QAModel         string                    `json:"qa_model"`
 	JudgeModel      string                    `json:"judge_model"`
+	Retrieval       string                    `json:"retrieval,omitempty"`
+	MaxTokens       int                       `json:"max_tokens,omitempty"`
 	Timestamp       string                    `json:"timestamp"`
 	TotalFacts      int                       `json:"total_facts"`
 	TotalQuestions  int                       `json:"total_questions"`
@@ -523,6 +527,13 @@ type categoryResult struct {
 //	set -a && source .env && set +a
 //	SHMEM_QA_PROVIDER=openrouter SHMEM_QA_MODEL=google/gemini-3.8-flash \
 //	  go test -v -run TestLoCoMoBenchmark -timeout 0 ./benchmarks/
+//
+// SHMEM_BENCH_RETRIEVAL picks how facts are chosen, as in the LongMemEval
+// harness. direct (the default) calls db.Recall with every fact for a
+// conversation under 1,000 facts, and 50 otherwise. pipeline and
+// pipeline-own-budget ask through qa.Pipeline.Ask, at 50 facts or at the
+// pipeline's own budget. LOCOMO_MAX_TOKENS sets the answer model's output
+// budget (default 2048).
 func TestLoCoMoBenchmark(t *testing.T) {
 	// Skip unless QA provider is configured
 	qaProvider := os.Getenv("SHMEM_QA_PROVIDER")
@@ -564,10 +575,16 @@ func TestLoCoMoBenchmark(t *testing.T) {
 	t.Logf("  Output: %s", outputPath)
 
 	// Create QA LLM
+	maxTokens := 2048
+	if v := os.Getenv("LOCOMO_MAX_TOKENS"); v != "" {
+		maxTokens = atoi(v)
+	}
+	retrieval := retrievalMode()
+	t.Logf("  Retrieval: %s, output budget: %d tokens", retrieval, maxTokens)
 	qaLLM, err := llm.NewLLM(llm.ProviderConfig{
 		Provider:  qaProvider,
 		Model:     qaModel,
-		MaxTokens: 2048,
+		MaxTokens: maxTokens,
 	})
 	if err != nil {
 		t.Fatalf("Create QA LLM: %v", err)
@@ -691,7 +708,15 @@ func TestLoCoMoBenchmark(t *testing.T) {
 				continue
 			}
 
-			recallResult, err := memDB.Recall(q.Query, maxFacts, 0)
+			var recallResult types.RecallResult
+			switch retrieval {
+			case retrievalPipeline:
+				recallResult, err = pipelineFacts(memDB, q.Query, latestTS, 50, false)
+			case retrievalPipelineOwnBudget:
+				recallResult, err = pipelineFacts(memDB, q.Query, latestTS, 0, true)
+			default:
+				recallResult, err = memDB.Recall(q.Query, maxFacts, 0)
+			}
 			if err != nil {
 				t.Logf("  WARN: recall error conv %d q %d: %v", convIdx, qIdx, err)
 				work = append(work, workItem{
@@ -813,6 +838,7 @@ func TestLoCoMoBenchmark(t *testing.T) {
 				QALatencyMs:     qaLatency,
 				JudgeLatencyMs:  judgeLatency,
 				NumFacts:        len(w.facts),
+				ContextChars:    len(context),
 			}
 
 			done := atomic.AddInt64(&completed, 1)
@@ -914,6 +940,8 @@ func TestLoCoMoBenchmark(t *testing.T) {
 		Provider:        qaProvider,
 		QAModel:         qaModel,
 		JudgeModel:      judgeModel,
+		Retrieval:       retrieval,
+		MaxTokens:       maxTokens,
 		Timestamp:       time.Now().Format(time.RFC3339),
 		TotalFacts:      totalFacts,
 		TotalQuestions:  len(allResults),
@@ -930,7 +958,7 @@ func TestLoCoMoBenchmark(t *testing.T) {
 	}
 
 	// Create output directory if needed
-	outputDir := "results/benchmarks"
+	outputDir := filepath.Dir(outputPath)
 	if err := os.MkdirAll(outputDir, 0755); err != nil {
 		t.Logf("WARN: cannot create output dir: %v", err)
 	}

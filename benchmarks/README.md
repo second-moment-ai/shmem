@@ -130,6 +130,9 @@ answer prompt, the answering model and the judge are the same in every mode:
 `direct` is what every published number before 2026-12 used. Only the
 pipeline modes measure the ranking stages: `db.Recall` never runs them.
 `SHMEM_QA_*` settings shape the pipeline modes as they would `shmem ask`.
+`TestLoCoMoBenchmark` takes the same setting. There, `direct` sends a
+conversation's every fact when it has 1,000 or fewer, and 50 otherwise; and
+`LOCOMO_MAX_TOKENS` sets the answer model's output budget (default 2048).
 One difference from the product remains: `Pipeline.Ask` cuts each fact to
 its size limit in its own context, and the harness formats the facts whole.
 
