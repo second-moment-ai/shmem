@@ -67,6 +67,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/scope"
 	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/storeloc"
 	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -102,6 +103,11 @@ type Publisher struct {
 	// implied by CollapseTools and ScrubPaths, so every nominated span
 	// has it; set it for a span read with neither.
 	TidyHandbacks bool
+}
+
+// Loc is where the Publisher's account keeps its stores.
+func (p Publisher) Loc() storeloc.Location {
+	return storeloc.Location{Root: p.Root, DBPath: p.DBPath}
 }
 
 // Host is the server a Publisher runs inside. A client Publisher has
@@ -275,7 +281,7 @@ func (p Publisher) Share(factIDs []string, target string) (Result, error) {
 			// minted fact stands in for (private, ledger-only).
 			refs["redacted_source"] = src
 		}
-		entry, err := shares.AppendUnder(p.Root, shares.Entry{
+		entry, err := shares.AppendAt(p.Loc(), shares.Entry{
 			ActorUser:  p.ActorUser,
 			ActorAgent: p.ActorAgent,
 			Action:     shares.ActionPublish,
@@ -356,7 +362,7 @@ func (p Publisher) Unshare(factIDs []string, target string) (Result, error) {
 
 	remains := p.remainingGrantedSpaces(factIDs, target)
 
-	ledger, err := shares.Open(p.Root)
+	ledger, err := shares.OpenAt(p.Loc())
 	if err != nil {
 		return Result{}, err
 	}
@@ -441,7 +447,7 @@ func (p Publisher) foreignPlacements(factIDs []string, out map[string][]store.Me
 	for _, id := range factIDs {
 		want[id] = true
 	}
-	ledger, err := shares.Open(p.Root)
+	ledger, err := shares.OpenAt(p.Loc())
 	if err != nil {
 		return err
 	}
@@ -1109,7 +1115,7 @@ func (p Publisher) checkRedactedConflict(srcFacts []types.Fact, target string) e
 			sources[from] = true
 		}
 	}
-	ledger, err := shares.Open(p.Root)
+	ledger, err := shares.OpenAt(p.Loc())
 	if err != nil {
 		return err
 	}
@@ -1279,7 +1285,7 @@ func (p Publisher) PlacedIn(factID, target string) (bool, error) {
 func (p Publisher) PlacedSpan(factID, target string) []string {
 	target = p.OwnTarget(target)
 	ids := []string{factID}
-	ledger, err := shares.Open(p.Root)
+	ledger, err := shares.OpenAt(p.Loc())
 	if err != nil {
 		return ids
 	}
@@ -1307,7 +1313,7 @@ func (p Publisher) PlacedSpan(factID, target string) []string {
 // worse than none, so retraction surfaces default to the whole span.
 func (p Publisher) SpanOf(factID, target string) []string {
 	target = p.OwnTarget(target)
-	ledger, err := shares.Open(p.Root)
+	ledger, err := shares.OpenAt(p.Loc())
 	if err != nil {
 		return []string{factID}
 	}
@@ -1719,7 +1725,7 @@ func (p Publisher) ShareLog(project string, since time.Time, includePrivate bool
 	}
 
 	if includePrivate {
-		if ledger, lerr := shares.Open(p.Root); lerr == nil {
+		if ledger, lerr := shares.OpenAt(p.Loc()); lerr == nil {
 			for action, event := range map[shares.Action]string{
 				shares.ActionNominationDiscard:  "discard",
 				shares.ActionNominationForget:   "forget",
@@ -1773,7 +1779,7 @@ type nominationTitle struct {
 
 func (p Publisher) nominationTitles() nominationTitles {
 	out := nominationTitles{}
-	ledger, err := shares.Open(p.Root)
+	ledger, err := shares.OpenAt(p.Loc())
 	if err != nil {
 		return out
 	}

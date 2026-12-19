@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -279,11 +278,11 @@ func unsyncArgs(name string, dryRun bool) map[string]any {
 
 // withdrawQueued takes project's writes out of the push queue.
 func withdrawQueued(project string) error {
-	dir := filepath.Join(projects.GetShmemRoot(), "pending")
-	if _, err := os.Stat(dir); err != nil {
+	loc := projects.ActiveLocation()
+	if !pending.Exists(loc) {
 		return nil
 	}
-	q, err := pending.Open(dir)
+	q, err := pending.OpenAt(loc)
 	if err != nil {
 		return err
 	}

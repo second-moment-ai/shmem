@@ -85,7 +85,7 @@ func (p Publisher) DerivationOf(f types.Fact) Derivation {
 // redactedSource is the fact a filter-redacted copy stands in for, as
 // the ledger recorded when the copy was shared, or "".
 func (p Publisher) redactedSource(id types.FactID) string {
-	ledger, err := shares.Open(p.Root)
+	ledger, err := shares.OpenAt(p.Loc())
 	if err != nil {
 		return ""
 	}
@@ -157,7 +157,7 @@ type Shipped struct {
 // holds that id, never the original's; this is the only place the two
 // are tied together. Facts no longer placed in their target are left out.
 func (p Publisher) ShippedAs(factID string) []Shipped {
-	ledger, err := shares.Open(p.Root)
+	ledger, err := shares.OpenAt(p.Loc())
 	if err != nil {
 		return nil
 	}

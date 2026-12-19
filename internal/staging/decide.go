@@ -112,7 +112,7 @@ func Forget(pub sharing.Publisher, req ForgetRequest) (ForgetResult, error) {
 	case !req.All && len(req.IDs) == 0:
 		return res, mark(ErrInvalidRequest, "name the nominations to forget, or ask for all of them")
 	}
-	ib, err := Open(pub.Root)
+	ib, err := OpenAt(pub.Loc())
 	if err != nil {
 		return res, err
 	}
@@ -206,7 +206,7 @@ func Forget(pub sharing.Publisher, req ForgetRequest) (ForgetResult, error) {
 	if err := ib.Remove(ids); err != nil {
 		return ForgetResult{}, err
 	}
-	if ledger, lerr := shares.Open(pub.Root); lerr == nil {
+	if ledger, lerr := shares.OpenAt(pub.Loc()); lerr == nil {
 		for _, it := range going {
 			_, _ = ledger.Append(shares.Entry{
 				ActorUser:  pub.ActorUser,
