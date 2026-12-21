@@ -28,6 +28,7 @@ func newAdminCmd() *cobra.Command {
 		newSyncStatusCmd(),
 		newTelemetryCmd(),
 		newConnectAgentsCmd(),
+		newScopeCmd(),
 	)
 
 	return cmd

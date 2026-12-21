@@ -170,7 +170,17 @@ func runImportCursor(since time.Time, dryRun bool, targetProject string) error {
 			continue
 		}
 
+		listed := ""
+		if importScope.active() {
+			var ok bool
+			if listed, ok = importScope.take(ws.FolderPath); !ok {
+				continue
+			}
+		}
 		shmemProject := targetProject
+		if shmemProject == "" {
+			shmemProject = listed
+		}
 		if shmemProject == "" {
 			shmemProject = cursorWorkspaceToProjectName(ws)
 		}

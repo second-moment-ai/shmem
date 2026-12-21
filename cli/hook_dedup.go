@@ -16,10 +16,12 @@ import (
 //
 // Claude Code merges hook configs from every settings level (user-level
 // ~/.claude/settings.json, project .claude/settings.json, and project
-// .claude/settings.local.json) and runs ALL matching hooks per event. A
-// machine with shmem hooks installed both globally (`shmem init --global`)
-// and in a project (`shmem init`) therefore fires two `shmem hook`
-// subprocesses per event, and every fact is captured twice.
+// .claude/settings.local.json) and runs the matching hooks per event,
+// running an identical command only once. A shmem hook registered at two
+// levels with DIFFERENT command lines (an older binary path, an explicit
+// --root or --caller-agent) therefore fires two `shmem hook` subprocesses
+// per event, and every fact would be captured twice. The byte-identical
+// registrations left by `shmem init` before v0.3.27 run once.
 //
 // Claude Code does not tell a hook which settings file registered it, so
 // "only the most specific registration captures" is enforced here at
@@ -29,11 +31,11 @@ import (
 //     for this event with a DIFFERENT command line than ours, that
 //     registration also fires — defer to it and exit without capturing.
 //     Deterministic: the most specific registration always wins.
-//  2. First-claim marker: when the registrations are byte-identical (the
-//     common case — `shmem init` writes the same command at both levels),
-//     the sibling invocations cannot be told apart. Each event claims an
-//     atomic marker file keyed on the event's identity; whichever
-//     subprocess creates it first captures, the other exits.
+//  2. First-claim marker: when two invocations for one event cannot be
+//     told apart (byte-identical registrations, in a harness that runs
+//     both; Claude Code runs an identical command once), each event
+//     claims an atomic marker file keyed on the event's identity;
+//     whichever subprocess creates it first captures, the other exits.
 //
 // Set SHMEM_HOOK_DEDUP=off to disable both layers (e.g. when two hook
 // registrations intentionally write to different DBs via env wrappers).

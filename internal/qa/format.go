@@ -65,6 +65,7 @@ var structuralMeta = map[string]bool{
 	"id":           true, // sync-plumbing mirror; never useful to a synthesis model
 	"via":          true, // replica-arrival marker (sweep/pull/wire); local trust state
 	"author_stamp": true, // device-qualified author (alice@laptop); caller_user's twin
+	"author_agent": true, // capturing agent on a sync push; caller_agent's twin
 
 	// Share pipeline bookkeeping. A narrated line says so in its own
 	// label (see the session formatter), and its provenance would repeat

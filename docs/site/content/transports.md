@@ -43,18 +43,40 @@ shmem-mcp --transport streamable-http --port 8705
 | `--host` | Bind address (HTTP transports) | `127.0.0.1` |
 | `--port` | Bind port (HTTP transports) | `8705` |
 
-**keys.json** (one entry is enough for a single user):
+### API keys
+
+Issue, list, rotate and revoke keys with `shmem-mcp keys`, run as the server's user with the same root (`SHMEM_ROOT` or `--root`; an explicit `--root` wins). Each command that changes `keys.json` prints its path. One key is enough for a single user:
+
+```bash
+shmem-mcp keys create alice@macbook --agent claude-code     # prints the token, once
+shmem-mcp keys list                                         # ids, users, labels, dates; never tokens
+shmem-mcp keys rotate k_3f9a1c0d2e4b --grace 24h            # new token; the old one works for 24h more
+shmem-mcp keys revoke k_3f9a1c0d2e4b                        # stops working within a few seconds
+```
+
+`create` takes `--agent`, `--data-root` (the user's own data root on a multi-user server; omit it to serve the server root), `--label` (a note such as `ci`), and `--expires` (`90d`, `12h`, or a date such as `2027-03-01`). `rotate` copies the identity and label to the new key and takes `--grace` and `--expires`; without `--expires`, the new key gets the old one's lifetime, counted from now. Only the token goes to stdout, so `TOKEN=$(shmem-mcp keys create ci-bot)` captures it; notes go to stderr. Last-used times are not recorded.
+
+A running server picks up changes to `keys.json` within a few seconds only if the file existed when it started. A server started without one is not checking keys: restart it after creating the first key.
+
+The server stamps facts with the authenticated caller — callers cannot impersonate each other.
+
+**keys.json** stores a SHA-256 hash of each token, never the token, so a copy of the file (a backup, a leaked Secret) can't be used to sign in. Tokens issued by `shmem-mcp keys` are 256 random bits, which is why a plain hash is enough; a hand-picked token migrated from a plaintext file (below) is only as strong as itself. Revoked keys stay in the file, marked with when they were revoked:
 
 ```json
 {
-  "keys": {
-    "sk-alice-abc123": { "user": "alice@macbook", "agent": "claude-code" },
-    "sk-bob-def456":   { "user": "bob@workstation", "agent": "claude-code" }
+  "hashed_keys": {
+    "k_3f9a1c0d2e4b": {
+      "sha256": "<hex SHA-256 of the token>",
+      "user": "alice@macbook", "agent": "claude-code", "label": "laptop",
+      "created": "2026-12-17T10:00:00Z", "expires": "2027-03-17T10:00:00Z"
+    }
   }
 }
 ```
 
-The server stamps facts with the authenticated caller — callers cannot impersonate each other.
+**Plaintext keys.** Before hashed keys, `keys.json` mapped each token itself to an identity, under `"keys"`. Those entries still work, and the server logs a warning at every load while any remain. `shmem-mcp keys migrate` replaces each with its hash, in place: existing tokens keep working and the file is backed up first to `keys.json.plaintext-<time>.bak` (mode 0600; `--no-backup` skips it). That backup still holds the plaintext tokens, so delete it once the server is working. A hash of a short or hand-picked token (such as `sk-alice-abc123`) can be cracked offline, so `migrate` names every key that `keys create` didn't issue; replace those with `shmem-mcp keys rotate <id>`. Plaintext keys have no id, so migrate them before rotating or revoking them with `shmem-mcp keys`. An older shmem-mcp can't read hashed keys: given a migrated file it finds no keys and refuses every request, rather than running open.
+
+`shmem-mcp keys` rewrites `keys.json` atomically and refuses to write if the file changed while it ran, so run one at a time and rerun if told to. To edit the file by hand instead, get the hash with `printf %s "$TOKEN" | shasum -a 256`; a malformed `sha256` makes the whole file fail to load.
 
 The keys file is always `keys.json` in the root; `SHMEM_KEYS_FILE` is no longer read. A leftover `SHMEM_KEYS_FILE` naming any other file stops the server at startup, rather than leaving it to run without the keys it was pointed at.
 
@@ -67,7 +89,7 @@ Accounts need `streamable-http`. The `sse` transport can't pass the signed-in ac
 - Uptime and health probes need no token: `GET /health` is served without auth and returns `{"status":"ok","version":...}`.
 - Load balancers and orchestrators should use `GET /ready`, also served without auth. It answers `200 {"status":"ready"}` only while the server can take requests, and `503 {"status":"unavailable","reason":...}` while it is shutting down, when configured auth failed to start, or when the data directory can't be written (checked at most every 5 seconds). The log says why. `/health` answers whenever the process is up.
 - On SIGTERM or Ctrl-C the server first keeps serving for `SHMEM_SHUTDOWN_DRAIN` (5 seconds by default) with `/ready` failing, so load balancers stop sending it traffic. Then it stops accepting connections, ends event streams, and gives other in-flight requests up to `SHMEM_SHUTDOWN_TIMEOUT` (20 seconds by default) to finish before closing what is left. The two add up: keep drain plus timeout (25 seconds by default) under the time your orchestrator waits before killing the process, often 30 seconds. A second signal stops the server at once.
-- A service that does need to call MCP (a script, a CI job) gets its own `keys.json` entry rather than sharing a person's token. Give it the same `user` (and `root`, if the existing entry sets one) and it reads and writes the same memory. It can be revoked on its own by deleting its entry; `keys.json` hot-reloads, so no restart is needed. A reload that fails (invalid JSON, such as a trailing comma left behind, or no keys left) keeps the previous keys in force, revoked one included, so confirm the server logged `keys.json reloaded` rather than `keys.json auto-reload failed` before treating the token as gone.
+- A service that does need to call MCP (a script, a CI job) gets its own `keys.json` entry rather than sharing a person's token. Give it the same `user` (and `root`, if the existing entry sets one) and it reads and writes the same memory. It can be revoked on its own with `shmem-mcp keys revoke`; `keys.json` hot-reloads, so no restart is needed. A reload that fails (invalid JSON, such as a trailing comma left behind by a hand edit, or no entries left) keeps the previous keys in force, revoked one included, so confirm the server logged `keys.json reloaded` rather than `keys.json auto-reload failed` before treating the token as gone.
 
 If any auth is configured but none of it loads (for example, an unreadable `keys.json` and no other provider), the server refuses every request rather than run unauthenticated.
 
@@ -81,11 +103,12 @@ SHMEM_SERVER_DOMAIN=shmem.example.com \
 shmem-mcp --transport streamable-http --port 8705
 ```
 
-- A caller's first login creates an account in `auth.db` under the server root: the account id is the email, and a new data root is made under `users/`. Roots never move and are never shared between accounts. If the email is already an account id in `keys.json`, the login is bound to that account and its root instead, so existing users keep their memory when they start signing in. A login that matches an account it can't adopt (ids differing only in case, or one already bound) is refused until the operator binds it. Only emails the provider marks verified (`email_verified`, in the token or from userinfo) are accepted. The binding is recorded in `auth.db`, so removing the key from `keys.json` afterwards doesn't end that person's sign-in access; offboard them at the provider.
+- A caller's first login creates an account in `auth.db` under the server root: the account id is the email, and a new data root is made under `users/`. Roots never move and are never shared between accounts. If the email is already an account id in `keys.json`, the login is bound to that account and its root instead, so existing users keep their memory when they start signing in. A login that matches an account it can't adopt (ids differing only in case, or one already bound) is refused until the operator binds it. Only emails the provider marks verified (`email_verified`, in the token or from userinfo) are accepted. The binding is recorded in `auth.db`, so removing the key from `keys.json` afterwards doesn't end that person's sign-in access; offboard them at the provider, and delete the account (below).
 - `SHMEM_SERVER_DOMAIN` is the server's public host. MCP clients are given `https://<host>/mcp`, and a token is accepted only if it was issued for that URL (its `aud`), so tokens the same provider issues for other applications are refused.
 - `SHMEM_OAUTH_ALLOWED_DOMAINS` (e.g. `example.com,example.org`) limits sign-in to verified emails at those domains. Set it whenever the provider can vouch for people the server isn't meant for: one shared by several organizations, or one with open sign-up. Matching is exact, so list subdomains separately; wildcards aren't accepted, except `*` on its own, which allows any domain explicitly (the same as unset, for builds that require the variable). A value that names no domain stops the server at startup rather than lifting the limit, and the startup log shows the domains in force. It applies to OIDC sign-in only; `keys.json` accounts are unaffected.
 - `keys.json` keeps working alongside OIDC, and is tried first.
 - **Moving `keys.json` users to sign-in.** `shmem-mcp accounts` lists every account and how it will sign in. An account whose id is its owner's email is adopted at that person's first sign-in, keeping its root. Any other account needs binding first: `shmem-mcp accounts bind <email> <account>` makes the first sign-in with that email use the existing account and its memory, instead of creating a new, empty one. Run it as the server's user, with the same `SHMEM_ROOT`; it is safe while the server runs.
+- **Deleting an account.** `shmem-mcp accounts delete <account|email>` lists everything the server holds for an account: its `keys.json` keys, its sign-ins in `auth.db`, its data root and how much is in it, the groups it owns, belongs to or is invited to, and other accounts' grants to its groups. Nothing is deleted until you run it again with `--yes`. Then it revokes the keys (they stay in `keys.json`, marked revoked) and removes the sign-ins first, so access ends before any data goes, takes the account out of `groups.json` (deleting the groups it owns and the grants to them), and deletes everything in the data root, every project included. The emptied root directory is kept, holding only a `.shmem-account-deleted` marker, so its path is never given to a new account. Run it as the server's user, with the same `SHMEM_ROOT`; it is safe while the server runs, which stops honoring the revoked keys within seconds. A run that stops part-way says so; running the same command again finishes it, because the deletion is recorded in `account-deletions-pending.json` until it completes. It refuses a root that is a symbolic link, is the server root or holds it, or overlaps another account's root, comparing paths with symbolic links resolved. If `keys.json` is mounted on its own, as the Kubernetes chart mounts its Secret, it can't be rewritten in place: for an account with keys, the command refuses before changing anything, and the keys have to be revoked in the mounted file's source first. Deleting the account at the identity provider as well ends the person's sign-in: an access token issued before the deletion is otherwise good until it expires, and with the `auth.db` entry gone, a later sign-in with the same email starts a new, empty account. Not reached: backups, copies clients pulled to their own machines, and facts the account wrote into projects other accounts own.
 - The CLI's OAuth client needs no registration: unless the server says otherwise, its client ID is the URL of a client metadata document this server publishes at `/oauth/shmem-cli.json`, which the provider fetches. `shmem login` signs in through the browser with a loopback redirect, and stays signed in by refreshing. `/auth/cli` tells the CLI which client ID to use and where to log out; `POST /auth/logout` asks the identity provider to end the caller's session, where it can.
 - Unauthenticated requests get a 401 whose `WWW-Authenticate` header points at the Protected Resource Metadata (RFC 9728), served without auth at `/.well-known/oauth-protected-resource` and its path-suffixed form (`.../oauth-protected-resource/mcp`). A reverse proxy in front of `shmem-mcp` must pass those, `/oauth/shmem-cli.json`, `/auth/cli`, `/auth/logout` and `/auth/callback` through without adding auth of its own.
 - `/auth/callback` is the page a browser lands on when `shmem login` runs where no browser can reach the machine (over SSH, or with `--no-browser`): it shows a sign-in code to paste back into the terminal. Its address carries a live authorization code, so keep this path's query string out of proxy and load-balancer access logs; `shmem-mcp` keeps no access log of its own. A provider with its own CLI client ID (rather than the metadata document) must list `https://<host>/auth/callback` as a redirect URI and set `SHMEM_AUTH_CALLBACK_REGISTERED=1` before the CLI uses the page.

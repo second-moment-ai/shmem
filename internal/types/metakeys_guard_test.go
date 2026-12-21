@@ -117,6 +117,8 @@ var descriptiveMetaKeys = map[string]string{
 	"imported_from":      "importers: the tool a fact came from. Import dedup reads it only beside session_id, a reserved key, so a caller's value changes nothing",
 	"source_file":        "importers: the file a fact was read from",
 	"section":            "markdown importer: the headings above a paragraph",
+	"seq":                "Muse importer: the message's sequence number in its chat",
+	"turn_id":            "Muse importer: the turn a message belongs to in its chat",
 	"conversation_id":    "ChatGPT importer: the conversation's id",
 	"conversation_title": "ChatGPT importer: the conversation's title",
 	"composer_id":        "Cursor importer: the chat's id",

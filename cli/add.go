@@ -16,6 +16,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/scope"
 	"github.com/second-moment-ai/shmem/internal/stamps"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -99,6 +100,17 @@ stamp_project_source when a record leaves them out. This is roughly
 			}
 			cwd, _ := os.Getwd()
 			projectTag, projectSource := projects.ResolveProjectWithSource(cwd)
+			// Scoped mode governs the user's own store, not one named
+			// with --tree.
+			if treePath == "" {
+				scoped, err := writeScope()
+				if err != nil {
+					return err
+				}
+				if scoped != "" {
+					projectTag, projectSource = scoped, projects.SourceScope
+				}
+			}
 
 			src := types.ParseSource(source)
 
@@ -222,6 +234,19 @@ func runAddBatch(treePath, defaultSource string) error {
 		dbPath = projects.GetActiveDBPath()
 	}
 	projectTag, projectSource := projects.ResolveProjectWithSource("")
+	// In scoped mode a record may name its own project only when that
+	// project is on the list, as the cwd's has to be.
+	var listed scope.State
+	if treePath == "" {
+		scoped, err := writeScope()
+		if err != nil {
+			return err
+		}
+		if scoped != "" {
+			projectTag, projectSource = scoped, projects.SourceScope
+		}
+		listed = scope.Load()
+	}
 
 	// Caller identity stamping — same defaults as the single-add path.
 	callerUser := os.Getenv("SHMEM_CALLER_USER")
@@ -257,6 +282,9 @@ func runAddBatch(treePath, defaultSource string) error {
 			return f, false, err
 		}
 		rec.Metadata = checked
+		if p := rec.Metadata["project"]; p != "" && listed.Scoped && !strings.Contains(p, "/") && !listed.Has(p) {
+			return f, false, fmt.Errorf("project %q isn't on this machine's scoped-mode list. To add it: shmem init, in its folder", p)
+		}
 
 		content, err := matcher.Apply(rec.Content)
 		if err != nil {

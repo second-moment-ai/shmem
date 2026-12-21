@@ -27,6 +27,11 @@ import (
 type unifiedImportSink struct {
 	memDB *db.MemoryDB // nil on dry-run
 	dedup *importDedup
+
+	// insert writes a batch; memDB.InsertBatch unless pushToAccount
+	// routed it through hosted sync. closeSync releases that route.
+	insert    func([]types.Fact) ([]types.FactID, error)
+	closeSync func()
 }
 
 // openUnifiedImportSink opens the unified DB and seeds the dedup set from
@@ -39,6 +44,19 @@ type unifiedImportSink struct {
 // Returns the resolved DB path so importers can show users where the data
 // is going.
 func openUnifiedImportSink(dryRun bool) (*unifiedImportSink, string, error) {
+	return openImportSink(dryRun, "")
+}
+
+// openKeyedImportSink is openUnifiedImportSink for an importer whose every
+// fact carries an import key starting with keyPrefix, and that dedups by
+// key alone. It seeds dedup from those keys rather than every fact's
+// content, so a capture job that runs every few minutes pays for its
+// keys, not the whole store.
+func openKeyedImportSink(dryRun bool, keyPrefix string) (*unifiedImportSink, string, error) {
+	return openImportSink(dryRun, keyPrefix)
+}
+
+func openImportSink(dryRun bool, keyPrefix string) (*unifiedImportSink, string, error) {
 	dbPath := projects.GetActiveDBPath()
 	if dryRun && !unifiedDBExists(dbPath) {
 		// Fresh root: nothing to seed; don't create the DB as a dry-run side effect.
@@ -48,7 +66,12 @@ func openUnifiedImportSink(dryRun bool) (*unifiedImportSink, string, error) {
 	if err != nil {
 		return nil, dbPath, fmt.Errorf("open unified db at %s: %w", dbPath, err)
 	}
-	dedup, err := loadImportDedup(memDB)
+	var dedup *importDedup
+	if keyPrefix != "" {
+		dedup, err = loadImportKeys(memDB, keyPrefix)
+	} else {
+		dedup, err = loadImportDedup(memDB)
+	}
 	if err != nil {
 		memDB.Close()
 		return nil, dbPath, fmt.Errorf("build dedup set: %w", err)
@@ -58,7 +81,24 @@ func openUnifiedImportSink(dryRun bool) (*unifiedImportSink, string, error) {
 		memDB.Close()
 		return &unifiedImportSink{dedup: dedup}, dbPath, nil
 	}
-	return &unifiedImportSink{memDB: memDB, dedup: dedup}, dbPath, nil
+	return &unifiedImportSink{memDB: memDB, dedup: dedup, insert: memDB.InsertBatch}, dbPath, nil
+}
+
+// pushToAccount routes this sink's writes through hosted sync, so they
+// queue for push to the signed-in account as a hook's capture does. An
+// install-time import of past sessions doesn't need it (login uploads
+// the store), but an importer that is a capture path does: without it,
+// a machine whose only capture is a periodic import never reaches the
+// account. A no-op on a dry-run sink or a machine with no remote.
+func (s *unifiedImportSink) pushToAccount() {
+	if s.memDB == nil || s.closeSync != nil {
+		return
+	}
+	synced, closer := openHostedSync(s.memDB)
+	if synced == nil {
+		return
+	}
+	s.insert, s.closeSync = synced.InsertBatch, closer
 }
 
 // AddBatch inserts (and dedupes) facts for one source-project, tagging any
@@ -104,7 +144,7 @@ func (s *unifiedImportSink) AddBatch(projectTag string, facts []types.Fact, dryR
 		if end > len(unique) {
 			end = len(unique)
 		}
-		if _, err := s.memDB.InsertBatch(unique[i:end]); err != nil {
+		if _, err := s.insert(unique[i:end]); err != nil {
 			return 0, dupes, fmt.Errorf("batch insert (project=%s): %w", projectTag, err)
 		}
 	}
@@ -133,8 +173,13 @@ func (s *unifiedImportSink) Close() error {
 	if s.memDB == nil {
 		return nil
 	}
+	if s.closeSync != nil {
+		s.closeSync()
+		s.closeSync = nil
+	}
 	saveErr := s.memDB.Save()
 	closeErr := s.memDB.Close()
+	s.memDB = nil // closed: a later Close is a no-op
 	if saveErr != nil {
 		return saveErr
 	}

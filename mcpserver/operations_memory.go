@@ -141,7 +141,7 @@ func classifyMemory(err error) error {
 	case errors.Is(err, errBadTimeRef), errors.Is(err, errEmptyFact), errors.Is(err, errInvalidFactID),
 		errors.Is(err, errNoFactIDs), errors.Is(err, types.ErrFactTooLarge), errors.Is(err, types.ErrReservedMetaKey):
 		return ops.Wrap(ops.Invalid, err)
-	case errors.Is(err, permissions.ErrPermissionDenied):
+	case errors.Is(err, permissions.ErrPermissionDenied), errors.Is(err, errOutOfScope):
 		return ops.Wrap(ops.Forbidden, err)
 	}
 	return classify(err)

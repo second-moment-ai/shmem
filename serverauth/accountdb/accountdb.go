@@ -190,9 +190,9 @@ func restrictModes(path string) error {
 // Close closes the database.
 func (d *DB) Close() error { return d.db.Close() }
 
-// OnProvision registers fn to run after a new account is created, so a
-// consumer of Users (such as the server's cross-user resolution) sees
-// the account immediately.
+// OnProvision registers fn to run after an account is created or
+// deleted (DeleteUser), so a consumer of Users (such as the server's
+// cross-user resolution) sees the change immediately.
 func (d *DB) OnProvision(fn func()) {
 	d.hooksMu.Lock()
 	d.onProvision = append(d.onProvision, fn)

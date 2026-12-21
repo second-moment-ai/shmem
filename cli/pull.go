@@ -16,6 +16,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/scope"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -393,6 +394,14 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 		}
 	}
 
+	// A scoped machine takes only the projects on its list.
+	local := scope.LoadLocal()
+	if local.Unusable() {
+		return fmt.Errorf("shmem is in scoped mode and its project list can't be used, so nothing is downloaded. See: shmem admin scope")
+	}
+	if project != "" && local.Unlisted(project) {
+		return fmt.Errorf("%q isn't one of the projects this machine captures (scoped mode), so it isn't downloaded. To add it: run shmem init in its folder", project)
+	}
 	if project != "" {
 		fmt.Printf("Pulling project %q from %s...\n", project, remoteLabel(r))
 	} else {
@@ -408,6 +417,7 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 	totalInserted := 0
 	totalDeduped := 0
 	totalDeleted := 0
+	unlisted := 0
 	start := time.Now()
 
 	for {
@@ -451,6 +461,16 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 			// Applied below, never stored: bookkeeping, not memory.
 			if sync.IsOwnRootEvent(f) {
 				continue
+			}
+			if local.Unlisted(f.Project) {
+				if project == "" {
+					unlisted++
+					continue
+				}
+				// The server found this fact in the project asked
+				// for, which is on the list, though the project it was
+				// first saved in isn't: it belongs here, in that one.
+				f.Project = project
 			}
 			// A fact id already present is the same fact (replication
 			// preserves ids) — skip before the dedup-key check, which
@@ -501,5 +521,8 @@ func runPullAll(remoteName string, timeout time.Duration, project string) error 
 	fmt.Println()
 	fmt.Printf("Done. fetched=%d inserted=%d deduped=%d deleted=%d duration=%s\n",
 		totalFetched, totalInserted, totalDeduped, totalDeleted, elapsed)
+	if unlisted > 0 {
+		fmt.Printf("Left on the account: %d facts in projects this machine doesn't capture. To add a project, run shmem init in its folder.\n", unlisted)
+	}
 	return nil
 }
