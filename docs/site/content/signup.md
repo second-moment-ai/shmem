@@ -4,11 +4,11 @@
 
 Hosted shmem gives your memory an account: sign in from each machine with `shmem login`, and from the Claude app with the shmem connector, and they all share the same memory. We run the server and cover the LLM cost of answers it synthesizes. Access is invite-only while the service is in its early period, so requests go through a short form.
 
-[**Open the access request form →**](https://tally.so/r/1AgOvb)
+[**Open the access request form →**](https://shmem.secondmoment.ai/signup/)
 
 ## What happens next
 
-1. **You submit the form** — a couple of sentences on your use case and team size.
+1. **You submit the form** — a couple of sentences on your use case and team size — and confirm your email from the link we send.
 2. **We review and approve** — usually within a day. Access is manual for now so we can keep the experience tight while the service is young.
 3. **You sign in with the email you requested access with.** There's no token to copy: on each machine with shmem installed, run
 
