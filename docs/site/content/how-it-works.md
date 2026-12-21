@@ -130,7 +130,7 @@ Multi-hop questions, which span several topics, are the hardest case: the facts 
 
 `ask_memory` goes beyond raw retrieval. It runs a full question-answering pipeline:
 
-### 1. Questions about the asker
+### 1. Fact budget and questions about the asker
 
 Every question gets the same fact budget, the same ranking, and the same
 prompt. The budget is 240 facts by default: a base of 120, doubled because

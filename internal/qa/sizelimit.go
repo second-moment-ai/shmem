@@ -15,11 +15,12 @@ import (
 const SizeLimitEnv = "SHMEM_QA_SIZE_LIMIT"
 
 // SizeLimit cuts every fact sent to the reader to at most Chars bytes
-// (characters, for ASCII text) before the context budget fills, so the same token budget
-// holds more facts: in a hook-captured store a few long facts (tool
-// output, file dumps) would otherwise use up the budget. Because the cut
-// only pays off where the token budget binds, BudgetPct also scales the
-// default fact-count budget, so more facts are retrieved to fill the room the cut frees.
+// (characters, for ASCII text) before the context budget fills, so the
+// same token budget holds more facts: in a hook-captured store a few long
+// facts (tool output, file dumps) would otherwise use up the budget.
+// Because the cut only pays off where the token budget binds, BudgetPct
+// also scales the default fact-count budget, so more facts are retrieved
+// to fill the room the cut frees.
 type SizeLimit struct {
 	// Chars is the most bytes one fact keeps (> 0), elision markers
 	// included. For ASCII text that is characters; for other text the

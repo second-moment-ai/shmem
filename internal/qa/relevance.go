@@ -9,11 +9,11 @@ import (
 
 // Read-time, query-aware relevance down-weighting.
 //
-// A fact is classified into a "signal class", and that class maps to a score
-// multiplier passed into db.Recall as its Downweight function. Recall
-// applies it before top-N truncation, so
-// low-signal facts fall below substantive ones for THAT query. Nothing is
-// dropped from storage; this only shapes ranking per query. It's the read-time
+// A fact is classified into a "signal class", and that class maps to a
+// score multiplier passed into db.Recall as its Downweight function.
+// Recall applies it before top-N truncation, so low-signal facts fall
+// below substantive ones. Nothing is dropped from storage; this only
+// shapes ranking per query. It's the read-time
 // home of the relevance judgment that must NOT live at ingest (capture stays
 // faithful) — see the capture-all principle.
 //

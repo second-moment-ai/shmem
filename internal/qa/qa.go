@@ -352,10 +352,10 @@ type AskOptions struct {
 // Ask answers a question grounded in memory.
 //
 // Pipeline:
-//  1. Classify question type (regex, no LLM)
+//  1. Check whether the question is about the asker (regex, no LLM)
 //  2. Pick the fact budget: the operator override, the caller's explicit
-//     value, or the question type's budget scaled by the fact size
-//     limit. See routeMaxFacts.
+//     value, or maxFactsBase scaled by the fact size limit. See
+//     routeMaxFacts.
 //  3. Extract time filters from question (e.g., "in the last hour")
 //  4. Retrieve relevant facts via db.Recall() with time constraints,
 //     newer facts lifted for a question about recent work
@@ -366,7 +366,7 @@ type AskOptions struct {
 //     facts first
 //  7. Cut each fact to the size limit, then fit the context budget, and
 //     format facts as structured context
-//  8. Build type-specific prompt
+//  8. Build the prompt
 //  9. Call LLM for synthesis
 //  10. Extract answer from LLM response
 func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ...AskOptions) (Result, error) {
@@ -420,10 +420,10 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// (the time reference was likely narrative, not a wallclock filter).
 	timeFilter := extractTimeFilter(question, now)
 
-	// Read-time query-aware relevance: demote low-signal facts (captured tool
-	// outputs, past-answer echoes, harness boilerplate) so substantive facts
-	// rank into the top-N. nil when the kill switch is
-	// set; benchmark callers (direct Recall, no option) are unaffected.
+	// Read-time relevance: demote low-signal facts (captured tool outputs,
+	// past-answer echoes, harness boilerplate) so substantive facts rank
+	// into the top-N. nil when the kill switch is set; benchmark callers
+	// (direct Recall, no option) are unaffected.
 	timeFilter.Downweight = buildDownweight()
 	timeFilter.Meta = meta
 	// The recency prior lifts newer facts for a question about recent
