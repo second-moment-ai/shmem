@@ -52,7 +52,7 @@ func maybeSpawnScan(string) {
 // the scan delta.
 func deliverHookContext(cwd, agent string) {
 	var parts []string
-	for _, p := range []string{signInReminder(cwd, agent), scanDelta()} {
+	for _, p := range []string{signInReminder(cwd, agent), scanDelta(), collabDelta()} {
 		if p != "" {
 			parts = append(parts, p)
 		}
