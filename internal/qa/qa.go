@@ -443,16 +443,22 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	}
 
 	t0 := time.Now()
+	// One deadline for both model stages, so together they stay within
+	// modelRanking.Timeout.
+	modelCtx := context.Background()
+	if modelRanking != nil {
+		var cancel context.CancelFunc
+		modelCtx, cancel = context.WithTimeout(modelCtx, modelRanking.Timeout)
+		defer cancel()
+	}
 	// Query expansion: the rewrites every recall below also runs, fused
 	// with the question's. A failed or late call searches the question
 	// alone.
 	var rewrites []string
 	if expansion != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), modelRanking.Timeout)
 		var err error
 		te := time.Now()
-		rewrites, err = expansion.rewrites(ctx, modelRanking.call, question)
-		cancel()
+		rewrites, err = expansion.rewrites(modelCtx, modelRanking.call, question)
 		if err != nil {
 			warn.Warnf("retrieval", "query expansion failed; searching the question alone: %v", err)
 		}
@@ -542,11 +548,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// The model reranker grades the light reranker's top. A failed or
 	// late call keeps the light reranker's order.
 	if modelRerank != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), modelRanking.Timeout)
 		var err error
 		tr := time.Now()
-		recallResult.Facts, err = modelRerank.apply(ctx, modelRanking.call, question, recallResult.Facts, recallResult.Unmatched)
-		cancel()
+		recallResult.Facts, err = modelRerank.apply(modelCtx, modelRanking.call, question, recallResult.Facts, recallResult.Unmatched)
 		if err != nil {
 			warn.Warnf("retrieval", "model rerank failed; keeping the light reranker's order: %v", err)
 		}

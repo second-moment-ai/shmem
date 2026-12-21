@@ -239,8 +239,9 @@ the light reranker and lifts the useful ones. In the same study the
 reranker added 3.8 points of essential-fact recall (95% interval +2.9 to
 +4.8) at about $0.009 and 8.6 seconds per question (median, measured with
 several questions in flight), and query expansion 1.7 points at about
-1.2 seconds. A call that fails or runs past `SHMEM_QA_MODEL_RANKING_TIMEOUT`
-(15 seconds) is skipped, and the answer comes from the model-free ranking.
+1.2 seconds. Both stages share one deadline, `SHMEM_QA_MODEL_RANKING_TIMEOUT`
+(15 seconds); a call that fails, stops early, or runs past it is skipped,
+and the answer comes from the model-free ranking.
 
 The reranker and the links read a **ranking index** kept in side tables of
 the store: each fact's identifiers (`fact_idents`), and how many facts

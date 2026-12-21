@@ -40,8 +40,8 @@ const (
 	// QueryExpansionEnv: weight[:max] (ParseQueryExpansion), or off.
 	// Read only when ModelRankingEnv is on.
 	QueryExpansionEnv = "SHMEM_QA_QUERY_EXPANSION"
-	// ModelRankingTimeoutEnv: a Go duration, how long Ask waits for each
-	// stage's model calls before going on without them.
+	// ModelRankingTimeoutEnv: a Go duration, how long Ask waits for both
+	// stages' model calls together before going on without them.
 	ModelRankingTimeoutEnv = "SHMEM_QA_MODEL_RANKING_TIMEOUT"
 	// ModelRankingKeyEnv: the Anthropic API key the stages use. Unset,
 	// they use SHMEM_ANTHROPIC_KEY, then ANTHROPIC_API_KEY.
@@ -66,8 +66,9 @@ type modelCall func(ctx context.Context, prompt string) (string, error)
 type ModelRanking struct {
 	Rerank    *ModelRerank
 	Expansion *QueryExpansion
-	// Timeout bounds each stage's calls: the rewrites, and the rerank's
-	// chunks together.
+	// Timeout is one deadline for both stages, started before the
+	// rewrites; a stage that runs past it is left out. Kept well under
+	// a remote client's 30 s request timeout so the answer still fits.
 	Timeout time.Duration
 	call    modelCall
 }
@@ -148,6 +149,11 @@ func anthropicModelCall(key string) modelCall {
 		}
 		if os.Getenv(envVerbose) != "" {
 			fmt.Fprintf(os.Stderr, "shmem: model ranking call: in=%d out=%d tokens stop=%s\n", msg.Usage.InputTokens, msg.Usage.OutputTokens, msg.StopReason)
+		}
+		// A reply cut short (max_tokens) would leave the records it never
+		// reached ungraded; fail the call so the stage is left out whole.
+		if msg.StopReason != anthropic.StopReasonEndTurn {
+			return "", fmt.Errorf("model ranking reply stopped early: %s", msg.StopReason)
 		}
 		return llm.FirstTextBlock(msg.Content), nil
 	}
@@ -404,6 +410,10 @@ Question: %s
 
 Reply with the queries only, one per line, no numbering or commentary.`
 
+// listMarker is a bullet or "1." / "1)" at the start of a line, so a
+// query that starts with a number, flag, or dotfile keeps it.
+var listMarker = regexp.MustCompile(`^\s*(?:[-*•]|\d+[.)])\s+`)
+
 // parseRewrites reads a reply to queryRewritePrompt: one query per
 // non-empty line, list markers and quotes trimmed, the question itself
 // and duplicates dropped, at most maxRewrites.
@@ -411,9 +421,8 @@ func parseRewrites(reply, question string) []string {
 	var out []string
 	seen := map[string]bool{strings.ToLower(strings.TrimSpace(question)): true}
 	for _, line := range strings.Split(reply, "\n") {
-		q := strings.TrimSpace(line)
-		q = strings.TrimLeft(q, "-*•0123456789.) \t")
-		q = strings.Trim(q, "\"'` ")
+		q := listMarker.ReplaceAllString(line, "")
+		q = strings.Trim(strings.TrimSpace(q), "\"'` ")
 		if q == "" || len(q) > 300 {
 			continue
 		}
@@ -447,8 +456,12 @@ func (qe *QueryExpansion) rewrites(ctx context.Context, call modelCall, question
 }
 
 // fuse merges the question's recall with each rewrite's by weighted
-// reciprocal rank, keeping depth facts. A fact counts as unmatched only
-// when every recall that returned it had it unmatched.
+// reciprocal rank, keeping depth facts. Only matches earn score: a
+// recall's unmatched padding (small stores pad every recall with the
+// same facts) would otherwise collect score from every rewrite. A fact
+// counts as unmatched only when every recall that returned it had it
+// unmatched, and every unmatched fact ranks below every matched one, in
+// the order first seen.
 func (qe *QueryExpansion) fuse(base types.RecallResult, others []types.RecallResult, depth int) types.RecallResult {
 	if len(others) == 0 {
 		return base
@@ -465,8 +478,8 @@ func (qe *QueryExpansion) fuse(base types.RecallResult, others []types.RecallRes
 			}
 			if !r.Unmatched[f.ID] {
 				matched[f.ID] = true
+				score[f.ID] += w / (expansionK + float64(i+1))
 			}
-			score[f.ID] += w / (expansionK + float64(i+1))
 		}
 	}
 	add(base, 1)
@@ -478,6 +491,9 @@ func (qe *QueryExpansion) fuse(base types.RecallResult, others []types.RecallRes
 		ids = append(ids, id)
 	}
 	sort.Slice(ids, func(i, j int) bool {
+		if matched[ids[i]] != matched[ids[j]] {
+			return matched[ids[i]]
+		}
 		if score[ids[i]] != score[ids[j]] {
 			return score[ids[i]] > score[ids[j]]
 		}

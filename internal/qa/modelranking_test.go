@@ -248,17 +248,48 @@ func TestQueryExpansion_Rewrites(t *testing.T) {
 	}
 }
 
+// TestParseRewrites_KeepsLeadingTerms: only a real list marker is
+// trimmed; numbers, versions, flags, and dotfiles at the start stay.
+func TestParseRewrites_KeepsLeadingTerms(t *testing.T) {
+	reply := "502 errors from gateway\n1.21 upgrade broke build\n--force push\n.env file\n2) rollback steps"
+	got := parseRewrites(reply, "q")
+	want := []string{"502 errors from gateway", "1.21 upgrade broke build", "--force push", ".env file", "rollback steps"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("rewrites = %q, want %q", got, want)
+	}
+}
+
 func TestQueryExpansion_Fuse(t *testing.T) {
 	f := rankFacts(4)
 	base := types.RecallResult{Facts: []types.Fact{f[0], f[1], f[3]}, Unmatched: map[types.FactID]bool{"f3": true}}
 	other := types.RecallResult{Facts: []types.Fact{f[2], f[3]}}
-	out := (&QueryExpansion{Weight: 0.25}).fuse(base, []types.RecallResult{other}, 3)
-	if want := "f3 f0 f1"; idList(out.Facts) != want {
+	out := (&QueryExpansion{Weight: 0.25}).fuse(base, []types.RecallResult{other}, 4)
+	if want := "f0 f1 f2 f3"; idList(out.Facts) != want {
 		t.Errorf("fused = %s, want %s", idList(out.Facts), want)
 	}
 	// f3 was matched by the rewrite, so it is no longer padding.
 	if out.Unmatched["f3"] {
 		t.Error("a fact a rewrite matched is still unmatched")
+	}
+}
+
+// TestQueryExpansion_FusePadding: on a small store every recall pads
+// with the same unmatched facts; they must not outrank real matches by
+// collecting score from every rewrite.
+func TestQueryExpansion_FusePadding(t *testing.T) {
+	f := rankFacts(8)
+	pad := map[types.FactID]bool{"f6": true, "f7": true}
+	base := types.RecallResult{Facts: []types.Fact{f[0], f[1], f[2], f[3], f[6], f[7]}, Unmatched: pad}
+	var others []types.RecallResult
+	for _, m := range []int{4, 5, 4} {
+		others = append(others, types.RecallResult{Facts: []types.Fact{f[m], f[6], f[7]}, Unmatched: pad})
+	}
+	out := (&QueryExpansion{Weight: 0.25}).fuse(base, others, 8)
+	if want := "f0 f1 f2 f3 f4 f5 f6 f7"; idList(out.Facts) != want {
+		t.Errorf("fused = %s, want %s", idList(out.Facts), want)
+	}
+	if !out.Unmatched["f6"] || !out.Unmatched["f7"] || len(out.Unmatched) != 2 {
+		t.Errorf("unmatched = %v, want f6 f7", out.Unmatched)
 	}
 }
 
