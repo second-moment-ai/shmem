@@ -1,6 +1,7 @@
 package qa
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"regexp"
@@ -405,8 +406,10 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// The model-free ranking stages (see Ranking): each on by default and
 	// turned off by its own setting.
 	ranking := rankingFromEnv()
+	// The model ranking stages (see ModelRanking): off by default.
+	modelRanking := modelRankingFromEnv()
 	if os.Getenv(envVerbose) != "" {
-		fmt.Fprintf(os.Stderr, "shmem: qa routing: type=%s → max_facts=%d size_limit=%s %s\n", questionType, resolvedMaxFacts, sizeLimit, ranking)
+		fmt.Fprintf(os.Stderr, "shmem: qa routing: type=%s → max_facts=%d size_limit=%s %s %s\n", questionType, resolvedMaxFacts, sizeLimit, ranking, modelRanking)
 	}
 	// The links keep a third more of the ranking than the budget to lift
 	// facts from, and the reranker rescores the top N, so recall returns
@@ -414,6 +417,12 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// links.
 	poolDepth := ranking.IdentLinks.pool(resolvedMaxFacts)
 	recallDepth := ranking.Rerank.depth(poolDepth)
+	var modelRerank *ModelRerank
+	var expansion *QueryExpansion
+	if modelRanking != nil {
+		modelRerank, expansion = modelRanking.Rerank, modelRanking.Expansion
+		recallDepth = modelRerank.depth(recallDepth)
+	}
 
 	// Extract time filters from question and try filtered recall first.
 	// If the time window returns no results, fall back to unfiltered recall
@@ -434,6 +443,19 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	}
 
 	t0 := time.Now()
+	// Query expansion: the rewrites every recall below also runs, fused
+	// with the question's. A failed or late call searches the question
+	// alone.
+	var rewrites []string
+	if expansion != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), modelRanking.Timeout)
+		var err error
+		rewrites, err = expansion.rewrites(ctx, modelRanking.call, question)
+		cancel()
+		if err != nil {
+			warn.Warnf("retrieval", "query expansion failed; searching the question alone: %v", err)
+		}
+	}
 	// The reranker and the links read the store's ranking index as it
 	// is: an ask never indexes (writes index their own facts, and the
 	// idle backfill of a long-running process the rest; store/ranking.go).
@@ -441,7 +463,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 
 	usedWindow := false
 	if !timeFilter.Since.IsZero() || !timeFilter.Before.IsZero() {
-		filtered, err := p.DB.Recall(question, recallDepth, 0, timeFilter)
+		filtered, err := p.recallExpanded(expansion, rewrites, question, recallDepth, timeFilter)
 		if err == nil && len(filtered.Facts) > 0 {
 			recallResult = filtered
 			usedWindow = true
@@ -450,7 +472,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 
 	if len(recallResult.Facts) == 0 {
 		var err2 error
-		recallResult, err2 = p.DB.Recall(question, recallDepth, 0, db.RecallOptions{
+		recallResult, err2 = p.recallExpanded(expansion, rewrites, question, recallDepth, db.RecallOptions{
 			Downweight:      timeFilter.Downweight,
 			Meta:            meta,
 			RecencyHalfLife: timeFilter.RecencyHalfLife,
@@ -512,6 +534,17 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 			}
 		}
 		recallResult.Facts = ranking.Rerank.apply(p.DB.Store, question, recallResult.Facts, recallResult.Unmatched, costChars, lift)
+	}
+	// The model reranker grades the light reranker's top. A failed or
+	// late call keeps the light reranker's order.
+	if modelRerank != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), modelRanking.Timeout)
+		var err error
+		recallResult.Facts, err = modelRerank.apply(ctx, modelRanking.call, question, recallResult.Facts, recallResult.Unmatched)
+		cancel()
+		if err != nil {
+			warn.Warnf("retrieval", "model rerank failed; keeping the light reranker's order: %v", err)
+		}
 	}
 	recallResult.Facts = cutTo(recallResult.Facts, poolDepth)
 	if ranking.FoldRepeats {
