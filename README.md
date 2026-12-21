@@ -225,10 +225,9 @@ model that runs in-process. Its files (~125 MB) download once, in the
 background, the first time they're needed; until then recall is keyword and
 recency only, and nothing waits on the download.
 
-**Answering** (`shmem ask`, `ask_memory`) classifies the question (temporal,
-knowledge update, multi-session, and so on), retrieves a budget of facts for
-that type, reranks them without a model call, trims each to its most relevant
-part, and has the LLM answer from those facts alone, citing the ones it used.
+**Answering** (`shmem ask`, `ask_memory`) retrieves a budget of facts,
+reranks them without a model call, trims each to its most relevant part, and
+has the LLM answer from those facts alone, citing the ones it used.
 
 [How it works](docs/site/content/how-it-works.md) goes through each stage and
 its settings.

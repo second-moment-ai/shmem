@@ -56,7 +56,7 @@ Use when the user asks about past work, decisions, or conversations. Retrieves r
 | `project` | string | no | Project name or cross-user reference. When omitted, uses the effective-project default — same shape as `recall_memory`. |
 | `metadata` | object | no | Only draw the answer from facts whose metadata matches — same shape as `recall_memory`. |
 
-The pipeline classifies the question type, extracts time filters, retrieves via multi-index search, formats context with timestamps and session grouping, runs a type-specific prompt, and returns a clean answer.
+The pipeline extracts time filters, retrieves via multi-index search, formats context with timestamps and session grouping, runs one prompt for every question, and returns a clean answer. A question about the asker ("what do you know about me?") also gets a sample of the asker's own facts.
 
 The answer cites the facts it relies on with inline markers like `[1]`, and the text result ends with a Sources list giving each cited fact's title, date, project, repository (or the teammate it came from) and full fact id, so an agent can preview one with `share_show` (client code can fetch it with `get_facts`). The structured result carries the same as `{"answer", "citations": [{"n", "fact_id", "title", "created", "project", "repo", "from"}]}`. No Sources list is added when nothing is cited.
 

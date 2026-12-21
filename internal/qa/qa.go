@@ -21,88 +21,51 @@ import (
 // is one grep.
 const (
 	// envMaxFactsOverride, when set to a positive integer, replaces the
-	// caller-supplied maxFacts before retrieval. Wins over class-aware
-	// routing too — operators and benchmark harnesses keep a single
-	// "force the cap to N" knob regardless of classifier verdict.
+	// caller-supplied maxFacts before retrieval, and the default budget
+	// too — operators and benchmark harnesses keep a single "force the
+	// cap to N" knob.
 	envMaxFactsOverride = "SHMEM_QA_MAX_FACTS"
 
 	// envVerbose, when set to any non-empty value, surfaces the routing
-	// decision (classifier verdict + chosen maxFacts) on stderr. Useful
+	// decision (question type + chosen maxFacts) on stderr. Useful
 	// for debugging "why didn't shmem cite anything for X?" without
 	// adding per-line instrumentation to call sites.
 	envVerbose = "SHMEM_VERBOSE"
 )
 
-// Retrieval fact budget, keyed on QuestionType (the shape of the answer),
-// NOT on the memory-need verdict. This is the fix for a design conflation:
-// the old routing set the cap from QueryClass (memory-needed → 8), so a
-// synthesis / "what do you know about me" question — which is memory-needed
-// AND wants to aggregate diffuse evidence across the whole history — got
-// clamped to 8 facts and starved by construction. Now the QueryClass verdict
-// only decides whether to retrieve at all (memory-irrelevant → skip); the
-// QuestionType decides how many facts.
+// maxFactsBase is the retrieval fact budget for every question that does
+// not name its own.
 //
-// Synthesis-leaning types get a generous budget bounded by the downstream
-// 150K-token context budget (which is the real ceiling); point-lookup types
-// stay tight (extra facts are noise there). The old 8/20 came from an A/B run
-// WITHOUT read-time noise down-weighting; with down-weighting demoting
-// tool/self-answer noise, a larger synthesis budget surfaces signal rather
-// than noise.
+// It is bounded by the downstream 150K-token context budget, which is the
+// real ceiling. Read-time down-weighting (buildDownweight) demotes captured
+// tool output, self-answer echoes and boilerplate, so a larger budget
+// surfaces signal rather than noise.
 //
-// These were marked provisional pending a LongMemEval recalibration sweep.
-// That sweep ran 2026-10 against the long-haystack corpus: for each question
-// type, the smallest budget at which 95% of questions have ALL their gold
-// evidence inside the budget.
+// History: the cap was first set by the memory-need verdict (8 or 20 facts),
+// which starved synthesis questions. It was then keyed on a regex-derived
+// question type, with tighter budgets for temporal (85) and knowledge-update
+// (25) questions. That classifier has been removed; every question now gets
+// the budget the default type had.
 //
-//	single-session-user         8     knowledge-update   19
-//	single-session-assistant   26     temporal-reasoning 81
-//	single-session-preference  99     multi-session     107
-//
-// Synthesis at 120 was already right. Temporal at 40 was starving its own
-// questions — they need roughly twice that, and below it the evidence is
-// missing before the reader ever sees it. Knowledge-update was marginally
-// short; it stays the tightest budget deliberately, because it is the one
-// type where extra facts measurably HURT (superseded values compete with
-// current ones), which is why raising it only to 25 took that type from
-// 83.3% to 95.8% on the calibration set while the arm that sent the entire
-// transcript scored worst of all on it.
-//
-// These are the base budgets. Ask scales them by the fact size limit's
-// budget percentage, 200% by default (see SizeLimit and routeMaxFacts):
-// once each fact is cut to 4,000 bytes, twice as many fit the same
-// token budget.
-const (
-	maxFactsSynthesis = 120 // aggregative / preference / default — token budget binds
-	maxFactsTemporal  = 85  // temporal — measured 81 for 95% evidence coverage
-	maxFactsPoint     = 25  // knowledge-update — measured 19; stays tight, extra facts are noise
-)
+// This is the base budget. Ask scales it by the fact size limit's budget
+// percentage, 200% by default (see SizeLimit and routeMaxFacts), so the
+// default is 240 facts: once each fact is cut to 4,000 bytes, twice as many
+// fit the same token budget.
+const maxFactsBase = 120
 
-// shapeBudget picks the retrieval cap: the caller's number when they
-// actually chose one, the shape-derived budget otherwise.
+// factBudget picks the retrieval cap: the caller's number when they
+// actually chose one, maxFactsBase otherwise.
 //
 // Note this honors an explicit value in BOTH directions — a caller asking
-// for 5 gets 5, not the 120 the shape would have picked. Clamping upward
+// for 5 gets 5, not the 120 the default would have picked. Clamping upward
 // only ("never give them less than the tuned budget") was considered and
 // rejected: it is the same silent override this fixes, just in one
 // direction, and it would leave `--max-facts 5` quietly serving 120.
-func shapeBudget(qt QuestionType, callerMaxFacts int, explicit bool) int {
+func factBudget(callerMaxFacts int, explicit bool) int {
 	if explicit && callerMaxFacts > 0 {
 		return callerMaxFacts
 	}
-	return budgetForQuestionType(qt)
-}
-
-// budgetForQuestionType returns the provisional fact budget for a question's
-// answer shape. See the constants above.
-func budgetForQuestionType(qt QuestionType) int {
-	switch qt {
-	case QuestionTemporal:
-		return maxFactsTemporal
-	case QuestionKnowledgeUpdate:
-		return maxFactsPoint
-	default: // aggregative, preference, default → synthesis
-		return maxFactsSynthesis
-	}
+	return maxFactsBase
 }
 
 // normalizeForPromptMatch lowercases s, collapses whitespace runs to a
@@ -226,10 +189,10 @@ func resolveMaxFacts(in int) int {
 // Order of precedence:
 //  1. SHMEM_QA_MAX_FACTS — operator override; wins over everything.
 //  2. An explicitly-supplied caller value — the user named a number.
-//  3. The question's answer shape (budgetForQuestionType), scaled by the
-//     size limit's budget percentage (sl.BudgetPct; nil leaves it as is).
+//  3. maxFactsBase, scaled by the size limit's budget percentage
+//     (sl.BudgetPct; nil leaves it as is).
 //
-// Only the shape-derived budget is scaled. The override and an explicit
+// Only the default budget is scaled. The override and an explicit
 // caller value are numbers someone chose, so they are used exactly as
 // given: `--max-facts 50` retrieves 50 facts, not 100. The size limit's
 // per-fact cut still applies to them.
@@ -239,14 +202,12 @@ func resolveMaxFacts(in int) int {
 // was to skip retrieval entirely on a memory-irrelevant verdict; that gate
 // was removed in #320.
 //
-// QuestionType drives the budget by default. That is regex-derived
-// (ClassifyQuestion) and costs nothing. But it is a DEFAULT, not a
-// correction to apply to a number the caller chose: before this, a user
-// passing --max-facts 150 against a 79,523-fact corpus silently got 120,
-// and a knowledge-update question got 12, with no indication the argument
-// had been discarded. After #320 removed the gate, callerMaxFacts was
-// accepted and then ignored outright.
-func (p *Pipeline) routeMaxFacts(questionType QuestionType, callerMaxFacts int, explicit bool, sl *SizeLimit) int {
+// The default budget is a DEFAULT, not a correction to apply to a number
+// the caller chose: before this, a user passing --max-facts 150 against a
+// 79,523-fact corpus silently got 120, with no indication the argument had
+// been discarded. After #320 removed the gate, callerMaxFacts was accepted
+// and then ignored outright.
+func (p *Pipeline) routeMaxFacts(callerMaxFacts int, explicit bool, sl *SizeLimit) int {
 	if v := os.Getenv(envMaxFactsOverride); v != "" {
 		mf, err := strconv.Atoi(v)
 		if err != nil || mf <= 0 {
@@ -256,9 +217,9 @@ func (p *Pipeline) routeMaxFacts(questionType QuestionType, callerMaxFacts int, 
 		}
 	}
 	if explicit && callerMaxFacts > 0 {
-		return shapeBudget(questionType, callerMaxFacts, explicit)
+		return factBudget(callerMaxFacts, explicit)
 	}
-	return sl.scaleBudget(shapeBudget(questionType, callerMaxFacts, explicit))
+	return sl.scaleBudget(factBudget(callerMaxFacts, explicit))
 }
 
 // extractTimeFilter extracts relative time references from a question and
@@ -342,8 +303,8 @@ type AskOptions struct {
 	//
 	// Without this the two are indistinguishable — `--max-facts` carries a
 	// cobra default of 150, so the value alone cannot tell you whether the
-	// user typed it — and routeMaxFacts replaces the caller's number with a
-	// shape-derived budget in either case. A user who asks for 150 facts
+	// user typed it — and routeMaxFacts replaces the caller's number with
+	// the default budget in either case. A user who asks for 150 facts
 	// against a 79,523-fact corpus silently gets 120, and gets no way to
 	// find out why. Overriding an argument the user explicitly supplied is
 	// wrong independent of what the better number would have been.
@@ -391,10 +352,10 @@ type AskOptions struct {
 // Ask answers a question grounded in memory.
 //
 // Pipeline:
-//  1. Classify question type (regex, no LLM)
+//  1. Check whether the question is about the asker (regex, no LLM)
 //  2. Pick the fact budget: the operator override, the caller's explicit
-//     value, or the question type's budget scaled by the fact size
-//     limit. See routeMaxFacts.
+//     value, or maxFactsBase scaled by the fact size limit. See
+//     routeMaxFacts.
 //  3. Extract time filters from question (e.g., "in the last hour")
 //  4. Retrieve relevant facts via db.Recall() with time constraints,
 //     newer facts lifted for a question about recent work
@@ -405,7 +366,7 @@ type AskOptions struct {
 //     facts first
 //  7. Cut each fact to the size limit, then fit the context budget, and
 //     format facts as structured context
-//  8. Build type-specific prompt
+//  8. Build the prompt
 //  9. Call LLM for synthesis
 //  10. Extract answer from LLM response
 func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ...AskOptions) (Result, error) {
@@ -433,14 +394,13 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	questionType := ClassifyQuestion(question)
 
 	// The fact size limit: on by default, SHMEM_QA_SIZE_LIMIT changes or
-	// turns it off. It scales the shape-derived budget here and cuts each
+	// turns it off. It scales the default budget here and cuts each
 	// fact before the context budget fills, below.
 	sizeLimit := sizeLimitFromEnv()
 
 	// Retrieval budget: an operator override, an explicitly-supplied
-	// caller value, or the question's answer shape. Local and
-	// deterministic.
-	resolvedMaxFacts := p.routeMaxFacts(questionType, maxFacts, explicitMaxFacts, sizeLimit)
+	// caller value, or the default budget. Local and deterministic.
+	resolvedMaxFacts := p.routeMaxFacts(maxFacts, explicitMaxFacts, sizeLimit)
 
 	// The model-free ranking stages (see Ranking): each on by default and
 	// turned off by its own setting.
@@ -460,11 +420,11 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// (the time reference was likely narrative, not a wallclock filter).
 	timeFilter := extractTimeFilter(question, now)
 
-	// Read-time query-aware relevance: demote low-signal facts (captured tool
-	// outputs, past-answer echoes, harness boilerplate) for this question type
-	// so substantive facts rank into the top-N. nil when the kill switch is
-	// set; benchmark callers (direct Recall, no option) are unaffected.
-	timeFilter.Downweight = buildDownweight(questionType)
+	// Read-time relevance: demote low-signal facts (captured tool outputs,
+	// past-answer echoes, harness boilerplate) so substantive facts rank
+	// into the top-N. nil when the kill switch is set; benchmark callers
+	// (direct Recall, no option) are unaffected.
+	timeFilter.Downweight = buildDownweight()
 	timeFilter.Meta = meta
 	// The recency prior lifts newer facts for a question about recent
 	// work, with ages measured from the question's time.
@@ -641,7 +601,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 
 	// Build prompt and generate. Chat path uses concise=false to preserve
 	// verbose, human-readable answers; benchmark callers pass concise=true.
-	prompt := BuildCitedPrompt(question, context, questionType, today, false)
+	prompt := BuildCitedPrompt(question, context, today, false)
 
 	t1 := time.Now()
 	completion, err := llm.CompleteOrGenerate(p.LLM, prompt)
