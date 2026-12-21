@@ -474,22 +474,6 @@ func TestHookPromptReplayWithoutEntry(t *testing.T) {
 	}
 }
 
-func TestShmemReadCmd(t *testing.T) {
-	for cmd, want := range map[string]bool{
-		`shmem ask "x"`:                true,
-		`cd a && shmem query foo`:      true,
-		`./bin/shmem ask "x"`:          true,
-		`SHMEM_DB_PATH=/tmp shmem ask`: true,
-		`shmem add "x"`:                false,
-		`echo shmemask`:                false,
-		`grep "shmem asks" notes.md`:   false,
-	} {
-		if got := shmemReadCmd.MatchString(cmd); got != want {
-			t.Errorf("%q: %v, want %v", cmd, got, want)
-		}
-	}
-}
-
 // The hooks build a session's tree from the transcript, and `shmem trace`
 // prints the chain from the root to a fact.
 func TestTraceCmd(t *testing.T) {

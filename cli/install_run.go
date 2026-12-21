@@ -18,6 +18,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qasetup"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
+	"github.com/second-moment-ai/shmem/internal/scope"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 )
 
@@ -26,6 +27,10 @@ type installOpts struct {
 	provider string // "" or "auto" = detect
 	noImport bool
 	noPrompt bool // --yes: print the suggestions rather than ask
+
+	// scoped is --scoped or SHMEM_SCOPED: put the machine in scoped
+	// mode (internal/scope).
+	scoped bool
 
 	// allowMemory is --allow-memory-tools: "yes" allows Claude Code's
 	// memory tools, "no" removes the rules shmem wrote, "" asks once.
@@ -44,6 +49,10 @@ type installHost struct {
 	wiring  string // what install puts in place, for the ✓ line
 	present func() bool
 	wire    func(shmemCmd, shmemMCP string) error
+
+	// next, when set, prints what's left for the agent to do once
+	// install has wired the host (Muse: create its capture job).
+	next func(shmemCmd, shmemMCP string)
 }
 
 func installHosts() []installHost {
@@ -118,6 +127,14 @@ func installHosts() []installHost {
 				return writeOpenCodeMCPConfig(filepath.Join(openCodeConfigDir(), "opencode.json"), shmemMCP, true)
 			},
 		},
+		{
+			name:    "muse",
+			label:   "Muse",
+			wiring:  "the shmem connector and capture state",
+			present: musePresent,
+			wire:    wireMuse,
+			next:    printMuseSetup,
+		},
 	}
 }
 
@@ -169,6 +186,20 @@ func runInstall(opts installOpts) error {
 	fmt.Printf("Welcome to %s, long-term memory for you and your agents.\n", bold("shmem"))
 	fmt.Println()
 
+	// Scoped mode is asked for here, or already this machine's (a
+	// later install, or a project list brought from another machine).
+	scoped := opts.scoped || scope.Load().Scoped
+	// What the person asked for, as later runs should remember it: a
+	// scoped install skips this run's import without recording a
+	// --no-import nobody gave, so leaving scoped mode brings imports back.
+	askedNoImport := opts.noImport
+	if scoped {
+		if err := scope.Enable(); err != nil {
+			return fmt.Errorf("scoped mode: %w", err)
+		}
+		opts.noImport = true
+	}
+
 	// 1. The store.
 	// Every earlier install wrote the env file (caller identity), so its
 	// presence is what "already set up" means; the DB itself is created
@@ -213,6 +244,9 @@ func runInstall(opts installOpts) error {
 		if h.name == "codex-cli" {
 			fmt.Println(dim("    Codex asks once to trust shmem's hooks; choose Trust."))
 		}
+		if h.next != nil {
+			h.next(shmemCmd, shmemMCP)
+		}
 		wired++
 		wiredNames[h.name] = true
 	}
@@ -224,10 +258,14 @@ func runInstall(opts installOpts) error {
 	}
 	// Later runs connect agents installed after this one, and retry any
 	// that failed here.
-	recordPresentAgents(opts.noImport, failed)
+	recordPresentAgents(askedNoImport, failed)
 	if wired == 0 && len(failed) == 0 {
-		fmt.Printf("  %s no supported agents found (Claude Code, Codex, Antigravity, OpenCode).\n", markNote())
+		fmt.Printf("  %s no supported agents found (Claude Code, Codex, Antigravity, OpenCode, Muse).\n", markNote())
 		fmt.Println(dim("    Install one and shmem connects it the next time it runs."))
+	} else if wired == 1 && wiredNames["muse"] {
+		fmt.Println(dim("    Muse's chat is saved to memory once its agent creates the capture job above."))
+	} else if scoped {
+		fmt.Println(dim("    Scoped mode: their sessions are saved only in projects you add with shmem init."))
 	} else {
 		fmt.Println(dim("    From now on, their sessions are saved to memory automatically."))
 	}
@@ -238,6 +276,9 @@ func runInstall(opts installOpts) error {
 		imported = runInstallImports()
 	}
 	factsAfter, _ := cheapFactCount()
+	if scoped {
+		fmt.Printf("  %s scoped mode: nothing imported. To add a project: %s, in its folder\n", markNote(), cyan("shmem init"))
+	}
 	if !opts.noImport && imported == 0 && factsAfter == 0 {
 		fmt.Printf("  %s no past sessions here. Used shmem elsewhere? %s\n", markNote(), cyan("shmem login"))
 	}
@@ -261,6 +302,8 @@ func runInstall(opts installOpts) error {
 		askNote = "it already remembers your imported sessions"
 	case factsAfter > 0:
 		askNote = "it already remembers your past sessions"
+	case scoped:
+		askNote = "after your next agent session in a project you added"
 	default:
 		askNote = "after your next agent session"
 	}

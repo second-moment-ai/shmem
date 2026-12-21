@@ -481,6 +481,9 @@ const (
 	SourceEnv ProjectSource = "env"
 	// SourceFallback: nothing chose one, so DefaultProject.
 	SourceFallback ProjectSource = "fallback"
+	// SourceScope: scoped mode's list (internal/scope), which names the
+	// project for a folder on it.
+	SourceScope ProjectSource = "scope"
 )
 
 // ResolveProjectWithSource resolves the project for cwd exactly as

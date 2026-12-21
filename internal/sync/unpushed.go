@@ -3,7 +3,7 @@ package sync
 import (
 	"fmt"
 
-	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/scope"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -86,7 +86,7 @@ func (s *SyncedMemoryDB) Unpushed(stamp string) (_ []types.Fact, unreadable int,
 		}
 	}
 	// A local-only project's memory stays on this machine.
-	localOnly := projects.LoadLocalOnly()
+	localOnly := scope.LoadLocal()
 	var out []types.Fact
 	for _, f := range facts {
 		if f.DedupKey == "" && UploadableFact(f, s.account, stamp) && types.CheckFactSize(f.Content) == nil && !localOnly.Has(f.Project) &&

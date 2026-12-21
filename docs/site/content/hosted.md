@@ -57,7 +57,7 @@ Sharing is per project and revocable: create a group, invite teammates by email,
 
 - **Delete memories** with `shmem delete` (or your agent's `delete_memory` tool). A delete leaves your account and reaches your other signed-in machines on their next sync.
 - **Sign a machine out** with `shmem logout`. Its memory stays on that machine and stops syncing.
-- **Delete everything:** ask and we'll remove your account's database entirely.
+- **Delete everything:** ask, and we delete your account and all of its memory.
 
 ## Pricing
 

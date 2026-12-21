@@ -354,8 +354,13 @@ func (d *DB) RecentReads(n int) ([]Read, error) {
 }
 
 // RecentHookRuns returns up to n hook runs, newest first.
+// A store whose usage schema predates shell_read gives it as "".
 func (d *DB) RecentHookRuns(n int) ([]HookRun, error) {
-	rows, err := d.db.Query(`SELECT ts_ms, agent, event, session_id, tool_use_id, outcome, skip_reason, duration_ms, fact_id
+	shellRead := `''`
+	if d.version >= 4 {
+		shellRead = `shell_read`
+	}
+	rows, err := d.db.Query(`SELECT ts_ms, agent, event, session_id, tool_use_id, outcome, skip_reason, duration_ms, fact_id, `+shellRead+`
 		FROM hook_runs ORDER BY id DESC LIMIT ?`, n)
 	if err != nil {
 		return nil, err
@@ -366,7 +371,7 @@ func (d *DB) RecentHookRuns(n int) ([]HookRun, error) {
 		var h HookRun
 		var ts int64
 		if err := rows.Scan(&ts, &h.Agent, &h.Event, &h.SessionID, &h.ToolUseID, &h.Outcome, &h.SkipReason,
-			&h.DurationMs, &h.FactID); err != nil {
+			&h.DurationMs, &h.FactID, &h.ShellRead); err != nil {
 			return nil, err
 		}
 		h.Time = time.UnixMilli(ts)

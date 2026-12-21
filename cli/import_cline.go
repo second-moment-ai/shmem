@@ -158,12 +158,14 @@ func runImportCline(since time.Time, dryRun bool, targetProject string) error {
 	}
 	groups := make(map[string]*projGroup)
 	for _, s := range sessions {
-		var shmemProject string
-		if targetProject != "" {
-			shmemProject = targetProject
-		} else {
-			shmemProject = clineSessionProjectName(s)
+		listed := ""
+		if importScope.active() {
+			var ok bool
+			if listed, ok = importScope.take(clineSessionDir(s)); !ok {
+				continue
+			}
 		}
+		shmemProject := importProject(targetProject, listed, func() string { return clineSessionProjectName(s) })
 		g, ok := groups[shmemProject]
 		if !ok {
 			g = &projGroup{shmemProject: shmemProject}
@@ -1113,6 +1115,20 @@ func clineSessionProjectName(s clineSession) string {
 		}
 	}
 	return "default"
+}
+
+// clineSessionDir is the folder a session ran in, from the same places
+// clineSessionProjectName reads; "" when the session records none.
+func clineSessionDir(s clineSession) string {
+	if s.Variant == clineVariantCLI {
+		return s.Workspace
+	}
+	if s.MetadataPath != "" {
+		if cwd := readClineVSCodeMetadataCwd(s.MetadataPath); cwd != "" {
+			return cwd
+		}
+	}
+	return readClineVSCodeCwdFromConvo(s.ConvoPath)
 }
 
 // repoBasenameForProject resolves a cwd path through worktree expansion and

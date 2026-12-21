@@ -17,6 +17,14 @@ It installs `shmem` and `shmem-mcp`, then runs `shmem install`, which wires ever
 
 Without a shell (a chat-only client), give the user the command above to run in a terminal.
 
+**If the user wants to choose what shmem sees** (they said so, or they are wary of it importing and capturing every session on the machine), install in [scoped mode](../environment/#scoped-mode) instead:
+
+```bash
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_SCOPED=1 sh
+```
+
+Nothing is imported or captured until `shmem init` is run in a project, which starts capture there; `shmem import` there adds that project's past sessions. Only projects added this way can sync. Don't choose scoped mode for the user unasked: the default is the one-liner above.
+
 **Don't ask the user for an API key in chat.** `shmem install` finds keys already in the environment; if it finds no LLM, it prints a note saying how to add one, and you relay that.
 
 ## What shmem is, in two sentences
@@ -85,6 +93,10 @@ Registers the `shmem-mcp` server and the `shmem-opencode` capture plugin in `~/.
 
 Writes the memory primer to `~/.config/opencode/shmem.md` and lists it under `instructions` in the same file, so OpenCode tells the agent when to call `ask_memory` (without it, the plugin would capture every turn but the agent would have no nudge to read memory back). shmem rewrites that file on every install, so put your own instructions elsewhere. It is an instructions entry rather than a section in a global `AGENTS.md` because OpenCode 1.x stops reading `~/.claude/CLAUDE.md` once a global `AGENTS.md` exists.
 
+### Muse
+
+Muse has no hooks and no local install for shmem to detect; it keeps its chat history server-side, and only the Muse agent can page it or create scheduled jobs. Run `shmem install --for muse` from the Muse agent (a plain `shmem install` also finds Muse, by its `HATCH_API_SOCKET` variable, its `/opt/muse` and `/opt/hatch` directories together, or a `JARVIS_*` variable together with `~/workspace/custom-connectors/`; these are hints, so if none is found, use `--for muse`). It writes shmem's custom connector, `CONNECTOR.md` and `connector.yaml`, to `~/workspace/custom-connectors/custom.shmem/` (or under `$MUSE_WORKSPACE`), creates `~/.shmem/muse/` for capture state, and prints a setup block. **If you are the Muse agent, follow that block:** it has you create a recurring job that saves the chat's new history pages to `~/.shmem/muse/pending.json` and runs `shmem import --from muse` on them. Muse reaches MCP servers through the shell, not as tools, so the connector uses `shmem-mcp call` for the MCP tools. See [Muse](../muse/).
+
 ### Cowork
 
 Cowork sessions run in a sandboxed ARM64 Linux environment. The working architecture uses the shmem CLI binary directly — not an MCP server daemon.
@@ -151,7 +163,7 @@ Keep the container's `shmem-mcp` and the host's `shmem` on the same release.
 
 ## Installing the binary another way
 
-The install script detects OS and architecture, downloads the latest release from the public `homebrew-tap` repo, and installs to `~/.local/bin` when that's on `$PATH` (otherwise `/usr/local/bin`, with sudo). Overrides: `SHMEM_INSTALL_DIR=...`, `SHMEM_NO_SUDO=1`, `SHMEM_VERSION=vX.Y.Z`, and `SHMEM_NO_SETUP=1` to install the binaries without running `shmem install`.
+The install script detects OS and architecture, downloads the latest release from the public `homebrew-tap` repo, and installs to `~/.local/bin` when that's on `$PATH` (otherwise `/usr/local/bin`, with sudo). Overrides: `SHMEM_INSTALL_DIR=...`, `SHMEM_NO_SUDO=1`, `SHMEM_VERSION=vX.Y.Z`, `SHMEM_NO_SETUP=1` to install the binaries without running `shmem install`, and `SHMEM_SCOPED=1` to set up in [scoped mode](../environment/#scoped-mode), which captures only the projects you add.
 
 **Manual tarball (any platform, including Windows):** download `shmem_<version>_<os>_<arch>.tar.gz` from `https://github.com/second-moment-ai/homebrew-tap/releases` (`darwin_amd64`, `darwin_arm64`, `linux_amd64`, `linux_arm64`, `windows_amd64`), put `shmem` and `shmem-mcp` on `$PATH`, and run `shmem install`. To verify a downloaded archive (v0.3.48 and later): `gh attestation verify <archive> --repo second-moment-ai/shmem --signer-workflow second-moment-ai/shmem/.github/workflows/release.yml --source-ref refs/tags/vX.Y.Z`, which exits 0 when the archive was built by the project's release workflow from that tag.
 

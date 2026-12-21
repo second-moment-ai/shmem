@@ -16,7 +16,7 @@ import (
 // when usage recording is off. query is the command's positional words
 // joined by spaces, recorded only as usage.HashCLIJoin so the Bash hook can
 // tell this read from others in the same session when it links the call
-// that ran it (see joinBashRead and usage.JoinCLIRead).
+// that ran it (see claimBashRead and usage.JoinCLIRead).
 func newCLIRead(kind, query, callerUser, callerAgent string) *usage.Read {
 	if !usage.Enabled() {
 		return nil

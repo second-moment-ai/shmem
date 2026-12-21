@@ -52,7 +52,9 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_QA_SIZE_LIMIT` | Fact size limit for `ask_memory`, as `chars[:mode[:budget_pct]]`, or `off`. Each retrieved fact is cut to at most `chars` bytes (characters, for ASCII text), always on a whole character, before it is sent to the answering model (the stored fact is unchanged), and the fact budget chosen from the question type is scaled by `budget_pct` percent, so long tool output and file dumps don't crowd out other facts. `mode` is `rel` (keep the passages that best match the question), `head` (keep the start), or `headrel` (about a quarter from the start, the rest best-matching passages). Omitted parts keep their defaults, so `2000` means `2000:rel:200`. An explicit `--max-facts` and `SHMEM_QA_MAX_FACTS` are never scaled. Invalid values are ignored (with a stderr warning) and the default is used. | `4000:rel:200` |
 | `SHMEM_QA_RECENCY_PRIOR` | Half-life of the lift `ask_memory` gives newer facts for a question about recent work ("what was the last …"): each match's score is multiplied by 1 + 2^(−age / half-life), ages measured from the question's time, and the lift is applied again after the reranker. A Go duration such as `6h` or `24h`, or `off`. Invalid values are ignored (with a stderr warning) and the default is used. | `6h` |
 | `SHMEM_QA_RERANK` | The light reranker `ask_memory` runs before the fact budget is cut, as `n:bm25:prior_scale:len`, or `off`. The top `n` facts are rescored as their place in the fused ranking, 1/(1 + (rank − 1)/`prior_scale`), plus `bm25` times the BM25 of the question's words against the fact (with stored document frequencies, scaled to 0–1 across the `n`), minus `len` times the log of the fact's estimated tokens after the size limit (scaled the same way). No model is called. Invalid values are ignored (with a stderr warning) and the default is used. | `300:0.5:150:0.25` |
-| `SHMEM_QA_IDENT_LINKS` | Identifier links in `ask_memory`, as `seeds:max_df:alpha:cap`, or `off`. Each of the top `seeds` facts that matched the question passes `alpha` times its rank score to every fact that shares an identifier with it (a path, a commit hash, a `#123` pull request or issue number, a `snake_case` or `camelCase` name) found in at least 2 and at most `max_df` facts (at most 64); at most `cap` facts enter the budget this way, and they push the lowest-scored out. Invalid values are ignored (with a stderr warning) and the default is used. | `20:20:0.25:20` |
+| `SHMEM_QA_IDENT_LINKS` | Identifier links in `ask_memory`, as `seeds:max_df:alpha:cap`, `on` (`20:20:0.25:20`), or `off`. Each of the top `seeds` facts that matched the question passes `alpha` times its rank score to every fact that shares an identifier with it (a path, a commit hash, a `#123` pull request or issue number, a `snake_case` or `camelCase` name) found in at least 2 and at most `max_df` facts (at most 64); at most `cap` facts enter the budget this way, and they push the lowest-scored out. Invalid values are ignored (with a stderr warning) and the default is used. | `off` |
+| `SHMEM_QA_SESSION_LINKS` | Same-session links in `ask_memory`'s link stage, as a span from 1 to 100, `on` (a span of 10), or `off` (or `0`). Each of the top facts that has a `session_id` also passes `alpha` times its rank score to the facts of its own session within `span` places of it in capture order (timestamp, then arrival), under the same `cap`; a fact linked both by identifier and by session gets the share once. What a tool capture or harness text receives through a session link is scaled down as recall scales its own score; what it receives through an identifier link is not, and a fact linked both ways gets the identifier's unscaled share. They run with or without identifier links, at `SHMEM_QA_IDENT_LINKS`' `seeds`, `alpha` and `cap` when it sets them and at 20, 0.25 and 20 when it is off. Invalid values are ignored (with a stderr warning) and the default is used. | `10` |
+| `SHMEM_QA_PARENT_LINKS` | Parent links in `ask_memory`'s link stage, `on` or `off`. Each of the top facts that has a place in its session's message tree (a captured fact with a `session_id` and a message id) also passes `alpha` times its rank score to its parent there (the prompt a reply answers, the tool call a result came from) and to up to 3 of its children, under the same `cap`; a fact linked more than one way gets the share once. What a tool capture or harness text receives through a parent link is scaled down as through a session link. They run with or without identifier links, as session links do. Invalid values are ignored (with a stderr warning) and the default is used. | `off` |
 | `SHMEM_QA_FOLD_REPEATS` | `off` stops `ask_memory` from folding exact repeats before the fact budget fills: facts whose text is the same after case-folding and collapsing whitespace, captured within 10 minutes of each other. The newest copy is kept; copies further apart in time are all kept. | on |
 | `SHMEM_QA_MAX_TOKENS` | Output-token limit for `ask_memory` answers. An answer that reaches it ends with an `[answer truncated …]` note. Lower it if a local OpenAI-compatible server rejects the request because prompt plus limit exceed its context; raise it for very long answers. Invalid values are ignored (with a stderr warning). | 8192 |
 | `SHMEM_NO_MODEL_PROBE` | Set to any non-empty value to disable the live model-list lookup. shmem otherwise asks the provider what it serves in order to name replacements when a configured model is dead, and to verify the model in `shmem admin status` / `shmem config show`. Set this in offline or egress-restricted environments. | unset (probing on) |
@@ -102,6 +104,55 @@ SHMEM_INCOGNITO=1 shmem ask "what was the last thing we worked on?"
 ```
 
 When set, `shmem hook` subcommands return immediately without writing. `shmem ask`, `shmem query`, and MCP reads are unaffected — reads always work. Only writes are suppressed.
+
+## Scoped mode
+
+By default shmem captures every agent session on the machine. In scoped mode it captures only the projects you add. Install with `shmem install --scoped`, or through the install script:
+
+```bash
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_SCOPED=1 sh
+```
+
+A scoped install imports nothing. The capture hooks are installed as usual, and save nothing until you run `shmem init` in a project. That adds the project and its folder to a list, `scope.json` under `~/.shmem`, and from then on sessions in that folder, its subfolders and its git worktrees are saved. The memory tools and `shmem add` follow the same list.
+
+`shmem init` doesn't import the project's history. To add it, from every agent that has any:
+
+```bash
+shmem import
+```
+
+In scoped mode an import takes only sessions that ran in a project on the list, files them under that project, and refuses a `--dir` or `--project` that isn't on it.
+
+The list is your own: a `.shmem/project` file committed to a repository names the project, and doesn't turn capture on. Cloning such a repository captures nothing until you run `shmem init` in it.
+
+`scope.json` stores folders relative to your home directory, so it can be copied to another machine or kept with your dotfiles. A machine that has a list is in scoped mode, and `shmem install` there imports nothing. Once a machine is in scoped mode it stays in it: if the list goes missing or can't be read, nothing is captured. The mode itself is each machine's own, kept outside the list, so `shmem admin scope everywhere` on one machine doesn't change another that shares the list.
+
+A folder belongs to one project: running `shmem init <name>` in a folder that is already listed moves it to that name. In a git worktree, `shmem init` adds the main checkout, and names the project after it.
+
+### Sync in scoped mode
+
+Once the machine is signed in (`shmem login`), the list also says what syncs, in both directions:
+
+- Only the projects on the list upload. Memory in any other project, and memory saved outside a project, stays on the machine. `shmem push --all` leaves it out even when the project is named.
+- Only the projects on the list download. A machine whose list is empty when it signs in downloads nothing, and names the projects the account holds.
+- `shmem login` shows the listed projects that have memory here and syncs them all unless you pick otherwise. With no terminal to ask on (an agent or a script), they sync without a question, since adding each one was the choice. `--sync all` means every listed project.
+- `shmem init` on a signed-in machine downloads what the account has in that project and uploads what the machine already holds in it.
+- To capture a listed project without syncing it, leave it out at login's question, or run `shmem admin project unsync <name>`, which takes it off the account and keeps it on this machine.
+
+- `shmem pull --project <name>` and `shmem admin project sync <name>` refuse a project that isn't on the list.
+- If the list can't be read, sync waits: nothing uploads or downloads until it is back, and then it carries on from where it stopped.
+- Deleting a memory on another machine still deletes this machine's copy, whatever project it is in.
+
+Leaving scoped mode on a signed-in machine (`shmem admin scope everywhere`) doesn't upload what the list kept here: projects with memory that were off the list are marked local-only, and named, and `shmem admin project sync <name>` syncs the ones you choose. It does download what the account holds in the projects this machine had left out.
+
+So a machine set up in scoped mode with one project on its list (an agent in a cloud sandbox, say, whose setup script writes `scope.json` before signing in) gets that project's memory and nothing else from the account. The list is per machine: another machine on the same account in the default mode still syncs every project.
+
+```bash
+shmem admin scope                 # the mode and the list
+shmem admin scope remove <name>   # stop capturing a project
+shmem admin scope everywhere      # leave scoped mode; the list is kept
+shmem admin scope projects        # turn scoped mode on
+```
 
 ## Telemetry
 

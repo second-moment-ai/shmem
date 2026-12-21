@@ -21,6 +21,7 @@ const (
 	skipDedup            = "dedup"              // another registration already claimed this event
 	skipDeferred         = "deferred"           // a more specific settings level registers the hook
 	skipIncognito        = "incognito"          // SHMEM_INCOGNITO
+	skipOutOfScope       = "out_of_scope"       // scoped mode: not in a project on the list
 	skipShmemignore      = "shmemignore"        // a .shmemignore drop rule matched
 	skipEmptyAfterFilter = "empty_after_filter" // nothing left once .shmemignore redacted
 	skipOversize         = "oversize"           // over types.MaxFactSize
@@ -45,8 +46,9 @@ type hookRun struct {
 	cwd       string
 	reason    string
 	factID    string
-	logged    bool  // its row was written in a saved fact's transaction
-	rowID     int64 // that row's id, for finish to update
+	shellRead string // a Bash PostToolUse's two answers (usage.ShellReadAnswer)
+	logged    bool   // its row was written in a saved fact's transaction
+	rowID     int64  // that row's id, for finish to update
 }
 
 var curHookRun *hookRun
@@ -100,6 +102,7 @@ func (h *hookRun) row(err error) usage.HookRun {
 		CwdHash:    usage.HashCwd(h.cwd),
 		DurationMs: time.Since(h.start).Milliseconds(),
 		FactID:     h.factID,
+		ShellRead:  h.shellRead,
 	}
 	switch {
 	case err != nil:

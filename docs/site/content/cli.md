@@ -80,7 +80,7 @@ The machine stays signed in until `shmem logout`, or until the provider ends the
 
 Sign-in needs a server with OIDC configured (`SHMEM_OAUTH_ISSUER`), reached over https (plain http only on a loopback host); the identity provider's endpoints must be https too. For a server without it, `--token` uses a token from its `keys.json`.
 
-`shmem logout` ends this machine's session at the identity provider (through the server, or by revoking the token, whichever the provider supports) and removes the remote. Memory already on the machine stays and keeps saving; it no longer syncs, and logout says how many recent memories hadn't uploaded yet (they upload if you sign in again as the same account). A token that wasn't issued by sign-in can't be revoked this way; the server's operator removes it from `keys.json`.
+`shmem logout` ends this machine's session at the identity provider (through the server, or by revoking the token, whichever the provider supports) and removes the remote. Memory already on the machine stays and keeps saving; it no longer syncs, and logout says how many recent memories hadn't uploaded yet (they upload if you sign in again as the same account). A token that wasn't issued by sign-in can't be revoked this way; the server's operator revokes it with `shmem-mcp keys revoke`.
 
 ## `shmem remote add | list | remove | show | set-default | set-token`
 
@@ -156,7 +156,7 @@ This means globally-installed hooks route correctly even across many directories
 
 ### Duplicate hook registrations
 
-Claude Code merges hook configs from every settings level (`~/.claude/settings.json`, the project's `.claude/settings.json`, and `.claude/settings.local.json`) and runs **all** of them per event — so shmem hooks installed both globally and in a project would capture every fact twice. shmem dedupes this at runtime: only the **most specific** registration captures. When the registered commands differ, the less specific invocation detects the more specific one and exits; when they're identical, sibling invocations race for an atomic per-event claim marker (under `~/.shmem/hook-dedup/`) and only the first captures. Set `SHMEM_HOOK_DEDUP=off` to disable — e.g. if two registrations intentionally write to different databases via env wrappers.
+Claude Code merges hook configs from every settings level (`~/.claude/settings.json`, the project's `.claude/settings.json`, and `.claude/settings.local.json`) and runs the matching hooks for each event, but runs an identical command only once. So a shmem hook registered at user level and again in a project with the same command, as `shmem init` did before v0.3.27, captures once; the project copy is redundant and can be deleted. When the two commands differ (an older binary path, or an explicit `--root` or `--caller-agent`), both run, and shmem dedupes at runtime: only the **most specific** registration captures, and the less specific invocation detects it and exits. For harnesses that run identical commands twice, sibling invocations race for an atomic per-event claim marker (under `~/.shmem/hook-dedup/`) and only the first captures. Set `SHMEM_HOOK_DEDUP=off` to disable, e.g. if two registrations intentionally write to different databases via env wrappers.
 
 ## shmem ask
 

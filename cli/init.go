@@ -38,8 +38,10 @@ func normalizeHost(in string) (string, error) {
 		return "gemini-cli", nil
 	case "opencode", "open-code":
 		return "opencode", nil
+	case "muse":
+		return "muse", nil
 	default:
-		return "", fmt.Errorf("unknown host %q (supported: claude-code, codex-cli, antigravity, opencode)", in)
+		return "", fmt.Errorf("unknown host %q (supported: claude-code, codex-cli, antigravity, opencode, muse)", in)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/second-moment-ai/shmem/internal/store"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // CallTool invokes an arbitrary MCP tool on the open session and
@@ -91,6 +92,25 @@ func withAuthorStamp(cleaned map[string]string, callerUser string) map[string]st
 		cleaned = map[string]string{}
 	}
 	cleaned[store.AuthorStampKey] = callerUser
+	return cleaned
+}
+
+// withAuthorAgent adds the agent that captured a fact to its push metadata
+// as types.AuthorAgentKey. The server stamps caller_agent from the key the
+// push signs in with, which names one agent for every capture on the
+// device; with this the remote keeps each fact's own label. A stamp already
+// present is left alone. Returns cleaned, allocated when nil.
+func withAuthorAgent(cleaned map[string]string, callerAgent string) map[string]string {
+	if callerAgent == "" {
+		return cleaned
+	}
+	if _, ok := cleaned[types.AuthorAgentKey]; ok {
+		return cleaned
+	}
+	if cleaned == nil {
+		cleaned = map[string]string{}
+	}
+	cleaned[types.AuthorAgentKey] = callerAgent
 	return cleaned
 }
 

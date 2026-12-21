@@ -14,7 +14,9 @@ const (
 	Codex      = "codex-cli"
 	Gemini     = "gemini-cli"
 	Pi         = "pi"
-	CLI        = "cli"
+	// Antigravity matches the label its Stop hook passes.
+	Antigravity = "antigravity"
+	CLI         = "cli"
 )
 
 // LegacyEnvDefault is the label `shmem init` used to write into the global
@@ -36,6 +38,8 @@ var agentEnv = []struct {
 	{Codex, "CODEX_SESSION_ID", nonEmpty},
 	{Gemini, "GEMINI_CLI", equals("1")},
 	{Pi, "PI_CODING_AGENT", equals("true")},
+	{Antigravity, "ANTIGRAVITY_AGENT", equals("1")},
+	{Antigravity, "ANTIGRAVITY_CONVERSATION_ID", nonEmpty},
 	{ClaudeCode, "CLAUDECODE", equals("1")},
 	{ClaudeCode, "AI_AGENT", hasPrefix("claude-code")},
 }

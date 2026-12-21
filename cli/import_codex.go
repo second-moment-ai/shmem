@@ -178,13 +178,17 @@ func runImportCodex(since time.Time, dryRun bool, targetProject string) error {
 		sessions     []codexSessionInfo
 	}
 	groups := make(map[string]*projGroup)
+	taken := 0
 	for _, s := range sessions {
-		var shmemProject string
-		if targetProject != "" {
-			shmemProject = targetProject
-		} else {
-			shmemProject = codexProjectNameFromSession(s.Path)
+		listed := ""
+		if importScope.active() {
+			var ok bool
+			if listed, ok = importScope.take(readCwdFromCodexSession(s.Path)); !ok {
+				continue
+			}
 		}
+		taken++
+		shmemProject := importProject(targetProject, listed, func() string { return codexProjectNameFromSession(s.Path) })
 		g, ok := groups[shmemProject]
 		if !ok {
 			g = &projGroup{shmemProject: shmemProject}
@@ -193,7 +197,11 @@ func runImportCodex(since time.Time, dryRun bool, targetProject string) error {
 		g.sessions = append(g.sessions, s)
 	}
 
-	fmt.Fprintf(os.Stderr, "Found %d sessions across %d projects\n", len(sessions), len(groups))
+	fmt.Fprintf(os.Stderr, "Found %d sessions across %d projects\n", taken, len(groups))
+	if taken == 0 {
+		fmt.Fprintf(os.Stderr, "Nothing to import.\n")
+		return nil
+	}
 
 	totalImported := 0
 	totalDupes := 0

@@ -2893,6 +2893,27 @@ func (s *FactStore) RenameOwner(from, to string) (renamed, skipped int, err erro
 	return int(rows), skipped, nil
 }
 
+// SetCallerAgent relabels fact id with the agent that captured it, in the
+// caller_agent column and its metadata, when the label differs. A sync
+// replay uses it to repair facts an earlier push left under the pushing
+// key's agent. Reports whether the fact changed.
+func (s *FactStore) SetCallerAgent(id types.FactID, agent string) (bool, error) {
+	if agent == "" {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result, err := s.db.Exec(`UPDATE facts SET caller_agent = ?1,
+		metadata = CASE WHEN json_valid(metadata) THEN json_set(metadata, '$.caller_agent', ?1)
+			ELSE json_object('caller_agent', ?1) END
+		WHERE id = ?2 AND caller_agent IS NOT ?1`, agent, string(id))
+	if err != nil {
+		return false, fmt.Errorf("set caller agent: %w", err)
+	}
+	rows, _ := result.RowsAffected()
+	return rows > 0, nil
+}
+
 // FactsByDay returns daily fact counts for the last N days, leaving out
 // share events, optionally scoped to a project. Pass project="" for the
 // whole store.
@@ -3530,4 +3551,29 @@ func (s *FactStore) LatestTurnInSession(sessionID, project string, lookback int)
 		return nil, err
 	}
 	return &facts[0], nil
+}
+
+// ImportKeys returns the import_key metadata values that start with
+// prefix, each with the id of the fact carrying it. A keyed importer that
+// runs often (a capture job) seeds its dedup set from these alone instead
+// of loading every fact's content.
+func (s *FactStore) ImportKeys(prefix string) (map[string]types.FactID, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.Query(`SELECT k, id FROM (
+		SELECT id, json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.import_key') AS k FROM facts
+	) WHERE k IS NOT NULL AND substr(k, 1, length(?)) = ?`, prefix, prefix)
+	if err != nil {
+		return nil, fmt.Errorf("import keys: %w", err)
+	}
+	defer rows.Close()
+	keys := map[string]types.FactID{}
+	for rows.Next() {
+		var k, id string
+		if err := rows.Scan(&k, &id); err != nil {
+			return nil, fmt.Errorf("import keys: %w", err)
+		}
+		keys[k] = types.FactID(id)
+	}
+	return keys, rows.Err()
 }

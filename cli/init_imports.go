@@ -304,12 +304,34 @@ type importerFn func() error
 // files needs path args) are intentionally absent — `runAllImports`
 // falls through to a per-source manual hint for those.
 var importersByHint = map[string]importerFn{
-	"shmem import --from claude-code": func() error { return runImportClaude("", time.Time{}, false, "") },
-	"shmem import --from cursor":      func() error { return runImportCursor(time.Time{}, false, "") },
-	"shmem import --from codex-cli":   func() error { return runImportCodex(time.Time{}, false, "") },
-	"shmem import --from cline":       func() error { return runImportCline(time.Time{}, false, "") },
-	"shmem import --from opencode":    func() error { return runImportOpenCode(time.Time{}, false, "") },
-	"shmem import --from chatgpt":     func() error { return runImportChatGPT("", time.Time{}, false, "") },
+	"shmem import --from claude-code": func() error {
+		return runImportClaude("", autoImport.since, autoImport.dryRun, autoImport.project)
+	},
+	"shmem import --from cursor": func() error {
+		return runImportCursor(autoImport.since, autoImport.dryRun, autoImport.project)
+	},
+	"shmem import --from codex-cli": func() error {
+		return runImportCodex(autoImport.since, autoImport.dryRun, autoImport.project)
+	},
+	"shmem import --from cline": func() error {
+		return runImportCline(autoImport.since, autoImport.dryRun, autoImport.project)
+	},
+	"shmem import --from opencode": func() error {
+		return runImportOpenCode(autoImport.since, autoImport.dryRun, autoImport.project)
+	},
+	"shmem import --from chatgpt": func() error {
+		return runImportChatGPT("", autoImport.since, autoImport.dryRun, autoImport.project)
+	},
+}
+
+// autoImport is what `shmem import --auto` (or a bare --dir) was asked
+// for across every source it runs: --since, --dry-run and --project.
+// The zero value, which install and a later agent's connection run
+// with, imports everything for real under each source's own project.
+var autoImport struct {
+	since   time.Time
+	dryRun  bool
+	project string
 }
 
 // runAllImports runs every importer the probes detected, in sequence,
@@ -331,6 +353,12 @@ func runAllImports(probes []importProbe, w io.Writer) error {
 			// github / future sources that need explicit args.
 			fmt.Fprintf(w, "\n=== %s ===\n", p.label)
 			fmt.Fprintf(w, "Needs explicit config; run manually:\n  %s\n", p.hint)
+			continue
+		}
+		if importScope.active() && !folderImportHints[p.hint] {
+			// Nothing in this source says which folder it belongs to.
+			fmt.Fprintf(w, "\n=== %s ===\n", p.label)
+			fmt.Fprintf(w, "Not tied to a folder; to import it into a project, run:\n  %s --project <name>\n", p.hint)
 			continue
 		}
 		fmt.Fprintf(w, "\n=== %s ===\n", p.label)

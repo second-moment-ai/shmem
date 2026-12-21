@@ -100,3 +100,17 @@ func TestAccountsBindSingleTenant(t *testing.T) {
 		t.Errorf("bound root: %s", out.String())
 	}
 }
+
+// --root has already picked the root (applyOperatorRoot), so accounts
+// accepts it anywhere, like keys.
+func TestAccountsRootFlag(t *testing.T) {
+	root := t.TempDir()
+	writeKeys(t, root, map[string]keysfile.Entry{"tok": {User: "otter", Root: "/data/otter"}})
+	var out bytes.Buffer
+	if err := runAccounts(&out, root, []string{"--root", root}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "otter") {
+		t.Errorf("accounts --root: %q", out.String())
+	}
+}
