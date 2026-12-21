@@ -19,6 +19,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/scope"
 	shsync "github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
@@ -461,6 +462,14 @@ func syncAfterLogin(res *loginflow.Result, upload bool, kept []loginflow.Project
 	} else if sent > 0 && !res.OffersUpload() {
 		say(loginflow.SavedWhileSignedOutLine(sent))
 		uploaded = true
+	}
+
+	// A scoped machine with no project added yet downloads nothing: the
+	// list says what comes down, and it is empty. Name what the account
+	// holds, so the next step is clear.
+	if st := scope.Load(); st.Scoped && len(st.Projects) == 0 {
+		say(scopedNothingListedLine(accountProjects()))
+		return uploaded
 	}
 
 	// Say the download is under way, so whoever reads this (often an

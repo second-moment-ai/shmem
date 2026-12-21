@@ -281,7 +281,7 @@ func TestIndexBuild_RankingStagesOff(t *testing.T) {
 		t.Errorf("background builds %v, output %q; want none and the reason", *spawned, out.String())
 	}
 	// One stage on is enough to need the index.
-	t.Setenv("SHMEM_QA_IDENT_LINKS", "")
+	t.Setenv("SHMEM_QA_IDENT_LINKS", "on")
 	if err := runIndexBuild(io.Discard, dbPath, indexBuildOpts{auto: true}); err != nil {
 		t.Fatal(err)
 	}

@@ -122,10 +122,15 @@ reporting.
 
 - **Auth.** Bearer tokens from `keys.json` (or the deprecated single shared
   `SHMEM_API_KEY`, which gives every caller the same identity and so no
-  per-account isolation) are compared in constant time; OIDC
-  access tokens are checked for signature, issuer, audience, expiry, and a
-  verified email. Configured auth that fails to load refuses every request
-  rather than running open.
+  per-account isolation) are compared in constant time. `keys.json` stores
+  a SHA-256 hash of each token rather than the token, and honors per-key
+  expiry and revocation. Tokens issued by `shmem-mcp keys` are 256 random
+  bits, so the plain hash can't be reversed; plaintext entries from older
+  versions still work, with a warning, until `shmem-mcp keys migrate`, which
+  flags any hand-picked token for rotation, since its hash is only as hard
+  to crack as the token is to guess. OIDC access tokens are checked for
+  signature, issuer, audience, expiry, and a verified email. Configured
+  auth that fails to load refuses every request rather than running open.
 - **Auth can't silently disappear.** A data root served with authentication
   gets an `.auth-required` marker. A later start of that root with no
   authentication configured stops instead of running open.
@@ -214,8 +219,9 @@ covers the steps themselves.
   shmem only warns about this.
 - **Prefer an identity provider.** With `SHMEM_OAUTH_ISSUER`, people sign in
   with short-lived tokens, and `SHMEM_OAUTH_ALLOWED_DOMAINS` limits who can
-  create an account. With `keys.json`, give each person their own token and
-  their own `root`, and remove a token when they leave.
+  create an account. With `keys.json`, give each person their own key
+  (`shmem-mcp keys create`) and their own `root`, set `--expires` on keys
+  that should not live forever, and revoke a key when its owner leaves.
 - **Lock down the data directory.** Run shmem as its own user, keep its root
   `0700`, and treat backups of it like the store itself: they hold every
   account's memory, `keys.json` and `auth.db`.

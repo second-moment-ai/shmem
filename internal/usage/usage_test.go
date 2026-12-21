@@ -134,6 +134,54 @@ func TestOpenWriter_UpgradesOlderSchema(t *testing.T) {
 	}
 }
 
+// A store at usage schema 3 gains hook_runs.shell_read when a writer
+// reaches it: a run written after records its answers, and the reader
+// gives "" for a run written before.
+func TestOpenWriter_AddsShellRead(t *testing.T) {
+	dir := t.TempDir()
+	newStore(t, dir, true)
+	d, err := OpenWriter(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`ALTER TABLE hook_runs DROP COLUMN shell_read`,
+		`INSERT INTO hook_runs(ts_ms, event, outcome) VALUES (1, 'PostToolUse', 'saved')`,
+		`UPDATE log_meta SET value = '3' WHERE key = 'usage_schema'`,
+	} {
+		if _, err := d.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.Close()
+	r, err := OpenReadOnly(dir)
+	if err != nil {
+		t.Fatalf("read-only open of a v3 store: %v", err)
+	}
+	if runs, err := r.RecentHookRuns(5); err != nil || len(runs) != 1 || runs[0].ShellRead != "" {
+		t.Errorf("v3 runs = %+v, %v", runs, err)
+	}
+	r.Close()
+
+	d, err = OpenWriter(dir)
+	if err != nil {
+		t.Fatalf("OpenWriter on a v3 store: %v", err)
+	}
+	if err := d.InsertHookRun(HookRun{Event: "PostToolUse", Outcome: HookSaved, ShellRead: ShellReadAnswer(false, true)}); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	r, err = OpenReadOnly(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	runs, err := r.RecentHookRuns(5)
+	if err != nil || len(runs) != 2 || runs[0].ShellRead != ShellReadClaimed || runs[1].ShellRead != "" {
+		t.Errorf("runs after upgrade = %+v, %v", runs, err)
+	}
+}
+
 // insertRead writes r as the store does, with status, at r.Time (now
 // when unset).
 func insertRead(d *DB, r *Read, status string) error {

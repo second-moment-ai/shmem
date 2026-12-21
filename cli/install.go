@@ -34,6 +34,7 @@ func newInstallCmd() *cobra.Command {
 		noImport bool
 		allowMem string
 		status   bool
+		scoped   bool
 	)
 	cmd := &cobra.Command{
 		Use:   "install",
@@ -42,7 +43,9 @@ func newInstallCmd() *cobra.Command {
 
   - creates the memory store (~/.shmem, or $SHMEM_ROOT)
   - wires every agent it detects — Claude Code, Codex CLI, Antigravity,
-    OpenCode — with capture hooks and a short note on recalling memory
+    OpenCode — with capture hooks and a short note on recalling memory;
+    for Muse, which has no hooks, it writes shmem's connector and prints
+    a setup block for the Muse agent to create its capture job
   - imports those agents' past sessions (Claude Code, Codex, Cursor,
     Cline, OpenCode), printing progress as it goes
   - finds an LLM for answering questions, in this order: an existing
@@ -77,9 +80,16 @@ Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
 
   shmem install                       # everything detected
   shmem install --for codex-cli       # wire one agent only
+  shmem install --for muse            # from a Muse agent: connector + capture setup
   shmem install --provider anthropic  # skip LLM detection
   shmem install --allow-memory-tools  # let Claude Code's auto mode run them
-  shmem install --statusline          # show memory in Claude Code's status line`,
+  shmem install --statusline          # show memory in Claude Code's status line
+  shmem install --scoped              # capture nothing until shmem init
+
+--scoped (or SHMEM_SCOPED=1) installs in scoped mode: it imports nothing,
+and the hooks save nothing outside the projects you add with shmem init.
+A machine already in scoped mode stays in it on a later install.
+shmem admin scope shows and changes the mode.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_ = auto
 			if provider != "auto" && !slices.Contains(llm.KnownProviders(), provider) {
@@ -94,7 +104,7 @@ Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
 			if status {
 				statusline = "on"
 			}
-			return runInstall(installOpts{host: hostFlag, provider: provider, noImport: noImport, noPrompt: yes, allowMemory: allowMem, statusline: statusline})
+			return runInstall(installOpts{host: hostFlag, provider: provider, noImport: noImport, noPrompt: yes, allowMemory: allowMem, statusline: statusline, scoped: scoped || envScoped()})
 		},
 	}
 
@@ -111,6 +121,8 @@ Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
 	cmd.Flags().Lookup("allow-memory-tools").NoOptDefVal = "yes"
 	cmd.Flags().BoolVar(&status, "statusline", false,
 		"Claude Code: show this session's memory in the status line (off by default)")
+	cmd.Flags().BoolVar(&scoped, "scoped", false,
+		"Scoped mode: import nothing, and capture only the projects added with shmem init (also SHMEM_SCOPED=1)")
 	return cmd
 }
 
@@ -123,7 +135,7 @@ Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
 // Gemini CLI is deliberately absent: it is deprecated in favor of
 // Antigravity, so it is no longer advertised. normalizeHost and
 // installHosts still handle it, so existing setups keep working.
-var autoInstallableHosts = []string{"claude-code", "codex-cli", "antigravity", "opencode"}
+var autoInstallableHosts = []string{"claude-code", "codex-cli", "antigravity", "opencode", "muse"}
 
 // manualHosts are recognized hosts that shmem cannot wire unattended —
 // either the harness has no public hooks API (cursor) or the config lives
@@ -292,6 +304,15 @@ func detectConfiguredHosts() []string {
 	}
 	if dir := antigravityConfigDir(); dir != "" {
 		mark(filepath.Join(dir, "hooks.json"), "antigravity")
+	}
+	// OpenCode captures through a plugin rather than hooks.
+	if dir := openCodeConfigDir(); dir != "" {
+		if data, err := os.ReadFile(filepath.Join(dir, "opencode.json")); err == nil && strings.Contains(string(data), "shmem-opencode") {
+			hosts = append(hosts, "opencode")
+		}
+	}
+	if museConfigured() {
+		hosts = append(hosts, "muse")
 	}
 	return hosts
 }

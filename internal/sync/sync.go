@@ -22,9 +22,9 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/pending"
-	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/scope"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/internal/warn"
@@ -320,7 +320,7 @@ func (s *SyncedMemoryDB) enqueue(fact types.Fact) {
 	meta["id"] = string(fact.ID)
 	fact.Metadata = meta
 	// A local-only project's memory stays on this machine.
-	if projects.IsLocalOnly(fact.Project) {
+	if scope.StaysLocal(fact.Project) {
 		return
 	}
 	_, _ = s.queue.Append(fact)
@@ -418,6 +418,13 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 		}
 		return nil
 	}
+	// A scoped machine whose list can't be read doesn't know what it
+	// may take. Wait for the list instead of walking past the account's
+	// memory as if none of it were wanted: the cursor stays where it is,
+	// and the next pull after the list is back picks up from there.
+	if scope.LoadLocal().Unusable() {
+		return nil
+	}
 	var opt PullOptions
 	if len(opts) > 0 {
 		opt = opts[0]
@@ -498,10 +505,16 @@ func (s *SyncedMemoryDB) PullThenRead(ctx context.Context, opts ...PullOptions) 
 
 		imported := 0
 		deduped := 0
+		// A scoped machine takes only the projects on its list
+		// (internal/scope); the rest of the account stays off it.
+		local := scope.LoadLocal()
 		for _, f := range facts {
 			// A delete or unsync event is applied below, not stored:
 			// it is bookkeeping for this account's machines, not memory.
 			if IsOwnRootEvent(f) {
+				continue
+			}
+			if local.Unlisted(f.Project) {
 				continue
 			}
 			// A fact id already present is the same fact (replication
@@ -654,11 +667,23 @@ func (s *SyncedMemoryDB) pullOwnMemberships(ctx context.Context) {
 		if err != nil {
 			return
 		}
-		var missing []types.FactID
+		// A scoped machine mirrors only the rows of projects on its list.
+		// The page is done when the server's page is, however many rows
+		// of it were kept.
+		fetched := len(rows)
+		local := scope.LoadLocal()
+		kept := rows[:0:0]
 		for _, m := range rows {
 			if m.TS.After(cursor) {
 				cursor = m.TS
 			}
+			if !local.Unlisted(m.Project) {
+				kept = append(kept, m)
+			}
+		}
+		rows = kept
+		var missing []types.FactID
+		for _, m := range rows {
 			if existing, gerr := s.local.Store.Get(m.FactID); gerr != nil || existing == nil {
 				missing = append(missing, m.FactID)
 			}
@@ -687,7 +712,7 @@ func (s *SyncedMemoryDB) pullOwnMemberships(ctx context.Context) {
 		s.state.MembershipCursor = cursor
 		_ = s.state.Save()
 		s.mu.Unlock()
-		if !hasMore || len(rows) == 0 {
+		if !hasMore || fetched == 0 {
 			return
 		}
 	}
@@ -777,6 +802,23 @@ func (s *SyncedMemoryDB) FlushPending(ctx context.Context, opts ...pending.Drain
 			return pending.DrainResult{}, fmt.Errorf("sync: push: %w", s.refused)
 		}
 		return pending.DrainResult{}, nil
+	}
+	// Writes queued before their project left a scoped machine's list
+	// (or before the machine was scoped) are withdrawn, not sent: the
+	// list is checked when a write queues, and may have changed since.
+	// With no usable list nothing is known to be wanted: the queue waits.
+	local := scope.LoadLocal()
+	if local.Unusable() {
+		return pending.DrainResult{}, nil
+	}
+	if local.Scoped() {
+		if queued, err := s.queue.Projects(); err == nil {
+			for _, p := range queued {
+				if local.Unlisted(p) {
+					_, _ = s.queue.RemoveProject(p)
+				}
+			}
+		}
 	}
 	var opt pending.DrainOptions
 	if len(opts) > 0 {

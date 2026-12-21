@@ -563,7 +563,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 			win = store.TimeWindow{Since: timeFilter.Since, Before: timeFilter.Before}
 		}
 		linkKeep := outsideKeep(keep, win, recallResult.Facts, ranking.FoldRepeats)
-		recallResult.Facts, _ = ranking.IdentLinks.propagate(p.DB.Store, recallResult.Facts, recallResult.Unmatched, resolvedMaxFacts, linkKeep)
+		recallResult.Facts, _ = ranking.IdentLinks.propagate(p.DB.Store, recallResult.Facts, recallResult.Unmatched, resolvedMaxFacts, linkKeep, timeFilter.Downweight)
 	}
 	recallResult.Facts = cutTo(recallResult.Facts, resolvedMaxFacts)
 	retrievalMs += float64(time.Since(t).Microseconds()) / 1000.0

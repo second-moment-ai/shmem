@@ -38,8 +38,9 @@ import (
 // LogSchemaVersion is the usage log schema this package writes, kept in
 // log_meta under usageSchemaKey. Version 2 added cli_join_hash in place
 // of query_hash (see activityColumns); version 3 added uptake and
-// uptake_reason.
-const LogSchemaVersion = 3
+// uptake_reason; version 4 added hook_runs.shell_read (see
+// hookRunColumns).
+const LogSchemaVersion = 4
 
 // readerSchemaVersion is the oldest usage log schema the readers accept.
 // A version 2 store has everything they read but uptake, which they then
@@ -111,6 +112,16 @@ var retrievalColumns = []column{
 	{"origin", "TEXT"},
 }
 
+// hookRunColumns are the columns added to hook_runs after its first
+// version. They are added after schemaStatements, which create the table.
+var hookRunColumns = []column{
+	// shell_read is what a Bash PostToolUse hook found about whether the
+	// call was a shmem read, by both of its tests (see the ShellRead
+	// values): the command text, and a CLI read in the usage log claimed
+	// for the call. '' on every other run.
+	{"shell_read", "TEXT NOT NULL DEFAULT ''"},
+}
+
 // schemaStatements run after the columns are in place. The activity_log
 // indexes are partial on read rows, so the store's many insert rows cost
 // them nothing; queries name the same condition to use them.
@@ -164,28 +175,19 @@ var schemaStatements = []string{
 // column already there is skipped (and a duplicate-column error, from a
 // race the caller's lock should rule out, tolerated).
 func Migrate(x DBTX) error {
-	for _, t := range []struct {
-		table string
-		cols  []column
-	}{{"activity_log", activityColumns}, {"retrievals", retrievalColumns}} {
-		have, err := columnNames(x, t.table)
-		if err != nil {
-			return err
-		}
-		for _, c := range t.cols {
-			if have[c.name] {
-				continue
-			}
-			if _, err := x.Exec(`ALTER TABLE ` + t.table + ` ADD COLUMN ` + c.name + ` ` + c.decl); err != nil &&
-				!strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
-				return fmt.Errorf("usage log schema: %s.%s: %w", t.table, c.name, err)
-			}
-		}
+	if err := addColumns(x, "activity_log", activityColumns); err != nil {
+		return err
+	}
+	if err := addColumns(x, "retrievals", retrievalColumns); err != nil {
+		return err
 	}
 	for _, stmt := range schemaStatements {
 		if _, err := x.Exec(stmt); err != nil {
 			return fmt.Errorf("usage log schema: %w", err)
 		}
+	}
+	if err := addColumns(x, "hook_runs", hookRunColumns); err != nil {
+		return err
 	}
 	// The version only rises: a newer binary's mark is kept.
 	if _, err := x.Exec(`INSERT INTO log_meta(key, value) VALUES (?, ?)
@@ -193,6 +195,24 @@ func Migrate(x DBTX) error {
 		WHERE CAST(value AS INTEGER) < CAST(excluded.value AS INTEGER)`,
 		usageSchemaKey, strconv.Itoa(LogSchemaVersion)); err != nil {
 		return fmt.Errorf("usage log schema: %w", err)
+	}
+	return nil
+}
+
+// addColumns adds to table each of cols it lacks.
+func addColumns(x DBTX, table string, cols []column) error {
+	have, err := columnNames(x, table)
+	if err != nil {
+		return err
+	}
+	for _, c := range cols {
+		if have[c.name] {
+			continue
+		}
+		if _, err := x.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + c.name + ` ` + c.decl); err != nil &&
+			!strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return fmt.Errorf("usage log schema: %s.%s: %w", table, c.name, err)
+		}
 	}
 	return nil
 }

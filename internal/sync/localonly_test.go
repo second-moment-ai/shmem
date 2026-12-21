@@ -7,6 +7,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/scope"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -133,5 +134,24 @@ func TestApplyDeleteEvents_UnsyncEventError(t *testing.T) {
 	_, err := ApplyDeleteEvents(local, q, "alice", []types.Fact{unsyncEvent("alice", "old-job", id)})
 	if err == nil || !strings.Contains(err.Error(), "unsynced on another machine") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// A project that is only off a scoped machine's list is not local-only
+// for deletes: its copies here came from the account, and a delete made
+// on another machine still reaches them.
+func TestApplyDeleteEvents_UnlistedProjectOnAScopedMachine(t *testing.T) {
+	local, q := newDeleteWorld(t)
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	if err := scope.Enable(); err != nil {
+		t.Fatal(err)
+	}
+	if err := scope.Add("api", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	unlisted := addInProjects(t, local, "pulled before the machine was scoped", "web")
+	n, err := ApplyDeleteEvents(local, q, "alice", []types.Fact{deleteEvent("alice", unlisted)})
+	if err != nil || n != 1 || present(local, unlisted) {
+		t.Fatalf("deleted %d (%v), present=%v; want the copy in an unlisted project deleted", n, err, present(local, unlisted))
 	}
 }

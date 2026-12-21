@@ -178,10 +178,13 @@ var metaRegistry = []MetaKey{
 	{Key: "caller_agent", Class: MetaStamped, ServerOnly: true},
 	{Key: "via", Class: MetaStamped, ServerOnly: true},
 	// Sync's placement keys, set by the client that pushes a fact: the
-	// replica claim and the author's device stamp. A receiving server in
+	// replica claim, the author's device stamp and the capturing agent. A receiving server in
 	// another account reads both to place the fact.
 	{Key: "replica", Class: MetaStamped, Travel: TravelWire},
 	{Key: AuthorStampKey, Class: MetaStamped, Travel: TravelWire},
+	// The capturing agent on a sync push; the server moves it into
+	// caller_agent (types.AuthorAgentKey) and doesn't store it.
+	{Key: AuthorAgentKey, Class: MetaStamped, Travel: TravelWire},
 	// Dedup and import bookkeeping. A snapshot import sets snapshot_id
 	// from the record it reads and relinks the message tree by it.
 	{Key: MetaDedupKey, Class: MetaStamped},

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/qa"
@@ -113,6 +114,18 @@ func atoi(s string) int {
 	return n
 }
 
+// locomoFactID is the ID of the n-th fact loaded from conversation convIdx
+// (counting from 0 across its sessions). It is the same on every load:
+// retrieval breaks ranking ties by fact ID, so random IDs would make two
+// runs over the same corpus rank tied facts differently, and which way the
+// ties fall moves evidence recall by a few tenths of a point.
+func locomoFactID(convIdx, n int) types.FactID {
+	name := fmt.Sprintf("locomo-c%d-%d", convIdx, n)
+	return types.FactID(uuid.NewSHA1(uuid.NameSpaceOID, []byte(name)).String())
+}
+
+// loadLocomoFacts turns a conversation into one fact per turn, with
+// deterministic IDs (see locomoFactID).
 func loadLocomoFacts(conv map[string]interface{}, convIdx int) []types.Fact {
 	var facts []types.Fact
 
@@ -164,7 +177,7 @@ func loadLocomoFacts(conv map[string]interface{}, convIdx int) []types.Fact {
 
 			// Include date prefix for temporal context (matches Python loader)
 			fact := types.Fact{
-				ID:        types.NewFactID(),
+				ID:        locomoFactID(convIdx, len(facts)),
 				Content:   fmt.Sprintf("%s%s: %s", datePrefix, speaker, text),
 				Source:    source,
 				Timestamp: ts,
@@ -183,6 +196,9 @@ func loadLocomoFacts(conv map[string]interface{}, convIdx int) []types.Fact {
 }
 
 func loadLocomoQueries(qas []locomoQA) []evalQuery {
+	// These labels do not match the dataset's numbering (1 multi-hop,
+	// 2 temporal, 3 open-domain, 4 single-hop; see benchmarks/README.md).
+	// They are kept because published result tables use them.
 	categoryNames := map[int]string{
 		1: "single_hop",
 		2: "temporal",

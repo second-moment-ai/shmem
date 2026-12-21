@@ -25,6 +25,7 @@ import (
 
 func newImportCmd() *cobra.Command {
 	var from string
+	var importDir string
 	var claudeProject string
 	var sinceStr string
 	var dryRun bool
@@ -37,6 +38,8 @@ func newImportCmd() *cobra.Command {
 	var agwDB string
 	var agwLimit int
 	var agwIncludeSystem bool
+	var museChat string
+	var museWatermarkPath string
 
 	cmd := &cobra.Command{
 		Use:   "import",
@@ -57,6 +60,9 @@ Sources:
                  comments on them, via the gh CLI (not reviews on others' PRs)
   agentgateway   Import LLM conversations from an agentgateway request-log database
                  (--db); recovers conversations, not tool calls
+  muse           Import Muse chat history: the pages the Muse agent gets from its
+                 history API, saved as-is, or items one per line. Each item is dated
+                 from itself and keyed by chat and seq, so re-importing is a no-op
 
 Examples:
   # One-shot: probe everything on disk and run every importer that needs
@@ -107,6 +113,9 @@ Examples:
   # Explicit ChatGPT export path
   shmem import --from chatgpt ~/Downloads/chat-data-2026-06.zip --project mywork
 
+  # Muse chat items written by the Muse capture job
+  shmem import --from muse --project muse-main ~/.shmem/muse/pending.json
+
   # Files / dirs into the current project
   shmem import --from files ~/notes ~/docs
 
@@ -115,6 +124,10 @@ Examples:
 
   # Or via stdin (no positional args → read newline-separated paths)
   find ~/notes -name '*.md' | shmem import --from files --project notes
+
+  # Only the sessions that ran in this folder, from every agent
+  shmem import --dir .
+  shmem import --from codex-cli --dir ~/work/api
 
   # Filter by extension
   shmem import --from files --include .md,.org ~/notes
@@ -129,10 +142,43 @@ Examples:
 			// each importer with per-source-default routing. The
 			// detect+offer block in `shmem init` points here as the
 			// one-command bootstrap for new users.
+			// With nothing said about what to import, it is this folder's
+			// history, from every agent: `shmem import` is
+			// `shmem import --dir .`.
+			if from == "" && !autoMode && importDir == "" && len(args) == 0 {
+				importDir = "."
+				defer func() { importDir = "" }()
+				fmt.Println("Importing this folder's past sessions from every agent (shmem import --dir .). For everything on this machine: shmem import --auto")
+			}
+			filter, err := newImportFilter(importDir)
+			// A snapshot restores memory as it was exported and is not
+			// checked against the list, so a list that can't be read
+			// (the reason to restore, perhaps) doesn't stop it.
+			if err != nil && (from != "snapshot" || importDir != "") {
+				return err
+			}
+			importScope = filter
+			defer func() { importScope = importFilter{} }()
+			// In scoped mode --project names a project on the list,
+			// whatever the source.
+			if filter.scoped.Scoped && targetProject != "" && from != "snapshot" && !filter.scoped.Has(targetProject) {
+				return fmt.Errorf("shmem is in scoped mode and %q isn't a project on its list. To add one: shmem init, in its folder", targetProject)
+			}
+			// --dir alone means every agent's history for that folder.
+			if importDir != "" && from == "" {
+				autoMode = true
+			}
 			if autoMode {
 				if from != "" {
 					return fmt.Errorf("--auto cannot be combined with --from (use one or the other)")
 				}
+				autoImport.dryRun, autoImport.project = dryRun, targetProject
+				if sinceStr != "" {
+					if autoImport.since, err = parseTimeArg(sinceStr); err != nil {
+						return fmt.Errorf("invalid --since: %w", err)
+					}
+				}
+				defer func() { autoImport.since, autoImport.dryRun, autoImport.project = time.Time{}, false, "" }()
 				probes := probeImportSources()
 				if len(probes) == 0 {
 					fmt.Fprintln(os.Stderr, "shmem import --auto: nothing detected on disk to import.")
@@ -153,6 +199,21 @@ Examples:
 				source = "gemini-cli"
 			case "open-code", "open_code":
 				source = "opencode"
+			}
+			if !folderImportHints["shmem import --from "+source] {
+				if importDir != "" {
+					return fmt.Errorf("--dir applies to agent history (claude-code, cursor, codex-cli, cline, opencode), not %q", from)
+				}
+				// No session folder to check: in scoped mode the
+				// import has to land in a project on the list.
+				if source != "" && source != "snapshot" {
+					if ghPerRepo && filter.scoped.Scoped {
+						return fmt.Errorf("--per-repo isn't available in scoped mode: name a project on the list with --project")
+					}
+					if targetProject, err = scopedImportTarget(targetProject); err != nil {
+						return err
+					}
+				}
 			}
 			switch source {
 			case "claude-code":
@@ -236,23 +297,30 @@ Examples:
 				return runImportFiles(args, includeExts, targetProject, dryRun)
 			case "snapshot":
 				return runImportSnapshot(args, targetProject, dryRun)
+			case "muse":
+				wm := museWatermarkPath
+				if !cmd.Flags().Changed("muse-watermark") {
+					wm = filepath.Join(museStateDir(), "watermark.json")
+				}
+				return runImportMuse(museImportOpts{paths: args, chatID: museChat, includeDeveloper: agwIncludeSystem, dryRun: dryRun, targetProject: targetProject, watermark: wm})
 			case "github":
 				return runImportGithub(ghRepos, ghOrg, sinceStr, dryRun, targetProject, ghPerRepo)
 			case "":
-				return fmt.Errorf("--from is required (supported: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, snapshot, github, agentgateway)")
+				return fmt.Errorf("--from is required (supported: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, snapshot, github, agentgateway, muse)")
 			default:
-				return fmt.Errorf("unsupported source %q (supported: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, snapshot, github, agentgateway)", from)
+				return fmt.Errorf("unsupported source %q (supported: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, snapshot, github, agentgateway, muse)", from)
 			}
 		},
 	}
 
-	cmd.Flags().StringVar(&from, "from", "", "Source to import from (required unless --auto: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, github, or agentgateway)")
+	cmd.Flags().StringVar(&from, "from", "", "Source to import from (default: every agent's history for this folder: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, github, or agentgateway)")
 	cmd.Flags().BoolVar(&autoMode, "auto", false, "Run every detected importer (claude-code, cursor, codex-cli, cline, opencode, chatgpt) with per-source defaults. Skips sources that need extra config (github needs --repo/--org; files needs paths).")
 	cmd.Flags().StringVarP(&targetProject, "project", "p", "", "Target shmem project (default: current project via .shmem/project walk-up)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be imported without writing")
 
 	// --from claude flags
-	cmd.Flags().StringVar(&claudeProject, "claude-project", "", "Filter to a specific Claude project directory name (--from claude-code)")
+	cmd.Flags().StringVar(&importDir, "dir", "", "Only sessions that ran in this folder, its subfolders or its git worktrees (--from claude-code, cursor, codex-cli, cline, opencode, or --auto)")
+	cmd.Flags().StringVar(&claudeProject, "claude-project", "", "Filter to a specific Claude project directory name (--from claude-code); --dir does this for every agent")
 	cmd.Flags().StringVar(&sinceStr, "since", "", "Only import items after this time (--from claude-code, cursor, codex-cli, cline, opencode, chatgpt, agentgateway, or github): "+timeArgHelp)
 
 	// --from files flags
@@ -261,7 +329,9 @@ Examples:
 	// --from github flags
 	cmd.Flags().StringVar(&agwDB, "db", "", "agentgateway request-log database path (--from agentgateway)")
 	cmd.Flags().IntVar(&agwLimit, "limit", 0, "Stop after this many request-log rows, 0 for all (--from agentgateway)")
-	cmd.Flags().BoolVar(&agwIncludeSystem, "include-system", false, "Import system-role prompt messages too; off by default since system prompts repeat on every call (--from agentgateway)")
+	cmd.Flags().BoolVar(&agwIncludeSystem, "include-system", false, "Import system-role messages too: agentgateway system prompts, which repeat on every call, or Muse developer items (job deliveries, handoffs, runtime notices). Off by default (--from agentgateway, muse)")
+	cmd.Flags().StringVar(&museChat, "muse-chat", "", "Chat id for Muse items that carry no chat_id (--from muse)")
+	cmd.Flags().StringVar(&museWatermarkPath, "muse-watermark", "", "Watermark file the import advances per chat; empty for none (--from muse; default ~/.shmem/muse/watermark.json)")
 
 	cmd.Flags().StringArrayVar(&ghRepos, "repo", nil, "Restrict import to repo(s) in OWNER/REPO form; can be repeated (--from github)")
 	cmd.Flags().StringVar(&ghOrg, "org", "", "Restrict import to all repos in this organization (--from github)")
@@ -298,6 +368,23 @@ func runImportClaude(claudeProject string, since time.Time, dryRun bool, targetP
 	// Group sessions by Claude project (used for per-Claude-dir routing and
 	// for human-readable per-project progress output).
 	byProject := make(map[string][]sessionInfo)
+	// listedProject is the scoped-mode project for a Claude project
+	// directory, whose sessions all ran in one folder.
+	listedProject := make(map[string]string)
+	if importScope.active() {
+		kept := sessions[:0]
+		for _, s := range sessions {
+			listed, ok := importScope.take(readCwdFromSession(s.Path))
+			if !ok {
+				continue
+			}
+			if listed != "" {
+				listedProject[s.Project] = listed
+			}
+			kept = append(kept, s)
+		}
+		sessions = kept
+	}
 	for _, s := range sessions {
 		byProject[s.Project] = append(byProject[s.Project], s)
 	}
@@ -349,10 +436,9 @@ func runImportClaude(claudeProject string, since time.Time, dryRun bool, targetP
 	for claudeDir, projSessions := range byProject {
 		// Destination project tag: --project override wins, otherwise derive
 		// from the Claude project directory name.
-		shmemProject := targetProject
-		if shmemProject == "" {
-			shmemProject = claudeDirToProjectName(claudeDir, projSessions)
-		}
+		shmemProject := importProject(targetProject, listedProject[claudeDir], func() string {
+			return claudeDirToProjectName(claudeDir, projSessions)
+		})
 
 		// Load .shmemignore for THIS project tag — different Claude
 		// projects can have different sensitive-content rules.
