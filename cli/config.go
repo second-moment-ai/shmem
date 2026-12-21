@@ -312,8 +312,8 @@ func captureConfig() configSnapshot {
 				}
 				snap.Remote = append(snap.Remote, configValue{Key: "cursor", Value: cur, Source: "~/.shmem/.sync/state.json"})
 			}
-			queueDir := filepath.Join(home, ".shmem", "pending")
-			if queue, qErr := pending.Open(queueDir); qErr == nil {
+			// The queue lives under the shmem root, which SHMEM_ROOT moves.
+			if queue, qErr := pending.OpenAt(projects.ActiveLocation()); qErr == nil {
 				defer queue.Close()
 				if st, stErr := queue.Stats(); stErr == nil {
 					snap.Remote = append(snap.Remote,

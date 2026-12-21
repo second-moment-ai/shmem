@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -286,7 +285,7 @@ func (p Publisher) withdrawQueued(ids []types.FactID, dedupKeys map[string]strin
 	if len(ids) == 0 {
 		return noop, nil
 	}
-	q, err := pending.Open(filepath.Join(p.Root, "pending"))
+	q, err := pending.OpenAt(p.Loc())
 	if err != nil {
 		return nil, err
 	}
@@ -330,7 +329,7 @@ func (p Publisher) recordServerRetractions(res *DeleteResult, serverDeleted []ty
 	for _, id := range serverDeleted {
 		deleted[string(id)] = true
 	}
-	ledger, err := shares.Open(p.Root)
+	ledger, err := shares.OpenAt(p.Loc())
 	if err != nil {
 		return err
 	}

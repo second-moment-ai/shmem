@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/second-moment-ai/shmem/internal/pending"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/sync"
@@ -77,28 +78,24 @@ func runSyncStatus() error {
 	}
 
 	// Queue stats
-	queueDir, qDirErr := hostedDir("pending")
-	if qDirErr == nil {
-		queue, qErr := pending.Open(queueDir)
-		if qErr == nil {
-			defer queue.Close()
-			if stats, statsErr := queue.Stats(); statsErr == nil {
+	if queue, qErr := pending.OpenAt(projects.ActiveLocation()); qErr == nil {
+		defer queue.Close()
+		if stats, statsErr := queue.Stats(); statsErr == nil {
+			fmt.Println()
+			fmt.Println("Pending queue")
+			fmt.Printf("  pending:    %d\n", stats.Pending)
+			fmt.Printf("  retried:    %d (>=1 failed delivery attempt)\n", stats.Retried)
+			if !stats.OldestQueue.IsZero() {
+				fmt.Printf("  oldest:     %s (%s ago)\n",
+					stats.OldestQueue.Format(time.RFC3339),
+					time.Since(stats.OldestQueue).Truncate(time.Second))
+			}
+			if stats.LastError != "" {
+				fmt.Printf("  last_error: %s\n", stats.LastError)
+			}
+			if stats.Pending > 0 {
 				fmt.Println()
-				fmt.Println("Pending queue")
-				fmt.Printf("  pending:    %d\n", stats.Pending)
-				fmt.Printf("  retried:    %d (>=1 failed delivery attempt)\n", stats.Retried)
-				if !stats.OldestQueue.IsZero() {
-					fmt.Printf("  oldest:     %s (%s ago)\n",
-						stats.OldestQueue.Format(time.RFC3339),
-						time.Since(stats.OldestQueue).Truncate(time.Second))
-				}
-				if stats.LastError != "" {
-					fmt.Printf("  last_error: %s\n", stats.LastError)
-				}
-				if stats.Pending > 0 {
-					fmt.Println()
-					fmt.Printf("  Drain with: shmem push%s\n", drainHint(r.Name, stats.Pending))
-				}
+				fmt.Printf("  Drain with: shmem push%s\n", drainHint(r.Name, stats.Pending))
 			}
 		}
 	}
