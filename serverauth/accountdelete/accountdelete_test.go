@@ -10,7 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	state "github.com/second-moment-ai/shmem/internal/accountdb"
 	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/storeloc"
 	"github.com/second-moment-ai/shmem/serverauth/accountdb"
 	"github.com/second-moment-ai/shmem/serverauth/keysfile"
 )
@@ -371,9 +373,12 @@ func TestRerunFinishesAPartialDeletion(t *testing.T) {
 	}
 	// bob's project's permissions can't be read, so removing the grant
 	// fails after the keys, sign-in and groups are gone.
-	perms := filepath.Join(f.bobProject, ".permissions.json")
-	good, _ := os.ReadFile(perms)
-	if err := os.WriteFile(perms, []byte("{not json"), 0o600); err != nil {
+	loc, perms := storeloc.Location{Root: f.bob}, "projects/wiki/.permissions.json"
+	good, _, err := state.ReadState(loc, perms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.WriteState(loc, perms, []byte("{not json")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.srv.Execute(plan); err == nil {
@@ -382,7 +387,7 @@ func TestRerunFinishesAPartialDeletion(t *testing.T) {
 	if _, ok, _ := f.srv.Accounts.Get("alice@example.com"); ok {
 		t.Fatal("sign-in survived; the test needs the failure after it")
 	}
-	if err := os.WriteFile(perms, good, 0o600); err != nil {
+	if err := state.WriteState(loc, perms, good); err != nil {
 		t.Fatal(err)
 	}
 
