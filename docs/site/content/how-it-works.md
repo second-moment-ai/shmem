@@ -14,11 +14,10 @@ Agent (Claude Code, Cursor, etc.)
   ├── recall_memory ──→ Multi-index retrieval ──→ Ranked facts
   │
   └── ask_memory ──→ Question-Answering Pipeline
-                       ├── Classify question type
                        ├── Retrieve facts (multi-index)
                        ├── Cut each fact to its relevant ~4,000 bytes
                        ├── Format context (timestamps, sessions)
-                       ├── Build type-specific prompt
+                       ├── Build prompt
                        ├── Generate answer (LLM)
                        └── Extract clean answer
 ```
@@ -131,17 +130,18 @@ Multi-hop questions, which span several topics, are the hardest case: the facts 
 
 `ask_memory` goes beyond raw retrieval. It runs a full question-answering pipeline:
 
-### 1. Question classification
+### 1. Questions about the asker
 
-The question is classified into one of five types:
-
-| Type | Example | Strategy |
-|------|---------|----------|
-| **Temporal** | "When did we fix the auth bug?" | Chain-of-thought with date reasoning |
-| **Aggregative** | "How many times have we discussed caching?" | Additive counting across sessions |
-| **Knowledge-update** | "What's our current API rate limit?" | Most recent information wins |
-| **Preference** | "What testing framework do I prefer?" | Identify patterns in preferences |
-| **Default** | "What approach did we use for pagination?" | Direct answer from context |
+Every question gets the same fact budget, the same ranking, and the same
+prompt. The budget is 240 facts by default: a base of 120, doubled because
+each fact is cut to about 4,000 bytes (`SHMEM_QA_SIZE_LIMIT`). An explicit
+`--max-facts`, or `SHMEM_QA_MAX_FACTS`, replaces it and is used as given.
+The one exception is a question about the person asking ("who am
+I?", "what do you know about me?"). Such a question shares no keywords with
+the asker's own facts, so Ask also samples the asker's own statements from
+across their history and puts them ahead of the keyword-ranked facts. The
+question type reported by `--json` and `ask_memory` is `self` for these and
+`default` for every other question.
 
 ### 2. Fact retrieval
 
@@ -297,7 +297,7 @@ Sessions are detected automatically: a gap of 30+ minutes between facts starts a
 
 ### 5. Answer generation
 
-A type-specific prompt is built and sent to the LLM. Temporal questions get chain-of-thought reasoning. Aggregative questions are told to count across sessions. Knowledge-update questions focus on the most recent information.
+One prompt, the same for every question, is built and sent to the LLM. It asks the model to answer from the retrieved context, attend to dates and session boundaries, use exact names and numbers, and answer from its own knowledge when the retrieved facts are unrelated.
 
 ### 6. Answer extraction
 

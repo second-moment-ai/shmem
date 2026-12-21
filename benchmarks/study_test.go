@@ -700,7 +700,7 @@ func runStudyModel(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			// QA
 			generated, qaLatency, qaErr := answerQuestion(
 				w.item.Question, w.facts, qaLLM,
-				w.item.QuestionType, w.item.QuestionDate,
+				w.item.QuestionDate,
 			)
 
 			if qaErr != nil {
@@ -916,7 +916,7 @@ func runStudyModelSequential(t *testing.T, model ModelEntry, items []longMemEval
 		lastQACall = time.Now()
 		generated, qaLatency, qaErr := answerQuestion(
 			item.Question, recallResult.Facts, qaLLM,
-			item.QuestionType, item.QuestionDate,
+			item.QuestionDate,
 		)
 
 		if qaErr != nil {
@@ -1088,13 +1088,12 @@ func runStudyModelBatch(t *testing.T, model ModelEntry, items []longMemEvalItem,
 			recallScore = result.Recall
 		}
 
-		questionType := mapQuestionType(item.QuestionType)
 		factContext := qa.FormatContext(facts, 0)
 		dateForPrompt := item.QuestionDate
 		if dateForPrompt == "" {
 			dateForPrompt = time.Now().Format("2006/01/02")
 		}
-		prompt := qa.BuildPrompt(item.Question, factContext, questionType, dateForPrompt, true)
+		prompt := qa.BuildPrompt(item.Question, factContext, dateForPrompt, true)
 
 		work = append(work, batchWorkItem{
 			idx:         i,

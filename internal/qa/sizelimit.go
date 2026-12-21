@@ -19,8 +19,7 @@ const SizeLimitEnv = "SHMEM_QA_SIZE_LIMIT"
 // holds more facts: in a hook-captured store a few long facts (tool
 // output, file dumps) would otherwise use up the budget. Because the cut
 // only pays off where the token budget binds, BudgetPct also scales the
-// shape-derived fact-count budget of every question type, so more facts
-// are retrieved to fill the room the cut frees.
+// default fact-count budget, so more facts are retrieved to fill the room the cut frees.
 type SizeLimit struct {
 	// Chars is the most bytes one fact keeps (> 0), elision markers
 	// included. For ASCII text that is characters; for other text the
@@ -33,7 +32,7 @@ type SizeLimit struct {
 	// quarter of Chars from the head and fills the rest with the best-matching
 	// passages of what follows.
 	Mode string `json:"mode"`
-	// BudgetPct scales the shape-derived fact-count budget (100 is
+	// BudgetPct scales the default fact-count budget (100 is
 	// unchanged). It never scales a caller's explicit max-facts or the
 	// SHMEM_QA_MAX_FACTS override (see routeMaxFacts).
 	BudgetPct int `json:"budget_pct"`

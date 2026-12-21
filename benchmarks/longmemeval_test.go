@@ -263,24 +263,6 @@ func evaluateRetrieval(memDB *db.MemoryDB, item longMemEvalItem, maxFacts int) (
 
 // --- QA evaluation ---
 
-// mapQuestionType maps LongMemEval question type to Go QA question type.
-// This matches the Python benchmark's prompt selection logic.
-func mapQuestionType(lmeType string) qa.QuestionType {
-	switch lmeType {
-	case "temporal-reasoning":
-		return qa.QuestionTemporal
-	case "multi-session":
-		return qa.QuestionAggregative
-	case "knowledge-update":
-		return qa.QuestionKnowledgeUpdate
-	case "single-session-preference":
-		return qa.QuestionPreference
-	default:
-		// single-session-user, single-session-assistant
-		return qa.QuestionDefault
-	}
-}
-
 // answerQuestion generates an answer using the Go QA pipeline components.
 // answerQuestion returns the model's answer, the QA call latency, and an
 // error if the LLM call itself failed.
@@ -303,9 +285,7 @@ func mapQuestionType(lmeType string) qa.QuestionType {
 // answer, not an outage, so it is scored as an empty answer. Dropping it
 // would shrink the denominator and raise the model's accuracy.
 func answerQuestion(question string, facts []types.Fact, qaLLM llm.LLM,
-	lmeType string, questionDate string) (string, float64, error) {
-
-	questionType := mapQuestionType(lmeType)
+	questionDate string) (string, float64, error) {
 
 	// Format context (matching Python's format_facts_as_context)
 	context := qa.FormatContext(facts, 0)
@@ -316,8 +296,7 @@ func answerQuestion(question string, facts []types.Fact, qaLLM llm.LLM,
 		dateForPrompt = time.Now().Format("2006/01/02")
 	}
 
-	// Build type-specific prompt
-	prompt := qa.BuildPrompt(question, context, questionType, dateForPrompt, true)
+	prompt := qa.BuildPrompt(question, context, dateForPrompt, true)
 
 	// Generate answer
 	start := time.Now()
@@ -789,7 +768,7 @@ func TestLongMemEvalQA(t *testing.T) {
 		// QA: generate answer
 		generated, qaLatency, qaErr := answerQuestion(
 			item.Question, recallResult.Facts, qaLLM,
-			item.QuestionType, item.QuestionDate,
+			item.QuestionDate,
 		)
 		if qaErr != nil {
 			// Drop the question rather than score a failed call. See

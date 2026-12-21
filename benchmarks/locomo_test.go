@@ -778,8 +778,7 @@ func TestLoCoMoBenchmark(t *testing.T) {
 
 			// Generate answer
 			context := qa.FormatContext(w.facts, 0)
-			questionType := qa.ClassifyQuestion(w.query.Query)
-			prompt := qa.BuildPrompt(w.query.Query, context, questionType, w.convToday, true)
+			prompt := qa.BuildPrompt(w.query.Query, context, w.convToday, true)
 
 			qaStart := time.Now()
 			rawResponse, err := qaLLM.Generate(prompt)
