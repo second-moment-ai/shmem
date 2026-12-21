@@ -293,6 +293,10 @@ func (r *ModelRerank) apply(ctx context.Context, call modelCall, question string
 		return facts, nil
 	}
 	grades := make([]int, n)
+	// The first failed chunk cancels the rest: their grades would be
+	// discarded anyway.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var firstErr error
@@ -307,11 +311,18 @@ func (r *ModelRerank) apply(ctx context.Context, call modelCall, question string
 		go func(start, end int, prompt string) {
 			defer wg.Done()
 			reply, err := call(ctx, prompt)
+			// An empty reply grades every record 0 (the prompt leaves
+			// zeros out), but text with no grade line is unreadable:
+			// grading it 0 would sink its chunk under the others.
+			if err == nil && strings.TrimSpace(reply) != "" && !gradeLine.MatchString(reply) {
+				err = fmt.Errorf("model rerank reply has no grade lines")
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
 				if firstErr == nil {
 					firstErr = err
+					cancel()
 				}
 				return
 			}

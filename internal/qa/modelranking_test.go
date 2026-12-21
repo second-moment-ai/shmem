@@ -215,6 +215,59 @@ func TestModelRerank_FailureKeepsOrder(t *testing.T) {
 	}
 }
 
+// TestModelRerank_UnreadableKeepsOrder: a chunk whose reply has text but
+// no grade line fails the rerank, rather than grading its chunk 0 while
+// the others are lifted; an empty reply is a valid all-zero grading.
+func TestModelRerank_UnreadableKeepsOrder(t *testing.T) {
+	facts := rankFacts(6)
+	var n int32
+	r := &ModelRerank{N: 6, Chars: 500, Chunk: 3, Lift: 100}
+	prose := func(ctx context.Context, prompt string) (string, error) {
+		if atomic.AddInt32(&n, 1) == 1 {
+			return "1 3 (states the version)", nil
+		}
+		return "1 3", nil
+	}
+	out, err := r.apply(context.Background(), prose, "q", facts, nil)
+	if err == nil || idList(out) != idList(facts) {
+		t.Errorf("unreadable chunk: err=%v order=%s, want an error and the order kept", err, idList(out))
+	}
+	empty := func(ctx context.Context, prompt string) (string, error) {
+		if strings.Contains(prompt, "fact number 4") {
+			return "2 3", nil
+		}
+		return "", nil
+	}
+	out, err = r.apply(context.Background(), empty, "q", facts, nil)
+	if err != nil || idList(out)[:2] != "f4" {
+		t.Errorf("empty chunk: err=%v order=%s, want f4 first", err, idList(out))
+	}
+}
+
+// TestModelRerank_FailureCancelsChunks: the first failed chunk cancels the
+// others instead of waiting out the deadline.
+func TestModelRerank_FailureCancelsChunks(t *testing.T) {
+	facts := rankFacts(6)
+	var n int32
+	call := func(ctx context.Context, prompt string) (string, error) {
+		if atomic.AddInt32(&n, 1) == 1 {
+			return "", errors.New("bad request")
+		}
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	done := make(chan struct{})
+	go func() {
+		(&ModelRerank{N: 6, Chars: 500, Chunk: 2, Lift: 100}).apply(context.Background(), call, "q", facts, nil)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a failed chunk did not cancel the others")
+	}
+}
+
 func TestModelRerank_TimeoutKeepsOrder(t *testing.T) {
 	facts := rankFacts(4)
 	slow := func(ctx context.Context, prompt string) (string, error) {
