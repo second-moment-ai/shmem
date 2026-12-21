@@ -34,6 +34,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/qasetup"
 	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
+	scopemode "github.com/second-moment-ai/shmem/internal/scope"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/sync"
@@ -434,6 +435,43 @@ func ResolveProjectTagScoped(scope RequestScope) string {
 	return projects.GetCurrentProject()
 }
 
+// errOutOfScope refuses a write that scoped mode keeps out.
+var errOutOfScope = errors.New("shmem is in scoped mode on this machine, and this write is not in a project on its list. To add the project in this folder: shmem init")
+
+// writeProjectTag is ResolveProjectTagScoped for a write. On this
+// machine's own store in scoped mode (internal/scope), the write has to
+// land in a project on the list: the one named, or the one whose folder
+// the server runs in. A server holding accounts' stores is not a
+// machine anyone captures on, so its writes are not checked here.
+func writeProjectTag(scope RequestScope) (string, error) {
+	if scope.Root != "" || scope.User != "" {
+		return ResolveProjectTagScoped(scope), nil
+	}
+	sc := scopemode.Load()
+	if !sc.Scoped {
+		return ResolveProjectTagScoped(scope), nil
+	}
+	if scope.Project != "" {
+		if !scopedProjectAllowed(sc, scope.Project) {
+			return "", errOutOfScope
+		}
+		return scope.Project, nil
+	}
+	wd, _ := os.Getwd()
+	name, ok := sc.Match(wd)
+	if !ok {
+		return "", errOutOfScope
+	}
+	return name, nil
+}
+
+// scopedProjectAllowed reports whether a write that names project may
+// go ahead in scoped mode: a project on the list, or another account's
+// (OWNER/NAME), which sharing governs.
+func scopedProjectAllowed(sc scopemode.State, project string) bool {
+	return strings.Contains(project, "/") || sc.Has(project)
+}
+
 // --- Storage lifecycle (disk is ground truth) ---
 
 // LoadDB loads a MemoryDB from the current project path.
@@ -788,8 +826,12 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 			meta["caller_agent"] = identity.Agent
 		}
 	}
+	authorAgent := adoptAuthorAgent(meta)
 
-	projectTag := ResolveProjectTagScoped(scope)
+	projectTag, err := writeProjectTag(scope)
+	if err != nil {
+		return "", err
+	}
 	dedupKey = writerDedupKey(scope, dedupKey)
 
 	// Apply the writing account's .shmemignore rules plus the built-in
@@ -805,7 +847,7 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 
 	var result string
 	var queued bool
-	err := withWriteLockScoped(scope, func() error {
+	err = withWriteLockScoped(scope, func() error {
 		// Write path — borrow the cached DB and mark dirty on return
 		// so the next read reloads. Same-connection writes don't bump
 		// PRAGMA data_version, so the explicit MarkDirty is required.
@@ -822,6 +864,7 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 		// branch is only reached for hosted-sync replays.
 		if dedupKey != "" {
 			if existing, qErr := memDB.Store.FindByDedupKey(dedupKey); qErr == nil && existing != nil {
+				relabelReplay(memDB.Store, existing, authorAgent, identity.User)
 				result = fmt.Sprintf("Memory already stored (id=%s, dedup_key=%s).", existing.ID, dedupKey)
 				return nil
 			}
@@ -837,6 +880,7 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 				if scope.CrossUser && existing.OwnerUser != scope.User {
 					return fmt.Errorf("%w: fact id %s can't be written here", permissions.ErrPermissionDenied, id)
 				}
+				relabelReplay(memDB.Store, existing, authorAgent, identity.User)
 				result = fmt.Sprintf("Memory already stored (id=%s).", existing.ID)
 				return nil
 			}
@@ -882,6 +926,38 @@ func AddMemoryFull(l llm.LLM, scope RequestScope, content string, source string,
 		drainSoon()
 	}
 	return result, err
+}
+
+// adoptAuthorAgent labels a replicated write with the agent that captured
+// it. A device syncs captures from several agents through one key, so the
+// key's agent, stamped just before, would relabel them all. The stamp only
+// survives on sync's replicate paths (types.CheckClientMeta drops it from an
+// agent's own write), and the agent label gates no access.
+//
+// It returns the adopted agent, or "" when the write carried none.
+func adoptAuthorAgent(meta map[string]string) string {
+	a, ok := meta[types.AuthorAgentKey]
+	if !ok {
+		return ""
+	}
+	delete(meta, types.AuthorAgentKey)
+	if a != "" {
+		meta["caller_agent"] = a
+	}
+	return a
+}
+
+// relabelReplay repairs the agent label of a fact a sync push replays.
+// Pushes from before author_agent existed stored every capture under the
+// pushing key's agent; replaying them (shmem push --all) with the stamp
+// fixes the label. Only the writing account's own fact is relabeled.
+func relabelReplay(st *store.FactStore, existing *types.Fact, agent, user string) {
+	if agent == "" || existing.CallerAgent == agent || existing.CallerUser != user {
+		return
+	}
+	if _, err := st.SetCallerAgent(existing.ID, agent); err != nil {
+		log.Printf("relabel %s: %v", existing.ID, err)
+	}
 }
 
 // BatchAddInput is the request schema for the `add_memory_batch` and
@@ -934,7 +1010,27 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 		return out, nil
 	}
 
-	projectTag := ResolveProjectTagScoped(scope)
+	// In scoped mode a server running outside the listed folders has no
+	// project of its own to write to, but a fact that names a listed
+	// project still goes there: only the facts that name none are left
+	// out, and the batch is refused when that is all of them.
+	projectTag, err := writeProjectTag(scope)
+	noDefault := false
+	if errors.Is(err, errOutOfScope) && scope.Project == "" {
+		for _, in := range inputs {
+			if in.Project != "" {
+				noDefault, err = true, nil
+				break
+			}
+		}
+	}
+	if err != nil {
+		return out, err
+	}
+	localScope := scopemode.State{}
+	if scope.Root == "" && scope.User == "" {
+		localScope = scopemode.Load()
+	}
 	matchers := map[string]*ignore.Matcher{}
 	filtersFor := func(project string) *ignore.Matcher {
 		m, ok := matchers[project]
@@ -946,7 +1042,7 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 	}
 
 	var queued bool
-	err := withWriteLockScoped(scope, func() error {
+	err = withWriteLockScoped(scope, func() error {
 		memDB, path, release, err := cachedDB(l, scope)
 		if err != nil {
 			return err
@@ -969,6 +1065,14 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 				out.Skipped++
 				continue
 			}
+			if localScope.Scoped && in.Project != "" && !scopedProjectAllowed(localScope, in.Project) {
+				out.Skipped++
+				continue
+			}
+			if noDefault && in.Project == "" {
+				out.Skipped++
+				continue
+			}
 			filtered, fErr := filtersFor(firstNonEmpty(in.Project, projectTag)).Apply(content)
 			if fErr != nil || strings.TrimSpace(filtered) == "" {
 				out.Skipped++
@@ -981,6 +1085,7 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 			in.DedupKey = writerDedupKey(scope, in.DedupKey)
 			if in.DedupKey != "" {
 				if existing, qErr := memDB.Store.FindByDedupKey(in.DedupKey); qErr == nil && existing != nil {
+					relabelReplay(memDB.Store, existing, in.Metadata[types.AuthorAgentKey], identity.User)
 					out.Deduped++
 					continue
 				}
@@ -1004,6 +1109,7 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 					continue
 				}
 				if existing, qErr := memDB.Store.Get(types.FactID(in.ID)); qErr == nil && existing != nil {
+					relabelReplay(memDB.Store, existing, in.Metadata[types.AuthorAgentKey], identity.User)
 					out.Deduped++
 					continue
 				}
@@ -1034,6 +1140,7 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 					meta["caller_agent"] = identity.Agent
 				}
 			}
+			adoptAuthorAgent(meta)
 			fact := types.Fact{
 				ID:          id,
 				Content:     content,
@@ -2001,7 +2108,7 @@ func projectsOf(scope RequestScope, current string) (Projects, error) {
 		e := entries[name]
 		e.Current = name == current
 		// The local-only list is this machine's; a scoped root has none.
-		e.LocalOnly = scope.Root == "" && projects.IsLocalOnly(name)
+		e.LocalOnly = scope.Root == "" && scopemode.StaysLocal(name)
 		out.Projects = append(out.Projects, *e)
 	}
 	return out, nil

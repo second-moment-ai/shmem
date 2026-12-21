@@ -13,6 +13,7 @@ Import conversation history or local files into shmem from these sources:
 | `files` | One fact per paragraph from `.md` / `.txt` (or anything via `--include`) files and directories. Pipe-friendly — accepts paths via positional args or stdin. |
 | `snapshot` | A project's memory exported as NDJSON, one fact per line, keeping each fact's original date and metadata. Reads a file, or `-` for stdin. |
 | `agentgateway` | LLM conversations from an [agentgateway](https://agentgateway.dev) request-log database (`--db`) |
+| `muse` | Muse chat history: the history pages the Muse agent receives, saved as-is, or items one per line. Keyed by chat and sequence number. Reads files, or `-` for stdin. |
 
 Common flags:
 
@@ -20,7 +21,23 @@ Common flags:
 |------|-------------|---------|------------|
 | `-p, --project` | Target shmem project (creates if missing) | Current project (via `.shmem/project` walk-up), then `default` | all |
 | `--dry-run` | Show what would be imported without writing | — | all |
+| `--dir FOLDER` | Only sessions that ran in this folder, its subfolders or its git worktrees. Without `--from`, imports from every agent that has history there | — | `claude-code`, `cursor`, `codex-cli`, `cline`, `opencode` |
 | `--since TIME` | Only import items after this time: a date such as `2026-01-01` (local midnight), an RFC3339 time, or a window such as `30d` (see [Time arguments](../cli/#time-arguments)) | — | `claude-code`, `cursor`, `codex-cli`, `cline`, `opencode`, `chatgpt`, `github`, `agentgateway` |
+
+## One folder's history
+
+```bash
+shmem import                                  # this folder's sessions, from every agent
+shmem import --dir ~/work/api                 # another folder's
+shmem import --from codex-cli --dir ~/work/api
+shmem import --dry-run                        # preview
+```
+
+With no `--from`, `--auto` or `--dir`, `shmem import` means `shmem import --dir .`: the folder it is run in. `shmem import --auto` takes every folder's history.
+
+A session is matched by the folder it was started in. A session in a git worktree counts as its main checkout while the worktree still exists; one whose worktree has been deleted is matched only if the worktree was inside the folder. Cursor workspaces with more than one root folder, and Cline tasks that record no folder, are left out.
+
+In [scoped mode](../environment/#scoped-mode) every import is kept to the projects on the machine's list: agent history is taken only from listed folders and filed under the list's project names, and an import with no folder of its own (`files`, `chatgpt`, `github`, `agentgateway`, `muse`) goes to the listed project named with `--project`, or the one the command is run in.
 
 ## `--from agentgateway`
 
@@ -78,7 +95,7 @@ shmem import --from claude-code --claude-project "-Users-me-repos-myrepo"  # fil
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `--claude-project` | Filter to a specific Claude project directory name | — |
+| `--claude-project` | Filter to a specific Claude project directory name. `--dir` does the same by folder, for every agent | — |
 
 Without `--project`, each Claude project directory becomes its own shmem project. With `--project`, all sessions land in one project. Parse-and-insert — no LLM calls, so it's fast.
 
@@ -192,3 +209,29 @@ A snapshot is a project's memory as a file, such as one downloaded from a public
 | `metadata` | no | Key/value pairs; string values are kept, others dropped. The keys shmem stamps itself (`via`, `replica`, `author_stamp`, `dedup_key`, `import_key`, `snapshot_id`, which is set again from `id`, and copies of the identity fields below; see [Metadata filters](../mcp-server/#metadata-filters)) are dropped too. The [provenance stamps](../how-it-works/#provenance-stamps) (`stamp_*`) and shmem's reserved keys, such as `distilled_from` or `session_id`, are kept: a snapshot is your own data |
 
 Rows saved from the `list_facts_since` MCP tool load as they are. Their ownership and placement fields (`owner_user`, `caller_user`, `caller_agent`, `project`, `dedup_key`) are ignored: you own what you import (facts are stamped with your `SHMEM_CALLER_USER`, like other imports), and it lands in `--project`, or your current project if you don't pass one. Pass `--project` to keep a memory you load apart from your own. Records whose `metadata.kind` is `share-event` are sharing bookkeeping and are skipped, as are lines that aren't a JSON object with `content`. Each fact gets `imported_from=snapshot` and an `import_key` derived from the record, and loading the same snapshot twice imports nothing new.
+
+## `--from muse`
+
+```bash
+shmem import --from muse --project muse-main ~/.shmem/muse/pending.json
+shmem import --from muse --muse-chat <chat-id> --project muse-main items.jsonl   # items without chat_id
+```
+
+Muse keeps its chat history server-side, so the Muse agent pages it and saves what it gets ([Muse](../muse/) covers the capture job). A file holds any mix of JSON values, back to back or in an array:
+
+- **History pages**, exactly as the history API returns them: `{"chat_id": …, "turns": [{"id": …, "items": [...]}]}`. Items take the page's `chat_id` and their turn's `id`.
+- **Single items**, such as one per line.
+
+Each item has these fields:
+
+| Field | Meaning |
+|-------|---------|
+| `chat_id` | The chat. From the page, the item, or `--muse-chat` |
+| `seq` | The item's sequence number in the chat |
+| `role` | `user`, `assistant`, or `developer` |
+| `occurred_at_ms` | When it was said, in Unix milliseconds; the fact's date |
+| `content` | The message text |
+
+Each item becomes one fact, however long, with `imported_from=muse`, `conversation_id`, `seq`, `turn_id`, and an `import_key` of chat and sequence number. So an item imported twice, or in two overlapping pages, is stored once. `developer` items (scheduled-job deliveries, background handoffs, runtime notices) are skipped unless you pass `--include-system`. An item with an unknown role or no `occurred_at_ms` is skipped and counted, so one odd item doesn't stall a capture job. Invalid JSON, or an item with no `seq` or no chat, fails the whole import, since such an item can't be keyed. On a signed-in machine the new facts are pushed to your account, as live captures are.
+
+After the facts are saved, the import advances a per-chat watermark, `~/.shmem/muse/watermark.json` (`{"chats": {"<chat_id>": {"last_seq": N}}}`), to the highest `seq` it handled, never lowering it. The capture job reads it to know where to stop paging, and never writes it. A failed or `--dry-run` import leaves it alone. `--muse-watermark PATH` uses another file, and `--muse-watermark ""` none.

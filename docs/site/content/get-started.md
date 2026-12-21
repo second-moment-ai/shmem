@@ -12,7 +12,15 @@ shmem runs on your machine and stores memories locally — there is no account. 
 curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 ```
 
-It detects your OS and architecture, installs `shmem` and `shmem-mcp` to `~/.local/bin` (or `/usr/local/bin` with sudo if needed), then runs `shmem install`, which sets everything up without asking any questions:
+That sets shmem up to capture every agent session on the machine, and imports the sessions the agents already have. **Prefer to choose what shmem sees?** Install in [scoped mode](../environment/#scoped-mode) instead:
+
+```bash
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_SCOPED=1 sh
+```
+
+Then nothing is imported or captured until you run `shmem init` in a project, which starts capture there. To add that project's past sessions, run `shmem import` there. Only projects you have added can sync.
+
+The default one-liner detects your OS and architecture, installs `shmem` and `shmem-mcp` to `~/.local/bin` (or `/usr/local/bin` with sudo if needed), then runs `shmem install`, which sets everything up without asking any questions:
 
 ```
 Welcome to shmem, long-term memory for you and your agents.
@@ -42,7 +50,7 @@ What `shmem install` does, in order:
 3. **Imports past sessions** from Claude Code, Codex, Cursor, Cline, and OpenCode. No LLM calls — it's parse-and-insert. A ChatGPT export or GitHub history it finds is pointed at, not imported (`shmem import --from chatgpt`, `shmem import --from github`).
 4. **Finds an LLM to answer questions** — see [LLM provider options](../llm-providers/).
 
-You don't need to run it again after installing another agent. Claude Code, Codex, Antigravity or OpenCode installed afterwards is connected, and its past sessions imported (unless install ran with `--no-import`), the next time shmem runs: any `shmem` command, or within a day through another connected agent's hooks. An agent that was already present and left unwired (for example by `--for`) stays as you left it. If install found no LLM, one you set up later is picked up the next time you ask; to switch from one it did find, edit `SHMEM_QA_PROVIDER` in `~/.shmem/.env` or run `shmem install --provider <name>`. History from Cursor or Cline installed later isn't imported automatically: `shmem import --from cursor` (or `cline`). Re-running `shmem install` is safe; it's idempotent. Flags: `--for <host>` wires one agent only (`claude-code`, `codex-cli`, `antigravity`, `opencode`), `--provider <name>` skips LLM detection, `--no-import` skips importing. To install the binaries without running setup, set `SHMEM_NO_SETUP=1`.
+You don't need to run it again after installing another agent. Claude Code, Codex, Antigravity or OpenCode installed afterwards is connected, and its past sessions imported (unless install ran with `--no-import`), the next time shmem runs: any `shmem` command, or within a day through another connected agent's hooks. An agent that was already present and left unwired (for example by `--for`) stays as you left it. If install found no LLM, one you set up later is picked up the next time you ask; to switch from one it did find, edit `SHMEM_QA_PROVIDER` in `~/.shmem/.env` or run `shmem install --provider <name>`. History from Cursor or Cline installed later isn't imported automatically: `shmem import --from cursor` (or `cline`). Re-running `shmem install` is safe; it's idempotent. Flags: `--for <host>` wires one agent only (`claude-code`, `codex-cli`, `antigravity`, `opencode`), `--provider <name>` skips LLM detection, `--no-import` skips importing, `--scoped` installs in [scoped mode](../environment/#scoped-mode) (nothing imported, and only the projects you add with `shmem init` are captured). To install the binaries without running setup, set `SHMEM_NO_SETUP=1`.
 
 **Manual tarball** (for version pinning or air-gapped installs). Tarballs are published to GitHub releases:
 

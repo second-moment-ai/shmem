@@ -25,6 +25,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/stamps"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/types"
+	"github.com/second-moment-ai/shmem/internal/usage"
 )
 
 func newHookCmd() *cobra.Command {
@@ -258,7 +259,13 @@ func newHookToolUseCmd() *cobra.Command {
 			// /clear). A direct update of the read's row; the store is
 			// not opened for this.
 			joinReadToolUse(payload.ToolName, payload.ToolUseID, payload.SessionID)
-			joinBashRead(payload.ToolName, payload.ToolInput, payload.ToolUseID, payload.SessionID, payload.Cwd)
+			// A Bash call that made a shmem read, by whatever route, claims
+			// it here, before the capture is labelled: a claimed read makes
+			// the capture a read (readfact's package comment has the rule).
+			claimed := claimBashRead(payload.ToolName, payload.ToolInput, payload.ToolUseID, payload.SessionID, payload.Cwd)
+			if payload.ToolName == "Bash" {
+				run.shellRead = usage.ShellReadAnswer(bashCommandParsesAsRead(payload.ToolInput), len(claimed) > 0)
+			}
 
 			// The answer to an AskUserQuestion is the user's pick: keep
 			// it as their words, the way the importer does, not as tool
@@ -295,8 +302,8 @@ func newHookToolUseCmd() *cobra.Command {
 
 			agent := resolveCallerAgent(cmd)
 			meta := messageFields(msgHookTool, agent, input, sessionFields(input, extra))
-			if readfact.IsReadCapture(content) {
-				meta = toolReadMeta(payload, meta)
+			if len(claimed) > 0 || readfact.IsReadCapture(content) {
+				meta = toolReadMeta(payload, claimed, meta)
 			}
 			return saveToMemoryMeta(content, source, payload.Cwd, agent, payload.SessionID, meta)
 		},
@@ -1140,9 +1147,18 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 		return nil
 	}
 
+	// Scoped mode: only a project on this machine's list is captured,
+	// under the name the list gives it.
+	scopedProject, inScope := captureScope(cwd)
+	if !inScope {
+		hookSkip(skipOutOfScope)
+		return nil
+	}
+
 	// A read (an MCP ask or recall, a `shmem ask` or `shmem query` run
 	// in a shell, a prompt that is one) is stored labelled; the rule is
-	// readfact's package comment. Decided on the content as captured,
+	// readfact's package comment. A shell call whose read the hook
+	// claimed from the usage log arrives labelled in extra. Decided on the content as captured,
 	// before .shmemignore rewrites it. A prompt or reply that starts
 	// with the command counts here (IsTypedRead), where it is being
 	// typed or run; stored prose about shmem does not count elsewhere
@@ -1160,6 +1176,9 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 		return nil
 	}
 	projectTag, projectSource := projects.ResolveProjectWithSource(cwd)
+	if scopedProject != "" {
+		projectTag, projectSource = scopedProject, projects.SourceScope
+	}
 
 	// Provenance stamps (repo, branch, dir, host, …) describe where the
 	// agent was working; see internal/stamps.

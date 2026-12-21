@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -604,5 +605,136 @@ func TestFactSession_BatchesKeepToTimeCap(t *testing.T) {
 	}
 	if left, _ := s.SessionBackfillLeft(); left != 0 {
 		t.Errorf("session backfill left %d, want 0", left)
+	}
+}
+
+func sessionNeighborIDs(t *testing.T, s *FactStore, span int, ids ...string) map[string][]string {
+	t.Helper()
+	in := make([]types.FactID, len(ids))
+	for i, id := range ids {
+		in[i] = types.FactID(id)
+	}
+	got, err := s.SessionNeighbors(in, span)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]string{}
+	for id, near := range got {
+		out[string(id)] = []string{}
+		for _, n := range near {
+			out[string(id)] = append(out[string(id)], string(n))
+		}
+	}
+	return out
+}
+
+// SessionNeighbors gives each fact's neighbours within its own session, in
+// capture order, without the fact itself; a fact with no session, or not
+// in the store, has no entry.
+func TestSessionNeighbors(t *testing.T) {
+	s := newTestStore(t)
+	for i, id := range []string{"a1", "b1", "a2", "b2", "a3", "loose", "a4", "a5"} {
+		session := "A"
+		switch id[0] {
+		case 'b':
+			session = "B"
+		case 'l':
+			session = ""
+		}
+		addSessionFact(t, s, id, session, i)
+	}
+	got := sessionNeighborIDs(t, s, 1, "a3", "b1", "loose", "missing", "a3")
+	want := map[string][]string{"a3": {"a2", "a4"}, "b1": {"b2"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("span 1 = %v, want %v", got, want)
+	}
+	if got, want := sessionNeighborIDs(t, s, 2, "a1"), (map[string][]string{"a1": {"a2", "a3"}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("span 2 from the session's first fact = %v, want %v", got, want)
+	}
+	if got := sessionNeighborIDs(t, s, 0, "a3"); len(got) != 0 {
+		t.Errorf("span 0 = %v, want nothing", got)
+	}
+}
+
+// Until the backfill finishes, a session's older facts may have no row, so
+// SessionNeighbors answers nothing rather than a partial session.
+func TestSessionNeighbors_PendingBackfill(t *testing.T) {
+	s := newTestStore(t)
+	addSessionFact(t, s, "a1", "A", 0)
+	addSessionFact(t, s, "a2", "A", 1)
+	if _, err := s.db.Exec(`INSERT INTO fact_session_backfill(done_rid) VALUES (0)`); err != nil {
+		t.Fatal(err)
+	}
+	if got := sessionNeighborIDs(t, s, 5, "a1"); len(got) != 0 {
+		t.Errorf("with the backfill pending = %v, want nothing", got)
+	}
+}
+
+// The lookups SessionNeighbors (and Neighbors) run read indexes only: no table scan of
+// facts or fact_session, so the cost per fact does not grow with the store.
+func TestSessionNeighbors_Indexed(t *testing.T) {
+	s := newTestStore(t)
+	anchors := []sessionAnchor{{id: "x", rid: 1, ts: 1, session: "S"}, {id: "y", rid: 2, ts: 2, session: "T"}}
+	spanQ, spanArgs := sessionSpanQuery(anchors, 5)
+	for _, c := range []struct {
+		q    string
+		args []any
+	}{
+		{sessionAnchorQuery(2), []any{"x", "y"}},
+		{spanQ, spanArgs},
+		{sessionWindowSQL, []any{"S", 1, 1, 5, 1, 1, "S", 1, 1, 5}},
+	} {
+		rows, err := s.db.Query("EXPLAIN QUERY PLAN "+c.q, c.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		rows.Close()
+		for _, d := range plan {
+			for _, table := range []string{"SCAN facts ", "SCAN f ", "SCAN fact_session ", "SCAN s "} {
+				if strings.HasPrefix(d+" ", table) {
+					t.Errorf("plan scans a table: %q in %v", d, plan)
+				}
+			}
+		}
+	}
+}
+
+// SessionNeighbors batches its lookups in chunks of sessionLookupChunk
+// facts; a call over more than one chunk answers for every fact, and a
+// repeated id is answered once.
+func TestSessionNeighbors_ManyChunks(t *testing.T) {
+	s := newTestStore(t)
+	n := 2*sessionLookupChunk + 7
+	ids := make([]string, 0, n+1)
+	for i := 0; i < n; i++ {
+		id := fmt.Sprintf("f%03d", i)
+		addSessionFact(t, s, id, "S", i)
+		ids = append(ids, id)
+	}
+	ids = append(ids, ids[0])
+	got := sessionNeighborIDs(t, s, 1, ids...)
+	if len(got) != n {
+		t.Fatalf("answered for %d facts, want %d", len(got), n)
+	}
+	for i := 0; i < n; i++ {
+		var want []string
+		if i > 0 {
+			want = append(want, fmt.Sprintf("f%03d", i-1))
+		}
+		if i < n-1 {
+			want = append(want, fmt.Sprintf("f%03d", i+1))
+		}
+		if id := fmt.Sprintf("f%03d", i); !reflect.DeepEqual(got[id], want) {
+			t.Errorf("%s: neighbours %v, want %v", id, got[id], want)
+		}
 	}
 }

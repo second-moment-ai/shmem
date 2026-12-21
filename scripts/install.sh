@@ -19,6 +19,9 @@
 #   SHMEM_INSTALL_DIR=...   Install location (default: auto)
 #   SHMEM_NO_SUDO=1         Refuse to escalate; install fails if write needs sudo
 #   SHMEM_NO_SETUP=1        Install the binaries only; skip `shmem install`
+#   SHMEM_SCOPED=1          Set up in scoped mode: import nothing, and capture
+#                           only the projects added with `shmem init` (read
+#                           by `shmem install`, which this script runs)
 #   SHMEM_DOWNLOAD_BASE=URL Fetch shmem_<version>_<os>_<arch>.tar.gz from this
 #                           directory instead of GitHub releases (with
 #                           SHMEM_VERSION; used to test unreleased builds)

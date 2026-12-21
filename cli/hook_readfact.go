@@ -21,13 +21,20 @@ const (
 // it was and its query, and the facts it returned. The tool call's id and
 // the fact it answered (types.MetaToolUseID, types.MetaParentFactID) come
 // from the message tree, as for every Claude Code tool fact.
+//
+// For a Bash call, claimed are the CLI reads the hook claimed for it
+// (claimBashRead): the first names the read and its question. A claimed
+// read that returned nothing has no question recorded, so the question
+// then comes from the command, as it does when nothing was claimed (usage
+// recording off, or a command the parser alone counts as a read).
+//
 // The returned facts come from the usage log's retrievals rows for the
 // call's tool-use id, which an MCP read records from the request and a
-// `shmem ask` / `shmem query` gets from joinBashRead; when there are none
+// `shmem ask` / `shmem query` gets from claimBashRead; when there are none
 // (usage recording off, a client that sends no id), an MCP read's own
 // answer is searched for the fact ids it names. A Bash call's output is
 // not, since other commands on its line can print anything.
-func toolReadMeta(p hookToolUseInput, extra map[string]string) map[string]string {
+func toolReadMeta(p hookToolUseInput, claimed []usage.ClaimedRead, extra map[string]string) map[string]string {
 	extra = readfact.Label(extra)
 	set := func(k, v string) {
 		if v = strings.TrimSpace(v); v != "" {
@@ -47,6 +54,16 @@ func toolReadMeta(p hookToolUseInput, extra map[string]string) map[string]string
 		for _, r := range bashReads(str("command")) {
 			if r.sub != "" && (first.sub == "" || first.query == "" && r.query != "") {
 				first = r
+			}
+		}
+		if len(claimed) > 0 {
+			c := claimed[0]
+			sub := "ask"
+			if c.Kind == usage.KindRecall {
+				sub = "query"
+			}
+			if c.Question != "" || first.sub != sub {
+				first = bashRead{sub: sub, query: c.Question}
 			}
 		}
 		if first.sub != "" {
@@ -81,4 +98,17 @@ func clipRunes(s string, n int) string {
 		return s
 	}
 	return string([]rune(s)[:n]) + "…"
+}
+
+// bashCommandParsesAsRead reports whether a Bash call's command, as text,
+// is a shmem read by readfact's parser: the test the capture would be
+// labelled by if no read were claimed for it.
+func bashCommandParsesAsRead(toolInput json.RawMessage) bool {
+	var in struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal(toolInput, &in) != nil {
+		return false
+	}
+	return readfact.IsReadCapture("[Bash] " + in.Command)
 }

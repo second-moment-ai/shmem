@@ -100,23 +100,31 @@ func ApplyRootFlag(args []string) {
 	if os.Getenv("SHMEM_ROOT") != "" {
 		return
 	}
+	if root, ok := RootFlag(args); ok {
+		os.Setenv("SHMEM_ROOT", root)
+	}
+}
+
+// RootFlag returns the value of the first --root DIR (or --root=DIR, or
+// the single-dash forms) in args before any "--", and whether there was
+// one.
+func RootFlag(args []string) (string, bool) {
 	for i, a := range args {
 		if a == "--" {
-			return
+			return "", false
 		}
 		name, value, hasValue := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-"), "=")
 		if !strings.HasPrefix(a, "-") || name != "root" {
 			continue
 		}
 		if hasValue {
-			os.Setenv("SHMEM_ROOT", value)
-			return
+			return value, true
 		}
 		if i+1 < len(args) {
-			os.Setenv("SHMEM_ROOT", args[i+1])
-			return
+			return args[i+1], true
 		}
 	}
+	return "", false
 }
 
 // LoadShmemEnv loads ~/.shmem/.env (or $SHMEM_ROOT/.env).

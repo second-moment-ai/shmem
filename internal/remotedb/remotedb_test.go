@@ -683,6 +683,30 @@ func TestInsert_KeepsDeviceStampAsAuthorStamp(t *testing.T) {
 	}
 }
 
+// The server labels a push with the agent its key names, so a push
+// carries each fact's own agent: one device syncs several agents' captures
+// through one key.
+func TestPush_CarriesCapturingAgent(t *testing.T) {
+	ts, calls := stubServer(t, "sk-test")
+	r, err := New(context.Background(), Config{URL: ts.URL, Token: "sk-test"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer r.Close()
+	if _, err := r.Insert("fact", types.SourceUser, time.Now(), map[string]string{"caller_agent": "codex-cli"}); err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+	if got := (*calls)[0].Metadata[types.AuthorAgentKey]; got != "codex-cli" {
+		t.Errorf("Insert author_agent = %q, want codex-cli", got)
+	}
+	if got := batchEntry(types.Fact{Content: "fact", CallerAgent: "antigravity"})["metadata"]; got.(map[string]string)[types.AuthorAgentKey] != "antigravity" {
+		t.Errorf("batch entry metadata = %v, want author_agent antigravity", got)
+	}
+	if _, ok := batchEntry(types.Fact{Content: "fact"})["metadata"]; ok {
+		t.Error("batch entry for a fact with no agent carries metadata")
+	}
+}
+
 func TestWithAuthorStamp(t *testing.T) {
 	for _, c := range []struct {
 		meta       map[string]string

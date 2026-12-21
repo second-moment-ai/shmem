@@ -22,6 +22,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/scope"
 	factstore "github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -445,14 +446,20 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 	// the per-batch counts say how many memories were stored. Both keep
 	// to the chosen projects. A local-only project (projects.SetLocalOnly)
 	// stays on this machine unless it is named.
-	localOnly := projects.LoadLocalOnly()
+	localOnly := scope.LoadLocal()
 	var own, events []types.Fact
-	otherProjects, localOnlyLeft := 0, 0
+	otherProjects, localOnlyLeft, unlistedLeft := 0, 0, 0
 	for _, f := range facts {
 		if !sync.FullUploadFact(f, account, stamp) {
 			continue
 		}
 		project := loginflow.ProjectLabel(f.Project)
+		// On a scoped machine a project that isn't on the list stays
+		// here even when named: the list is what says it may sync.
+		if localOnly.Unlisted(project) {
+			unlistedLeft++
+			continue
+		}
 		if len(out.projects) > 0 && !containsString(out.projects, project) {
 			otherProjects++
 			continue
@@ -467,7 +474,7 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 			own = append(own, f)
 		}
 	}
-	notOwn := len(facts) - len(own) - len(events) - otherProjects - localOnlyLeft
+	notOwn := len(facts) - len(own) - len(events) - otherProjects - localOnlyLeft - unlistedLeft
 	memories := len(own)
 	st.Memories = memories
 	facts = append(own, events...)
@@ -485,6 +492,9 @@ func pushAll(remoteName string, batchSize, workers int, out pushAllOutput) (push
 	}
 	if localOnlyLeft > 0 {
 		printf("Local-only:  %d facts in %s left out (name one with --project to push it)\n", localOnlyLeft, strings.Join(projects.LocalOnlyProjects(), ", "))
+	}
+	if unlistedLeft > 0 {
+		printf("Not added:   %d facts left out, in projects this machine doesn't capture (scoped mode; shmem init in a project's folder adds it)\n", unlistedLeft)
 	}
 	printf("Remote:      %s\n", remoteLabel(r))
 	printf("Workers:     %d × batch %d (at most %d MiB each)\n", workers, batchSize, pushBatchBytes>>20)

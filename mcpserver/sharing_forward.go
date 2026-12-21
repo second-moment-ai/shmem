@@ -14,6 +14,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
+	scopemode "github.com/second-moment-ai/shmem/internal/scope"
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/staging"
 	"github.com/second-moment-ai/shmem/internal/sync"
@@ -68,7 +69,7 @@ func localOnlyTarget(tool string, args map[string]any) string {
 		return ""
 	}
 	p, _ := args[key].(string)
-	if p == "" || strings.Contains(p, "/") || !projects.IsLocalOnly(p) {
+	if p == "" || strings.Contains(p, "/") || !scopemode.StaysLocal(p) {
 		return ""
 	}
 	return p
