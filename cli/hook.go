@@ -121,6 +121,7 @@ func newHookUserMessageCmd() *cobra.Command {
 			// auto-shares) ride into the conversation as
 			// additionalContext with this prompt, even one that leaves
 			// nothing to save once system blocks are stripped.
+			maybeSpawnCollabSweep(collabPromptWait) // PROTOTYPE (internal/collab)
 			deliverHookContext(payload.Cwd, resolveCallerAgent(cmd))
 
 			// Keep a claude.ai shmem connector's rules current for one
@@ -219,6 +220,7 @@ func newHookResponseCmd() *cobra.Command {
 			// this session has accumulated a share-worthy outcome. The
 			// gate is cheap; real work happens in a detached scan.
 			maybeSpawnScan(payload.Cwd)
+			maybeSpawnCollabSweep(0) // PROTOTYPE (internal/collab)
 
 			return err
 		},

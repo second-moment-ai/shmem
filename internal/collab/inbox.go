@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/projects"
 )
@@ -25,9 +26,12 @@ type Item struct {
 // State is the local collab state: the arrival cursor the sweep resumes
 // from, and the inbox the prompt hook empties.
 type State struct {
-	Cursor  int64  `json:"cursor"`
-	Started bool   `json:"started"`
-	Inbox   []Item `json:"inbox,omitempty"`
+	Cursor  int64 `json:"cursor"`
+	Started bool  `json:"started"`
+	// LastSweep is when the sweep last ran, so hooks start one only when
+	// it is due.
+	LastSweep time.Time `json:"last_sweep"`
+	Inbox     []Item    `json:"inbox,omitempty"`
 }
 
 func statePath() string { return filepath.Join(projects.GetShmemRoot(), "collab.json") }
@@ -74,6 +78,35 @@ func Take() []Item {
 		st.Inbox = nil
 	})
 	return took
+}
+
+// Drop removes the inbox items about the given facts: the user has
+// already seen or answered them.
+func Drop(ids []string) {
+	gone := map[string]bool{}
+	for _, id := range ids {
+		gone[id] = true
+	}
+	_ = update(func(st *State) {
+		kept := st.Inbox[:0]
+		for _, it := range st.Inbox {
+			if !gone[it.ID] {
+				kept = append(kept, it)
+			}
+		}
+		st.Inbox = kept
+	})
+}
+
+// SweepDue reports whether the last sweep is older than every.
+func SweepDue(every time.Duration) bool {
+	return time.Since(loadState().LastSweep) >= every
+}
+
+// MarkSweepStarted records a sweep as started, so hooks firing while it
+// runs don't start another.
+func MarkSweepStarted() {
+	_ = update(func(st *State) { st.LastSweep = time.Now() })
 }
 
 // Peek returns the inbox without emptying it.

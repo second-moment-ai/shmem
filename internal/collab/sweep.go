@@ -51,25 +51,38 @@ func Sweep(memDB *db.MemoryDB, me []string, check Checker, write Writer) (int, e
 		return 0, fmt.Errorf("collab sweep: %w", err)
 	}
 
+	// First what teammates addressed to me: quick, and in the inbox
+	// before the slower conflict checks start, so a hook waiting on this
+	// sweep can deliver it at once.
 	var items []Item
-	checks := 0
 	for _, f := range facts {
-		if IsMine(f, me) || f.Metadata[types.MetaKind] != "" {
-			continue // my own, or bookkeeping (share events, reads)
-		}
-		if IsCollab(f) {
-			if Addressed(f, me) {
-				it := itemFor(f)
-				for _, id := range it.Re {
-					if p, err := memDB.Get(types.FactID(id)); err == nil && p != nil && IsCollab(*p) {
-						it.FollowUp = true
-					}
-				}
-				items = append(items, it)
-			}
+		if IsMine(f, me) || !IsCollab(f) || !Addressed(f, me) {
 			continue
 		}
-		if f.Source == types.SourceTool || check == nil || checks >= maxChecks {
+		it := itemFor(f)
+		for _, id := range it.Re {
+			if p, err := memDB.Get(types.FactID(id)); err == nil && p != nil && IsCollab(*p) {
+				it.FollowUp = true
+			}
+		}
+		items = append(items, it)
+	}
+	if err := addItems(items); err != nil {
+		return 0, err
+	}
+	added := len(items)
+
+	// Then the conflict checks.
+	items = nil
+	checks := 0
+	for _, f := range facts {
+		if IsMine(f, me) || IsCollab(f) || f.Metadata[types.MetaKind] != "" {
+			continue // my own, a nudge (handled above), or bookkeeping
+		}
+		// Only what a person said is checked, and only against what I
+		// said: agents restate those statements in their replies, and
+		// checking the restatements flags the same clash many times over.
+		if f.Source != types.SourceUser || check == nil || checks >= maxChecks || flagged(memDB, f.ID) {
 			continue
 		}
 		mine := relatedMine(memDB, f, me)
@@ -81,23 +94,27 @@ func Sweep(memDB *db.MemoryDB, me []string, check Checker, write Writer) (int, e
 		if err != nil {
 			continue // a failed check is a missed conflict, not a failed sweep
 		}
+		// One conflict per arrival is enough to bring the two people
+		// together; the rest is theirs to talk through.
 		for _, c := range found {
-			if c.N < 1 || c.N > len(mine) {
+			if c.N < 1 || c.N > len(mine) || flagged(memDB, mine[c.N-1].ID) {
 				continue
 			}
-			it, err := flagConflict(memDB, f, mine[c.N-1], c.Why, write)
+			it, err := flagConflict(f, mine[c.N-1], c.Why, write)
 			if err == nil && it != nil {
 				items = append(items, *it)
 			}
+			break
 		}
 	}
 
 	if err := addItems(items); err != nil {
 		return 0, err
 	}
-	return len(items), update(func(s *State) {
+	return added + len(items), update(func(s *State) {
 		s.Cursor = next
 		s.Started = true
+		s.LastSweep = time.Now()
 	})
 }
 
@@ -124,7 +141,7 @@ func relatedMine(memDB *db.MemoryDB, f types.Fact, me []string) []types.Fact {
 	}
 	var out []types.Fact
 	for _, c := range res.Facts {
-		if res.Unmatched[c.ID] || !IsMine(c, me) || IsCollab(c) || c.Source == types.SourceTool {
+		if res.Unmatched[c.ID] || !IsMine(c, me) || IsCollab(c) || c.Source != types.SourceUser {
 			continue
 		}
 		if c.Metadata[types.MetaKind] != "" || c.Project == "" || c.Project == "default" {
@@ -138,20 +155,27 @@ func relatedMine(memDB *db.MemoryDB, f types.Fact, me []string) []types.Fact {
 	return out
 }
 
-// flagConflict writes a conflict fact into the project holding mine,
-// addressed to the teammate, unless one about the same pair exists. It
-// returns the inbox item for me.
-func flagConflict(memDB *db.MemoryDB, theirs, mine types.Fact, why string, write Writer) (*Item, error) {
+// flagged reports whether a conflict (written here or by a teammate)
+// already names fact id. Each side checks the other's arrivals, so
+// without this both would flag the same clash.
+func flagged(memDB *db.MemoryDB, id types.FactID) bool {
 	existing, err := memDB.Store.AllMatchingMeta(types.MetaFilter{MetaKind: {KindConflict}}, nil)
 	if err != nil {
-		return nil, err
+		return true
 	}
 	for _, e := range existing {
-		re := e.Metadata[MetaRe]
-		if strings.Contains(re, string(theirs.ID)) && strings.Contains(re, string(mine.ID)) {
-			return nil, nil
+		for _, r := range List(e.Metadata[MetaRe]) {
+			if r == string(id) {
+				return true
+			}
 		}
 	}
+	return false
+}
+
+// flagConflict writes a conflict fact into the project holding mine,
+// addressed to the teammate, and returns the inbox item for me.
+func flagConflict(theirs, mine types.Fact, why string, write Writer) (*Item, error) {
 	why = Snippet(why, 300)
 	them := Author(theirs)
 	f := types.Fact{

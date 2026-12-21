@@ -106,6 +106,15 @@ func Threads(memDB *db.MemoryDB) ([]Thread, error) {
 	return out, nil
 }
 
+// IDs are the ids of every fact in the thread.
+func (t Thread) IDs() []string {
+	ids := []string{string(t.Root.ID)}
+	for _, r := range t.Replies {
+		ids = append(ids, string(r.ID))
+	}
+	return ids
+}
+
 // Find returns the thread holding id (as its root or a reply).
 func Find(threads []Thread, id types.FactID) (Thread, bool) {
 	for _, t := range threads {

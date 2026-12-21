@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -64,7 +65,7 @@ check and the delivery off.`,
 	}
 	cmd.Flags().StringVar(&re, "re", "", "Fact id(s) the nudge is about, comma-separated")
 	cmd.Flags().StringVar(&project, "project", "", "Your shared project to send through (default: this directory's)")
-	cmd.AddCommand(newNudgeReplyCmd(), newNudgeListCmd(), newNudgeShowCmd())
+	cmd.AddCommand(newNudgeReplyCmd(), newNudgeListCmd(), newNudgeShowCmd(), newNudgeSweepCmd())
 	return cmd
 }
 
@@ -114,6 +115,7 @@ func newNudgeReplyCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				collab.Drop(t.IDs()) // answered: no need to announce it again
 				verb := "Replied"
 				if resolve {
 					verb = "Resolved"
@@ -178,6 +180,7 @@ func newNudgeShowCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				collab.Drop(t.IDs()) // seen
 				fmt.Println(c.threadLine(t))
 				fmt.Println()
 				for _, f := range append([]types.Fact{t.Root}, t.Replies...) {
@@ -205,6 +208,71 @@ func newNudgeShowCmd() *cobra.Command {
 			})
 		},
 	}
+}
+
+// newNudgeSweepCmd is the detached pull-and-sweep the hooks start.
+func newNudgeSweepCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:    "sweep",
+		Short:  "Pull and run the collab sweep (used by hooks)",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			memDB, err := db.Open(projects.GetActiveDBPath(), llm.NewMockLLM(), nil)
+			if err != nil {
+				return nil
+			}
+			defer memDB.Close()
+			synced, closer := openHostedSync(memDB)
+			if synced == nil {
+				return nil
+			}
+			defer closer()
+			ctx, cancel := context.WithTimeout(context.Background(), backgroundPullTimeout)
+			defer cancel()
+			_, _ = synced.RefreshAccount(ctx)
+			// The pull sweeps shared projects too (debounced by
+			// SHMEM_SWEEP_INTERVAL); the collab sweep reads what arrived.
+			_ = synced.PullThenRead(ctx)
+			runCollabSweep(memDB, synced)
+			return nil
+		},
+	}
+}
+
+// collabPromptWait is how long the prompt hook waits for a sweep it
+// starts, so a nudge sent since the last prompt rides along with this
+// one instead of the next. The sweep keeps running past it if needed.
+const collabPromptWait = 3 * time.Second
+
+// maybeSpawnCollabSweep starts `shmem nudge sweep` detached when one is
+// due, and waits up to wait for it. Called from the Stop hook (no wait),
+// so what a teammate sent during a turn is waiting by the next prompt,
+// and from the prompt hook (a short wait) before it delivers the inbox.
+func maybeSpawnCollabSweep(wait time.Duration) {
+	if os.Getenv("SHMEM_COLLAB") == "off" || !hostedEnabled() || !collab.SweepDue(sync.SweepInterval()) {
+		return
+	}
+	collab.MarkSweepStarted()
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	c := exec.Command(exe, "nudge", "sweep")
+	c.Stdout, c.Stderr, c.Stdin = nil, nil, nil
+	if err := c.Start(); err != nil {
+		return
+	}
+	if wait > 0 {
+		done := make(chan struct{})
+		go func() { _ = c.Wait(); close(done) }()
+		select {
+		case <-done:
+			return
+		case <-time.After(wait):
+		}
+	}
+	_ = c.Process.Release()
 }
 
 // collabCtx is an open store, its sync, and who I am.
