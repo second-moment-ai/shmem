@@ -450,10 +450,14 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	if expansion != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), modelRanking.Timeout)
 		var err error
+		te := time.Now()
 		rewrites, err = expansion.rewrites(ctx, modelRanking.call, question)
 		cancel()
 		if err != nil {
 			warn.Warnf("retrieval", "query expansion failed; searching the question alone: %v", err)
+		}
+		if os.Getenv(envVerbose) != "" {
+			fmt.Fprintf(os.Stderr, "shmem: query expansion: %d rewrites in %d ms\n", len(rewrites), time.Since(te).Milliseconds())
 		}
 	}
 	// The reranker and the links read the store's ranking index as it
@@ -540,10 +544,14 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	if modelRerank != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), modelRanking.Timeout)
 		var err error
+		tr := time.Now()
 		recallResult.Facts, err = modelRerank.apply(ctx, modelRanking.call, question, recallResult.Facts, recallResult.Unmatched)
 		cancel()
 		if err != nil {
 			warn.Warnf("retrieval", "model rerank failed; keeping the light reranker's order: %v", err)
+		}
+		if os.Getenv(envVerbose) != "" {
+			fmt.Fprintf(os.Stderr, "shmem: model rerank: %d ms\n", time.Since(tr).Milliseconds())
 		}
 	}
 	recallResult.Facts = cutTo(recallResult.Facts, poolDepth)

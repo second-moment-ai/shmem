@@ -146,6 +146,9 @@ func anthropicModelCall(key string) modelCall {
 		if err != nil {
 			return "", err
 		}
+		if os.Getenv(envVerbose) != "" {
+			fmt.Fprintf(os.Stderr, "shmem: model ranking call: in=%d out=%d tokens stop=%s\n", msg.Usage.InputTokens, msg.Usage.OutputTokens, msg.StopReason)
+		}
 		return llm.FirstTextBlock(msg.Content), nil
 	}
 }
