@@ -82,10 +82,26 @@ jobs:
           if [ -z "$DISCORD_WEBHOOK_URL" ]; then
             echo "::error::DISCORD_RELEASES_WEBHOOK_URL secret not set; nothing posted."; exit 1
           fi
+          # The secret is a channel webhook's own URL. Say what is wrong with
+          # it here, since Discord answers a malformed one with a bare 400.
+          url=$(printf '%s' "$DISCORD_WEBHOOK_URL" | tr -d '[:space:]')
+          case "$url" in
+            */github|*/slack)
+              echo "::error::DISCORD_RELEASES_WEBHOOK_URL ends in /github or /slack. Those endpoints take GitHub's or Slack's payloads; store the webhook URL without the suffix."; exit 1 ;;
+          esac
+          if ! printf '%s' "$url" | grep -Eqx 'https://([a-z]+\.)?discord(app)?\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+(\?[A-Za-z0-9_=&-]+)?'; then
+            echo "::error::DISCORD_RELEASES_WEBHOOK_URL is not a Discord webhook URL (https://discord.com/api/webhooks/<id>/<token>)."; exit 1
+          fi
           # wait=true makes Discord answer with the message it stored, so a
-          # refused post fails the step. The answer is kept out of the log.
-          curl -sS --fail-with-body -o "$RUNNER_TEMP/response.json" \
-            -X POST -H 'Content-Type: application/json' \
-            --data @"$RUNNER_TEMP/payload.json" "$DISCORD_WEBHOOK_URL?wait=true" \
-            || { jq -r '.message // empty' "$RUNNER_TEMP/response.json" 2>/dev/null || true; exit 1; }
+          # refused post fails the step. Its answer to a refused post says
+          # why, and holds nothing secret, so it is shown.
+          case "$url" in *\?*) url="$url&wait=true" ;; *) url="$url?wait=true" ;; esac
+          if ! curl -sS --fail-with-body -o "$RUNNER_TEMP/response.json" \
+              -X POST -H 'Content-Type: application/json' \
+              --data @"$RUNNER_TEMP/payload.json" "$url"; then
+            echo "::error::Discord refused the post. Its answer:"
+            cat "$RUNNER_TEMP/response.json" 2>/dev/null || true
+            echo
+            exit 1
+          fi
           echo "Posted."
