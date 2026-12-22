@@ -108,6 +108,10 @@ type CLIConfig struct {
 	// paste back into a terminal with no browser (CallbackPath). Set
 	// only when the CLI's client may redirect there.
 	CallbackPage string `json:"callback_page,omitempty"`
+	// AccountService is the URL of the service that knows which server
+	// each account lives on, when the operator runs one
+	// (Config.AccountService).
+	AccountService string `json:"account_service,omitempty"`
 }
 
 // Length caps for the server-supplied lines in CLIConfig.
@@ -179,6 +183,8 @@ func (v *Verifier) CLIConfig() CLIConfig {
 		Name:         CleanText(v.cfg.Display.Name, MaxNameLen),
 		AccessNote:   CleanText(v.cfg.Display.AccessNote, MaxAccessNoteLen),
 		ConnectorURL: CleanURL(v.cfg.Display.ConnectorURL),
+		// Validated in New.
+		AccountService: v.cfg.AccountService,
 	}
 	// The callback page is a redirect URI. The client metadata document
 	// lists it, so a client that is that document may use it; a client

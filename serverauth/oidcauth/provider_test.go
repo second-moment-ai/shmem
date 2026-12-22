@@ -266,6 +266,10 @@ func TestCLIConfig_Display(t *testing.T) {
 		t.Errorf("connector_url = %q", got.ConnectorURL)
 	}
 
+	if got.AccountService != "" {
+		t.Errorf("account_service = %q with none configured", got.AccountService)
+	}
+
 	// A client registered at the provider takes the page only once the
 	// operator says it is registered there.
 	if got := get(&quirky{}, Display{}); got.CallbackPage != "" {
@@ -273,6 +277,63 @@ func TestCLIConfig_Display(t *testing.T) {
 	}
 	if got := get(&quirky{}, Display{CallbackRegistered: true}); got.CallbackPage != "https://memory.example.com/auth/callback" {
 		t.Errorf("provider client, registered: callback_page = %q", got.CallbackPage)
+	}
+}
+
+// The account service is published as configured, and a setting that
+// can't be published is refused rather than dropped.
+func TestCLIConfig_AccountService(t *testing.T) {
+	idp := oidctest.New(t)
+	start := func(raw string) (*Verifier, error) {
+		return New(context.Background(), Config{Issuer: idp.URL, Resource: testAud, AccountService: raw}, &fakeAccounts{})
+	}
+	for _, ok := range []string{
+		"https://accounts.example.com",
+		"https://accounts.example.com/v1",
+		"http://localhost:8706",
+		"http://127.0.0.1:8706",
+		"http://[::1]:8706",
+	} {
+		v, err := start(ok)
+		if err != nil {
+			t.Errorf("%q refused: %v", ok, err)
+			continue
+		}
+		rec := httptest.NewRecorder()
+		v.CLIConfigHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, CLIConfigPath, nil))
+		var got CLIConfig
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.AccountService != ok {
+			t.Errorf("account_service = %q, want %q", got.AccountService, ok)
+		}
+	}
+	for _, bad := range []string{
+		"http://accounts.example.com",
+		"accounts.example.com",
+		"https://user:pw@accounts.example.com",
+		"https://accounts.example.com/?next=x",
+		"https://accounts.example.com/#x",
+		"javascript:alert(1)",
+		"https://accounts.example.com/\x1b[31m",
+		"http://localhost.example.com",
+	} {
+		if _, err := start(bad); err == nil || !strings.Contains(err.Error(), "SHMEM_AUTH_ACCOUNT_SERVICE") {
+			t.Errorf("%q: err = %v, want a refusal naming the setting", bad, err)
+		}
+	}
+}
+
+func TestAccountServiceFromEnv(t *testing.T) {
+	t.Setenv("SHMEM_OAUTH_ISSUER", "https://idp.example.com")
+	t.Setenv("SHMEM_SERVER_DOMAIN", "memory.example.com")
+	if cfg, _ := ConfigFromEnv(); cfg.AccountService != "" {
+		t.Errorf("AccountService = %q with the variable unset", cfg.AccountService)
+	}
+	t.Setenv("SHMEM_AUTH_ACCOUNT_SERVICE", " https://accounts.example.com ")
+	if cfg, _ := ConfigFromEnv(); cfg.AccountService != "https://accounts.example.com" {
+		t.Errorf("AccountService = %q", cfg.AccountService)
 	}
 }
 

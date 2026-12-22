@@ -9,11 +9,11 @@ import (
 
 // Read-time, query-aware relevance down-weighting.
 //
-// A fact is classified into a "signal class", and — for a given question type
-// — that class maps to a score multiplier passed into db.Recall as its
-// Downweight function. Recall applies it before top-N truncation, so
-// low-signal facts fall below substantive ones for THAT query. Nothing is
-// dropped from storage; this only shapes ranking per query. It's the read-time
+// A fact is classified into a "signal class", and that class maps to a
+// score multiplier passed into db.Recall as its Downweight function.
+// Recall applies it before top-N truncation, so low-signal facts fall
+// below substantive ones. Nothing is dropped from storage; this only
+// shapes ranking per query. It's the read-time
 // home of the relevance judgment that must NOT live at ingest (capture stays
 // faithful) — see the capture-all principle.
 //
@@ -93,31 +93,25 @@ func downweightEnabled() bool {
 	return true
 }
 
-// buildDownweight returns the read-time relevance multiplier for a question
-// type, or nil to disable down-weighting entirely (kill switch). Passed to
-// db.Recall via RecallOptions.Downweight.
+// buildDownweight returns the read-time relevance multiplier, or nil to
+// disable down-weighting entirely (kill switch). Passed to db.Recall via
+// RecallOptions.Downweight.
 //
 // Weights (provisional, pending empirical recalibration):
-//   - self-answer echoes & harness boilerplate: 0.1 always — they're pollution
+//   - self-answer echoes & harness boilerplate: 0.1 — they're pollution
 //     regardless of the question, and self-answers cause regurgitation.
-//   - tool captures: 0.25 for synthesis-leaning question types (aggregative /
-//     preference / self / default), 1.0 otherwise — a temporal or knowledge-update
-//     question may legitimately want recent tool activity.
+//   - tool captures: 0.25.
 //   - substantive statements: 1.0.
-func buildDownweight(qt QuestionType) func(types.Fact) float64 {
+func buildDownweight() func(types.Fact) float64 {
 	if !downweightEnabled() {
 		return nil
 	}
-	demoteTools := qt == QuestionAggregative || qt == QuestionPreference || qt == QuestionSelf || qt == QuestionDefault
 	return func(f types.Fact) float64 {
 		switch classifyFactSignal(f) {
 		case signalSelfAnswer, signalBoilerplate:
 			return 0.1
 		case signalToolCapture:
-			if demoteTools {
-				return 0.25
-			}
-			return 1.0
+			return 0.25
 		default:
 			return 1.0
 		}

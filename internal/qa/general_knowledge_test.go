@@ -36,7 +36,7 @@ func TestGeneralKnowledgeIsNotAnUnsupportedPremise(t *testing.T) {
 	prompt := BuildPrompt(
 		"how tall is Mount Everest?",
 		"[user] Hiked Mailbox Peak on Saturday.\n[user] Planning Rainier next summer.",
-		QuestionDefault, "2026-10-16", true)
+		"2026-10-16", true)
 
 	// The exception must say whose facts it is about. Without a scope it reads
 	// as "never state a number the user did not give you".
@@ -137,7 +137,7 @@ func TestLiveGeneralKnowledgeNotRefused(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.question, func(t *testing.T) {
-			prompt := BuildPrompt(tc.question, tc.context, QuestionDefault, "2026-10-16", true)
+			prompt := BuildPrompt(tc.question, tc.context, "2026-10-16", true)
 			answer, err := client.Generate(prompt)
 			if err != nil {
 				t.Fatalf("generate: %v", err)
@@ -213,7 +213,7 @@ func TestLiveUnsupportedPremiseStillAbstains(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.question, func(t *testing.T) {
-			prompt := BuildPrompt(tc.question, tc.context, QuestionDefault, "2026-10-16", true)
+			prompt := BuildPrompt(tc.question, tc.context, "2026-10-16", true)
 			answer, err := client.Generate(prompt)
 			if err != nil {
 				t.Fatalf("generate: %v", err)

@@ -32,12 +32,12 @@ already knows what earlier ones decided.
 On [LongMemEval](https://arxiv.org/abs/2410.10813)'s long-haystack set
 (`longmemeval_s`: 500 questions, each buried in about 48 sessions of
 distractors, so shmem has to find the evidence before a model can read it),
-shmem answers **97.4%** correctly with Claude Fable 5.2, **94.8%** with Claude
-Sonnet 5.5, and **91.6%** with Claude Haiku 5.5, judged by Claude Sonnet 5
-(as of 2026-12-01).
+shmem answers **99.2%** correctly with Claude Fable 5.2, **98.4%** with Claude
+Opus 5.6, **96.4%** with Claude Sonnet 5.6, and **92.0%** with Claude Haiku 5.5,
+judged by Claude Sonnet 5 (as of 2026-12-21).
 
 The [benchmarks page](https://shmem.secondmoment.ai/docs/latest/benchmarks/) is
-the source for these numbers. It has the full leaderboard of more than twenty
+the source for these numbers. It has the full leaderboard of eighteen
 models, the oracle-corpus results that measure the answering model alone,
 per-question-type breakdowns, accuracy-versus-cost and latency frontiers, and
 LoCoMo.
@@ -225,10 +225,9 @@ model that runs in-process. Its files (~125 MB) download once, in the
 background, the first time they're needed; until then recall is keyword and
 recency only, and nothing waits on the download.
 
-**Answering** (`shmem ask`, `ask_memory`) classifies the question (temporal,
-knowledge update, multi-session, and so on), retrieves a budget of facts for
-that type, reranks them without a model call, trims each to its most relevant
-part, and has the LLM answer from those facts alone, citing the ones it used.
+**Answering** (`shmem ask`, `ask_memory`) retrieves a budget of facts,
+reranks them without a model call, trims each to its most relevant part, and
+has the LLM answer from those facts alone, citing the ones it used.
 
 [How it works](docs/site/content/how-it-works.md) goes through each stage and
 its settings.

@@ -20,8 +20,7 @@ import (
 // retrieval-side threshold that could replace it: skipping below 10 facts
 // would have destroyed 9% of the cases where memory actually won.
 //
-// What survives: the fact budget still varies by the question's answer
-// shape, which is regex-derived and free.
+// What survives: a fixed default fact budget, scaled by the size limit.
 
 // routeFixtureFacts returns 60 facts so budgets below 60 are observable.
 func routeFixtureFacts() []types.Fact {
@@ -41,32 +40,22 @@ func routeFixtureFacts() []types.Fact {
 
 const fixtureCorpusSize = 60
 
-func wantBudget(question string) int {
-	b := sizeLimitFromEnv().scaleBudget(budgetForQuestionType(ClassifyQuestion(question)))
+func wantBudget() int {
+	b := sizeLimitFromEnv().scaleBudget(maxFactsBase)
 	if b > fixtureCorpusSize {
 		return fixtureCorpusSize
 	}
 	return b
 }
 
-// The budget still follows the question's answer shape.
-func TestRouteMaxFacts_BudgetsByQuestionShape(t *testing.T) {
+// Every question gets the same default budget, whatever its wording.
+func TestRouteMaxFacts_SameBudgetForEveryQuestion(t *testing.T) {
 	p := &Pipeline{}
-	cases := []struct {
-		question string
-		want     int
-	}{
-		{"what do you know about my work on retrieval?", maxFactsSynthesis},
-		{"when did I first mention retrieval?", maxFactsTemporal},
-		{"what is my current setup?", maxFactsPoint},
+	if got := p.routeMaxFacts(150, false, nil); got != maxFactsBase {
+		t.Errorf("routeMaxFacts = %d, want %d", got, maxFactsBase)
 	}
-	for _, c := range cases {
-		t.Run(c.question, func(t *testing.T) {
-			qt := ClassifyQuestion(c.question)
-			if got := p.routeMaxFacts(qt, 150, false, nil); got != c.want {
-				t.Errorf("routeMaxFacts(%v) = %d, want %d", qt, got, c.want)
-			}
-		})
+	if got := p.routeMaxFacts(150, false, &defaultSizeLimit); got != 240 {
+		t.Errorf("routeMaxFacts under the default size limit = %d, want 240", got)
 	}
 }
 
@@ -74,7 +63,7 @@ func TestRouteMaxFacts_BudgetsByQuestionShape(t *testing.T) {
 func TestRouteMaxFacts_OverrideWins(t *testing.T) {
 	t.Setenv(envMaxFactsOverride, "7")
 	p := &Pipeline{}
-	if got := p.routeMaxFacts(QuestionDefault, 150, false, nil); got != 7 {
+	if got := p.routeMaxFacts(150, false, nil); got != 7 {
 		t.Errorf("SHMEM_QA_MAX_FACTS should win, got %d", got)
 	}
 }
@@ -85,8 +74,8 @@ func TestRouteMaxFacts_InvalidOverrideIgnored(t *testing.T) {
 		t.Run(bad, func(t *testing.T) {
 			t.Setenv(envMaxFactsOverride, bad)
 			p := &Pipeline{}
-			if got := p.routeMaxFacts(QuestionDefault, 150, false, nil); got != maxFactsSynthesis {
-				t.Errorf("invalid override %q should fall back to the shape budget, got %d", bad, got)
+			if got := p.routeMaxFacts(150, false, nil); got != maxFactsBase {
+				t.Errorf("invalid override %q should fall back to the default budget, got %d", bad, got)
 			}
 		})
 	}
@@ -116,7 +105,7 @@ func TestAsk_NeverSkipsRetrieval(t *testing.T) {
 			if capture.calls() == 0 {
 				t.Errorf("synthesis should have been called")
 			}
-			if want := wantBudget(question); res.FactsConsulted > want {
+			if want := wantBudget(); res.FactsConsulted > want {
 				t.Errorf("consulted %d facts, budget was %d", res.FactsConsulted, want)
 			}
 		})
