@@ -66,9 +66,10 @@ type modelCall func(ctx context.Context, prompt string) (string, error)
 type ModelRanking struct {
 	Rerank    *ModelRerank
 	Expansion *QueryExpansion
-	// Timeout is one deadline for both stages, started before the
-	// rewrites; a stage that runs past it is left out. Kept well under
-	// a remote client's 30 s request timeout so the answer still fits.
+	// Timeout bounds the two stages' model calls together: the rerank
+	// gets what the rewrites left, and a stage that runs past it is left
+	// out. Recall between them is not counted. Kept well under a remote
+	// client's 30 s request timeout so the answer still fits.
 	Timeout time.Duration
 	call    modelCall
 }
@@ -243,8 +244,10 @@ Reply with one line per record graded 1 or more, as "number grade" (for example 
 
 %s`
 
-// gradeLine matches one "number grade" line of a grading reply.
-var gradeLine = regexp.MustCompile(`(?m)^\s*\[?(\d+)\]?\s*[:\-]?\s*([0-3])\s*$`)
+// gradeLine matches one "number grade" line of a grading reply; text
+// after the grade ("17 3.", "17 3 (states the fix)") is ignored, so a
+// model's stray note does not drop the grade.
+var gradeLine = regexp.MustCompile(`(?m)^\s*\[?(\d+)\]?\s*[:\-]?\s*([0-3])\b.*$`)
 
 // parseGrades reads a grading reply for n records: position (1-based) to
 // grade, grades of 1 or more only.

@@ -443,22 +443,24 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	}
 
 	t0 := time.Now()
-	// One deadline for both model stages, so together they stay within
-	// modelRanking.Timeout.
-	modelCtx := context.Background()
+	// The model stages share modelRanking.Timeout: the rerank gets what
+	// the rewrites left. Only time waiting on the model counts, so a
+	// slow recall between the stages does not eat the rerank's share.
+	var modelBudget time.Duration
 	if modelRanking != nil {
-		var cancel context.CancelFunc
-		modelCtx, cancel = context.WithTimeout(modelCtx, modelRanking.Timeout)
-		defer cancel()
+		modelBudget = modelRanking.Timeout
 	}
 	// Query expansion: the rewrites every recall below also runs, fused
 	// with the question's. A failed or late call searches the question
 	// alone.
 	var rewrites []string
 	if expansion != nil {
-		var err error
+		ctx, cancel := context.WithTimeout(context.Background(), modelBudget)
 		te := time.Now()
-		rewrites, err = expansion.rewrites(modelCtx, modelRanking.call, question)
+		var err error
+		rewrites, err = expansion.rewrites(ctx, modelRanking.call, question)
+		cancel()
+		modelBudget -= time.Since(te)
 		if err != nil {
 			warn.Warnf("retrieval", "query expansion failed; searching the question alone: %v", err)
 		}
@@ -548,9 +550,11 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// The model reranker grades the light reranker's top. A failed or
 	// late call keeps the light reranker's order.
 	if modelRerank != nil {
-		var err error
+		ctx, cancel := context.WithTimeout(context.Background(), max(modelBudget, 0))
 		tr := time.Now()
-		recallResult.Facts, err = modelRerank.apply(modelCtx, modelRanking.call, question, recallResult.Facts, recallResult.Unmatched)
+		var err error
+		recallResult.Facts, err = modelRerank.apply(ctx, modelRanking.call, question, recallResult.Facts, recallResult.Unmatched)
+		cancel()
 		if err != nil {
 			warn.Warnf("retrieval", "model rerank failed; keeping the light reranker's order: %v", err)
 		}

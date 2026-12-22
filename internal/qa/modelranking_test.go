@@ -131,8 +131,8 @@ func TestParseQueryExpansion(t *testing.T) {
 }
 
 func TestParseGrades(t *testing.T) {
-	got := parseGrades("17 3\n[2] 1\n3: 2\n4 0\n99 3\nnot a grade\n 5 - 2 ", 10)
-	want := map[int]int{2: 1, 3: 2, 5: 2}
+	got := parseGrades("17 3\n[2] 1\n3: 2\n4 0\n99 3\nnot a grade\n 5 - 2 \n6 3.\n7 2 (states the fix)\n8 30", 10)
+	want := map[int]int{2: 1, 3: 2, 5: 2, 6: 3, 7: 2}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("parseGrades = %v, want %v", got, want)
 	}
@@ -224,7 +224,7 @@ func TestModelRerank_UnreadableKeepsOrder(t *testing.T) {
 	r := &ModelRerank{N: 6, Chars: 500, Chunk: 3, Lift: 100}
 	prose := func(ctx context.Context, prompt string) (string, error) {
 		if atomic.AddInt32(&n, 1) == 1 {
-			return "1 3 (states the version)", nil
+			return "Record 1 states the version.", nil
 		}
 		return "1 3", nil
 	}
