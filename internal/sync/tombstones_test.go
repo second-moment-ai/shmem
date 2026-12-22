@@ -189,8 +189,10 @@ func TestApplyShareEvents_RedundantBareRowRemovedByUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := raw.Exec("PRAGMA user_version = 2"); err != nil {
-		t.Fatal(err)
+	for _, stmt := range []string{"PRAGMA user_version = 2", "DROP TABLE IF EXISTS schema_migrations"} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
 	}
 	raw.Close()
 
@@ -254,6 +256,7 @@ func TestApplyShareEvents_LegacyProjectColumnDoesNotResurrectBareRow(t *testing.
 		`ALTER TABLE facts ADD COLUMN project TEXT NOT NULL DEFAULT ''`,
 		`UPDATE facts SET project = 'shmem'`,
 		`PRAGMA user_version = 2`,
+		`DROP TABLE IF EXISTS schema_migrations`,
 	} {
 		if _, err := raw.Exec(stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)

@@ -54,6 +54,9 @@ func setUserVersion(t *testing.T, dir string, v int) {
 	if _, err := raw.Exec(fmt.Sprintf("PRAGMA user_version = %d", v)); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := raw.Exec(forgetSchemaSteps); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Upgrading a v2 store drops a bare membership only where the same

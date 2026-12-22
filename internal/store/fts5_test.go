@@ -66,6 +66,7 @@ func TestFTS5_BackfillExistingCorpus(t *testing.T) {
 	for _, stmt := range []string{
 		`DROP TRIGGER facts_fts_ai`, `DROP TRIGGER facts_fts_ad`,
 		`DROP TRIGGER facts_fts_au`, `DROP TABLE facts_fts`,
+		forgetSchemaSteps,
 	} {
 		if _, err := s.db.Exec(stmt); err != nil {
 			t.Fatalf("teardown %q: %v", stmt, err)
