@@ -85,7 +85,7 @@ The Pareto-optimal models, where no other model is both cheaper *and* more accur
 - **Claude Sonnet 5.6** (98.4%, $2.00/Mt)
 - **Claude Opus 5.6** (99.0%, $4.00/Mt)
 
-**The top of this chart still costs little.** Claude Haiku 5.5 answers 95.4% of the benchmark at **$0.10 per million input tokens**, and GLM-5.3 Flash 96.0% at $0.15. Claude Opus 5.6, the most accurate model in the study at 99.0%, costs 40 times as much as Haiku for between three and four more correct answers per hundred questions. It also edges out Claude Fable 5.2 (98.8%) at half the price, which takes Fable off this frontier.
+**The top of this chart still costs little.** Claude Haiku 5.5 answers 95.4% of the benchmark at **$0.10 per million input tokens**, and GLM-5.3 Flash 96.0% at $0.15. Claude Opus 5.6, the top scorer at 99.0%, costs 40 times as much as Haiku for between three and four more correct answers per hundred questions. It ties Claude Fable 5.2 (98.8%, one question apart, well within run-to-run noise) at half the price, which is enough to take Fable off this frontier; on the long haystack below, Fable still leads.
 
 **Gemini Helium joins the frontier at $1.50**, scoring 96.8%: above every model that costs less, and 1.6 points behind Claude Sonnet 5.6 at $2.00. It is the cheapest model to clear 96.5%, and it displaces Amazon Ergo 1.0 ($1.00, 96.0%), which now ties GLM-5.3 Flash at nearly seven times the price.
 
