@@ -262,6 +262,11 @@ release with an install pointer only; a maintainer then sets its notes, which
 describe what changed for people who run shmem. The generated commit log stays
 off (`.goreleaser.yaml` says why).
 
+**Announce a release once its notes are set.** The `Announce release`
+workflow (`announce-release.yml`, run by hand with the tag) posts the notes'
+summary and headlines to the community Discord. It refuses a release that
+still has only the install pointer; `dry_run` shows the message first.
+
 **Never run `goreleaser release` by hand.** `release.yml` owns publishing, and a
 manual run fights it over the release page and the tap formula. `make snapshot`
 builds locally without publishing anything; it needs a Mac, like the release.
