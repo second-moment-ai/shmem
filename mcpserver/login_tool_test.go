@@ -331,3 +331,75 @@ func TestLoginTool_LocalOnly(t *testing.T) {
 		cs.Close()
 	}
 }
+
+// accountsAt runs an account service that answers with mcpURL() and
+// makes the next server started name it under address (its own URL, or
+// the same listener under another name).
+func accountsAt(t *testing.T, mcpURL func() string, address func(url string) string) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"status":"ready","mcp_url":"` + mcpURL() + `"}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("SHMEM_AUTH_ACCOUNT_SERVICE", address(srv.URL))
+}
+
+// The tool signs in through a server's account service when everything
+// is one site.
+func TestLoginTool_AccountService(t *testing.T) {
+	iss := oidctest.New(t)
+	var base string
+	accountsAt(t, func() string { return base + "/mcp" }, func(u string) string { return u })
+	base = signInServer(t, iss)
+	loginTool(t, false)
+	iss.SignInBrowser("dana@example.com")
+
+	got := loginState.call(context.Background(), loginInput{})
+	mustContain(t, "call", got, "✓ signed in as dana@example.com")
+	s, _ := remotes.Load()
+	if r, ok := s.DefaultRemote(); !ok || r.URL != base+"/mcp" || r.Session == nil || r.Session.AccountService == "" {
+		t.Fatalf("remote after login = %+v", r)
+	}
+}
+
+// Where a server sends this machine is the person's to agree to, never
+// the agent's: the tool stops and hands them the command.
+func TestLoginTool_AccountServiceQuestionsGoToThePerson(t *testing.T) {
+	otherSite := func(u string) string { return strings.Replace(u, "127.0.0.1", "localhost", 1) }
+
+	t.Run("account service on another site", func(t *testing.T) {
+		iss := oidctest.New(t)
+		var base string
+		accountsAt(t, func() string { return base + "/mcp" }, otherSite)
+		base = signInServer(t, iss)
+		loginTool(t, false)
+		iss.SignInBrowser("dana@example.com")
+
+		got := loginState.call(context.Background(), loginInput{})
+		mustContain(t, "call", got, "its account service is localhost", "run this in a terminal themselves", "shmem login")
+		if loginState.attempt != nil || iss.LastAuthorizeRequest() != nil {
+			t.Error("a sign-in started before the person agreed")
+		}
+	})
+
+	t.Run("account on a server on another site", func(t *testing.T) {
+		iss := oidctest.New(t)
+		var base string
+		accountsAt(t, func() string { return otherSite(base) + "/mcp" }, func(u string) string { return u })
+		base = signInServer(t, iss)
+		loginTool(t, false)
+		iss.SignInBrowser("dana@example.com")
+
+		got := loginState.call(context.Background(), loginInput{})
+		mustContain(t, "call", got, "your account's server is localhost", "run this in a terminal themselves")
+		if s, _ := remotes.Load(); s != nil {
+			if r, ok := s.DefaultRemote(); ok {
+				t.Errorf("a remote was saved: %s", r.URL)
+			}
+		}
+		if n := iss.LiveSessions(); n != 0 {
+			t.Errorf("live sessions = %d", n)
+		}
+	})
+}

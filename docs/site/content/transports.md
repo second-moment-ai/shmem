@@ -130,6 +130,43 @@ Client side (`.mcp.json`):
 }
 ```
 
+### Account service
+
+Skip this unless you run several shmem servers and want `shmem login` to find the one each account lives on. With one server there is nothing to set.
+
+Each server names the account service with `SHMEM_AUTH_ACCOUNT_SERVICE` (an `https` URL). It publishes the URL in `/auth/cli` as `account_service`, and `shmem login` then signs in this way:
+
+1. It signs the person in through the browser as usual, but asks the identity provider for a token for the account service's URL (the `resource` parameter, RFC 8707), not for the server's.
+2. It calls `GET <account service URL>/v1/me` with that token as a bearer token.
+3. It reads the server from the answer and asks the identity provider for a token for that server, using the refresh token from step 1. The person signs in once.
+4. It checks the token with that server and saves the server as this machine's remote.
+
+The account service is yours to build. It must:
+
+- **Accept only tokens issued for it.** Check the signature, issuer, expiry and that the audience is its own URL. A server refuses the account service's token and the account service must refuse a server's.
+- **Answer `GET /v1/me`** with JSON:
+
+  | Field | Meaning |
+  |-------|---------|
+  | `mcp_url` | The MCP URL of the server the account lives on (`https://eu.example.com/mcp`). Leave it out while there is none. |
+  | `status` | A word for the account's state. `provisioning` with no `mcp_url` means "being set up": login asks again every two seconds for up to a minute. Any other status with no `mcp_url` stops sign-in. |
+  | `message` | Optional. One line shown to the person when sign-in stops. |
+
+- **Refuse with a 4xx** and `{"error": {"message": "..."}}` when the person may not have an account; login shows the message. A 5xx, a 429 or no answer means "unavailable": a machine that already syncs with the server it named stays there, and a machine that has never signed in is told to try again.
+
+What the servers need in common:
+
+- **One identity provider.** Login refuses a server whose provider differs from the one the person signed in with.
+- **One client ID for the CLI, if you want a single sign-in.** By default each server is its own OAuth client (`/oauth/shmem-cli.json`), and a refresh token belongs to one client. Servers that share a client registered at the provider (an `oidcauth.Provider` with a CLI client ID) need one browser sign-in. Otherwise login signs in a second time, to the account's server.
+- **A provider that honors `resource`** on the authorization request and on a refresh, and that knows the account service's URL and each server's URL as resources.
+
+What login checks before it goes anywhere a server sent it:
+
+- The account service's URL and the server it answers with must be `https` (plain `http` only between loopback hosts), with no credentials, query or fragment. Only a server on this machine may name an address on this machine or a private network.
+- Leaving the named server's site needs the person's yes. A site is a registrable domain: `memory.example.com` and `accounts.example.com` are one site, `example.com` and `example.org` are two, and two tenants of a shared host (`a.github.io`, `b.github.io`) are two. An IP address or a single-label host matches only itself.
+- The token for the account service is sent to it and nowhere else: a redirect is an error.
+- The local MCP server's `login` tool never answers these questions for the person. It stops and gives them the command to run in a terminal.
+
 ## The HTTP API
 
 A server with accounts also serves an HTTP API under `/v1`, for programs

@@ -20,6 +20,9 @@ type Session struct {
 	LogoutURL string `json:"logout_url,omitempty"`
 	ClientID  string `json:"client_id"`
 	Resource  string `json:"resource"`
+	// AccountService is the service that said this account lives on
+	// this server, when sign-in went through one (login.Locate).
+	AccountService string `json:"account_service,omitempty"`
 	// RefreshToken is cleared once the provider refuses it, which marks
 	// the remote signed out until the next `shmem login`.
 	RefreshToken string    `json:"refresh_token,omitempty"`

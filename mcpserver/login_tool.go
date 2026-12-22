@@ -174,10 +174,15 @@ func (s *loginSession) call(ctx context.Context, in loginInput) string {
 	if err != nil {
 		return "Couldn't sign in: " + err.Error()
 	}
+	// Leaving the server's own site is the person's to agree to, like
+	// choosing the server.
+	if q := loginflow.AccountServiceQuestion(plan); q != nil {
+		return terminalOnlyText(q)
+	}
 	browserless, why := loginToolBrowserless()
 	// The attempt outlives this call: the person may finish signing in
 	// after it returns, and the next call picks it up.
-	a, err := plan.Start(context.Background(), nil, login.Options{Browserless: browserless})
+	a, err := plan.Start(context.Background(), nil, login.Options{Browserless: browserless, Resource: plan.AccountService})
 	if errors.Is(err, login.ErrNoCodePage) {
 		return loginflow.NoCodePageError(plan).Error()
 	}
@@ -207,6 +212,13 @@ func otherServerText(t *loginflow.Target, server string) string {
 	}
 	return fmt.Sprintf("The login tool signs in only to %s. Signing in to another server is the user's own step, since it sends this machine's memory there.\n"+
 		"Ask the user to run this in a terminal themselves, if they mean to:\n  shmem login --remote %s", where, server)
+}
+
+// terminalOnlyText answers a sign-in that needs a yes the tool doesn't
+// take: where a server sends this machine is the person's to agree to.
+func terminalOnlyText(q *loginflow.Question) string {
+	return q.Text + "\nNothing changed. The login tool doesn't answer this for the user. " +
+		"Ask the user to run this in a terminal themselves, if they expected it:\n  shmem login"
 }
 
 // waitingText is the link and what to do with it, for a sign-in the
@@ -272,6 +284,23 @@ func (s *loginSession) await(ctx context.Context, in loginInput, deadline time.T
 		return "Sign-in didn't complete: " + err.Error() + "\nNothing changed. Call login again to start over."
 	}
 
+	var notes strings.Builder
+	if plan.AccountService != "" {
+		// Any question about where the account service sends this
+		// machine goes to the person at a terminal, never the agent.
+		var asked *loginflow.Question
+		dest, ng, err := loginflow.Follow(ctx, t, plan, g, loginflow.FollowOptions{
+			Ask: func(q *loginflow.Question) error { asked = q; return q },
+		}, &notes)
+		switch {
+		case asked != nil:
+			return terminalOnlyText(asked)
+		case err != nil:
+			return "Sign-in didn't complete: " + err.Error()
+		}
+		plan, g = dest, ng
+	}
+
 	next := loginflow.RemoteFor(t.Name, plan, g)
 	c, err := loginflow.Check(ctx, t, next, plan, io.Discard)
 	if err != nil {
@@ -286,9 +315,9 @@ func (s *loginSession) await(ctx context.Context, in loginInput, deadline time.T
 		// With no answer in time, end the declined credential's session
 		// even if no call comes.
 		time.AfterFunc(loginQuestionTTL, func() { s.expire(c) })
-		return questionText(c.AccountSwitchQuestion())
+		return notes.String() + questionText(c.AccountSwitchQuestion())
 	}
-	return s.commit(ctx, c)
+	return notes.String() + s.commit(ctx, c)
 }
 
 // expire ends c's session if it is still waiting for an answer.

@@ -72,6 +72,11 @@ type Plan struct {
 	AccessNote   string // who may sign in, and how to get access
 	ConnectorURL string // the Claude app connector address for this server
 	CallbackPage string // the server's sign-in callback page (oidcauth.CallbackPath)
+
+	// AccountService is the service the server says knows which server
+	// each account lives on (CheckSent passed); empty when it names
+	// none, and sign-in is to this server.
+	AccountService string
 }
 
 // Host is how output names the server: its display name, else its host.
@@ -296,6 +301,14 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 				display.CallbackPage = cb
 			}
 		}
+		if as := strings.TrimSpace(cli.AccountService); as != "" {
+			// Named but unusable is an error, not a sign-in here: the
+			// operator means accounts to be looked up.
+			if err := CheckSent(origin, as); err != nil {
+				return nil, fmt.Errorf("%s names an account service this machine won't use: %w", HostOf(origin), err)
+			}
+			display.AccountService = as
+		}
 	}
 
 	scopes := []string{"openid", "email", "profile"}
@@ -322,6 +335,8 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 		AccessNote:   display.AccessNote,
 		ConnectorURL: display.ConnectorURL,
 		CallbackPage: display.CallbackPage,
+
+		AccountService: display.AccountService,
 	}, nil
 }
 

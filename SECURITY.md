@@ -131,6 +131,18 @@ reporting.
   to crack as the token is to guess. OIDC access tokens are checked for
   signature, issuer, audience, expiry, and a verified email. Configured
   auth that fails to load refuses every request rather than running open.
+- **Where a server sends a client.** A server may name an account service, and
+  that service names the server an account lives on, which is where
+  `shmem login` then syncs this machine's memory. Login follows only `https`
+  URLs (plain `http` between loopback hosts), sends the account service's
+  token nowhere else and follows no redirect with it, refuses a server whose
+  identity provider differs from the one the person signed in with, and lets
+  only a server on this machine name a loopback or private address. Leaving
+  the named server's site (its registrable domain) needs the person's yes at
+  a terminal; the `login` MCP tool never gives it. Inside one site there is
+  no question, so whoever controls a name under a server's domain, or its
+  account service, can move its users' syncing to another server under that
+  domain that the same identity provider issues tokens for.
 - **Auth can't silently disappear.** A data root served with authentication
   gets an `.auth-required` marker. A later start of that root with no
   authentication configured stops instead of running open.
