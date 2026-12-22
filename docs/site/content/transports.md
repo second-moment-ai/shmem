@@ -165,6 +165,8 @@ What login checks before it goes anywhere a server sent it:
 - The account service's URL and the server it answers with must be `https` (plain `http` only between loopback hosts), with no credentials, query or fragment. Only a server on this machine may name an address on this machine or a private network.
 - Leaving the named server's site needs the person's yes. A site is a registrable domain: `memory.example.com` and `accounts.example.com` are one site, `example.com` and `example.org` are two, and two tenants of a shared host (`a.github.io`, `b.github.io`) are two. An IP address or a single-label host matches only itself.
 - The token for the account service is sent to it and nowhere else: a redirect is an error.
+- A `/auth/cli` that can't be read (a 5xx, a timeout) stops sign-in, since it may name an account service. Only a 404 or a 401 there means the server has none.
+- An account that has moved off the server this machine syncs with asks before syncing moves, whichever server was named.
 - The local MCP server's `login` tool never answers these questions for the person. It stops and gives them the command to run in a terminal.
 
 ## The HTTP API

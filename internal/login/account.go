@@ -119,10 +119,39 @@ func CheckSent(namedServer, target string) error {
 	if u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("a server address takes no query or fragment: %q", target)
 	}
-	if internalHost(u.Hostname()) && !loopback(hostname(namedServer)) {
+	host := canonHost(u.Hostname())
+	if net.ParseIP(host) == nil && numericLabel(host) {
+		// 127.1, 0x7f.0.0.1 and the like: addresses some resolvers
+		// read as IPv4, which the check below wouldn't recognize.
+		return fmt.Errorf("%s is not a host name or a plain IP address", u.Hostname())
+	}
+	if internalHost(host) && !internalHost(canonHost(hostname(namedServer))) {
 		return fmt.Errorf("%s is an address on this machine or a private network", u.Hostname())
 	}
 	return nil
+}
+
+// canonHost is host as compared here: lowercase, without a trailing
+// dot or an IPv6 zone.
+func canonHost(host string) string {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if i := strings.IndexByte(host, '%'); i >= 0 {
+		host = host[:i]
+	}
+	return host
+}
+
+// numericLabel reports whether host's last label is a number, decimal
+// or 0x hex, as no DNS name's is.
+func numericLabel(host string) bool {
+	last := host[strings.LastIndexByte(host, '.')+1:]
+	if last == "" {
+		return false
+	}
+	if strings.HasPrefix(last, "0x") {
+		return true
+	}
+	return strings.Trim(last, "0123456789") == ""
 }
 
 func hostname(serverURL string) string {
@@ -132,15 +161,15 @@ func hostname(serverURL string) string {
 	return ""
 }
 
-// internalHost reports whether host is spelled as an address on this
-// machine or a private network. A name that resolves to one isn't
-// caught.
+// internalHost reports whether host (canonHost) is spelled as an
+// address on this machine or a private network. A name that resolves
+// to one isn't caught.
 func internalHost(host string) bool {
-	if loopback(host) {
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return true
 	}
 	ip := net.ParseIP(host)
-	return ip != nil && (ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified())
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified())
 }
 
 // SameSite reports whether two server URLs are run by the same party,
@@ -148,7 +177,7 @@ func internalHost(host string) bool {
 // registrable domain (memory.example.com and accounts.example.com). An
 // IP address or a single-label host matches only itself.
 func SameSite(a, b string) bool {
-	ha, hb := strings.ToLower(hostname(a)), strings.ToLower(hostname(b))
+	ha, hb := canonHost(hostname(a)), canonHost(hostname(b))
 	if ha == "" || hb == "" {
 		return false
 	}

@@ -193,7 +193,10 @@ func runLogin(ctx context.Context, o loginOptions) error {
 			return nil
 		}
 	}
-	if t.SwitchingServers() && !o.SwitchServer {
+	// A token is for the server named. A browser sign-in may be sent
+	// on by the server's account service, so it asks once it knows
+	// where it ends up (browserLogin).
+	if o.Token != "" && t.SwitchingServers() && !o.SwitchServer {
 		if err := ask(ctx, t.ServerSwitchQuestion()); err != nil {
 			return err
 		}
@@ -243,8 +246,9 @@ func runLogin(ctx context.Context, o loginOptions) error {
 // it.
 func browserLogin(ctx context.Context, t *loginflow.Target, o loginOptions) (*login.Plan, *login.Grant, error) {
 	// asked is the account service the person has agreed to, or that
-	// needed no agreement.
-	for again, asked := false, ""; ; again = true {
+	// needed no agreement; agreed is the server they agreed to move
+	// syncing to.
+	for again, asked, agreed := false, "", ""; ; again = true {
 		plan, err := login.Discover(ctx, nil, t.Server)
 		if errors.Is(err, login.ErrNoSignIn) {
 			return nil, nil, loginflow.NoSignInError(t.Server)
@@ -258,13 +262,24 @@ func browserLogin(ctx context.Context, t *loginflow.Target, o loginOptions) (*lo
 			}
 		}
 		asked = plan.AccountService
-		g, err := signIn(ctx, plan, o)
-		if err != nil || plan.AccountService == "" {
+		if plan.AccountService == "" {
+			// Signing in here is where this machine ends up.
+			if t.SwitchingServers() && !o.SwitchServer && !loginflow.SameServer(t.Server, agreed) {
+				if err := ask(ctx, t.ServerSwitchQuestion()); err != nil {
+					return nil, nil, err
+				}
+			}
+			g, err := signIn(ctx, plan, o)
 			return plan, g, err
+		}
+		g, err := signIn(ctx, plan, o)
+		if err != nil {
+			return nil, nil, err
 		}
 		dest, g, err := loginflow.Follow(ctx, t, plan, g, loginflow.FollowOptions{
 			Follow:       o.FollowServer,
 			SwitchServer: o.SwitchServer,
+			Agreed:       agreed,
 			Ask:          func(q *loginflow.Question) error { return ask(ctx, q) },
 		}, os.Stderr)
 		// The account's server signs in with its own client: sign in
@@ -273,7 +288,7 @@ func browserLogin(ctx context.Context, t *loginflow.Target, o loginOptions) (*lo
 		if errors.As(err, &other) && !again {
 			fmt.Printf("\nYour account lives on %s, which needs its own sign-in.\n", login.HostOf(other.Server))
 			moved := *t
-			moved.Server = other.Server
+			moved.Server, agreed = other.Server, other.Server
 			t = &moved
 			continue
 		}

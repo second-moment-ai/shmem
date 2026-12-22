@@ -67,6 +67,16 @@ func (e *OtherClientError) Error() string {
 type FollowOptions struct {
 	Follow       bool // yes to leaving the named server's site
 	SwitchServer bool // yes to moving syncing to another server
+	// Agreed is a server the person already agreed to move syncing to
+	// in this login, if any.
+	Agreed string
+	// Wait bounds the wait for an account that is being set up; zero
+	// means a minute.
+	Wait time.Duration
+	// Resumable keeps the sign-in's session when the wait runs out
+	// (SettingUpError), for a caller that calls Follow again with the
+	// same grant.
+	Resumable bool
 	// Ask puts a question to the person: nil on a yes.
 	Ask func(*Question) error
 }
@@ -80,6 +90,10 @@ type FollowOptions struct {
 // syncs with the named server, it stays there, with a note on warn.
 func Follow(ctx context.Context, t *Target, plan *login.Plan, g *login.Grant, o FollowOptions, warn io.Writer) (*login.Plan, *login.Grant, error) {
 	dest, ng, err := follow(ctx, t, plan, g, o, warn)
+	var settingUp *SettingUpError
+	if o.Resumable && errors.As(err, &settingUp) {
+		return nil, nil, err
+	}
 	if err != nil {
 		// With no expiry the session is ended with a token renewed for
 		// the named server, whose logout endpoint takes no other.
@@ -90,7 +104,7 @@ func Follow(ctx context.Context, t *Target, plan *login.Plan, g *login.Grant, o 
 }
 
 func follow(ctx context.Context, t *Target, plan *login.Plan, g *login.Grant, o FollowOptions, warn io.Writer) (*login.Plan, *login.Grant, error) {
-	mcpURL, err := locate(ctx, plan, g)
+	mcpURL, err := locate(ctx, plan, g, o.Wait)
 	var down *login.UnavailableError
 	switch {
 	case errors.As(err, &down) && t.HasRemote && SameServer(t.Current.URL, plan.MCPURL):
@@ -111,8 +125,8 @@ func follow(ctx context.Context, t *Target, plan *login.Plan, g *login.Grant, o 
 		}
 	}
 	// Syncing moves when the account isn't on the server this machine
-	// uses now. Naming the server (--remote) already asked about it.
-	if t.HasRemote && !SameServer(mcpURL, t.Current.URL) && !SameServer(mcpURL, t.Server) && !o.SwitchServer {
+	// uses now, whichever server was named.
+	if t.HasRemote && !SameServer(mcpURL, t.Current.URL) && !o.SwitchServer && (o.Agreed == "" || !SameServer(mcpURL, o.Agreed)) {
 		moved := *t
 		moved.Server = mcpURL
 		if err := o.Ask(moved.ServerSwitchQuestion()); err != nil {
@@ -147,11 +161,22 @@ func follow(ctx context.Context, t *Target, plan *login.Plan, g *login.Grant, o 
 	return dest, ng, nil
 }
 
+// SettingUpError means the account was still being set up when the
+// wait for it ran out.
+type SettingUpError struct{ Host string }
+
+func (e *SettingUpError) Error() string {
+	return fmt.Sprintf("your account at %s is still being set up.\nNothing changed on this machine; run shmem login again in a few minutes", e.Host)
+}
+
 // locate asks plan's account service where the account lives, waiting
-// while it is being set up.
-func locate(ctx context.Context, plan *login.Plan, g *login.Grant) (string, error) {
+// up to wait (zero: provisionWait) while it is being set up.
+func locate(ctx context.Context, plan *login.Plan, g *login.Grant, wait time.Duration) (string, error) {
 	host := login.HostOf(plan.AccountService)
-	deadline := time.Now().Add(provisionWait)
+	if wait <= 0 {
+		wait = provisionWait
+	}
+	deadline := time.Now().Add(wait)
 	for {
 		p, err := login.Locate(ctx, nil, plan.AccountService, g.AccessToken)
 		if err != nil {
@@ -171,7 +196,7 @@ func locate(ctx context.Context, plan *login.Plan, g *login.Grant) (string, erro
 			return "", fmt.Errorf("%s has no server for your account%s.\nNothing changed on this machine", host, why)
 		}
 		if time.Now().Add(provisionPoll).After(deadline) {
-			return "", fmt.Errorf("your account at %s is still being set up.\nNothing changed on this machine; run shmem login again in a few minutes", host)
+			return "", &SettingUpError{Host: host}
 		}
 		select {
 		case <-ctx.Done():

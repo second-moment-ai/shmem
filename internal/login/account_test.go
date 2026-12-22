@@ -29,6 +29,7 @@ func TestSameSite(t *testing.T) {
 		{"http://127.0.0.1:8705/mcp", "http://localhost:9000", false},
 		{"https://10.0.0.1/mcp", "https://10.0.0.2", false},
 		{"https://intranet/mcp", "https://accounts", false},
+		{"https://memory.example.com./mcp", "https://accounts.EXAMPLE.com", true},
 		{"https://memory.example.com/mcp", "", false},
 	} {
 		if got := SameSite(tc.a, tc.b); got != tc.want {
@@ -57,6 +58,14 @@ func TestCheckSent(t *testing.T) {
 		"https://192.168.1.10/mcp",
 		"https://169.254.169.254/latest",
 		"https://[fd00::1]/mcp",
+		// The same addresses spelled another way.
+		"https://LOCALHOST:8443/mcp",
+		"https://localhost./mcp",
+		"https://dev.localhost/mcp",
+		"https://[fe80::1%25eth0]/mcp",
+		"https://127.1/mcp",
+		"https://0x7f.0.0.1/mcp",
+		"https://2130706433/mcp",
 	} {
 		if err := CheckSent(named, bad); err == nil {
 			t.Errorf("CheckSent(%q) passed", bad)

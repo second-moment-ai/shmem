@@ -367,3 +367,59 @@ func TestLogin_AccountService_NoServer(t *testing.T) {
 	}
 	noRemote(t)
 }
+
+// Naming the operator's front server again, on a machine the account
+// service already put on another server, moves nothing and so asks
+// nothing.
+func TestLogin_AccountService_NamingTheFrontServerAgain(t *testing.T) {
+	iss := oidctest.New(t)
+	sharedClient(t)
+	acct := accountService(t)
+	a := loginServer(t, iss, nil)
+	b := loginServer(t, iss, nil)
+	acct.livesOn(b)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), loginOptions{Server: a + "/mcp", Sync: syncNone}); err != nil {
+		t.Fatal(err)
+	}
+
+	asked := answering(t, false)
+	if err := runLogin(context.Background(), loginOptions{Server: a + "/mcp", again: true}); err != nil {
+		t.Fatalf("signing in again through the front server: %v", err)
+	}
+	if len(*asked) != 0 {
+		t.Errorf("asked %q, though nothing moves", (*asked)[0].Text)
+	}
+	if r := defaultRemote(t); r.URL != b+"/mcp" {
+		t.Errorf("remote = %s", r.URL)
+	}
+}
+
+// Without an account service, a browser sign-in to another server
+// still asks before anyone signs in.
+func TestLogin_SwitchServerAsks_BrowserSignIn(t *testing.T) {
+	iss := oidctest.New(t)
+	a := loginServer(t, iss, nil)
+	b := loginServer(t, iss, nil)
+	approveWhenAsked(t, iss, "dana@example.com")
+	if err := runLogin(context.Background(), loginOptions{Server: a + "/mcp"}); err != nil {
+		t.Fatal(err)
+	}
+	first := iss.LastAuthorizeRequest()
+
+	asked := answering(t, false)
+	err := runLogin(context.Background(), loginOptions{Server: b + "/mcp"})
+	if err == nil || !strings.Contains(err.Error(), "--switch-server") {
+		t.Fatalf("declined server switch: err = %v", err)
+	}
+	if len(*asked) != 1 || !strings.Contains((*asked)[0].Text, "moves syncing there") {
+		t.Errorf("asked = %+v", *asked)
+	}
+	// Each sign-in redirects to its own loopback port.
+	if last := iss.LastAuthorizeRequest(); last.RedirectURI != first.RedirectURI {
+		t.Error("signed in before the answer")
+	}
+	if r := defaultRemote(t); r.URL != a+"/mcp" {
+		t.Errorf("remote after a declined switch = %s", r.URL)
+	}
+}

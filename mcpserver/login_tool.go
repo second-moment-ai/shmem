@@ -53,11 +53,31 @@ type loginSession struct {
 	checked   *loginflow.Checked
 	checkedBy time.Time
 
+	// following is a finished browser sign-in whose account was still
+	// being set up at the server's account service when a call ran out
+	// of time; the next call picks it up.
+	following *followState
+
 	// offered is a first sync waiting for the person's answer on which
 	// of this machine's projects sync (sync, sync_projects). Until it
 	// comes they are all held local-only (loginflow.Commit).
 	offered *loginflow.Result
 }
+
+// followState is what loginflow.Follow needs to go on.
+type followState struct {
+	target *loginflow.Target
+	plan   *login.Plan
+	grant  *login.Grant
+	by     time.Time // when to give up and end the session
+}
+
+// followTTL is how long a finished sign-in waits for its account to be
+// set up, across calls. followMinWait is the least one call waits.
+var (
+	followTTL     = 4 * time.Minute
+	followMinWait = 5 * time.Second
+)
 
 var loginState loginSession
 
@@ -142,6 +162,9 @@ func (s *loginSession) call(ctx context.Context, in loginInput) string {
 		}
 	}
 
+	if s.following != nil {
+		return s.follow(ctx, deadline)
+	}
 	if s.attempt != nil {
 		return s.await(ctx, in, deadline)
 	}
@@ -284,23 +307,66 @@ func (s *loginSession) await(ctx context.Context, in loginInput, deadline time.T
 		return "Sign-in didn't complete: " + err.Error() + "\nNothing changed. Call login again to start over."
 	}
 
-	var notes strings.Builder
 	if plan.AccountService != "" {
-		// Any question about where the account service sends this
-		// machine goes to the person at a terminal, never the agent.
-		var asked *loginflow.Question
-		dest, ng, err := loginflow.Follow(ctx, t, plan, g, loginflow.FollowOptions{
-			Ask: func(q *loginflow.Question) error { asked = q; return q },
-		}, &notes)
-		switch {
-		case asked != nil:
-			return terminalOnlyText(asked)
-		case err != nil:
-			return "Sign-in didn't complete: " + err.Error()
-		}
-		plan, g = dest, ng
+		f := &followState{target: t, plan: plan, grant: g, by: time.Now().Add(followTTL)}
+		s.following = f
+		// With no call in time, end the sign-in's session anyway.
+		time.AfterFunc(followTTL+followMinWait, func() { s.expireFollow(f) })
+		return s.follow(ctx, deadline)
 	}
+	return s.finish(ctx, t, plan, g, "")
+}
 
+// follow asks the account service where the signed-in account lives
+// and finishes the sign-in on that server. An account still being set
+// up when the call's time runs out stays signed in: the next call asks
+// again.
+func (s *loginSession) follow(ctx context.Context, deadline time.Time) string {
+	f := s.following
+	wait := time.Until(deadline)
+	if wait < followMinWait {
+		wait = followMinWait
+	}
+	// Any question about where the account service sends this machine
+	// goes to the person at a terminal, never the agent.
+	var asked *loginflow.Question
+	var notes strings.Builder
+	// Not the call's context: an agent that gives up on the call must
+	// not end a sign-in the person just finished.
+	dest, g, err := loginflow.Follow(context.WithoutCancel(ctx), f.target, f.plan, f.grant, loginflow.FollowOptions{
+		Wait:      wait,
+		Resumable: time.Now().Before(f.by),
+		Ask:       func(q *loginflow.Question) error { asked = q; return q },
+	}, &notes)
+	var settingUp *loginflow.SettingUpError
+	if errors.As(err, &settingUp) && time.Now().Before(f.by) {
+		return fmt.Sprintf("The user signed in, and their account at %s is still being set up. Nothing more is needed from them: call login again in a few seconds to finish.", settingUp.Host)
+	}
+	s.following = nil
+	switch {
+	case asked != nil:
+		return terminalOnlyText(asked)
+	case err != nil:
+		return "Sign-in didn't complete: " + err.Error()
+	}
+	return s.finish(ctx, f.target, dest, g, notes.String())
+}
+
+// expireFollow ends f's session if its account was never set up and no
+// call came to say so.
+func (s *loginSession) expireFollow(f *followState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.following != f {
+		return
+	}
+	s.following = nil
+	loginflow.EndSession(context.Background(), loginflow.RemoteFor(f.target.Name, f.plan, &login.Grant{RefreshToken: f.grant.RefreshToken}), io.Discard)
+}
+
+// finish checks a server's new credential and saves it, or asks about
+// switching accounts first. notes go before the answer.
+func (s *loginSession) finish(ctx context.Context, t *loginflow.Target, plan *login.Plan, g *login.Grant, notes string) string {
 	next := loginflow.RemoteFor(t.Name, plan, g)
 	c, err := loginflow.Check(ctx, t, next, plan, io.Discard)
 	if err != nil {
@@ -315,9 +381,9 @@ func (s *loginSession) await(ctx context.Context, in loginInput, deadline time.T
 		// With no answer in time, end the declined credential's session
 		// even if no call comes.
 		time.AfterFunc(loginQuestionTTL, func() { s.expire(c) })
-		return notes.String() + questionText(c.AccountSwitchQuestion())
+		return notes + questionText(c.AccountSwitchQuestion())
 	}
-	return notes.String() + s.commit(ctx, c)
+	return notes + s.commit(ctx, c)
 }
 
 // expire ends c's session if it is still waiting for an answer.

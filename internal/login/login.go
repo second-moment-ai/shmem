@@ -277,9 +277,15 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 	clientID, logoutURL := origin+oidcauth.ClientMetadataPath, ""
 	var display Plan
 	var cli oidcauth.CLIConfig
-	// It is optional, so failing to read it (a server error, a timeout)
-	// falls back to the standard client rather than failing sign-in.
-	if ok, err := getJSON(ctx, hc, origin+oidcauth.CLIConfigPath, &cli); err == nil && ok {
+	// A server may have none (404, or its auth wall). One that can't be
+	// read (a server error, a timeout) fails sign-in: it may name an
+	// account service, and signing in here instead would put the
+	// account on the wrong server.
+	ok, err := getJSON(ctx, hc, origin+oidcauth.CLIConfigPath, &cli)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s's sign-in config: %w. Try again in a moment", HostOf(origin), err)
+	}
+	if ok {
 		if cli.ClientID != "" {
 			clientID = cli.ClientID
 		}

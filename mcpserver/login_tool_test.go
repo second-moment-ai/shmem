@@ -85,6 +85,7 @@ func loginToolWith(t *testing.T, browserless, follow bool) (spawned *[]bool) {
 		loginState.mu.Lock()
 		loginState.reset()
 		loginState.checked = nil
+		loginState.following = nil
 		loginState.offered = nil
 		loginState.mu.Unlock()
 	})
@@ -402,4 +403,50 @@ func TestLoginTool_AccountServiceQuestionsGoToThePerson(t *testing.T) {
 			t.Errorf("live sessions = %d", n)
 		}
 	})
+}
+
+// A new account that is still being set up when the call's time runs
+// out keeps its sign-in: the next call finishes it, with no second trip
+// to the browser.
+func TestLoginTool_AccountServiceStillSettingUp(t *testing.T) {
+	iss := oidctest.New(t)
+	var base string
+	var ready atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if !ready.Load() {
+			w.Write([]byte(`{"status":"provisioning"}`))
+			return
+		}
+		w.Write([]byte(`{"status":"ready","mcp_url":"` + base + `/mcp"}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("SHMEM_AUTH_ACCOUNT_SERVICE", srv.URL)
+	base = signInServer(t, iss)
+	loginTool(t, false)
+	origMin := followMinWait
+	followMinWait = 50 * time.Millisecond
+	t.Cleanup(func() { followMinWait = origMin })
+	loginWait = 300 * time.Millisecond
+	iss.SignInBrowser("dana@example.com")
+	ctx := context.Background()
+
+	start := time.Now()
+	got := loginState.call(ctx, loginInput{})
+	mustContain(t, "first call", got, "still being set up", "call login again")
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("the call ran %s, past its budget", d)
+	}
+	if n := iss.LiveSessions(); n != 1 {
+		t.Fatalf("live sessions while waiting = %d, want the sign-in kept", n)
+	}
+
+	ready.Store(true)
+	iss.SignInBrowser("") // nobody at the browser: a second sign-in would fail
+	got = loginState.call(ctx, loginInput{})
+	mustContain(t, "second call", got, "✓ signed in as dana@example.com")
+	s, _ := remotes.Load()
+	if r, ok := s.DefaultRemote(); !ok || r.URL != base+"/mcp" {
+		t.Fatalf("remote after login = %+v", r)
+	}
 }

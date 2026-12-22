@@ -31,14 +31,13 @@ func TestLocate_WaitsWhileProvisioning(t *testing.T) {
 	plan, g := &login.Plan{AccountService: srv.URL}, &login.Grant{AccessToken: "tok"}
 
 	readyAt.Store(3)
-	got, err := locate(context.Background(), plan, g)
+	got, err := locate(context.Background(), plan, g, 0)
 	if err != nil || got != "https://eu.example.com/mcp" || calls.Load() != 3 {
 		t.Errorf("locate = %q, %v after %d calls", got, err, calls.Load())
 	}
 
 	readyAt.Store(0)
-	provisionWait = 30 * time.Millisecond
-	if _, err := locate(context.Background(), plan, g); err == nil || !strings.Contains(err.Error(), "still being set up") {
+	if _, err := locate(context.Background(), plan, g, 30*time.Millisecond); err == nil || !strings.Contains(err.Error(), "still being set up") {
 		t.Errorf("never ready: err = %v", err)
 	}
 }
