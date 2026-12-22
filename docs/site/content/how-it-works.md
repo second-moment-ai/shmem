@@ -326,9 +326,9 @@ Total content size matters more than fact count: a store full of large tool outp
 Projects can be shared between users on multi-user HTTP servers using unix-style group permissions.
 
 - **Groups**: Named `owner/group-name`. The owner creates the group and invites members. Members must accept before gaining access.
-- **Per-project permissions**: Each project has an optional `.permissions.json` specifying a group and permission level (`r` for read, `rw` for read-write).
+- **Per-project permissions**: Each project has optional grants, each naming a group and permission level (`r` for read, `rw` for read-write).
 - **Cross-user references**: Shared projects are accessed via `owner/project` syntax (e.g., `recall_memory(project="alice/my-app")`).
-- **Backward compatible**: STDIO mode (single-user) has no permission checks. Projects without `.permissions.json` are owner-only.
+- **Backward compatible**: STDIO mode (single-user) has no permission checks. Projects without grants are owner-only.
 
 See the [Reference](../reference/) docs for the full set of group and sharing tools.
 

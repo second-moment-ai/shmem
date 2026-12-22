@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/second-moment-ai/shmem/internal/migrate"
 	"io"
 	"os"
 	"path/filepath"
@@ -130,7 +131,7 @@ func TestRunMigrate(t *testing.T) {
 	loc := projects.ActiveLocation()
 
 	var out bytes.Buffer
-	if err := runMigrate(&out, loc, false); err != nil {
+	if err := migrate.Run(&out, loc, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"brought the database up to date", "imported the share log"} {
@@ -174,7 +175,7 @@ func TestRunMigrate(t *testing.T) {
 
 	// Again: nothing to do, and --quiet says nothing.
 	out.Reset()
-	if err := runMigrate(&out, loc, true); err != nil {
+	if err := migrate.Run(&out, loc, true); err != nil {
 		t.Fatal(err)
 	}
 	if out.Len() != 0 {
@@ -190,7 +191,7 @@ func TestRunMigrateRevert(t *testing.T) {
 	t.Cleanup(func() { store.SetBinaryVersion("") })
 	root := olderRoot(t)
 	loc := projects.ActiveLocation()
-	if err := runMigrate(io.Discard, loc, false); err != nil {
+	if err := migrate.Run(io.Discard, loc, false); err != nil {
 		t.Fatal(err)
 	}
 	// Written after the migration, to each store.
@@ -222,7 +223,7 @@ func TestRunMigrateRevert(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := runMigrateRevert(&out, loc); err != nil {
+	if err := migrate.Revert(&out, loc); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{
@@ -272,7 +273,7 @@ func TestRunMigrateRevert(t *testing.T) {
 
 	// A second revert has nothing to do.
 	out.Reset()
-	if err := runMigrateRevert(&out, loc); err != nil {
+	if err := migrate.Revert(&out, loc); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "nothing to revert") {
@@ -281,7 +282,7 @@ func TestRunMigrateRevert(t *testing.T) {
 
 	// Asking for the migration brings everything back.
 	out.Reset()
-	if err := runMigrate(&out, loc, false); err != nil {
+	if err := migrate.Run(&out, loc, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := shareLogIDs(t); len(got) != 2 {
@@ -313,10 +314,10 @@ func TestRevertedStoreMigratesOnANewerBuild(t *testing.T) {
 	t.Cleanup(func() { store.SetBinaryVersion("") })
 	root := olderRoot(t)
 	loc := projects.ActiveLocation()
-	if err := runMigrate(io.Discard, loc, false); err != nil {
+	if err := migrate.Run(io.Discard, loc, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := runMigrateRevert(io.Discard, loc); err != nil {
+	if err := migrate.Revert(io.Discard, loc); err != nil {
 		t.Fatal(err)
 	}
 
@@ -336,10 +337,10 @@ func TestRevertedStoreIsRefusedByAnOlderBuild(t *testing.T) {
 	t.Cleanup(func() { store.SetBinaryVersion("") })
 	root := olderRoot(t)
 	loc := projects.ActiveLocation()
-	if err := runMigrate(io.Discard, loc, false); err != nil {
+	if err := migrate.Run(io.Discard, loc, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := runMigrateRevert(io.Discard, loc); err != nil {
+	if err := migrate.Revert(io.Discard, loc); err != nil {
 		t.Fatal(err)
 	}
 
@@ -352,7 +353,7 @@ func TestRevertedStoreIsRefusedByAnOlderBuild(t *testing.T) {
 	if got := schemaVersion(t, filepath.Join(root, "db", "facts", "shmem.db")); got != 4 {
 		t.Errorf("store schema version = %d, want 4", got)
 	}
-	if !isLegacyData(filepath.Join(root, "shares.db")) {
+	if store.IsTombstone(filepath.Join(root, "shares.db")) {
 		t.Error("shares.db is no longer the older version's file")
 	}
 }
@@ -365,7 +366,7 @@ func TestRevertRefusesSideStoresWhileItRuns(t *testing.T) {
 	t.Cleanup(func() { store.SetBinaryVersion("") })
 	root := olderRoot(t)
 	loc := projects.ActiveLocation()
-	if err := runMigrate(io.Discard, loc, false); err != nil {
+	if err := migrate.Run(io.Discard, loc, false); err != nil {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(root, "db", "facts")
@@ -377,7 +378,7 @@ func TestRevertRefusesSideStoresWhileItRuns(t *testing.T) {
 	}
 	// The revert, run again, finishes from the mark.
 	var out bytes.Buffer
-	if err := runMigrateRevert(&out, loc); err != nil {
+	if err := migrate.Revert(&out, loc); err != nil {
 		t.Fatal(err)
 	}
 	if got := schemaVersion(t, filepath.Join(dir, "shmem.db")); got != 4 {
@@ -404,7 +405,7 @@ func TestShareLogStaysInTheRootUnderDBPathOverride(t *testing.T) {
 	if !loc.FactsElsewhere() {
 		t.Fatalf("location %+v does not have its facts elsewhere", loc)
 	}
-	if err := runMigrate(io.Discard, loc, false); err != nil {
+	if err := migrate.Run(io.Discard, loc, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := countRows(t, filepath.Join(root, "db", "facts", "shmem.db"), "share_log"); got != 1 {
@@ -430,7 +431,7 @@ func TestRunMigrate_SideFilesWithoutARootStore(t *testing.T) {
 	st.Close()
 	t.Setenv("SHMEM_DB_PATH", elsewhere)
 	var out bytes.Buffer
-	if err := runMigrate(&out, projects.ActiveLocation(), false); err != nil {
+	if err := migrate.Run(&out, projects.ActiveLocation(), false); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "imported the share log") {
@@ -461,7 +462,7 @@ func TestRunMigrate_NoStore(t *testing.T) {
 	t.Setenv("SHMEM_DB_PATH", "")
 	t.Setenv("SHMEM_TREE_PATH", "")
 	var out bytes.Buffer
-	if err := runMigrate(&out, projects.ActiveLocation(), false); err != nil {
+	if err := migrate.Run(&out, projects.ActiveLocation(), false); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "nothing to migrate") {
@@ -471,7 +472,7 @@ func TestRunMigrate_NoStore(t *testing.T) {
 		t.Error("migrate created a database where there was none")
 	}
 	out.Reset()
-	if err := runMigrateRevert(&out, projects.ActiveLocation()); err != nil {
+	if err := migrate.Revert(&out, projects.ActiveLocation()); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "nothing to revert") {
@@ -495,8 +496,8 @@ func TestRunMigrate_RootWithoutAStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, run := range []func(*bytes.Buffer) error{
-		func(out *bytes.Buffer) error { return runMigrate(out, projects.ActiveLocation(), false) },
-		func(out *bytes.Buffer) error { return runMigrateRevert(out, projects.ActiveLocation()) },
+		func(out *bytes.Buffer) error { return migrate.Run(out, projects.ActiveLocation(), false) },
+		func(out *bytes.Buffer) error { return migrate.Revert(out, projects.ActiveLocation()) },
 	} {
 		var out bytes.Buffer
 		if err := run(&out); err != nil {
