@@ -37,7 +37,7 @@ Each question has a ground-truth answer. shmem retrieves facts from the question
 
 ## Results
 
-500 questions per model, all 18 models run 2026-12-18 on the same code, corpus, settings and judge, on both corpora. Every number on this page comes from that one run; nothing is carried over from earlier ones.
+500 questions per model, on both corpora, with the same code, corpus, settings and judge for every model. Sixteen models ran 2026-12-18. Claude Opus 5.6 and Claude Sonnet 5.6 ran 2026-12-21, the day they were released, on the same code, and replace Claude Opus 5 and Claude Sonnet 5.5. Nothing is carried over from runs before 2026-12-18.
 
 ### What changed in 2026-12
 

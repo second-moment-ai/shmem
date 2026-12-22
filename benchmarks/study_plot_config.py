@@ -49,6 +49,11 @@ LATENCY_SAMPLE_DIRS = ["results/study_2026_12_pipeline_latency"]
 LME_S_DIR = "results/lme_s_2026_12_pipeline"
 LME_S_LATENCY_DIR = "results/lme_s_2026_12_pipeline_latency"
 
+# Models whose results stay in the result sets but no longer feed the page,
+# because a newer release from the same line replaced them. 2026-12-21: Claude
+# Opus 5.6 and Sonnet 5.6, run on the same code, corpora and judge.
+SUPERSEDED = {"claude-opus-5", "claude-sonnet-5-5"}
+
 
 def load_lme_s(script_dir):
     """Return [{"name", "data", "latencies_ms", "sampled"}] for every complete
@@ -59,6 +64,8 @@ def load_lme_s(script_dir):
         if not fn.endswith(".json") or fn == "comparison.json":
             continue
         name = fn[:-len(".json")]
+        if name in SUPERSEDED:
+            continue
         data = json.load(open(os.path.join(d, fn)))
         answered = [q for q in data.get("per_question", []) if q.get("question_id")]
         if len(answered) < 500:
@@ -77,6 +84,8 @@ def load_lme_s(script_dir):
 def load_result(script_dir, name):
     """Return {"data", "latencies_ms", "sampled"} for a model's newest complete
     run, or None when no set has one."""
+    if name in SUPERSEDED:
+        return None
     data = None
     for d, _ in RESULT_SETS:
         path = os.path.join(script_dir, d, "%s.json" % name)
@@ -128,6 +137,9 @@ PRICING = {
     "claude-haiku-5-5":    0.10,
     # Added 2026-11-18.
     "claude-fable-5-2":    8.00,
+    # Added 2026-12-21, the day they were released; platform.claude.com pricing.
+    "claude-opus-5-6":     4.00,
+    "claude-sonnet-5-6":   2.00,
     # OpenAI — developers.openai.com/api/docs/pricing
     "gpt-6-astra":        10.00,
     "gpt-5.6-sol":         4.00,
@@ -185,6 +197,7 @@ PROVIDER = {
     "claude-fable-5": "anthropic", "claude-haiku-4-5": "anthropic",
     "claude-sonnet-5-5": "anthropic", "claude-haiku-5-5": "anthropic",
     "claude-fable-5-2": "anthropic",
+    "claude-opus-5-6": "anthropic", "claude-sonnet-5-6": "anthropic",
     "gpt-6-astra": "openai", "gpt-5.6-sol": "openai",
     "gpt-6.2-astra": "openai", "gpt-6.2-sol": "openai",
     "gpt-6.1-terra": "openai", "gpt-5.6-terra": "openai",

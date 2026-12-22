@@ -1,5 +1,54 @@
 [
   {
+    "model_name": "claude-opus-5-6",
+    "provider": "anthropic",
+    "model_id": "claude-opus-5-6",
+    "corpus": {
+      "name": "longmemeval_oracle.json",
+      "sha256": "821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c",
+      "bytes": 15388478,
+      "questions": 500,
+      "sessions": 948,
+      "turns": 10960,
+      "upstream": "longmemeval_oracle"
+    },
+    "overall_accuracy": 0.99,
+    "avg_qa_latency_ms": 0,
+    "total_time_s": 319.714010959,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9774436090225563,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9849624060150376,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
     "model_name": "claude-fable-5-2",
     "provider": "anthropic",
     "model_id": "claude-fable-5-2",
@@ -29,6 +78,55 @@
       "single-session-assistant": {
         "count": 56,
         "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-preference": {
+        "count": 30,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "single-session-user": {
+        "count": 70,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "temporal-reasoning": {
+        "count": 133,
+        "accuracy": 0.9774436090225563,
+        "avg_latency_ms": 0
+      }
+    }
+  },
+  {
+    "model_name": "claude-sonnet-5-6",
+    "provider": "anthropic",
+    "model_id": "claude-sonnet-5-6",
+    "corpus": {
+      "name": "longmemeval_oracle.json",
+      "sha256": "821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c",
+      "bytes": 15388478,
+      "questions": 500,
+      "sessions": 948,
+      "turns": 10960,
+      "upstream": "longmemeval_oracle"
+    },
+    "overall_accuracy": 0.984,
+    "avg_qa_latency_ms": 0,
+    "total_time_s": 280.674688792,
+    "by_type": {
+      "knowledge-update": {
+        "count": 78,
+        "accuracy": 1,
+        "avg_latency_ms": 0
+      },
+      "multi-session": {
+        "count": 133,
+        "accuracy": 0.9699248120300752,
+        "avg_latency_ms": 0
+      },
+      "single-session-assistant": {
+        "count": 56,
+        "accuracy": 0.9821428571428571,
         "avg_latency_ms": 0
       },
       "single-session-preference": {

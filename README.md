@@ -32,9 +32,9 @@ already knows what earlier ones decided.
 On [LongMemEval](https://arxiv.org/abs/2410.10813)'s long-haystack set
 (`longmemeval_s`: 500 questions, each buried in about 48 sessions of
 distractors, so shmem has to find the evidence before a model can read it),
-shmem answers **99.2%** correctly with Claude Fable 5.2, **97.0%** with Claude
-Sonnet 5.5, and **92.0%** with Claude Haiku 5.5, judged by Claude Sonnet 5
-(as of 2026-12-18).
+shmem answers **99.2%** correctly with Claude Fable 5.2, **98.4%** with Claude
+Opus 5.6, **96.4%** with Claude Sonnet 5.6, and **92.0%** with Claude Haiku 5.5,
+judged by Claude Sonnet 5 (as of 2026-12-21).
 
 The [benchmarks page](https://shmem.secondmoment.ai/docs/latest/benchmarks/) is
 the source for these numbers. It has the full leaderboard of eighteen
