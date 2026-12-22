@@ -4,11 +4,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/types"
@@ -20,7 +20,7 @@ import (
 // whole (sharing.ErrReadNotShareable). FixReadNominations takes the
 // reads out of those nominations, once per staging store.
 
-// readNominationsPass names FixReadNominations in the passes table.
+// readNominationsPass names FixReadNominations in the staging_passes table.
 const readNominationsPass = "read-nominations"
 
 // ReadNominationFix reports what FixReadNominations did, by nomination
@@ -90,7 +90,7 @@ const rewriteNote = "being rewritten without reads (an agent asking shmem for me
 func FixReadNominations(pub sharing.Publisher) (ReadNominationFix, error) {
 	var fix ReadNominationFix
 	root := pub.Root
-	if _, err := os.Stat(Path(root)); err != nil {
+	if !Exists(projects.LocationOf(root)) {
 		// No staging: nothing was ever nominated here, and nothing that
 		// is nominated from now on holds a read.
 		fix.Done = true
@@ -344,7 +344,7 @@ func factsByID(dbPath string, items []Item) (map[string]types.Fact, error) {
 // passDone reports whether the one-time pass name has finished here.
 func (d *DB) passDone(name string) (bool, error) {
 	var done string
-	err := d.db.QueryRow(`SELECT done FROM passes WHERE name = ?`, name).Scan(&done)
+	err := d.db.QueryRow(`SELECT done FROM staging_passes WHERE name = ?`, name).Scan(&done)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -354,12 +354,12 @@ func (d *DB) passDone(name string) (bool, error) {
 // reopenReadsPass has FixReadNominations run again: nominations came into
 // review that it has not seen.
 func (d *DB) reopenReadsPass() error {
-	_, err := d.db.Exec(`DELETE FROM passes WHERE name = ?`, readNominationsPass)
+	_, err := d.db.Exec(`DELETE FROM staging_passes WHERE name = ?`, readNominationsPass)
 	return err
 }
 
 // markPassDone records the one-time pass name as finished.
 func (d *DB) markPassDone(name string) error {
-	_, err := d.db.Exec(`INSERT OR IGNORE INTO passes (name, done) VALUES (?, ?)`, name, nowStamp())
+	_, err := d.db.Exec(`INSERT OR IGNORE INTO staging_passes (name, done) VALUES (?, ?)`, name, nowStamp())
 	return err
 }

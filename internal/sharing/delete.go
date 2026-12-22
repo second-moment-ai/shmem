@@ -322,7 +322,7 @@ func (p Publisher) recordServerRetractions(res *DeleteResult, serverDeleted []ty
 	if len(serverDeleted) == 0 {
 		return nil
 	}
-	if _, err := os.Stat(shares.Path(p.Root)); err != nil {
+	if !shares.Exists(p.Loc()) {
 		return nil // never shared from this machine: nothing to close
 	}
 	deleted := make(map[string]bool, len(serverDeleted))

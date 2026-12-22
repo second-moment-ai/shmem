@@ -2,6 +2,7 @@ package staging
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -67,7 +68,9 @@ func scanEnv(t *testing.T) (root, dbPath string) {
 	t.Setenv("HOME", root) // keep remotes.Load away from the real ~/.shmem
 	t.Setenv("SHMEM_CALLER_USER", "dan")
 	t.Setenv("SHMEM_SHARING", "on") // sharing is opt-in; these tests exercise it
-	return root, t.TempDir()
+	// The account's database directory, as it is outside tests: the
+	// ledger and staging tables live there with the facts.
+	return root, filepath.Join(root, "db")
 }
 
 func TestScanNominatesSpan(t *testing.T) {
