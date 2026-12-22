@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -65,6 +66,11 @@ type Config struct {
 	// Display is what the server says about itself to the CLI at
 	// sign-in (CLIConfig).
 	Display Display
+	// AccountService is the URL of the service that knows which server
+	// each account lives on (SHMEM_AUTH_ACCOUNT_SERVICE), for an
+	// operator who runs several servers. The server only publishes it
+	// (CLIConfig). Empty means there is none: clients sign in here.
+	AccountService string
 }
 
 // Display is what an operator tells people signing in to this server,
@@ -112,6 +118,7 @@ func ConfigFromEnv() (cfg Config, ok bool) {
 	cfg.Issuer = strings.TrimSpace(os.Getenv("SHMEM_OAUTH_ISSUER"))
 	cfg.Resource, _ = PublicMCPURL(os.Getenv("SHMEM_SERVER_DOMAIN"))
 	cfg.Display = DisplayFromEnv()
+	cfg.AccountService = strings.TrimSpace(os.Getenv("SHMEM_AUTH_ACCOUNT_SERVICE"))
 	if raw, set := os.LookupEnv("SHMEM_OAUTH_ALLOWED_DOMAINS"); set && strings.TrimSpace(raw) != AnyDomain {
 		cfg.AllowedDomains = ParseDomains(raw)
 		if cfg.AllowedDomains == nil {
@@ -175,7 +182,31 @@ func (c Config) validate() error {
 			return fmt.Errorf("oidc: SHMEM_OAUTH_ALLOWED_DOMAINS: %q is not a lowercase domain like example.com (no wildcards)", d)
 		}
 	}
+	if c.AccountService != "" && !isAccountService(c.AccountService) {
+		// Dropping it would send clients here when the operator meant
+		// them to ask the account service, so refuse to start.
+		return fmt.Errorf("oidc: SHMEM_AUTH_ACCOUNT_SERVICE must be an https URL with no credentials, query or fragment (http only for a loopback host)")
+	}
 	return nil
+}
+
+// isAccountService reports whether raw may be published as the account
+// service: clients send it a token, so it must be https, or http on a
+// loopback host for development.
+func isAccountService(raw string) bool {
+	if CleanURL(raw) != raw {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if u.Scheme == "https" {
+		return true
+	}
+	host := u.Hostname()
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback())
 }
 
 // isDomain reports whether d is a lowercase hostname with at least two
