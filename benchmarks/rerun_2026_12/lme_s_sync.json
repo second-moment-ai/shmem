@@ -1,0 +1,119 @@
+{
+  "max_facts": 50,
+  "concurrency": 8,
+  "output_dir": "results/lme_s_2026_12_pipeline",
+  "models": [
+    {
+      "name": "gpt-6.2-astra",
+      "provider": "openai",
+      "model": "gpt-6.2-astra",
+      "api_key": "OPENAI_API_KEY",
+      "max_tokens": 16384,
+      "concurrency": 6
+    },
+    {
+      "name": "gpt-6.2-sol",
+      "provider": "openai",
+      "model": "gpt-6.2-sol",
+      "api_key": "OPENAI_API_KEY",
+      "max_tokens": 16384,
+      "concurrency": 6
+    },
+    {
+      "name": "gpt-6.1-terra",
+      "provider": "openai",
+      "model": "gpt-6.1-terra",
+      "api_key": "OPENAI_API_KEY",
+      "max_tokens": 16384,
+      "concurrency": 6
+    },
+    {
+      "name": "gpt-6-luna",
+      "provider": "openai",
+      "model": "gpt-6-luna",
+      "api_key": "OPENAI_API_KEY",
+      "max_tokens": 16384,
+      "concurrency": 6
+    },
+    {
+      "name": "gemini-helium",
+      "provider": "gemini",
+      "model": "gemini-helium",
+      "api_key": "GEMINI_API_KEY",
+      "max_tokens": 16384,
+      "max_rpm": 20
+    },
+    {
+      "name": "gemini-4-neon",
+      "provider": "gemini",
+      "model": "gemini-4-neon",
+      "api_key": "GEMINI_API_KEY",
+      "max_tokens": 16384,
+      "max_rpm": 20
+    },
+    {
+      "name": "gemini-4-carbon",
+      "provider": "gemini",
+      "model": "gemini-4-carbon",
+      "api_key": "GEMINI_API_KEY",
+      "max_tokens": 16384,
+      "max_rpm": 20
+    },
+    {
+      "name": "amazon-ergo-1.0",
+      "provider": "openrouter",
+      "model": "amazon/ergo-1.0",
+      "api_key": "OPENROUTER_API_KEY",
+      "max_tokens": 16384,
+      "concurrency": 6
+    },
+    {
+      "name": "gemma-4-31b",
+      "provider": "openrouter",
+      "model": "google/gemma-4-31b-it",
+      "api_key": "OPENROUTER_API_KEY",
+      "max_tokens": 16384,
+      "concurrency": 6
+    },
+    {
+      "name": "glm-5.3-flash",
+      "provider": "openrouter",
+      "model": "z-ai/glm-5.3-flash",
+      "api_key": "OPENROUTER_API_KEY",
+      "max_tokens": 16384,
+      "concurrency": 6
+    },
+    {
+      "name": "inkling-small",
+      "provider": "openrouter",
+      "model": "thinkingmachines/inkling-small",
+      "api_key": "OPENROUTER_API_KEY",
+      "max_tokens": 16384,
+      "concurrency": 6
+    },
+    {
+      "name": "kimi-k3",
+      "provider": "openrouter",
+      "model": "moonshotai/kimi-k3",
+      "api_key": "OPENROUTER_API_KEY",
+      "max_tokens": 16384,
+      "concurrency": 6
+    },
+    {
+      "name": "deepseek-v4-pro",
+      "provider": "openrouter",
+      "model": "deepseek/deepseek-v4-pro-0813",
+      "api_key": "OPENROUTER_API_KEY",
+      "max_tokens": 16384,
+      "concurrency": 6
+    },
+    {
+      "name": "qwen3.8-max",
+      "provider": "openrouter",
+      "model": "qwen/qwen3.8-max-0902",
+      "api_key": "OPENROUTER_API_KEY",
+      "max_tokens": 16384,
+      "concurrency": 6
+    }
+  ]
+}

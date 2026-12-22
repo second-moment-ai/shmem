@@ -21,7 +21,7 @@ func TestAnswerQuestion_OutputBudgetExhaustedIsScoredEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer, _, err := answerQuestion("What did I buy?", nil, qaLLM, "single-session-user", "2026/01/01")
+	answer, _, err := answerQuestion("What did I buy?", nil, qaLLM, "2026/01/01")
 	if err != nil {
 		t.Fatalf("want a scored empty answer, got error %v", err)
 	}

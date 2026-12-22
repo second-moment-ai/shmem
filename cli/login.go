@@ -83,6 +83,7 @@ type loginOptions struct {
 	Server, Token string
 	SwitchAccount bool
 	SwitchServer  bool
+	FollowServer  bool
 	NoBrowser     bool
 	Verbose       bool
 	// Sync and SyncProjects answer which of this machine's projects
@@ -133,6 +134,11 @@ Signing in as a different account than the one this machine syncs as
 does the same on one server; --switch-account signs in again and
 answers yes. Either way, a first sync with that account follows.
 
+A server whose operator runs several may send login on to the one your
+account lives on. Within the same site (memory.example.com to
+eu.example.com) login goes there; to a different site it asks first,
+and --follow-server answers yes.
+
 Where no browser can reach this machine (over SSH, or on Linux with no
 display), and with --no-browser, shmem prints the sign-in link to open
 in a browser on any computer, then asks for the code the server's sign-in
@@ -164,6 +170,7 @@ page shows.`,
 	cmd.Flags().StringVar(&o.Token, "token", "", "Use a token from the server's operator instead of signing in (- reads it from stdin)")
 	cmd.Flags().BoolVar(&o.SwitchAccount, "switch-account", false, "Sign in again, and switch this machine to the account you sign in as without asking")
 	cmd.Flags().BoolVar(&o.SwitchServer, "switch-server", false, "Move this machine to the server you sign in to without asking")
+	cmd.Flags().BoolVar(&o.FollowServer, "follow-server", false, "Go where the server says your account lives, even on a different site, without asking")
 	cmd.Flags().BoolVar(&o.NoBrowser, "no-browser", false, "Don't open a browser: print the link, and paste back the code it shows")
 	cmd.Flags().StringVar(&o.Sync, "sync", syncAsk, "On a first sync, which of this machine's projects sync: ask, all, or none")
 	cmd.Flags().StringArrayVar(&o.SyncProjects, "sync-project", nil, "On a first sync, sync this project; the others stay on this machine (repeatable)")
@@ -186,7 +193,10 @@ func runLogin(ctx context.Context, o loginOptions) error {
 			return nil
 		}
 	}
-	if t.SwitchingServers() && !o.SwitchServer {
+	// A token is for the server named. A browser sign-in may be sent
+	// on by the server's account service, so it asks once it knows
+	// where it ends up (browserLogin).
+	if o.Token != "" && t.SwitchingServers() && !o.SwitchServer {
 		if err := ask(ctx, t.ServerSwitchQuestion()); err != nil {
 			return err
 		}
@@ -195,14 +205,8 @@ func runLogin(ctx context.Context, o loginOptions) error {
 	next := remotes.Remote{Name: t.Name, URL: t.Server, Token: o.Token}
 	var plan *login.Plan
 	if o.Token == "" {
-		plan, err = login.Discover(ctx, nil, t.Server)
-		if errors.Is(err, login.ErrNoSignIn) {
-			return loginflow.NoSignInError(t.Server)
-		}
-		if err != nil {
-			return err
-		}
-		g, err := signIn(ctx, plan, o)
+		var g *login.Grant
+		plan, g, err = browserLogin(ctx, t, o)
 		if err != nil {
 			return err
 		}
@@ -236,6 +240,62 @@ func runLogin(ctx context.Context, o loginOptions) error {
 	return nil
 }
 
+// browserLogin signs in through the browser to t's server, or, when
+// that server names an account service, to the server the service says
+// the account lives on. It returns that server's plan and a grant for
+// it.
+func browserLogin(ctx context.Context, t *loginflow.Target, o loginOptions) (*login.Plan, *login.Grant, error) {
+	// asked is the account service the person has agreed to, or that
+	// needed no agreement; agreed is the server they agreed to move
+	// syncing to.
+	for again, asked, agreed := false, "", ""; ; again = true {
+		plan, err := login.Discover(ctx, nil, t.Server)
+		if errors.Is(err, login.ErrNoSignIn) {
+			return nil, nil, loginflow.NoSignInError(t.Server)
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if q := loginflow.AccountServiceQuestion(plan); q != nil && !o.FollowServer && plan.AccountService != asked {
+			if err := ask(ctx, q); err != nil {
+				return nil, nil, err
+			}
+		}
+		asked = plan.AccountService
+		if plan.AccountService == "" {
+			// Signing in here is where this machine ends up.
+			if t.SwitchingServers() && !o.SwitchServer && !loginflow.SameServer(t.Server, agreed) {
+				if err := ask(ctx, t.ServerSwitchQuestion()); err != nil {
+					return nil, nil, err
+				}
+			}
+			g, err := signIn(ctx, plan, o)
+			return plan, g, err
+		}
+		g, err := signIn(ctx, plan, o)
+		if err != nil {
+			return nil, nil, err
+		}
+		dest, g, err := loginflow.Follow(ctx, t, plan, g, loginflow.FollowOptions{
+			Follow:       o.FollowServer,
+			SwitchServer: o.SwitchServer,
+			Agreed:       agreed,
+			Ask:          func(q *loginflow.Question) error { return ask(ctx, q) },
+		}, os.Stderr)
+		// The account's server signs in with its own client: sign in
+		// once more, naming it. Going there is already agreed to.
+		var other *loginflow.OtherClientError
+		if errors.As(err, &other) && !again {
+			fmt.Printf("\nYour account lives on %s, which needs its own sign-in.\n", login.HostOf(other.Server))
+			moved := *t
+			moved.Server, agreed = other.Server, other.Server
+			t = &moved
+			continue
+		}
+		return dest, g, err
+	}
+}
+
 // ask puts a question to the person, and is nil on a yes. A no is an
 // error saying nothing changed; with no terminal to ask on, the error
 // also says what was at stake and which flag answers yes.
@@ -257,7 +317,7 @@ func signIn(ctx context.Context, plan *login.Plan, o loginOptions) (*login.Grant
 	if !browserless {
 		browserless, why = loginBrowserless()
 	}
-	a, err := plan.Start(ctx, nil, login.Options{Browserless: browserless})
+	a, err := plan.Start(ctx, nil, login.Options{Browserless: browserless, Resource: plan.AccountService})
 	if errors.Is(err, login.ErrNoCodePage) {
 		return nil, loginflow.NoCodePageError(plan)
 	}
