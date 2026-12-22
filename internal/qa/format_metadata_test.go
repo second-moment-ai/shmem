@@ -214,7 +214,7 @@ func TestConstantMeta_SingleFactHoistsNothing(t *testing.T) {
 
 func TestBuildPrompt_HasIrrelevantRetrievalFallback(t *testing.T) {
 	prompt := BuildPrompt("write a function that reverses a string", "unrelated context",
-		QuestionDefault, "2024/01/15", false)
+		"2024/01/15", false)
 
 	// The observed failure was the model refusing on the grounds that the
 	// context was unrelated, quoting the prompt back at the user.

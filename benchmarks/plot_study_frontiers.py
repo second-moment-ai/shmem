@@ -213,7 +213,7 @@ def main():
     if not models:
         sys.exit("no model results found under %s" % RESULTS)
     n = len(models)
-    sub = "500 questions · 50 max facts · Claude Sonnet 5 judge · %d models" % n
+    sub = "oracle corpus · 500 questions · Claude Sonnet 5 judge · %d models" % n
 
     render(models, "cost", "Input cost ($/M tokens)",
            "LongMemEval: accuracy vs cost\n" + sub,
@@ -226,7 +226,7 @@ def main():
     # on an axis scaled for 70s.
     lat_ticks = [2, 3, 5, 10, 20, 30, 50, 80]
     timed = [m for m in models if m["latency"] is not None]
-    sub = "500 questions · 50 max facts · Claude Sonnet 5 judge · %d models" % len(timed)
+    sub = "oracle corpus · 500 questions · Claude Sonnet 5 judge · %d models" % len(timed)
     render(timed, "latency", "Average QA latency (s, log scale)",
            "LongMemEval: accuracy vs average latency\n" + sub,
            "efficient_frontier", logx=True, xticks=lat_ticks)
@@ -249,7 +249,7 @@ def main():
         })
     if s_models:
         s_out = os.path.join(SCRIPT_DIR, LME_S_DIR)
-        s_sub = ("LongMemEval-S · 500 questions · per-type budgets · "
+        s_sub = ("LongMemEval-S · 500 questions · pipeline retrieval · "
                  "Claude Sonnet 5 judge · %d models")
         render(s_models, "cost", "Input cost ($/M tokens)",
                "Long haystack: accuracy vs cost\n" + s_sub % len(s_models),

@@ -294,7 +294,7 @@ otherwise fails with setup instructions.`,
 			// Distinguish "user typed --max-facts" from "user left the
 			// default". The cobra default is 150, so the value alone
 			// can't tell them apart — and without the distinction the
-			// shape budget silently replaces a number the user chose.
+			// default budget silently replaces a number the user chose.
 			askOpts := []qa.AskOptions{{
 				MaxFactsExplicit: cmd.Flags().Changed("max-facts"),
 				Asker:            []string{scope.CallerUser, scope.Account},

@@ -158,28 +158,22 @@ func TestSizeLimitScaleBudget(t *testing.T) {
 	}
 }
 
-// The size limit scales the shape-derived budget only. An explicit
-// caller value and the operator override are used exactly as given.
-func TestRouteMaxFacts_SizeLimitScalesShapeBudgetOnly(t *testing.T) {
+// The size limit scales the default budget only. An explicit caller value
+// and the operator override are used exactly as given.
+func TestRouteMaxFacts_SizeLimitScalesDefaultBudgetOnly(t *testing.T) {
 	p := &Pipeline{}
 	sl := &defaultSizeLimit
-	for qt, want := range map[QuestionType]int{
-		QuestionDefault:         2 * maxFactsSynthesis,
-		QuestionTemporal:        2 * maxFactsTemporal,
-		QuestionKnowledgeUpdate: 2 * maxFactsPoint,
-	} {
-		if got := p.routeMaxFacts(qt, 50, false, sl); got != want {
-			t.Errorf("%v: shape budget = %d, want %d", qt, got, want)
-		}
+	if got := p.routeMaxFacts(50, false, sl); got != 2*maxFactsBase {
+		t.Errorf("default budget = %d, want %d", got, 2*maxFactsBase)
 	}
-	if got := p.routeMaxFacts(QuestionDefault, 50, true, sl); got != 50 {
+	if got := p.routeMaxFacts(50, true, sl); got != 50 {
 		t.Errorf("explicit 50 became %d", got)
 	}
-	if got := p.routeMaxFacts(QuestionDefault, 0, true, sl); got != 2*maxFactsSynthesis {
-		t.Errorf("explicit 0 should fall back to the scaled shape budget, got %d", got)
+	if got := p.routeMaxFacts(0, true, sl); got != 2*maxFactsBase {
+		t.Errorf("explicit 0 should fall back to the scaled default budget, got %d", got)
 	}
 	t.Setenv(envMaxFactsOverride, "9")
-	if got := p.routeMaxFacts(QuestionDefault, 50, false, sl); got != 9 {
+	if got := p.routeMaxFacts(50, false, sl); got != 9 {
 		t.Errorf("operator override should not be scaled, got %d", got)
 	}
 }

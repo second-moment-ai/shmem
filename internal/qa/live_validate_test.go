@@ -46,8 +46,8 @@ func TestLiveDemoDownweight(t *testing.T) {
 		}
 	}
 
-	budget := budgetForQuestionType(qt) // item 2: synthesis-shaped budget
-	t.Logf("question-type budget = %d", budget)
+	budget := maxFactsBase
+	t.Logf("budget = %d", budget)
 
 	// OLD regime: verdict clamped synthesis to 8, no down-weighting.
 	base, err := mdb.Recall(q, 8, 0)
@@ -56,8 +56,8 @@ func TestLiveDemoDownweight(t *testing.T) {
 	}
 	show(fmt.Sprintf("OLD (cap=8, no down-weight): %q", q), base)
 
-	// NEW regime: question-type budget + read-time down-weighting.
-	dw := buildDownweight(qt)
+	// NEW regime: default budget + read-time down-weighting.
+	dw := buildDownweight()
 	if dw == nil {
 		t.Fatal("down-weighter disabled")
 	}

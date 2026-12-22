@@ -72,6 +72,11 @@ type Plan struct {
 	AccessNote   string // who may sign in, and how to get access
 	ConnectorURL string // the Claude app connector address for this server
 	CallbackPage string // the server's sign-in callback page (oidcauth.CallbackPath)
+
+	// AccountService is the service the server says knows which server
+	// each account lives on (CheckSent passed); empty when it names
+	// none, and sign-in is to this server.
+	AccountService string
 }
 
 // Host is how output names the server: its display name, else its host.
@@ -272,9 +277,15 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 	clientID, logoutURL := origin+oidcauth.ClientMetadataPath, ""
 	var display Plan
 	var cli oidcauth.CLIConfig
-	// It is optional, so failing to read it (a server error, a timeout)
-	// falls back to the standard client rather than failing sign-in.
-	if ok, err := getJSON(ctx, hc, origin+oidcauth.CLIConfigPath, &cli); err == nil && ok {
+	// A server may have none (404, or its auth wall). One that can't be
+	// read (a server error, a timeout) fails sign-in: it may name an
+	// account service, and signing in here instead would put the
+	// account on the wrong server.
+	ok, err := getJSON(ctx, hc, origin+oidcauth.CLIConfigPath, &cli)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s's sign-in config: %w. Try again in a moment", HostOf(origin), err)
+	}
+	if ok {
 		if cli.ClientID != "" {
 			clientID = cli.ClientID
 		}
@@ -295,6 +306,14 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 			if co, err := Origin(cb); err == nil && co == origin {
 				display.CallbackPage = cb
 			}
+		}
+		if as := strings.TrimSpace(cli.AccountService); as != "" {
+			// Named but unusable is an error, not a sign-in here: the
+			// operator means accounts to be looked up.
+			if err := CheckSent(origin, as); err != nil {
+				return nil, fmt.Errorf("%s names an account service this machine won't use: %w", HostOf(origin), err)
+			}
+			display.AccountService = as
 		}
 	}
 
@@ -322,6 +341,8 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 		AccessNote:   display.AccessNote,
 		ConnectorURL: display.ConnectorURL,
 		CallbackPage: display.CallbackPage,
+
+		AccountService: display.AccountService,
 	}, nil
 }
 

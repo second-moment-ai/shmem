@@ -283,12 +283,10 @@ func TestDiscover_CLIConfigUnavailable(t *testing.T) {
 	}))
 	defer srv.Close()
 	base = srv.URL
-	p, err := Discover(context.Background(), nil, base+"/mcp")
-	if err != nil {
-		t.Fatalf("Discover with a failing /auth/cli: %v", err)
-	}
-	if p.ClientID != base+"/oauth/shmem-cli.json" || p.LogoutURL != "" {
-		t.Errorf("plan = %+v; want the standard client", p)
+	// The document may name an account service, so one that can't be
+	// read stops sign-in rather than signing in to this server.
+	if p, err := Discover(context.Background(), nil, base+"/mcp"); err == nil || !strings.Contains(err.Error(), "sign-in config") {
+		t.Fatalf("Discover with a failing /auth/cli = %+v, %v; want an error", p, err)
 	}
 }
 

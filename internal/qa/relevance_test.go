@@ -32,33 +32,24 @@ func TestBuildDownweight(t *testing.T) {
 	tool := types.Fact{Source: types.SourceTool, Content: "[Bash] ls -la"}
 	echo := types.Fact{Source: types.SourceLLM, Content: "Based on our conversation history, ..."}
 
-	// Synthesis-leaning (default): tools demoted, echoes strongly demoted.
-	dw := buildDownweight(QuestionDefault)
+	// Tools demoted, echoes strongly demoted, for every question.
+	dw := buildDownweight()
 	if dw == nil {
 		t.Fatal("downweight should be enabled by default")
 	}
 	if w := dw(sub); w != 1.0 {
 		t.Errorf("substantive weight = %v, want 1.0", w)
 	}
-	if w := dw(tool); w >= 1.0 {
-		t.Errorf("tool weight for default = %v, want <1", w)
+	if w := dw(tool); w != 0.25 {
+		t.Errorf("tool weight = %v, want 0.25", w)
 	}
-	if w := dw(echo); w > 0.2 {
-		t.Errorf("self-answer weight = %v, want strongly demoted", w)
-	}
-
-	// Temporal: tools stay neutral (recent activity may matter).
-	dwT := buildDownweight(QuestionTemporal)
-	if w := dwT(tool); w != 1.0 {
-		t.Errorf("tool weight for temporal = %v, want 1.0 (neutral)", w)
-	}
-	if w := dwT(echo); w > 0.2 {
-		t.Errorf("self-answer weight for temporal = %v, want demoted regardless", w)
+	if w := dw(echo); w != 0.1 {
+		t.Errorf("self-answer weight = %v, want 0.1", w)
 	}
 
 	// Kill switch.
 	t.Setenv("SHMEM_QA_DOWNWEIGHT", "off")
-	if dw := buildDownweight(QuestionDefault); dw != nil {
+	if dw := buildDownweight(); dw != nil {
 		t.Error("kill switch should return nil downweighter")
 	}
 }
