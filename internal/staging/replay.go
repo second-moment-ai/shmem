@@ -4,9 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"runtime"
 	"sync"
 	"time"
 
@@ -79,8 +76,6 @@ func (r ReplayState) Pending() []int {
 	return out
 }
 
-func replayPath(root string) string { return filepath.Join(root, "staging-replay.json") }
-
 // Replay returns the active replay, or nil.
 func Replay(root string) *ReplayState {
 	replayMu.Lock()
@@ -90,8 +85,8 @@ func Replay(root string) *ReplayState {
 
 // readReplay is Replay for a caller holding replayMu.
 func readReplay(root string) *ReplayState {
-	data, err := os.ReadFile(replayPath(root))
-	if err != nil {
+	data, ok, err := readState(root, replayState)
+	if err != nil || !ok {
 		return nil
 	}
 	var r ReplayState
@@ -101,52 +96,15 @@ func readReplay(root string) *ReplayState {
 	return &r
 }
 
-// saveReplay replaces the replay file whole, by rename, so a reader in
-// another process sees the old state or the new and never a file half
-// written, which reads as no replay at all.
+// saveReplay replaces the replay record whole: a reader in another
+// process sees the old state or the new.
 func saveReplay(root string, r ReplayState) error {
 	data, _ := json.Marshal(r)
-	path := replayPath(root)
-	tmp, err := os.CreateTemp(root, filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	_, err = tmp.Write(data)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = whileShared(func() error { return renameReplay(tmp.Name(), path) })
-	}
-	if err != nil {
-		os.Remove(tmp.Name())
-	}
-	return err
+	return writeReplay(root, replayState, data)
 }
 
-// renameReplay is os.Rename, for tests to fail.
-var renameReplay = os.Rename
-
-// On Windows a file another process has open can be neither replaced nor
-// removed, and share_status in another process opens the replay file to
-// read it. That read is over in a moment, so whileShared tries op again
-// for up to replayShareWait before giving up.
-const (
-	replayShareWait  = 500 * time.Millisecond
-	replaySharePause = 10 * time.Millisecond
-)
-
-func whileShared(op func() error) error {
-	err := op()
-	if runtime.GOOS != "windows" {
-		return err
-	}
-	for waited := time.Duration(0); err != nil && waited < replayShareWait; waited += replaySharePause {
-		time.Sleep(replaySharePause)
-		err = op()
-	}
-	return err
-}
+// writeReplay is writeState, for tests to fail.
+var writeReplay = writeState
 
 // replayMu orders access to the replay file in this process: segments
 // saving progress side by side, a new replay replacing one in flight,
@@ -236,7 +194,7 @@ func splitTimes(stamps []time.Time, from, until time.Time, parts int) []ReplaySe
 func StopReplay(root string) {
 	replayMu.Lock()
 	defer replayMu.Unlock()
-	os.Remove(replayPath(root))
+	_ = deleteState(root, replayState)
 }
 
 // ScanReplaySegment evaluates the next window of segment seg of the
@@ -383,12 +341,7 @@ func advanceSegment(root string, r ReplayState, seg int, through time.Time, read
 	}
 	var err error
 	if len(cur.Pending()) == 0 {
-		err = whileShared(func() error {
-			if err := os.Remove(replayPath(root)); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			return nil
-		})
+		err = deleteState(root, replayState)
 	} else {
 		err = saveReplay(root, *cur)
 	}

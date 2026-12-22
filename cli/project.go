@@ -379,6 +379,8 @@ If a legacy directory exists at ~/.shmem/projects/OLD/, it's renamed to
 					if err := os.Rename(oldPath, newPath); err != nil {
 						fmt.Fprintf(os.Stderr, "warning: renamed %d facts but failed to rename %s → %s: %v\n",
 							rows, oldPath, newPath, err)
+					} else if err := permissions.MoveProjectPermissions(oldPath, newPath); err != nil {
+						fmt.Fprintf(os.Stderr, "warning: renamed %d facts but its grants stayed under the old name: %v\n", rows, err)
 					}
 				}
 			}

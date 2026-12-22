@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 
 	"github.com/second-moment-ai/shmem/internal/projects"
@@ -59,12 +58,12 @@ func ParseRules(content []byte) (RulesConfig, error) {
 
 // ReadRules returns the rules file under root as a document.
 func ReadRules(root string) (RulesDoc, error) {
-	data, err := os.ReadFile(RulesPath(root))
-	if os.IsNotExist(err) {
-		return RulesDoc{Content: DefaultRulesTemplate}, nil
-	}
+	data, ok, err := readState(root, rulesState)
 	if err != nil {
 		return RulesDoc{}, err
+	}
+	if !ok {
+		return RulesDoc{Content: DefaultRulesTemplate}, nil
 	}
 	return RulesDoc{
 		Content:    string(data),
@@ -90,28 +89,7 @@ func WriteRules(root, content, version string) (string, error) {
 	if cur.Version != version {
 		return "", ErrRulesConflict
 	}
-	if err := os.MkdirAll(root, 0700); err != nil {
-		return "", err
-	}
-	tmp, err := os.CreateTemp(root, ".share-rules-*.yml")
-	if err != nil {
-		return "", err
-	}
-	if _, err := tmp.WriteString(content); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return "", err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmp.Name())
-		return "", err
-	}
-	if err := os.Chmod(tmp.Name(), 0600); err != nil {
-		os.Remove(tmp.Name())
-		return "", err
-	}
-	if err := os.Rename(tmp.Name(), RulesPath(root)); err != nil {
-		os.Remove(tmp.Name())
+	if err := writeState(root, rulesState, []byte(content)); err != nil {
 		return "", err
 	}
 	return RulesVersion([]byte(content)), nil

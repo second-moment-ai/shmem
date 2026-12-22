@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -97,7 +96,7 @@ type accountSharing struct {
 	Enabled bool      `json:"enabled"`
 	Changed time.Time `json:"changed"`
 	// Previous is the setting this one replaced, nil when the account
-	// had none, so the file alone says what it was before.
+	// had none, so the record alone says what it was before.
 	Previous        *bool     `json:"previous,omitempty"`
 	PreviousChanged time.Time `json:"previous_changed,omitzero"`
 }
@@ -117,8 +116,8 @@ func AccountSharingEnabled(root string) bool {
 // parsed counts as set and off, so nothing takes it for unset and
 // overwrites an opt-out.
 func AccountSharing(root string) (enabled, set bool) {
-	data, err := os.ReadFile(accountSharingPath(root))
-	if errors.Is(err, fs.ErrNotExist) {
+	data, ok, err := readState(root, sharingState)
+	if err == nil && !ok {
 		return accountSharingDefault(), false
 	}
 	if err != nil {
@@ -157,22 +156,15 @@ func accountSharingDefault() bool {
 
 // SetAccountSharing records an account's sharing setting in its root.
 func SetAccountSharing(root string, enabled bool) error {
-	if err := os.MkdirAll(root, 0700); err != nil {
-		return err
-	}
 	next := accountSharing{Enabled: enabled, Changed: time.Now().UTC()}
-	if data, err := os.ReadFile(accountSharingPath(root)); err == nil {
+	if data, ok, err := readState(root, sharingState); err == nil && ok {
 		var prev accountSharing
 		if json.Unmarshal(data, &prev) == nil {
 			next.Previous, next.PreviousChanged = &prev.Enabled, prev.Changed
 		}
 	}
 	data, _ := json.Marshal(next)
-	tmp := accountSharingPath(root) + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, accountSharingPath(root))
+	return writeState(root, sharingState, data)
 }
 
 // InCooldown reports whether the last scan of the workspace at root is

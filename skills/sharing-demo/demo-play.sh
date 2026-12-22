@@ -111,7 +111,9 @@ rm -f "$DEMO/dan-root/.shmemignore"   # keep later captures unfiltered
 
 banner "6 · Auto-share — a per-rule dial" "Flip one rule to mode: share. Shares to its target without review — loudly, revocably."
 type_line 'dan$' 'shmem share rules --edit   # gotchas → mode: share'
-cat > "$DEMO/dan-root/share-rules.yml" <<'RULES'
+# The rules are not a file to overwrite: the edit goes through the
+# command, with the new rules standing in for the editor.
+cat > "$DEMO/rules-auto-share.yml" <<'RULES'
 settings:
   status-window: 7d
   default-target: team-memories
@@ -129,7 +131,8 @@ never:
   - title: credentials
     criteria: secrets, tokens, API keys, passwords
 RULES
-sed -e 's/^/  /' "$DEMO/dan-root/share-rules.yml"
+SHMEM_EDITOR="cp $DEMO/rules-auto-share.yml" "$D" share rules --edit >/dev/null
+sed -e 's/^/  /' "$DEMO/rules-auto-share.yml"
 pause "$MED"
 caption "a new session happens: dan root-causes a flaky test (captured by hooks)…"
 SHMEM_DEFAULT_PROJECT=shmem-perf "$D" add --source user "the TestConcurrentWrite flake is back on CI, third time this week — root-cause it" >/dev/null

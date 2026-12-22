@@ -20,6 +20,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/second-moment-ai/shmem/internal/accountdb"
+	"github.com/second-moment-ai/shmem/internal/permissions"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -133,10 +135,13 @@ func GetUnifiedDBPath() string {
 	return filepath.Join(GetShmemRoot(), "db")
 }
 
-// getRegistryPath returns the projects registry file path.
-func getRegistryPath() string {
-	return filepath.Join(GetShmemRoot(), "projects.json")
-}
+// RegistryState and LocalOnlyState name the account state this package
+// keeps: rows of the account database's state table, under the names
+// their files had in older releases (see accountdb.ReadState).
+const (
+	RegistryState  = "projects.json"
+	LocalOnlyState = localOnlyFile
+)
 
 // ValidateProjectName validates a project name.
 func ValidateProjectName(name string) error {
@@ -318,16 +323,20 @@ func DeleteProject(name string) error {
 		return fmt.Errorf("refusing to delete symlink project %q", name)
 	}
 
+	// The grants first: a directory that is gone while its grants remain
+	// would share a later project of the same name.
+	if err := permissions.DropProjectPermissions(path); err != nil {
+		return err
+	}
 	if err := os.RemoveAll(path); err != nil {
 		return fmt.Errorf("remove project dir: %w", err)
 	}
 
 	// Clean up registry
-	reg := loadRegistry()
-	delete(reg.Projects, name)
-	saveRegistry(reg)
-
-	return nil
+	return changeRegistry(func(reg *registry) error {
+		delete(reg.Projects, name)
+		return nil
+	})
 }
 
 // GetProjectInfo returns detailed info about a project.
@@ -702,38 +711,64 @@ type registryMeta struct {
 	Private     bool   `json:"private,omitempty"`
 }
 
+// loadRegistry reads the registry for a reader: one that cannot be read
+// is empty.
 func loadRegistry() registry {
-	path := getRegistryPath()
-	data, err := os.ReadFile(path)
+	reg, _ := readRegistry()
+	return reg
+}
+
+// readRegistry reads the registry and says when it could not be read,
+// for a caller about to change it: saving a change made to an empty
+// stand-in would drop every other project's entry.
+func readRegistry() (registry, error) {
+	empty := registry{Version: "1.0.0", Projects: make(map[string]registryMeta)}
+	data, ok, err := accountdb.ReadState(LocationOf(GetShmemRoot()), RegistryState)
 	if err != nil {
-		return registry{Version: "1.0.0", Projects: make(map[string]registryMeta)}
+		return empty, fmt.Errorf("read the project registry: %w", err)
+	}
+	if !ok {
+		return empty, nil
 	}
 	var reg registry
 	if err := json.Unmarshal(data, &reg); err != nil {
-		return registry{Version: "1.0.0", Projects: make(map[string]registryMeta)}
+		return empty, nil
 	}
 	if reg.Projects == nil {
 		reg.Projects = make(map[string]registryMeta)
 	}
-	return reg
+	return reg, nil
 }
 
-func saveRegistry(reg registry) {
-	path := getRegistryPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return
+// changeRegistry applies fn to the registry and saves it. A registry
+// that cannot be read is left as it is.
+func changeRegistry(fn func(*registry) error) error {
+	reg, err := readRegistry()
+	if err != nil {
+		return err
 	}
+	if err := fn(&reg); err != nil {
+		return err
+	}
+	return saveRegistry(reg)
+}
+
+func saveRegistry(reg registry) error {
 	data, err := json.MarshalIndent(reg, "", "  ")
 	if err != nil {
-		return
+		return err
 	}
-	_ = os.WriteFile(path, data, 0600)
+	if err := accountdb.WriteState(LocationOf(GetShmemRoot()), RegistryState, data); err != nil {
+		return fmt.Errorf("save the project registry: %w", err)
+	}
+	return nil
 }
 
 func updateRegistry(name string, meta registryMeta) {
-	reg := loadRegistry()
-	reg.Projects[name] = meta
-	saveRegistry(reg)
+	_ = changeRegistry(func(reg *registry) error {
+		reg.Projects[name] = meta
+		return nil
+	})
 }
 
 // IsProjectPrivate reports whether the named project has the private flag set.
@@ -747,8 +782,21 @@ func IsProjectPrivate(name string) bool {
 }
 
 // PrivateProjectNames returns the names of all private-flagged projects.
+// Callers keep these projects' memory out of other projects' results, so
+// when the registry cannot be read it names every project there is: none
+// can then be told from a private one.
 func PrivateProjectNames() []string {
-	reg := loadRegistry()
+	reg, err := readRegistry()
+	if err != nil {
+		dirs, _ := os.ReadDir(filepath.Join(GetShmemRoot(), "projects"))
+		var names []string
+		for _, d := range dirs {
+			if d.IsDir() {
+				names = append(names, d.Name())
+			}
+		}
+		return names
+	}
 	var names []string
 	for name, meta := range reg.Projects {
 		if meta.Private {
@@ -761,15 +809,15 @@ func PrivateProjectNames() []string {
 // SetProjectPrivate sets or clears the private flag for a project.
 // Returns ErrNotFound if the project doesn't exist in the registry.
 func SetProjectPrivate(name string, private bool) error {
-	reg := loadRegistry()
-	meta, ok := reg.Projects[name]
-	if !ok {
-		return fmt.Errorf("%w: %q", ErrNotFound, name)
-	}
-	meta.Private = private
-	reg.Projects[name] = meta
-	saveRegistry(reg)
-	return nil
+	return changeRegistry(func(reg *registry) error {
+		meta, ok := reg.Projects[name]
+		if !ok {
+			return fmt.Errorf("%w: %q", ErrNotFound, name)
+		}
+		meta.Private = private
+		reg.Projects[name] = meta
+		return nil
+	})
 }
 
 // --- File/dir helpers ---

@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"github.com/second-moment-ai/shmem/internal/accountdb"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -702,11 +701,9 @@ type refreshState struct {
 	UnreadableRun int `json:"unreadable_run,omitempty"`
 }
 
-func statePath(root string) string { return filepath.Join(root, "staging-state.json") }
-
 func loadScanState(root string) refreshState {
 	var st refreshState
-	if data, err := os.ReadFile(statePath(root)); err == nil {
+	if data, ok, err := readState(root, scanState); err == nil && ok {
 		_ = json.Unmarshal(data, &st)
 	}
 	return st
@@ -720,7 +717,7 @@ func saveScanState(root string, st refreshState) error {
 	}
 	st.LastEval = st.LastEval.UTC()
 	data, _ := json.Marshal(st)
-	return os.WriteFile(statePath(root), data, 0600)
+	return writeState(root, scanState, data)
 }
 
 // recordUnreadable adds n facts to the scan's skip record, as the
