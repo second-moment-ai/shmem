@@ -230,6 +230,19 @@ tree. Each stage has its own setting
 `SHMEM_QA_FOLD_REPEATS`; see
 [Environment](environment.md)), and `off` turns it off.
 
+Two further stages call a model, so they are **off by default** and need
+nothing until `SHMEM_QA_MODEL_RANKING=on` turns them on with an Anthropic
+API key. Query expansion has Claude Haiku 5.5 rewrite the question into a
+few short search queries and fuses their recall with the question's; the
+model reranker has Haiku grade the top 300 facts for the question after
+the light reranker and lifts the useful ones. In the same study the
+reranker added 3.8 points of essential-fact recall (95% interval +2.9 to
++4.8) at about $0.009 and 8.6 seconds per question (median, measured with
+several questions in flight), and query expansion 1.7 points at about
+1.2 seconds. Both stages' calls share one time limit, `SHMEM_QA_MODEL_RANKING_TIMEOUT`
+(15 seconds); a call that fails, stops early, or runs past it is skipped,
+and the answer comes from the model-free ranking.
+
 The reranker and the links read a **ranking index** kept in side tables of
 the store: each fact's identifiers (`fact_idents`), and how many facts
 each word appears in (`term_df`), so no question has to scan the store.
