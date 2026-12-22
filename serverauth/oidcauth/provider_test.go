@@ -280,8 +280,8 @@ func TestCLIConfig_Display(t *testing.T) {
 	}
 }
 
-// The account service is published as configured, and a server whose
-// setting can't be published refuses to start rather than dropping it.
+// The account service is published as configured, and a setting that
+// can't be published is refused rather than dropped.
 func TestCLIConfig_AccountService(t *testing.T) {
 	idp := oidctest.New(t)
 	start := func(raw string) (*Verifier, error) {

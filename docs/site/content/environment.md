@@ -93,7 +93,7 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_OAUTH_ALLOWED_DOMAINS` | Comma-separated email domains allowed to sign in over OIDC; unset or `*` allows any verified email the issuer vouches for | — |
 | `SHMEM_AUTH_DISPLAY_NAME` | The server's name as `shmem login` and the sign-in code page show it | the server's host |
 | `SHMEM_AUTH_CONNECTOR_URL` | The Claude app connector address for this server's accounts, which `shmem login` offers after signing in | — |
-| `SHMEM_AUTH_ACCOUNT_SERVICE` | For an operator who runs several servers: the `https` URL of the service that knows which server each account lives on. The server publishes it in `/auth/cli` as `account_service`; `shmem login` does not follow it yet. A value that isn't a plain `https` URL (`http` only on a loopback host) stops the server from starting | — |
+| `SHMEM_AUTH_ACCOUNT_SERVICE` | For an operator who runs several servers: the `https` URL of the service that knows which server each account lives on. The server publishes it in `/auth/cli` as `account_service`; `shmem login` does not follow it yet. A value that isn't a plain `https` URL (`http` only on a loopback host) turns OIDC sign-in off, as any invalid OIDC setting does: the server logs why and `/ready` answers 503 | — |
 | `SHMEM_AUTH_CALLBACK_REGISTERED` | `1` when the provider's own CLI client lists `/auth/callback` as a redirect URI, so browserless sign-in can use the code page; without it (or the metadata document), a machine no browser can reach can't sign in. Not needed with the client metadata document, which lists it | off |
 
 ## Incognito mode

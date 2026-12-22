@@ -184,7 +184,7 @@ func (c Config) validate() error {
 	}
 	if c.AccountService != "" && !isAccountService(c.AccountService) {
 		// Dropping it would send clients here when the operator meant
-		// them to ask the account service, so refuse to start.
+		// them to ask the account service, so refuse the config.
 		return fmt.Errorf("oidc: SHMEM_AUTH_ACCOUNT_SERVICE must be an https URL with no credentials, query or fragment (http only for a loopback host)")
 	}
 	return nil
