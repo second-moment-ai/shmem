@@ -38,7 +38,7 @@ shmem is an external memory system for LLMs with multi-index retrieval. Single-b
 - **KeywordIndex**: Keyword retrieval over a persisted SQLite FTS5 index (BM25 ranking, porter stemming), maintained at write time by triggers — no rebuild-from-scan on load.
 - **TemporalIndex**: Time-sorted index for recency queries and context expansion (grep -C style).
 - **EmbeddingIndex**: Dense-vector similarity via a pluggable embedder, on by default with in-process POTION `potion-retrieval-32M` (`SHMEM_EMBED_MODEL` overrides; `off` disables; off under `go test` unless a test sets it). Vectors are persisted in SQLite and embedded incrementally (no re-embed on reload), at most `db.RecallEmbedBudget` per recall; `shmem admin embed` backfills. A missing model is fetched out of band and never blocks a read or write.
-- **QAPipeline**: Grounded QA over MemoryDB — classifies questions, retrieves facts, ranks them again without a model (`internal/qa/ranking.go`: recency prior, light reranker, repeat folding, identifier links with same-session links (on) and parent links (off), each with an `off` setting; the reranker and links read the store's ranking index, `internal/store/ranking.go`), formats context, generates answers via LLM.
+- **QAPipeline**: Grounded QA over MemoryDB — retrieves facts (plus the asker's own facts for a question about the asker), ranks them again without a model (`internal/qa/ranking.go`: recency prior, light reranker, repeat folding, identifier links with same-session links (on) and parent links (off), each with an `off` setting; the reranker and links read the store's ranking index, `internal/store/ranking.go`), formats context, generates answers via LLM.
 
 ## Development Workflow
 
@@ -215,7 +215,7 @@ internal/
   index/                 # TemporalIndex, EmbeddingIndex
   db/                    # MemoryDB: multi-index coordinator (FTS5-backed keyword)
   llm/                   # LLM interface + providers: Ollama, Anthropic, OpenAI, Gemini, OpenRouter, Mock
-  qa/                    # QA pipeline: classify, rank, format, prompt, extract
+  qa/                    # QA pipeline: rank, format, prompt, extract
   rankterms/             # Words and identifiers the model-free ranking reads (no model)
   config/                # Env file loading (~/.shmem/.env)
   ignore/                # .shmemignore pattern filtering (redact, substitute, drop)
@@ -261,6 +261,11 @@ maintainers cut releases, and not without being asked to.
 release with an install pointer only; a maintainer then sets its notes, which
 describe what changed for people who run shmem. The generated commit log stays
 off (`.goreleaser.yaml` says why).
+
+**Announce a release once its notes are set.** The `Announce release`
+workflow (`announce-release.yml`, run by hand with the tag) posts the notes'
+summary and headlines to the community Discord. It refuses a release that
+still has only the install pointer; `dry_run` shows the message first.
 
 **Never run `goreleaser release` by hand.** `release.yml` owns publishing, and a
 manual run fights it over the release page and the tap formula. `make snapshot`

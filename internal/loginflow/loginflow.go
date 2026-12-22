@@ -508,13 +508,14 @@ func RemoteFor(name string, plan *login.Plan, g *login.Grant) remotes.Remote {
 		URL:   plan.MCPURL,
 		Token: g.AccessToken,
 		Session: &remotes.Session{
-			TokenURL:     plan.TokenURL,
-			RevokeURL:    plan.RevokeURL,
-			LogoutURL:    plan.LogoutURL,
-			ClientID:     plan.ClientID,
-			Resource:     plan.MCPURL,
-			RefreshToken: g.RefreshToken,
-			Expiry:       g.Expiry,
+			TokenURL:       plan.TokenURL,
+			RevokeURL:      plan.RevokeURL,
+			LogoutURL:      plan.LogoutURL,
+			ClientID:       plan.ClientID,
+			Resource:       plan.MCPURL,
+			AccountService: plan.AccountService,
+			RefreshToken:   g.RefreshToken,
+			Expiry:         g.Expiry,
 		},
 	}
 }

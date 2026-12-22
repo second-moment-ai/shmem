@@ -484,7 +484,7 @@ func TestLinksApplyDownweight(t *testing.T) {
 	for _, f := range ranked[1:6] {
 		s.order = append(s.order, f.ID)
 	}
-	weight := buildDownweight(QuestionDefault)
+	weight := buildDownweight()
 	if weight == nil {
 		t.Fatal("downweight is off")
 	}
@@ -522,7 +522,7 @@ func TestLinksApplyDownweight(t *testing.T) {
 // quarter.
 func TestIdentLinksNotDownweighted(t *testing.T) {
 	t.Setenv("SHMEM_QA_DOWNWEIGHT", "")
-	weight := buildDownweight(QuestionDefault)
+	weight := buildDownweight()
 	if weight == nil {
 		t.Fatal("downweight is off")
 	}
@@ -565,7 +565,7 @@ func TestIdentLinksNotDownweighted(t *testing.T) {
 // would find.
 func TestIdentLinksAloneUnchanged(t *testing.T) {
 	t.Setenv("SHMEM_QA_DOWNWEIGHT", "")
-	weight := buildDownweight(QuestionDefault)
+	weight := buildDownweight()
 	if weight == nil {
 		t.Fatal("downweight is off")
 	}

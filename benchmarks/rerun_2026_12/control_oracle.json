@@ -1,0 +1,15 @@
+{
+  "max_facts": 50,
+  "concurrency": 8,
+  "output_dir": "results/control_2026_12_direct_oracle",
+  "models": [
+    {
+      "name": "claude-haiku-5-5",
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "api_key": "ANTHROPIC_API_KEY",
+      "max_tokens": 4096,
+      "batch": true
+    }
+  ]
+}

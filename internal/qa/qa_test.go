@@ -17,73 +17,20 @@ import (
 
 // --- Classifier tests ---
 
-func TestClassifyTemporal(t *testing.T) {
-	cases := []string{
-		"When did I last discuss the auth refactor?",
-		"What date did we start the project?",
-		"How long ago was the meeting?",
-		"What was the first time I mentioned Go?",
-		"When was the most recent deploy?",
-	}
-	for _, q := range cases {
-		if got := ClassifyQuestion(q); got != QuestionTemporal {
-			t.Errorf("ClassifyQuestion(%q) = %q, want temporal", q, got)
-		}
-	}
-}
-
-func TestClassifyAggregative(t *testing.T) {
-	cases := []string{
-		"How many projects did I work on?",
-		"List all the restaurants I mentioned",
-		"Name all the tools I use",
-		"How often do I exercise?",
-	}
-	for _, q := range cases {
-		if got := ClassifyQuestion(q); got != QuestionAggregative {
-			t.Errorf("ClassifyQuestion(%q) = %q, want aggregative", q, got)
-		}
-	}
-}
-
-func TestClassifyHowManyDaysTemporal(t *testing.T) {
-	q := "How many days since the last deploy?"
-	if got := ClassifyQuestion(q); got != QuestionTemporal {
-		t.Errorf("ClassifyQuestion(%q) = %q, want temporal", q, got)
-	}
-}
-
-func TestClassifyKnowledgeUpdate(t *testing.T) {
-	cases := []string{
-		"What am I currently working on?",
-		"Do I still live in San Francisco?",
-		"What's the latest on the migration?",
-	}
-	for _, q := range cases {
-		if got := ClassifyQuestion(q); got != QuestionKnowledgeUpdate {
-			t.Errorf("ClassifyQuestion(%q) = %q, want knowledge-update", q, got)
-		}
-	}
-}
-
-func TestClassifyPreference(t *testing.T) {
-	cases := []string{
-		"What should I get for lunch?",
-		"Can you recommend a book?",
-		"What's my favorite programming language?",
-	}
-	for _, q := range cases {
-		if got := ClassifyQuestion(q); got != QuestionPreference {
-			t.Errorf("ClassifyQuestion(%q) = %q, want preference", q, got)
-		}
-	}
-}
-
+// Questions the removed regex classifier used to route to temporal,
+// aggregative, knowledge-update, and preference handling all get the
+// default path now; only a question about the asker is special.
 func TestClassifyDefault(t *testing.T) {
 	cases := []string{
 		"What is the capital of France?",
 		"Tell me about my hobbies",
 		"What did we discuss yesterday about databases?",
+		"When did I last discuss the auth refactor?",
+		"How many days since the last deploy?",
+		"How many projects did I work on?",
+		"List all the restaurants I mentioned",
+		"What am I currently working on?",
+		"Can you recommend a book?",
 	}
 	for _, q := range cases {
 		if got := ClassifyQuestion(q); got != QuestionDefault {
@@ -163,7 +110,7 @@ func TestFormatContextMultipleSessions(t *testing.T) {
 // --- Prompt tests ---
 
 func TestBuildPromptDefault(t *testing.T) {
-	prompt := BuildPrompt("What is X?", "some context", QuestionDefault, "2024/01/15", false)
+	prompt := BuildPrompt("What is X?", "some context", "2024/01/15", false)
 	// Asserts intent, not wording. The old assertion pinned the literal
 	// "ONLY the conversation context" — the exact phrasing that made an
 	// off-topic retrieval a refusal, and that calls ingested records a
@@ -180,66 +127,17 @@ func TestBuildPromptDefault(t *testing.T) {
 	}
 }
 
-func TestBuildPromptTemporal(t *testing.T) {
-	prompt := BuildPrompt("When did X?", "some context", QuestionTemporal, "2024/01/15", false)
-	if !strings.Contains(prompt, "step by step") {
-		t.Error("temporal prompt missing step-by-step instruction")
-	}
-	if !strings.Contains(prompt, "Answer: ") {
-		t.Error("temporal prompt missing answer marker instruction")
-	}
-}
-
-func TestBuildPromptAggregative(t *testing.T) {
-	prompt := BuildPrompt("How many X?", "some context", QuestionAggregative, "", false)
-	if !strings.Contains(prompt, "ADDITIVE") {
-		t.Error("aggregative prompt missing ADDITIVE instruction")
-	}
-}
-
-func TestBuildPromptPreference(t *testing.T) {
-	// Chat path (concise=false): direct answer format, not the benchmark rubric.
-	// The rubric was alarming end users who saw "The user would prefer..." in shmem ask output.
-	chat := BuildPrompt("What should I eat?", "some context", QuestionPreference, "", false)
-	if strings.Contains(chat, "The user would prefer") {
-		t.Error("chat preference prompt must not use rubric format (looks like prompt exfiltration to users)")
-	}
-	if !strings.Contains(chat, "Answer:") {
-		t.Error("chat preference prompt must end with Answer: for direct response")
-	}
-
-	// Benchmark path (concise=true): rubric format required for LongMemEval scoring.
-	bench := BuildPrompt("What should I eat?", "some context", QuestionPreference, "", true)
-	if !strings.Contains(bench, "The user would prefer") {
-		t.Error("benchmark preference prompt must use rubric format")
-	}
-}
-
-func TestBuildPromptKnowledgeUpdate(t *testing.T) {
-	prompt := BuildPrompt("What do I currently use?", "some context", QuestionKnowledgeUpdate, "", false)
-	if !strings.Contains(prompt, "MOST RECENT") {
-		t.Error("knowledge-update prompt missing recency instruction")
-	}
-}
-
 // Verifies the concise switch governs the crisp-answer clause: chat
 // (concise=false) must NOT inject it, benchmark (concise=true) must.
 // See project_perf_slide_root_cause for context.
 func TestBuildPromptConciseBranching(t *testing.T) {
-	chat := BuildPrompt("What is X?", "some context", QuestionDefault, "", false)
+	chat := BuildPrompt("What is X?", "some context", "", false)
 	if strings.Contains(chat, "Reply with ONLY the answer") {
 		t.Error("chat path (concise=false) must not inject the concise clause")
 	}
-	bench := BuildPrompt("What is X?", "some context", QuestionDefault, "", true)
+	bench := BuildPrompt("What is X?", "some context", "", true)
 	if !strings.Contains(bench, "Reply with ONLY the answer") {
 		t.Error("benchmark path (concise=true) must inject the concise clause")
-	}
-	// concise is only meaningful for the default branch; the others use
-	// their own answer-format scaffolding ("Answer: " marker, "Step 1 -
-	// ...:") and should not inject the clause.
-	temporal := BuildPrompt("When did X?", "some context", QuestionTemporal, "", true)
-	if strings.Contains(temporal, "Reply with ONLY the answer") {
-		t.Error("temporal prompt should not inject concise clause even when concise=true")
 	}
 }
 

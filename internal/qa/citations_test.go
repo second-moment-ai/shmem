@@ -126,13 +126,11 @@ func TestFormatContextNumberedLabelsInRenderedOrder(t *testing.T) {
 }
 
 func TestBuildCitedPromptAsksForReferences(t *testing.T) {
-	for _, qt := range []QuestionType{QuestionDefault, QuestionTemporal, QuestionAggregative, QuestionPreference, QuestionKnowledgeUpdate} {
-		if p := BuildCitedPrompt("q", "ctx", qt, "", false); !strings.Contains(p, citationClause) || !strings.Contains(p, stampClause) {
-			t.Errorf("%s: cited prompt lacks the citation clause", qt)
-		}
-		if p := BuildPrompt("q", "ctx", qt, "", true); strings.Contains(p, citationClause) {
-			t.Errorf("%s: benchmark prompt asks for citations", qt)
-		}
+	if p := BuildCitedPrompt("q", "ctx", "", false); !strings.Contains(p, citationClause) || !strings.Contains(p, stampClause) {
+		t.Error("cited prompt lacks the citation clause")
+	}
+	if p := BuildPrompt("q", "ctx", "", true); strings.Contains(p, citationClause) {
+		t.Error("benchmark prompt asks for citations")
 	}
 }
 

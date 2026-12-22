@@ -1,0 +1,107 @@
+# Announce a release in the community Discord, from its written notes.
+#
+# Run by hand, after the release's notes are set: release.yml publishes each
+# release with an install pointer only, and a maintainer writes the notes
+# afterwards, so there is nothing worth announcing at publish time. That is
+# also why this isn't GitHub's own Discord webhook, which posts the moment a
+# release is published and shows only its title.
+#
+# The message is built by .github/scripts/release-announcement.sh, which
+# refuses a release that has no written notes yet. The channel is set by the
+# DISCORD_RELEASES_WEBHOOK_URL secret, a Discord channel webhook.
+#
+# Running it twice posts twice. Use dry_run to read the message in the run
+# summary first.
+name: Announce release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to announce, e.g. v1.2.3
+        required: true
+        type: string
+      note:
+        description: A few words from you, added at the end of the message (optional)
+        required: false
+        type: string
+      dry_run:
+        description: Show the message in the run summary without posting it
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: announce-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  announce:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the announcement
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          NOTE: ${{ inputs.note }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "::error::'$TAG' is not a release tag (vX.Y.Z)"; exit 1
+          fi
+          # A draft has no public page to link to.
+          if [ "$(gh release view "$TAG" --repo "$REPO" --json isDraft --jq .isDraft)" != "false" ]; then
+            echo "::error::release $TAG is a draft"; exit 1
+          fi
+          gh release view "$TAG" --repo "$REPO" --json body --jq .body > "$RUNNER_TEMP/notes.md"
+          printf '%s' "$NOTE" > "$RUNNER_TEMP/note.txt"
+          .github/scripts/release-announcement.sh "$TAG" \
+            "https://github.com/$REPO/releases/tag/$TAG" \
+            "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/note.txt" > "$RUNNER_TEMP/payload.json"
+          {
+            echo "### Announcement for $TAG"
+            echo
+            jq -r .content "$RUNNER_TEMP/payload.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post to Discord
+        if: ${{ !inputs.dry_run }}
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASES_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "::error::DISCORD_RELEASES_WEBHOOK_URL secret not set; nothing posted."; exit 1
+          fi
+          # The secret is a channel webhook's own URL. Say what is wrong with
+          # it here, since Discord answers a malformed one with a bare 400.
+          url=$(printf '%s' "$DISCORD_WEBHOOK_URL" | tr -d '[:space:]')
+          case "$url" in
+            */github|*/slack)
+              echo "::error::DISCORD_RELEASES_WEBHOOK_URL ends in /github or /slack. Those endpoints take GitHub's or Slack's payloads; store the webhook URL without the suffix."; exit 1 ;;
+          esac
+          if ! printf '%s' "$url" | grep -Eqx 'https://([a-z]+\.)?discord(app)?\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+(\?[A-Za-z0-9_=&-]+)?'; then
+            echo "::error::DISCORD_RELEASES_WEBHOOK_URL is not a Discord webhook URL (https://discord.com/api/webhooks/<id>/<token>)."; exit 1
+          fi
+          # wait=true makes Discord answer with the message it stored, so a
+          # refused post fails the step. Its answer to a refused post says
+          # why, and holds nothing secret, so it is shown.
+          case "$url" in *\?*) url="$url&wait=true" ;; *) url="$url?wait=true" ;; esac
+          if ! curl -sS --fail-with-body -o "$RUNNER_TEMP/response.json" \
+              -X POST -H 'Content-Type: application/json' \
+              --data @"$RUNNER_TEMP/payload.json" "$url"; then
+            echo "::error::Discord refused the post. Its answer:"
+            cat "$RUNNER_TEMP/response.json" 2>/dev/null || true
+            echo
+            exit 1
+          fi
+          echo "Posted."

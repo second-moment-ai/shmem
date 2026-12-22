@@ -38,6 +38,9 @@ type Options struct {
 	// Browserless means no browser can reach this machine's loopback
 	// port (over SSH, say): use the server's callback page.
 	Browserless bool
+	// Resource is what the sign-in's token is for (RFC 8707), when not
+	// the server itself: its account service.
+	Resource string
 }
 
 // Attempt is one sign-in in progress: the authorization-code grant
@@ -130,10 +133,14 @@ func (p *Plan) Start(ctx context.Context, hc *http.Client, o Options) (*Attempt,
 	if p.AuthURL == "" {
 		return nil, ErrNoSignInFlow
 	}
+	resource := p.MCPURL
+	if o.Resource != "" {
+		resource = o.Resource
+	}
 	a := &Attempt{
 		verifier: oauth2.GenerateVerifier(),
 		state:    newState(),
-		resource: oauth2.SetAuthURLParam("resource", p.MCPURL),
+		resource: oauth2.SetAuthURLParam("resource", resource),
 		hc:       client(hc),
 		got:      make(chan callback, 1),
 		done:     make(chan struct{}),
