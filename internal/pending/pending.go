@@ -95,7 +95,8 @@ func Open(dir string) (*Queue, error) {
 		return nil, fmt.Errorf(
 			"pending queue at %s was created by a newer version of shmem "+
 				"(on-disk schema v%d, this binary understands v%d) — "+
-				"upgrade shmem to open it: shmem upgrade",
+				"if shmem was just upgraded, restart this agent session so its shmem "+
+				"server runs the new binary; otherwise run: shmem upgrade",
 			path, onDisk, CurrentSchemaVersion)
 	}
 

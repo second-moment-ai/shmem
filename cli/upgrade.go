@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/staleservers"
 	"github.com/second-moment-ai/shmem/internal/update"
 )
 
@@ -172,6 +173,9 @@ After that, 'shmem upgrade' handles all future updates automatically.
 	if replaced == 0 {
 		return fmt.Errorf("no binaries replaced — none of shmem / shmem-mcp found in target dir %s", targetDir)
 	}
+	// A build from before the stale-server check can't record itself;
+	// note it, so the next upgrade restarts the servers it leaves.
+	staleservers.NoteInstalled(target)
 	fmt.Printf("\nUpgraded to v%s\n", target)
 	if replacedMCP && runtime.GOOS != "windows" {
 		fmt.Println("Running agents switch to it at their next shmem call; no restart needed.")

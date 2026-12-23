@@ -226,3 +226,13 @@ The same switches apply to `shmem-mcp` running over HTTP: its `/v1/ping` endpoin
 When stderr is a terminal, a behind binary gets the full notice. When it is a pipe — which is every agent-mediated invocation — a single compact line is printed instead, at most once per 24 hours, so an agent driving shmem learns an upgrade exists without scripts drowning in repeats.
 
 State (last-check timestamp + cached latest version) lives at `~/.shmem/.update-check.json` and may be deleted safely at any time. When you upgrade, the next invocation refreshes the cache automatically.
+
+## After an upgrade
+
+An agent's `shmem-mcp` keeps running the binary it started with. At its next request after an upgrade it restarts itself on the new binary, in place, without the agent noticing.
+
+Servers from releases before v0.3.59 can't do that under Claude Code, which keeps a request open for the whole session, and they refuse the store once the new CLI has migrated it. So the first `shmem` command after an upgrade from one of those releases (usually a capture hook) stops the Claude Code `shmem-mcp` servers that started before the new binary was installed. Claude Code starts a fresh one at that session's next shmem call. Servers launched by other agents, and HTTP servers, are left alone. `shmem admin status` reports how many it restarted, for a day afterwards.
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `SHMEM_NO_STALE_RESTART` | Set to any value to leave old servers running after an upgrade. Restart the agent sessions yourself instead | unset |

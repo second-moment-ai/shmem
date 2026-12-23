@@ -153,6 +153,7 @@ func Main(o Options) {
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	flag.String("root", "", "Root directory when SHMEM_ROOT is unset (install pins a custom root here)")
 	selfReplaceCheck := flag.Bool(mcpserver.SelfReplaceCheckFlag, false, "Print the session handoff protocol this build can resume, and exit")
+	flag.Bool(mcpserver.SelfReplaceListensFlag, false, "With -"+mcpserver.SelfReplaceCheckFlag+": succeed only if this build can take over open listen streams")
 	flag.Parse()
 
 	if *showVersion {

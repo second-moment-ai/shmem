@@ -155,6 +155,14 @@ func TestWithoutEnv(t *testing.T) {
 // executable, a script that answers the handoff check with probe.
 func fakeReplacement(t *testing.T, probe string) *exeWatch {
 	t.Helper()
+	return fakeReplacementScript(t, "#!/bin/sh\necho '"+probe+"'\n")
+}
+
+// fakeReplacementScript is fakeReplacement with the new binary's script
+// given whole. The file it replaces stays linked until the rename, so the
+// replacement can't reuse its inode (Linux does reuse a freed one).
+func fakeReplacementScript(t *testing.T, script string) *exeWatch {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "shmem-mcp")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -163,7 +171,6 @@ func fakeReplacement(t *testing.T, probe string) *exeWatch {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\necho '" + probe + "'\n"
 	if err := os.WriteFile(path+".new", []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -346,10 +353,122 @@ func TestCheckReplacementPassesArgs(t *testing.T) {
 	if err := os.WriteFile(path, []byte(old), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkReplacement(path, nil); err != nil {
+	if _, err := checkReplacement(path, nil); err != nil {
 		t.Fatalf("no args: %v", err)
 	}
-	if err := checkReplacement(path, []string{"--root", "/data/mem"}); err == nil {
+	if _, err := checkReplacement(path, []string{"--root", "/data/mem"}); err == nil {
 		t.Fatal("a build rejecting --root passed the check")
+	}
+}
+
+func TestStdioSessionListenDoesNotHoldOffSwap(t *testing.T) {
+	s := newStdioSession()
+	listen := `{"jsonrpc":"2.0","id":"listen:0","method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true}}}`
+	s.observeIncoming([]byte(`{"jsonrpc":"2.0","id":"probe","method":"server/discover","params":{}}` + "\n"))
+	s.observeOutgoing([]byte(`{"jsonrpc":"2.0","id":"probe","result":{}}` + "\n"))
+	s.observeIncoming([]byte(listen + "\n"))
+	s.observeOutgoing([]byte(`{"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{}}` + "\n"))
+	if !s.idle() {
+		t.Fatal("an open listen stream holds off the swap")
+	}
+	if got := s.snapshot().Listens; len(got) != 1 || string(got[0]) != listen {
+		t.Fatalf("listens handed over = %q, want the request as sent", got)
+	}
+
+	// A listen in a batch is kept as its own message.
+	s.observeIncoming([]byte(`[{"jsonrpc":"2.0","id":7,"method":"subscriptions/listen","params":{}},{"jsonrpc":"2.0","id":8,"method":"tools/list"}]` + "\n"))
+	if s.idle() {
+		t.Fatal("idle with tools/list unanswered")
+	}
+	s.observeOutgoing([]byte(`{"jsonrpc":"2.0","id":8,"result":{}}` + "\n"))
+	if got := s.snapshot().Listens; len(got) != 2 || string(got[1]) != `{"jsonrpc":"2.0","id":7,"method":"subscriptions/listen","params":{}}` {
+		t.Fatalf("listens = %q", got)
+	}
+
+	// Cancelling a listen, or the server answering it, ends the stream.
+	s.observeIncoming([]byte(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"listen:0"}}` + "\n"))
+	s.observeOutgoing([]byte(`{"jsonrpc":"2.0","id":7,"result":{}}` + "\n"))
+	if got := s.snapshot().Listens; len(got) != 0 {
+		t.Fatalf("ended listens still handed over: %q", got)
+	}
+	if !s.idle() {
+		t.Fatal("not idle with nothing open")
+	}
+}
+
+func TestResumeInputServesListensFirst(t *testing.T) {
+	st := replaceState{
+		Listens: []json.RawMessage{json.RawMessage(`{"id":"listen:0","method":"subscriptions/listen"}`)},
+		Pending: []byte("{\"id\":5,\"method\":\"tools/call\"}\n"),
+	}
+	want := "{\"id\":\"listen:0\",\"method\":\"subscriptions/listen\"}\n{\"id\":5,\"method\":\"tools/call\"}\n"
+	if got := string(st.resumeInput()); got != want {
+		t.Fatalf("resume input = %q, want %q", got, want)
+	}
+
+	path, err := writeReplaceState(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := loadReplaceState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(back.resumeInput()) != want {
+		t.Fatalf("listens lost in the handoff file: %+v", back)
+	}
+}
+
+func TestResumedListenGetsToolsChangedAfterItsAck(t *testing.T) {
+	var out bytes.Buffer
+	w := &observingWriter{w: &out, session: newStdioSession(), resumed: []string{`"listen:0"`, `7`}}
+	write := func(s string) {
+		t.Helper()
+		if _, err := w.Write([]byte(s + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"jsonrpc":"2.0","id":3,"result":{}}`)
+	write(`{"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/subscriptionId":"listen:0"}}}`)
+	// A stream that didn't ask for tool changes gets none.
+	write(`{"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{"notifications":{},"_meta":{"io.modelcontextprotocol/subscriptionId":7}}}`)
+	// A later ack for the same stream is not followed again.
+	write(`{"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/subscriptionId":"listen:0"}}}`)
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("wrote %d lines, want 5:\n%s", len(lines), out.String())
+	}
+	var note struct {
+		Method string `json:"method"`
+		Params struct {
+			Meta map[string]json.RawMessage `json:"_meta"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal([]byte(lines[2]), &note); err != nil {
+		t.Fatal(err)
+	}
+	if note.Method != "notifications/tools/list_changed" || string(note.Params.Meta["io.modelcontextprotocol/subscriptionId"]) != `"listen:0"` {
+		t.Fatalf("line after the ack = %s", lines[2])
+	}
+	if len(w.resumed) != 0 {
+		t.Fatalf("resumed streams left: %v", w.resumed)
+	}
+}
+
+func TestMaybeReplaceKeepsAListenFromABuildThatCantTakeItOver(t *testing.T) {
+	if !canExecSelf {
+		t.Skip("no self-replacement on this platform")
+	}
+	stubExec(t)
+	session := newStdioSession()
+	session.observeIncoming([]byte(`{"jsonrpc":"2.0","id":"listen:0","method":"subscriptions/listen","params":{}}`))
+	// An older build: it answers the plain check but rejects the listens flag.
+	exe := fakeReplacementScript(t, "#!/bin/sh\nfor a; do [ \"$a\" = --"+SelfReplaceListensFlag+" ] && exit 2; done\necho '"+SelfReplaceProtocol+"'\n")
+	r := &replacer{exe: exe, session: session, writer: &observingWriter{w: io.Discard, session: session}}
+
+	r.maybeReplace([]byte("{}\n")) // returns: the listen would be dropped
+	if r.exe.checked == nil || r.exe.listens || r.exe.broken != nil {
+		t.Fatalf("watch = %+v; want checked, without listens, not broken", r.exe)
 	}
 }
