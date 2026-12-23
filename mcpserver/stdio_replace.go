@@ -51,6 +51,13 @@ const (
 const (
 	SelfReplaceCheckFlag = "self-replace-check"
 	SelfReplaceProtocol  = "shmem-mcp self-replace 1"
+	// SelfReplaceListensFlag, passed with SelfReplaceCheckFlag, asks
+	// whether the build can take over open listen streams (replaceState
+	// Listens). A build that can't rejects the unknown flag, so the probe
+	// fails and a server with a listen open stays put rather than drop
+	// it; the plain check, and its output, are unchanged for older
+	// servers probing this build.
+	SelfReplaceListensFlag = "self-replace-listens"
 )
 
 // startEnv is the environment before servermain loads ~/.shmem/.env into
@@ -87,6 +94,11 @@ func RunSTDIO(ctx context.Context, server *mcp.Server, opts StdioOptions) error 
 			return fmt.Errorf("resume after binary replacement: %w", err)
 		}
 		reader.queued = st.resumeInput()
+		for _, listen := range st.Listens {
+			for _, e := range envelopes(listen) {
+				writer.resumed = append(writer.resumed, idKey(e.ID))
+			}
+		}
 		st.Pending = nil
 		st.Listens = nil
 		session.state = st
@@ -322,6 +334,13 @@ func (s *stdioSession) done(set map[string]bool, id string) {
 	delete(set, id)
 }
 
+// hasListens reports whether the client has a listen stream open.
+func (s *stdioSession) hasListens() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.listens) > 0
+}
+
 // idle reports whether no request is waiting on a response.
 func (s *stdioSession) idle() bool {
 	s.mu.Lock()
@@ -404,6 +423,9 @@ type observingWriter struct {
 	mu      sync.Mutex
 	w       io.Writer
 	session *stdioSession
+	// resumed holds the ids of listen streams taken over from a replaced
+	// server whose re-acknowledgement hasn't gone out yet.
+	resumed []string
 }
 
 // Write records the message before sending it. Once a response leaves,
@@ -416,7 +438,50 @@ func (w *observingWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.session.observeOutgoing(p)
-	return w.w.Write(p)
+	n, err := w.w.Write(p)
+	if err == nil && len(w.resumed) > 0 {
+		err = w.toolsChangedAfterAck(p)
+	}
+	return n, err
+}
+
+// toolsChangedAfterAck follows the re-acknowledgement of a listen stream
+// taken over from a replaced server with a tools/list_changed on that
+// stream, when the stream carries them: the client listed tools from the
+// old binary, and this one may differ. (A client on the initialize
+// protocol has no listen stream and is told before Connect instead.)
+func (w *observingWriter) toolsChangedAfterAck(p []byte) error {
+	var ack struct {
+		Method string `json:"method"`
+		Params struct {
+			Notifications struct {
+				ToolsListChanged bool `json:"toolsListChanged"`
+			} `json:"notifications"`
+			Meta map[string]json.RawMessage `json:"_meta"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(bytes.TrimSpace(p), &ack) != nil || ack.Method != "notifications/subscriptions/acknowledged" {
+		return nil
+	}
+	sub := ack.Params.Meta[mcp.MetaKeySubscriptionID]
+	i := slices.Index(w.resumed, idKey(sub))
+	if i < 0 {
+		return nil
+	}
+	w.resumed = slices.Delete(w.resumed, i, i+1)
+	if !ack.Params.Notifications.ToolsListChanged {
+		return nil
+	}
+	note, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "notifications/tools/list_changed",
+		"params":  map[string]any{"_meta": map[string]json.RawMessage{mcp.MetaKeySubscriptionID: sub}},
+	})
+	if err != nil {
+		return nil
+	}
+	_, err = w.w.Write(append(note, '\n'))
+	return err
 }
 
 func (w *observingWriter) Close() error { return nil }
@@ -428,6 +493,8 @@ type exeWatch struct {
 	// checked passed the handoff check; broken failed it and isn't
 	// retried until the file changes again.
 	checked, broken os.FileInfo
+	// listens is whether checked can take over open listen streams.
+	listens bool
 }
 
 // newExeWatch returns nil if the executable can't be located, which
@@ -479,6 +546,7 @@ type replacer struct {
 	// changed since this process read them (config.ChangedReads).
 	settingsChanged func() []string
 	deferred        bool // logged that the swap waits for a quiet moment
+	keptListens     bool // logged that the new binary can't take over a listen
 	stuck           bool // a settings swap failed; don't retry it
 }
 
@@ -491,12 +559,22 @@ func (r *replacer) maybeReplace(pending []byte) {
 	info, upgraded := r.exe.replaced()
 	if upgraded {
 		if r.exe.checked == nil || !os.SameFile(r.exe.checked, info) {
-			if err := checkReplacement(r.exe.path, os.Args[1:]); err != nil {
+			listens, err := checkReplacement(r.exe.path, os.Args[1:])
+			if err != nil {
 				log.Printf("%s was replaced, but the new binary can't take over this session (%v); staying on this one", r.exe.path, err)
 				r.exe.broken = info
 				return
 			}
-			r.exe.checked = info
+			r.exe.checked, r.exe.listens = info, listens
+		}
+		if !r.exe.listens && r.session.hasListens() {
+			// An older build would drop the client's listen stream without
+			// a word. Keep serving it; the swap goes ahead if it closes.
+			if !r.keptListens {
+				log.Printf("%s was replaced by a build that can't take over this session's listen stream; staying on this one", r.exe.path)
+				r.keptListens = true
+			}
+			return
 		}
 		why = r.exe.path + " was replaced"
 	} else if r.settingsChanged != nil && !r.stuck && !r.exe.moved() {
@@ -545,10 +623,18 @@ func (r *replacer) maybeReplace(pending []byte) {
 }
 
 // checkReplacement confirms the binary at path can resume a handed-over
-// session started with args. The probe carries args too, since the
-// replacement is exec'd with them: a build that rejects one (an older one
-// without --root, say) fails here and leaves this process serving.
-func checkReplacement(path string, args []string) error {
+// session started with args, and reports whether it can also take over
+// open listen streams. The probe carries args too, since the replacement
+// is exec'd with them: a build that rejects one (an older one without
+// --root, say) fails here and leaves this process serving.
+func checkReplacement(path string, args []string) (listens bool, err error) {
+	if probeReplacement(path, append([]string{"--" + SelfReplaceListensFlag}, args...)) == nil {
+		return true, nil
+	}
+	return false, probeReplacement(path, args)
+}
+
+func probeReplacement(path string, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), replaceCheckTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, path, append([]string{"--" + SelfReplaceCheckFlag}, args...)...).Output()

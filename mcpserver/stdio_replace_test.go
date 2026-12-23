@@ -346,10 +346,10 @@ func TestCheckReplacementPassesArgs(t *testing.T) {
 	if err := os.WriteFile(path, []byte(old), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkReplacement(path, nil); err != nil {
+	if _, err := checkReplacement(path, nil); err != nil {
 		t.Fatalf("no args: %v", err)
 	}
-	if err := checkReplacement(path, []string{"--root", "/data/mem"}); err == nil {
+	if _, err := checkReplacement(path, []string{"--root", "/data/mem"}); err == nil {
 		t.Fatal("a build rejecting --root passed the check")
 	}
 }
@@ -409,5 +409,66 @@ func TestResumeInputServesListensFirst(t *testing.T) {
 	}
 	if string(back.resumeInput()) != want {
 		t.Fatalf("listens lost in the handoff file: %+v", back)
+	}
+}
+
+func TestResumedListenGetsToolsChangedAfterItsAck(t *testing.T) {
+	var out bytes.Buffer
+	w := &observingWriter{w: &out, session: newStdioSession(), resumed: []string{`"listen:0"`, `7`}}
+	write := func(s string) {
+		t.Helper()
+		if _, err := w.Write([]byte(s + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"jsonrpc":"2.0","id":3,"result":{}}`)
+	write(`{"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/subscriptionId":"listen:0"}}}`)
+	// A stream that didn't ask for tool changes gets none.
+	write(`{"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{"notifications":{},"_meta":{"io.modelcontextprotocol/subscriptionId":7}}}`)
+	// A later ack for the same stream is not followed again.
+	write(`{"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/subscriptionId":"listen:0"}}}`)
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("wrote %d lines, want 5:\n%s", len(lines), out.String())
+	}
+	var note struct {
+		Method string `json:"method"`
+		Params struct {
+			Meta map[string]json.RawMessage `json:"_meta"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal([]byte(lines[2]), &note); err != nil {
+		t.Fatal(err)
+	}
+	if note.Method != "notifications/tools/list_changed" || string(note.Params.Meta["io.modelcontextprotocol/subscriptionId"]) != `"listen:0"` {
+		t.Fatalf("line after the ack = %s", lines[2])
+	}
+	if len(w.resumed) != 0 {
+		t.Fatalf("resumed streams left: %v", w.resumed)
+	}
+}
+
+func TestMaybeReplaceKeepsAListenFromABuildThatCantTakeItOver(t *testing.T) {
+	if !canExecSelf {
+		t.Skip("no self-replacement on this platform")
+	}
+	stubExec(t)
+	session := newStdioSession()
+	session.observeIncoming([]byte(`{"jsonrpc":"2.0","id":"listen:0","method":"subscriptions/listen","params":{}}`))
+	// An older build: it answers the plain check but rejects the listens flag.
+	exe := fakeReplacement(t, SelfReplaceProtocol)
+	old := "#!/bin/sh\nfor a; do [ \"$a\" = --" + SelfReplaceListensFlag + " ] && exit 2; done\necho '" + SelfReplaceProtocol + "'\n"
+	if err := os.WriteFile(exe.path+".new", []byte(old), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(exe.path+".new", exe.path); err != nil {
+		t.Fatal(err)
+	}
+	r := &replacer{exe: exe, session: session, writer: &observingWriter{w: io.Discard, session: session}}
+
+	r.maybeReplace([]byte("{}\n")) // returns: the listen would be dropped
+	if r.exe.checked == nil || r.exe.listens || r.exe.broken != nil {
+		t.Fatalf("watch = %+v; want checked, without listens, not broken", r.exe)
 	}
 }
