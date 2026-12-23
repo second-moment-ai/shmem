@@ -88,6 +88,15 @@ func TestPingLatestHonorsTelemetryOff(t *testing.T) {
 
 func writeNoticeState(t *testing.T, notices string) {
 	t.Helper()
+	// Operator notices are gated on update.Allowed, which is false under
+	// CI (telemetry.VersionChecksAllowed). Clear the CI variables and the
+	// cached telemetry setting so these tests see a person's machine on
+	// a runner too, and drop the cache again so the state doesn't leak.
+	for _, k := range telemetry.CIEnvVars {
+		t.Setenv(k, "")
+	}
+	telemetry.Invalidate()
+	t.Cleanup(telemetry.Invalidate)
 	home, _ := os.UserHomeDir()
 	dir := filepath.Join(home, ".shmem")
 	if err := os.MkdirAll(dir, 0700); err != nil {
