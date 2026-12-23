@@ -27,6 +27,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/notice"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/ping"
 	"github.com/second-moment-ai/shmem/internal/projects"
@@ -1987,16 +1988,52 @@ func GetStats(l llm.LLM, scope RequestScope) (string, error) {
 // empty when current, unknown, or a dev build. get_stats is the MCP
 // diagnostic surface, and agent-driven machines have sat five releases
 // behind with nothing in-band to say so (#389).
-func updateNotice(version string) string {
+//
+// It also lists every operator notice that applies to this binary
+// (internal/notice), for a local caller only: the notices are about
+// this machine's shmem, which a signed-in remote caller isn't running.
+func updateNotice(version string, scope RequestScope) string {
 	if version == "" || version == "dev" {
 		return ""
 	}
-	latest, behind := update.CachedStatus(version)
-	if !behind {
+	var b strings.Builder
+	if latest, behind := update.CachedStatus(version); behind {
+		fmt.Fprintf(&b, "\n\nUpdate: v%s installed, %s available — run 'shmem upgrade'",
+			strings.TrimPrefix(version, "v"), latest)
+	}
+	if localCaller(scope) {
+		writeNotices(&b, update.ActiveNotices(version))
+	}
+	return b.String()
+}
+
+// operatorNotice appends the operator notices due for this binary to a
+// local caller's read results (ask_memory, recall_memory), sharing the
+// once-a-day rate limit the CLI's stderr notice uses. Agents mostly meet
+// shmem through these tools and its silent hooks, so this is the surface
+// most likely to reach them; get_stats alone is rarely called.
+func operatorNotice(version string, scope RequestScope) string {
+	if version == "" || version == "dev" || !localCaller(scope) {
 		return ""
 	}
-	return fmt.Sprintf("\n\nUpdate: v%s installed, %s available — run 'shmem upgrade'",
-		strings.TrimPrefix(version, "v"), latest)
+	var b strings.Builder
+	writeNotices(&b, update.TakeNotices(version))
+	return b.String()
+}
+
+func writeNotices(b *strings.Builder, ns []notice.Notice) {
+	for i, n := range ns {
+		if i == 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString("\n" + n.Format())
+	}
+}
+
+// localCaller reports whether scope is this machine's own user rather
+// than a signed-in caller of a hosted server.
+func localCaller(scope RequestScope) bool {
+	return scope.User == "" && scope.Root == ""
 }
 
 // ListSources counts memories by source type.
@@ -2752,7 +2789,7 @@ func withAuthRoutes(h http.Handler, version string, routes map[string]http.Handl
 	})
 	mux.HandleFunc("GET /ready", readyHandler)
 	mux.HandleFunc("/v1/ping", ping.HandlerFromEnv(pingLatest()))
-	mux.HandleFunc("/v1/latest", ping.LatestHandler(pingLatest()))
+	mux.HandleFunc("/v1/latest", ping.LatestHandler(pingLatest(), ping.NoticesFromEnv()))
 	for pattern, rh := range routes {
 		mux.Handle(pattern, rh)
 	}

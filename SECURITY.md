@@ -215,6 +215,14 @@ reporting.
   arrive, the server asks GitHub at most about once per hour.
   `SHMEM_NO_UPDATE_CHECK` or telemetry off disables the lookup, and the
   endpoint then answers 503.
+- **Operator notices.** `/v1/latest` can also carry short notices, from the
+  file `SHMEM_NOTICES_FILE` names, and clients show them to users and their
+  agents. Their text reaches agents, so clients treat it as untrusted: at
+  most five notices, text cut to 280 characters and stripped of control,
+  format and bidi characters, links kept only when `https` on the host that
+  served them, and every line labelled `shmem notice:`. Notices come only
+  from the first-party check (HTTPS to shmem's own host, or whatever
+  `SHMEM_UPDATE_CHECK_URL` names), never from GitHub.
 
 ## Running a server
 

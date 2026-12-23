@@ -225,7 +225,38 @@ The same switches apply to `shmem-mcp` running over HTTP: its `/v1/ping` endpoin
 
 When stderr is a terminal, a behind binary gets the full notice. When it is a pipe — which is every agent-mediated invocation — a single compact line is printed instead, at most once per 24 hours, so an agent driving shmem learns an upgrade exists without scripts drowning in repeats.
 
-State (last-check timestamp + cached latest version) lives at `~/.shmem/.update-check.json` and may be deleted safely at any time. When you upgrade, the next invocation refreshes the cache automatically.
+State (last-check timestamp, cached latest version, and any notices) lives at `~/.shmem/.update-check.json` and may be deleted safely at any time. When you upgrade, the next invocation refreshes the cache automatically.
+
+### Notices
+
+The answer from `/v1/latest` can carry short notices from whoever runs that server: a release with a known bug, or a step to take after upgrading. GitHub's answer never carries any. shmem shows only the notices that apply to its own version, each as one line starting `shmem notice:`:
+
+- on stderr, by the same commands that show the upgrade notice: an `info` notice once, a `warning` or `critical` one once a day while it applies
+- appended to `ask_memory` and `recall_memory` results for a local caller, sharing that once-a-day limit, since that is where an agent is most likely to see one
+- in `shmem admin status` and `get_stats`, every time
+
+A notice's text is cut to 280 characters and flattened to one line of plain text. Its link is kept only when it is `https` on the host that served it. A notice the server has not confirmed in seven days stops showing. The switches above turn notices off along with the rest of the check; there is no separate switch.
+
+A `shmem-mcp` server sends the notices listed in the file `SHMEM_NOTICES_FILE` names: a JSON array, re-read whenever the file changes, so it can be edited in place without a restart. If an edit doesn't parse, the server keeps serving the last list that did and logs why.
+
+```json
+[
+  {
+    "id": "2026-12-mcp-swap",
+    "severity": "critical",
+    "affects": "<v0.3.59",
+    "text": "Agent sessions open across an upgrade lose shmem's tools. Upgrade, then restart them.",
+    "url": "https://shmem.secondmoment.ai/docs/latest/environment/#after-an-upgrade",
+    "expires": "2027-02-01T00:00:00Z"
+  }
+]
+```
+
+`id` (required) is lowercase letters, digits, `.`, `_` and `-`, at most 64 characters. A client remembers which IDs it has shown, so give a new notice a new ID. `severity` is `info` (the default), `warning` or `critical`. `affects` lists version comparisons that must all hold, separated by spaces (`<v0.3.59`, `>=v0.3.50 <v0.3.59`); leave it out to reach every version. `text` (required) is the message. `url` and `expires` are optional. A response carries at most five notices.
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `SHMEM_NOTICES_FILE` | On a `shmem-mcp` server: the notices file `GET /v1/latest` serves | unset (no notices) |
 
 ## After an upgrade
 

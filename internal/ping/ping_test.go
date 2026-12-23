@@ -6,10 +6,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/second-moment-ai/shmem/internal/notice"
 )
 
 func post(t *testing.T, h http.HandlerFunc, body string) *httptest.ResponseRecorder {
@@ -307,7 +311,7 @@ func getLatest(t *testing.T, h http.HandlerFunc, method string) *httptest.Respon
 }
 
 func TestLatestHandlerAnswers(t *testing.T) {
-	h := LatestHandler(func() (string, error) { return "v1.2.3", nil })
+	h := LatestHandler(func() (string, error) { return "v1.2.3", nil }, nil)
 	rec := getLatest(t, h, http.MethodGet)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -330,7 +334,7 @@ func TestLatestHandlerUnavailable(t *testing.T) {
 		"empty":        func() (string, error) { return "", nil },
 	} {
 		t.Run(name, func(t *testing.T) {
-			rec := getLatest(t, LatestHandler(lookup), http.MethodGet)
+			rec := getLatest(t, LatestHandler(lookup, nil), http.MethodGet)
 			if rec.Code != http.StatusServiceUnavailable {
 				t.Errorf("status = %d, want 503", rec.Code)
 			}
@@ -339,8 +343,66 @@ func TestLatestHandlerUnavailable(t *testing.T) {
 }
 
 func TestLatestHandlerRejectsPost(t *testing.T) {
-	rec := getLatest(t, LatestHandler(func() (string, error) { return "v1.2.3", nil }), http.MethodPost)
+	rec := getLatest(t, LatestHandler(func() (string, error) { return "v1.2.3", nil }, nil), http.MethodPost)
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("status = %d, want 405", rec.Code)
+	}
+}
+
+func TestLatestHandlerSendsNotices(t *testing.T) {
+	notices := func() []notice.Notice {
+		return []notice.Notice{
+			{ID: "swap", Severity: notice.Critical, Text: "restart", URL: "https://shmem.example/r"},
+			{ID: "gone", Text: "expired", Expires: time.Now().Add(-time.Hour)},
+		}
+	}
+	rec := getLatest(t, LatestHandler(func() (string, error) { return "v1.2.3", nil }, notices), http.MethodGet)
+	var resp latestResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Latest != "v1.2.3" || len(resp.Notices) != 1 || resp.Notices[0].URL != "https://shmem.example/r" {
+		t.Errorf("resp = %+v, want the live notice with its link", resp)
+	}
+}
+
+func TestNoticesFromEnv(t *testing.T) {
+	t.Setenv("SHMEM_NOTICES_FILE", "")
+	if NoticesFromEnv() != nil {
+		t.Fatal("notices served with SHMEM_NOTICES_FILE unset")
+	}
+	path := filepath.Join(t.TempDir(), "notices.json")
+	t.Setenv("SHMEM_NOTICES_FILE", path)
+	get := NoticesFromEnv()
+	if got := get(); got != nil {
+		t.Errorf("missing file: %+v", got)
+	}
+	write := func(body string, mtime time.Time) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Stamp distinct times: an edit within the filesystem's mtime
+		// granularity and of the same size would otherwise go unseen.
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t0 := time.Now().Add(-time.Hour)
+	write(`[{"id":"a","text":"first"}]`, t0)
+	if got := get(); len(got) != 1 || got[0].Text != "first" {
+		t.Errorf("first read: %+v", got)
+	}
+	write(`[{"id":"a","text":"second"}]`, t0.Add(time.Minute))
+	if got := get(); len(got) != 1 || got[0].Text != "second" {
+		t.Errorf("edited in place: %+v, want the edit picked up", got)
+	}
+	write(`[{"id":"a","text":`, t0.Add(2*time.Minute))
+	if got := get(); len(got) != 1 || got[0].Text != "second" {
+		t.Errorf("after a bad edit: %+v, want the last good list", got)
+	}
+	write(`[]`, t0.Add(3*time.Minute))
+	if got := get(); len(got) != 0 {
+		t.Errorf("emptied: %+v, want none", got)
 	}
 }

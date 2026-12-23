@@ -46,7 +46,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			}
 			return &mcp.CallToolResult{
 				Meta:    finishMCPRead(call.read),
-				Content: []mcp.Content{&mcp.TextContent{Text: res.Result + draftNotice(call.scope, true)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: res.Result + draftNotice(call.scope, true) + operatorNotice(version, call.scope)}},
 			}, nil, nil
 		},
 	)
@@ -105,7 +105,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			}
 			return &mcp.CallToolResult{
 				Meta:              finishMCPRead(call.read),
-				Content:           []mcp.Content{&mcp.TextContent{Text: res.Text + draftNotice(call.scope, true)}},
+				Content:           []mcp.Content{&mcp.TextContent{Text: res.Text + draftNotice(call.scope, true) + operatorNotice(version, call.scope)}},
 				StructuredContent: res.AskOutput,
 			}, nil, nil
 		},
@@ -121,12 +121,13 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
 			Project string `json:"project,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
-			res, err := opMemoriesStats.Run(ctx, callerOf(request), memoryProjectIn{Project: input.Project})
+			caller := callerOf(request)
+			res, err := opMemoriesStats.Run(ctx, caller, memoryProjectIn{Project: input.Project})
 			if err != nil {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
-				Content: []mcp.Content{&mcp.TextContent{Text: res.Result + updateNotice(version)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: res.Result + updateNotice(version, scopeOf(caller))}},
 			}, nil, nil
 		},
 	)
