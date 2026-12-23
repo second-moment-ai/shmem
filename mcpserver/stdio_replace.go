@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -85,8 +86,9 @@ func RunSTDIO(ctx context.Context, server *mcp.Server, opts StdioOptions) error 
 			// which the client won't send. Fail loudly.
 			return fmt.Errorf("resume after binary replacement: %w", err)
 		}
-		reader.queued = st.Pending
+		reader.queued = st.resumeInput()
 		st.Pending = nil
+		st.Listens = nil
 		session.state = st
 		state, err := st.sessionState()
 		if err != nil {
@@ -135,6 +137,11 @@ type replaceState struct {
 	// Pending is stdin input the old server read but did not serve: the
 	// message that triggered the swap and anything after it.
 	Pending []byte `json:"pending,omitempty"`
+	// Listens are the client's open subscriptions/listen requests, as
+	// sent. Under the 2026-07-28 protocol a client opens one for the life
+	// of its session and it is never answered, so it can't hold off a
+	// swap; the replacement serves each again to take the stream over.
+	Listens []json.RawMessage `json:"listens,omitempty"`
 }
 
 func (s replaceState) sessionState() (*mcp.ServerSessionState, error) {
@@ -154,6 +161,18 @@ func (s replaceState) sessionState() (*mcp.ServerSessionState, error) {
 	return st, nil
 }
 
+// resumeInput is what a replacement serves before reading stdin. The
+// client's open listen streams come first, so it re-registers them under
+// the same request IDs before anything else; the client never sees them
+// end. Then the input the old server read but did not serve.
+func (s replaceState) resumeInput() []byte {
+	var in []byte
+	for _, listen := range s.Listens {
+		in = append(append(in, listen...), '\n')
+	}
+	return append(in, s.Pending...)
+}
+
 // loadReplaceState reads a handoff file and removes it.
 func loadReplaceState(path string) (replaceState, error) {
 	var st replaceState
@@ -171,10 +190,21 @@ func loadReplaceState(path string) (replaceState, error) {
 // response, which must finish before a swap.
 type stdioSession struct {
 	mu       sync.Mutex
-	state    replaceState    // Pending unused
+	state    replaceState    // Pending and Listens unused
 	inflight map[string]bool // client requests not yet answered
 	outbound map[string]bool // server requests the client hasn't answered
+	listens  []openListen    // client listen streams still open, oldest first
 }
+
+// openListen is a subscriptions/listen request the server has not ended.
+type openListen struct {
+	id  string
+	raw json.RawMessage
+}
+
+// methodListen opens a stream the server holds until the client cancels
+// it or the session ends (SEP-2575); it is never "in flight".
+const methodListen = "subscriptions/listen"
 
 func newStdioSession() *stdioSession {
 	return &stdioSession{
@@ -187,24 +217,32 @@ type rpcEnvelope struct {
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
 	Params json.RawMessage `json:"params"`
+	raw    json.RawMessage // the message as sent
 }
 
 // envelopes parses a newline-framed message or batch. Anything malformed
 // yields nothing: the SDK reports it, and it can't be awaiting a response.
 func envelopes(data []byte) []rpcEnvelope {
 	data = bytes.TrimSpace(data)
+	msgs := []json.RawMessage{data}
 	if len(data) > 0 && data[0] == '[' {
-		var batch []rpcEnvelope
-		if json.Unmarshal(data, &batch) == nil {
-			return batch
+		if json.Unmarshal(data, &msgs) != nil {
+			return nil
 		}
-		return nil
 	}
-	var e rpcEnvelope
-	if json.Unmarshal(data, &e) != nil {
-		return nil
+	out := make([]rpcEnvelope, 0, len(msgs))
+	for _, m := range msgs {
+		var e rpcEnvelope
+		if json.Unmarshal(m, &e) != nil {
+			if len(msgs) == 1 {
+				return nil
+			}
+			continue
+		}
+		e.raw = m
+		out = append(out, e)
 	}
-	return []rpcEnvelope{e}
+	return out
 }
 
 func idKey(raw json.RawMessage) string {
@@ -222,6 +260,8 @@ func (s *stdioSession) observeIncoming(line []byte) {
 	for _, e := range envelopes(line) {
 		id := idKey(e.ID)
 		switch {
+		case id != "" && e.Method == methodListen:
+			s.listens = append(s.listens, openListen{id: id, raw: append(json.RawMessage(nil), e.raw...)})
 		case id != "" && e.Method != "":
 			s.inflight[id] = true
 		case id != "":
@@ -249,6 +289,7 @@ func (s *stdioSession) observeIncoming(line []byte) {
 			}
 			if json.Unmarshal(e.Params, &p) == nil {
 				s.done(s.inflight, idKey(p.RequestID))
+				s.endListen(idKey(p.RequestID))
 			}
 		}
 	}
@@ -265,8 +306,15 @@ func (s *stdioSession) observeOutgoing(data []byte) {
 			s.outbound[id] = true
 		case id != "":
 			s.done(s.inflight, id)
+			s.endListen(id) // a listen's response ends its stream
 		}
 	}
+}
+
+// endListen forgets the listen stream with this id, if one is open; s.mu
+// must be held.
+func (s *stdioSession) endListen(id string) {
+	s.listens = slices.DeleteFunc(s.listens, func(l openListen) bool { return l.id == id })
 }
 
 // done removes id from a pending set; s.mu must be held.
@@ -284,7 +332,12 @@ func (s *stdioSession) idle() bool {
 func (s *stdioSession) snapshot() replaceState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.state
+	st := s.state
+	st.Listens = nil
+	for _, l := range s.listens {
+		st.Listens = append(st.Listens, l.raw)
+	}
+	return st
 }
 
 // replacingReader is the stdin the SDK reads. It hands over one line at a

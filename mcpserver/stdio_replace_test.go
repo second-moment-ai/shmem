@@ -353,3 +353,61 @@ func TestCheckReplacementPassesArgs(t *testing.T) {
 		t.Fatal("a build rejecting --root passed the check")
 	}
 }
+
+func TestStdioSessionListenDoesNotHoldOffSwap(t *testing.T) {
+	s := newStdioSession()
+	listen := `{"jsonrpc":"2.0","id":"listen:0","method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true}}}`
+	s.observeIncoming([]byte(`{"jsonrpc":"2.0","id":"probe","method":"server/discover","params":{}}` + "\n"))
+	s.observeOutgoing([]byte(`{"jsonrpc":"2.0","id":"probe","result":{}}` + "\n"))
+	s.observeIncoming([]byte(listen + "\n"))
+	s.observeOutgoing([]byte(`{"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{}}` + "\n"))
+	if !s.idle() {
+		t.Fatal("an open listen stream holds off the swap")
+	}
+	if got := s.snapshot().Listens; len(got) != 1 || string(got[0]) != listen {
+		t.Fatalf("listens handed over = %q, want the request as sent", got)
+	}
+
+	// A listen in a batch is kept as its own message.
+	s.observeIncoming([]byte(`[{"jsonrpc":"2.0","id":7,"method":"subscriptions/listen","params":{}},{"jsonrpc":"2.0","id":8,"method":"tools/list"}]` + "\n"))
+	if s.idle() {
+		t.Fatal("idle with tools/list unanswered")
+	}
+	s.observeOutgoing([]byte(`{"jsonrpc":"2.0","id":8,"result":{}}` + "\n"))
+	if got := s.snapshot().Listens; len(got) != 2 || string(got[1]) != `{"jsonrpc":"2.0","id":7,"method":"subscriptions/listen","params":{}}` {
+		t.Fatalf("listens = %q", got)
+	}
+
+	// Cancelling a listen, or the server answering it, ends the stream.
+	s.observeIncoming([]byte(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"listen:0"}}` + "\n"))
+	s.observeOutgoing([]byte(`{"jsonrpc":"2.0","id":7,"result":{}}` + "\n"))
+	if got := s.snapshot().Listens; len(got) != 0 {
+		t.Fatalf("ended listens still handed over: %q", got)
+	}
+	if !s.idle() {
+		t.Fatal("not idle with nothing open")
+	}
+}
+
+func TestResumeInputServesListensFirst(t *testing.T) {
+	st := replaceState{
+		Listens: []json.RawMessage{json.RawMessage(`{"id":"listen:0","method":"subscriptions/listen"}`)},
+		Pending: []byte("{\"id\":5,\"method\":\"tools/call\"}\n"),
+	}
+	want := "{\"id\":\"listen:0\",\"method\":\"subscriptions/listen\"}\n{\"id\":5,\"method\":\"tools/call\"}\n"
+	if got := string(st.resumeInput()); got != want {
+		t.Fatalf("resume input = %q, want %q", got, want)
+	}
+
+	path, err := writeReplaceState(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := loadReplaceState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(back.resumeInput()) != want {
+		t.Fatalf("listens lost in the handoff file: %+v", back)
+	}
+}
