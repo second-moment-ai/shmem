@@ -40,10 +40,9 @@ agent. TO is one account name, or several separated by commas.
   shmem nudge list                                    # open threads
   shmem nudge show <id>                               # one thread, with what it is about
 
-Conflicts are found for you: after each pull, teammates' new facts are
-checked against your own shared facts, and a contradiction becomes a
-conflict thread addressed to both of you. SHMEM_COLLAB=off turns the
-check and the delivery off. Delivery rides on push (SHMEM_PUSH=on):
+Conflicts are found for you by push's judge: when something you say
+clashes with a teammate's shared fact, it becomes a conflict thread
+addressed to both of you. SHMEM_COLLAB=off turns collab off. Delivery rides on push (SHMEM_PUSH=on):
 what arrives is handed to your agent with your next prompt, or between
 its tool calls.`,
 		Args: cobra.MinimumNArgs(2),
@@ -408,15 +407,5 @@ func runCollabSweep(memDB *db.MemoryDB, synced *sync.SyncedMemoryDB) {
 	if os.Getenv("SHMEM_COLLAB") == "off" || synced == nil || synced.Account() == "" {
 		return
 	}
-	var check collab.Checker
-	if model, err := llm.NewQALLMFromEnv(); err == nil {
-		check = collab.LLMChecker(model)
-	}
-	write := func(f types.Fact) error {
-		f.CallerUser = os.Getenv("SHMEM_CALLER_USER")
-		f.CallerAgent = "shmem-collab"
-		_, err := synced.InsertFact(f)
-		return err
-	}
-	_, _ = collab.Sweep(memDB, collabNames(synced), check, write)
+	_, _ = collab.Sweep(memDB, collabNames(synced))
 }

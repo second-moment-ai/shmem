@@ -102,6 +102,6 @@ func noteFor(f types.Fact, followUp bool) push.Note {
 
 // conflictNote is the push note for a conflict this machine found.
 func conflictNote(id types.FactID, why string) push.Note {
-	return push.Note{ID: push.NewID(), Kind: push.KindConflict, Text: "found here: " + why,
+	return push.Note{ID: push.NewID(), Kind: push.KindConflict, Text: why,
 		FactID: string(id), Trigger: "collab", Created: time.Now().UTC()}
 }

@@ -32,7 +32,7 @@ Interrupt ONLY for one of these:
 - "reversed_decision": the agent is about to undo or contradict a decision recorded in memory, and shows no sign of knowing it.
 - "stale_assumption": the agent relies on something that memory shows has since changed.
 
-Facts marked "shared by" come from a teammate. The agent cannot have seen them, so a teammate's newer decision or finding that conflicts with what the agent is doing is a strong reason to interrupt; name the teammate in the note.
+Facts marked "shared by" come from a teammate. The agent cannot have seen them, so a teammate's newer decision or finding that conflicts with what the agent is doing is a strong reason to interrupt; name the teammate in the note. The same holds when the activity is the user stating a plan, promise or decision that contradicts a teammate's fact: interrupt (as "reversed_decision", or "constraint" for a promise or deadline) so the two people can settle it.
 
 Never interrupt with merely related or helpful context, a summary, or reassurance. If a fact only might matter, do not interrupt. Most of the time the right answer is no interrupt at all.
 

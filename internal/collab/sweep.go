@@ -1,45 +1,31 @@
 package collab
 
 import (
-	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/db"
-	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/push"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
-// Limits on one sweep, so a big pull never turns into a big bill.
+// maxArrivals bounds the facts one sweep reads; firstLookback is how
+// far back the first sweep on a machine looks.
 const (
-	maxArrivals   = 500 // facts read per sweep
-	maxChecks     = 12  // model calls per sweep
-	relatedFacts  = 10  // own facts each arrival is checked against
+	maxArrivals   = 500
 	firstLookback = 24 * time.Hour
 )
-
-// Conflict is one contradiction the checker found: the index (into the
-// candidates it was given) of the reader's fact, and why they conflict.
-type Conflict struct {
-	N   int    `json:"n"`
-	Why string `json:"why"`
-}
-
-// Checker decides which of mine contradict theirs.
-type Checker func(theirs types.Fact, mine []types.Fact) ([]Conflict, error)
 
 // Writer stores a new fact (and queues it for push).
 type Writer func(types.Fact) error
 
-// Sweep reads the facts that arrived since the last sweep, queues the
-// nudges and conflicts addressed to me for push to deliver, and checks
-// teammates' other new facts for conflicts with mine. me holds this
-// user's names (the account, and the author stamp if it differs).
+// Sweep reads the facts that arrived since the last sweep and queues
+// the nudges and conflicts addressed to me for push to deliver.
+// Conflicts are found by push's judge (see Escalate), not here. me holds
+// this user's names (the account, and the author stamp if it differs).
 //
 // It returns how many notes it queued for delivery (see internal/push).
-func Sweep(memDB *db.MemoryDB, me []string, check Checker, write Writer) (int, error) {
+func Sweep(memDB *db.MemoryDB, me []string) (int, error) {
 	st := loadState()
 	cursor := st.Cursor
 	var notBefore time.Time
@@ -52,8 +38,6 @@ func Sweep(memDB *db.MemoryDB, me []string, check Checker, write Writer) (int, e
 		return 0, fmt.Errorf("collab sweep: %w", err)
 	}
 
-	// First what teammates addressed to me: quick, and queued before the
-	// slower conflict checks start, so the next hook can deliver it.
 	var notes []push.Note
 	for _, f := range facts {
 		if IsMine(f, me) || !IsCollab(f) || !Addressed(f, me) {
@@ -70,81 +54,31 @@ func Sweep(memDB *db.MemoryDB, me []string, check Checker, write Writer) (int, e
 	if err := deliver(notes); err != nil {
 		return 0, err
 	}
-	added := len(notes)
-
-	// Then the conflict checks.
-	notes = nil
-	checks := 0
-	for _, f := range facts {
-		if IsMine(f, me) || IsCollab(f) || f.Metadata[types.MetaKind] != "" {
-			continue // my own, a nudge (handled above), or bookkeeping
-		}
-		// Only what a person said is checked, and only against what I
-		// said: agents restate those statements in their replies, and
-		// checking the restatements flags the same clash many times over.
-		if f.Source != types.SourceUser || check == nil || checks >= maxChecks || flagged(memDB, f.ID) {
-			continue
-		}
-		mine := relatedMine(memDB, f, me)
-		if len(mine) == 0 {
-			continue
-		}
-		checks++
-		found, err := check(f, mine)
-		if err != nil {
-			continue // a failed check is a missed conflict, not a failed sweep
-		}
-		// One conflict per arrival is enough to bring the two people
-		// together; the rest is theirs to talk through.
-		for _, c := range found {
-			if c.N < 1 || c.N > len(mine) || flagged(memDB, mine[c.N-1].ID) {
-				continue
-			}
-			if n, err := flagConflict(f, mine[c.N-1], c.Why, write); err == nil {
-				notes = append(notes, n)
-			}
-			break
-		}
-	}
-
-	if err := deliver(notes); err != nil {
-		return 0, err
-	}
-	return added + len(notes), update(func(s *State) {
+	return len(notes), update(func(s *State) {
 		s.Cursor = next
 		s.Started = true
 	})
 }
 
-// relatedMine is up to relatedFacts of my own facts most related to f,
-// among those I have shared (in a project other than default): a
-// conflict nudge names my fact to the teammate, so it may only name one
-// they could already read, or will once it syncs.
-func relatedMine(memDB *db.MemoryDB, f types.Fact, me []string) []types.Fact {
-	res, err := memDB.Recall(f.Content, 60, 0)
+// FlaggedIDs is every fact id some conflict thread names.
+func FlaggedIDs(memDB *db.MemoryDB) map[string]bool {
+	out := map[string]bool{}
+	existing, err := memDB.Store.AllMatchingMeta(types.MetaFilter{MetaKind: {KindConflict}}, nil)
 	if err != nil {
-		return nil
+		return out
 	}
-	var out []types.Fact
-	for _, c := range res.Facts {
-		if res.Unmatched[c.ID] || !IsMine(c, me) || IsCollab(c) || c.Source != types.SourceUser {
-			continue
-		}
-		if c.Metadata[types.MetaKind] != "" || c.Project == "" || c.Project == "default" {
-			continue
-		}
-		out = append(out, c)
-		if len(out) == relatedFacts {
-			break
+	for _, e := range existing {
+		for _, r := range List(e.Metadata[MetaRe]) {
+			out[r] = true
 		}
 	}
 	return out
 }
 
-// flagged reports whether a conflict (written here or by a teammate)
-// already names fact id. Each side checks the other's arrivals, so
-// without this both would flag the same clash.
-func flagged(memDB *db.MemoryDB, id types.FactID) bool {
+// Flagged reports whether a conflict thread (written here or by a
+// teammate) already names fact id, so push's judge leaves it alone
+// instead of raising the same clash again in every session.
+func Flagged(memDB *db.MemoryDB, id types.FactID) bool {
 	existing, err := memDB.Store.AllMatchingMeta(types.MetaFilter{MetaKind: {KindConflict}}, nil)
 	if err != nil {
 		return true
@@ -159,9 +93,13 @@ func flagged(memDB *db.MemoryDB, id types.FactID) bool {
 	return false
 }
 
-// flagConflict writes a conflict fact into the project holding mine,
-// addressed to the teammate, and returns the note for me.
-func flagConflict(theirs, mine types.Fact, why string, write Writer) (push.Note, error) {
+// Escalate turns a clash push's judge found between something I said
+// (mine) and a teammate's fact (theirs) into a conflict thread: a fact
+// in the project holding mine, addressed to the teammate, so their agent
+// hears about it and either side can resolve it. It returns the note for
+// my agent, which replaces the judge's own: same words, but kind
+// conflict and pointing at the thread.
+func Escalate(theirs, mine types.Fact, why string, write Writer) (push.Note, error) {
 	why = Snippet(why, 300)
 	them := Author(theirs)
 	f := types.Fact{
@@ -182,45 +120,4 @@ func flagConflict(theirs, mine types.Fact, why string, write Writer) (push.Note,
 		}
 	}
 	return conflictNote(f.ID, why), nil
-}
-
-// LLMChecker is a Checker backed by one model call per arrival.
-func LLMChecker(model llm.LLM) Checker {
-	return func(theirs types.Fact, mine []types.Fact) ([]Conflict, error) {
-		raw, err := model.Generate(checkPrompt(theirs, mine))
-		if err != nil {
-			return nil, err
-		}
-		return parseConflicts(raw)
-	}
-}
-
-func checkPrompt(theirs types.Fact, mine []types.Fact) string {
-	var b strings.Builder
-	b.WriteString(`Two teammates work on the same project, and each has an AI agent. You check whether a NEW note from one teammate contradicts any EARLIER note from the other.
-
-A contradiction is a real clash a human would want to know about: incompatible plans, decisions, commitments, deadlines or facts (e.g. "we're dropping the old config format in v2" vs "I promised a customer the old format works until March"). Different topics, extra detail, open questions, or the same plan worded differently are NOT contradictions. When in doubt, it is not one.
-
-`)
-	fmt.Fprintf(&b, "NEW note from %s:\n%s\n\nEARLIER notes from %s:\n", Author(theirs), Snippet(theirs.Content, 1500), Author(mine[0]))
-	for i, m := range mine {
-		fmt.Fprintf(&b, "[%d] %s\n", i+1, Snippet(m.Content, 600))
-	}
-	b.WriteString(`
-Answer with JSON only, no prose: {"conflicts":[{"n":<earlier note number>,"why":"<one sentence naming both sides>"}]}. Use {"conflicts":[]} when there is none.`)
-	return b.String()
-}
-
-func parseConflicts(raw string) ([]Conflict, error) {
-	start, end := strings.Index(raw, "{"), strings.LastIndex(raw, "}")
-	if start < 0 || end <= start {
-		return nil, fmt.Errorf("no JSON in checker reply")
-	}
-	var out struct {
-		Conflicts []Conflict `json:"conflicts"`
-	}
-	if err := json.Unmarshal([]byte(raw[start:end+1]), &out); err != nil {
-		return nil, err
-	}
-	return out.Conflicts, nil
 }

@@ -45,7 +45,7 @@ func TestSweep_DeliversNudgesAddressedToMe(t *testing.T) {
 	put(t, memDB, "alice", "alice/acme", "Carol, ping me about the launch",
 		map[string]string{MetaKind: KindNudge, MetaTo: "carol"})
 
-	n, err := Sweep(memDB, []string{"bob"}, nil, nil)
+	n, err := Sweep(memDB, []string{"bob"})
 	if err != nil || n != 1 {
 		t.Fatalf("Sweep = %d, %v; want 1 item", n, err)
 	}
@@ -57,62 +57,8 @@ func TestSweep_DeliversNudgesAddressedToMe(t *testing.T) {
 		t.Fatalf("TakeUser did not empty the queue: %+v", again)
 	}
 	// The cursor moved past them: a second sweep adds nothing.
-	if n, _ := Sweep(memDB, []string{"bob"}, nil, nil); n != 0 {
+	if n, _ := Sweep(memDB, []string{"bob"}); n != 0 {
 		t.Fatalf("second sweep added %d", n)
-	}
-}
-
-func TestSweep_FlagsConflictWithMySharedFact(t *testing.T) {
-	memDB := openTestDB(t)
-	mine := put(t, memDB, "bob", "acme", "I promised Initech the old config format keeps working until March", nil)
-	put(t, memDB, "bob", "", "private: the old config format parser is ugly", nil) // default project: never named
-	// Start the cursor after bob's own facts, as a running machine would be.
-	if _, err := Sweep(memDB, []string{"bob"}, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	theirs := put(t, memDB, "alice", "alice/acme", "We are dropping the old config format in v2, shipping next week", nil)
-
-	var gotMine []types.Fact
-	check := func(th types.Fact, m []types.Fact) ([]Conflict, error) {
-		gotMine = m
-		return []Conflict{{N: 1, Why: "v2 drops the old format next week, but Initech was promised it until March"}}, nil
-	}
-	var written []types.Fact
-	write := func(f types.Fact) error { written = append(written, f); _, err := memDB.InsertFact(f); return err }
-
-	n, err := Sweep(memDB, []string{"bob"}, check, write)
-	if err != nil || n != 1 {
-		t.Fatalf("Sweep = %d, %v; want 1", n, err)
-	}
-	if len(gotMine) != 1 || gotMine[0].ID != mine.ID {
-		t.Fatalf("checked against %+v; want only bob's shared fact", gotMine)
-	}
-	if len(written) != 1 {
-		t.Fatalf("wrote %d facts", len(written))
-	}
-	c := written[0]
-	if c.Metadata[MetaKind] != KindConflict || c.Metadata[MetaTo] != "alice" || c.Project != "acme" {
-		t.Fatalf("conflict fact = %+v", c)
-	}
-	if want := string(theirs.ID) + "," + string(mine.ID); c.Metadata[MetaRe] != want {
-		t.Fatalf("re = %q, want %q", c.Metadata[MetaRe], want)
-	}
-	items := take()
-	if len(items) != 1 || items[0].Kind != push.KindConflict || items[0].FactID != string(c.ID) {
-		t.Fatalf("queue = %+v", items)
-	}
-}
-
-func TestSweep_NoDuplicateConflict(t *testing.T) {
-	memDB := openTestDB(t)
-	mine := put(t, memDB, "bob", "acme", "old config format supported until March", nil)
-	theirs := put(t, memDB, "alice", "alice/acme", "dropping old config format now", nil)
-	put(t, memDB, "alice", "alice/acme", "already flagged", map[string]string{
-		MetaKind: KindConflict, MetaTo: "bob", MetaRe: string(theirs.ID) + "," + string(mine.ID)})
-	write := func(f types.Fact) error { t.Fatalf("wrote a duplicate conflict"); return nil }
-	check := func(types.Fact, []types.Fact) ([]Conflict, error) { return []Conflict{{N: 1, Why: "x"}}, nil }
-	if _, err := Sweep(memDB, []string{"bob"}, check, write); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -142,25 +88,15 @@ func TestThreads_FollowUpsAndResolution(t *testing.T) {
 	}
 }
 
-func TestParseConflicts(t *testing.T) {
-	got, err := parseConflicts("Sure:\n```json\n{\"conflicts\":[{\"n\":2,\"why\":\"a vs b\"}]}\n```")
-	if err != nil || len(got) != 1 || got[0].N != 2 {
-		t.Fatalf("parseConflicts = %+v, %v", got, err)
-	}
-	if got, err := parseConflicts(`{"conflicts":[]}`); err != nil || len(got) != 0 {
-		t.Fatalf("empty = %+v, %v", got, err)
-	}
-}
-
 func TestSweep_FollowUpAndResolvedKinds(t *testing.T) {
 	memDB := openTestDB(t)
 	root := put(t, memDB, "bob", "acme", "Review the migration?", map[string]string{MetaKind: KindNudge, MetaTo: "alice"})
-	if _, err := Sweep(memDB, []string{"bob"}, nil, nil); err != nil {
+	if _, err := Sweep(memDB, []string{"bob"}); err != nil {
 		t.Fatal(err)
 	}
 	put(t, memDB, "alice", "alice/acme", "On it", map[string]string{MetaKind: KindNudge, MetaTo: "bob", MetaRe: string(root.ID)})
 	put(t, memDB, "alice", "alice/acme", "Done", map[string]string{MetaKind: KindNudge, MetaTo: "bob", MetaRe: string(root.ID), MetaStatus: StatusResolved})
-	if _, err := Sweep(memDB, []string{"bob"}, nil, nil); err != nil {
+	if _, err := Sweep(memDB, []string{"bob"}); err != nil {
 		t.Fatal(err)
 	}
 	got := take()
@@ -169,5 +105,32 @@ func TestSweep_FollowUpAndResolvedKinds(t *testing.T) {
 	}
 	if out := push.Format(got); !strings.Contains(out, "shmem nudge reply") {
 		t.Fatalf("Format lacks the collab footer: %s", out)
+	}
+}
+
+func TestEscalate_WritesThreadAndFlags(t *testing.T) {
+	memDB := openTestDB(t)
+	theirs := put(t, memDB, "alice", "alice/acme", "We remove /v1/export in the Jan 15 release", nil)
+	mine := put(t, memDB, "bob", "acme", "I told Globex /v1/export works through February", nil)
+	var written types.Fact
+	write := func(f types.Fact) error { written = f; _, err := memDB.InsertFact(f); return err }
+
+	n, err := Escalate(theirs, mine, "Alice removes it Jan 15; Bob promised February.", write)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if written.Metadata[MetaKind] != KindConflict || written.Metadata[MetaTo] != "alice" || written.Project != "acme" {
+		t.Fatalf("conflict fact = %+v", written)
+	}
+	if n.Kind != push.KindConflict || n.FactID != string(written.ID) {
+		t.Fatalf("note = %+v", n)
+	}
+	if !Flagged(memDB, theirs.ID) || !Flagged(memDB, mine.ID) || !FlaggedIDs(memDB)[string(theirs.ID)] {
+		t.Fatal("the thread does not flag both facts")
+	}
+	// The teammate's sweep delivers it to them as a conflict.
+	threads, _ := Threads(memDB)
+	if len(threads) != 1 || threads[0].Root.ID != written.ID {
+		t.Fatalf("threads = %+v", threads)
 	}
 }
