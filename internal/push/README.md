@@ -60,3 +60,25 @@ Send `~/.shmem/push/delivered.jsonl` (it holds note text, so look at it
 first) along with which notes helped, which were wrong, and which were
 noise. The measure we care about is how often the agent acts on each kind
 of note; kinds that rarely get used will be cut.
+
+## MCP-only clients
+
+A client connected only over MCP (no hooks) gets the same check in the
+results of shmem's own tools, on a server run with `SHMEM_PUSH=on`:
+
+- `recall_memory` and `ask_memory` check the query, alongside the read.
+- `session_digest` checks the facts it just recorded, so a decision that
+  clashes with memory is flagged in the turn it was made.
+
+Candidates and judge are the hook's (`collab.PickCandidates`,
+`collab.Judge`). A check is bounded by `SHMEM_PUSH_MCP_TIMEOUT`
+(default 4s) and fails open: an error or a late judge adds nothing.
+`SHMEM_PUSH_MCP=off` turns this off alone. A fact is pushed to an MCP
+session once, and facts the session itself digested are never
+candidates.
+
+Where a client supports the MCP Events extension, a hosted server with
+`SHMEM_PUSH=on` also advertises it and answers `events/list` and
+`events/poll` for `shmem/team_share`: a teammate's share arriving in the
+caller's memory (`SHMEM_PUSH_EVENTS=off` turns this off alone). See
+`mcpserver/push_events.go` for what is and isn't implemented.

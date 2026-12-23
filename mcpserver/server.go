@@ -2398,6 +2398,8 @@ func NewServer(l llm.LLM, version string, hosted bool) *mcp.Server {
 		},
 		&mcp.ServerOptions{
 			Instructions: serverInstructions(hosted),
+			// PROTOTYPE: the MCP Events extension, when on (push_events.go).
+			Capabilities: serverCapabilities(hosted),
 		},
 	)
 
@@ -2484,6 +2486,9 @@ func NewHTTPHandler(ctx context.Context, server *mcp.Server, transport string, a
 			JSONResponse:               true,
 			DisableLocalhostProtection: authed,
 		}))
+		// PROTOTYPE: events/* (MCP Events), which the SDK refuses;
+		// inside auth, a no-op unless the experiment is on.
+		handler = withEventsShim(handler)
 	case "sse":
 		if AccountAuth(keysFile) {
 			// The SSE transport does not hand the verified token to the
