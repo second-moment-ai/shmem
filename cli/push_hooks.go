@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -40,11 +39,6 @@ const (
 	maxActivityChars = 4000
 	// pushRecallPool is how many facts recall returns before filtering.
 	pushRecallPool = 40
-	// pushCandidates is how many facts the judge sees.
-	pushCandidates = 12
-	// sameSessionQuiet leaves out the session's own recent facts: the
-	// agent still has them in context.
-	sameSessionQuiet = 30 * time.Minute
 )
 
 // takePushContext returns the session's queued notes, formatted as
@@ -244,14 +238,13 @@ func runPushCheck(session, cwd, trigger string) error {
 	}
 	var escalated []string
 	if len(cands) > 0 {
-		reply, err := l.Generate(push.JudgePrompt(activity, cands))
+		notes, err := collab.Judge(context.Background(), l, activity, cands, skip, trigger)
 		if err != nil {
 			return fmt.Errorf("push-check: judge: %w", err)
 		}
 		if debug {
-			fmt.Fprintf(os.Stderr, "push-check: judge (%T) replied %q\n", l, reply)
+			fmt.Fprintf(os.Stderr, "push-check: judge (%T) gave %d note(s)\n", l, len(notes))
 		}
-		notes := push.ParseVerdicts(reply, cands, skip, trigger)
 		if trigger == "prompt" {
 			notes, escalated = escalateConflicts(memDB, session, cands, notes)
 		}
@@ -362,9 +355,6 @@ func latestPrompt(memDB *db.MemoryDB, session string) *types.Fact {
 const (
 	// recentShareWindow is how far back the shares-only recall looks.
 	recentShareWindow = 14 * 24 * time.Hour
-	// maxShareCandidates is how many of the judge's candidates may come
-	// from that recall.
-	maxShareCandidates = 4
 	// digestFallback is the first digest's window.
 	digestFallback = 7 * 24 * time.Hour
 	// maxDigestCandidates is how many related shares the digest judge
@@ -455,56 +445,9 @@ func sharesDigest(memDB *db.MemoryDB, l llm.LLM, activity string, scope *scoping
 	return push.DigestNote(push.ParsePicks(reply, ordered), total, since)
 }
 
-// pushCandidatesFrom picks the facts the judge sees, already scoped to
-// the session's project and spaces: first up to maxShareCandidates
-// teammates' facts from the recent-shares recall, then the main recall.
-// It keeps facts some index matched, said by a person or an agent (tool
-// output is too noisy to interrupt with), not already pushed, and not
-// the session's own last half hour.
+// pushCandidatesFrom is collab.PickCandidates, the picker the MCP
+// server's tool-result checks share.
 func pushCandidatesFrom(recentShared []types.Fact, sharedUnmatched map[types.FactID]bool, facts []types.Fact, unmatched map[types.FactID]bool,
 	session string, pushed map[string]bool, mine func(types.Fact) bool, now time.Time) []push.Candidate {
-	var out []push.Candidate
-	seen := map[types.FactID]bool{}
-	add := func(f types.Fact, unmatched map[types.FactID]bool, onlyTeammates bool) bool {
-		if seen[f.ID] || unmatched[f.ID] || pushed[string(f.ID)] {
-			return false
-		}
-		if f.Source != types.SourceUser && f.Source != types.SourceLLM {
-			return false
-		}
-		// Nudges and conflicts reach the agent through the collab path;
-		// judging them again would push the same thing twice.
-		if collab.IsCollab(f) {
-			return false
-		}
-		if f.Metadata["session_id"] == session && now.Sub(f.Timestamp) < sameSessionQuiet {
-			return false
-		}
-		from := ""
-		if !mine(f) {
-			from = cmp.Or(f.OwnerUser, f.CallerUser)
-		}
-		if onlyTeammates && from == "" {
-			return false
-		}
-		seen[f.ID] = true
-		out = append(out, push.Candidate{FactID: string(f.ID), When: f.Timestamp, Content: f.Content, From: from})
-		return true
-	}
-	shares := 0
-	for _, f := range recentShared {
-		if shares == maxShareCandidates {
-			break
-		}
-		if add(f, sharedUnmatched, true) {
-			shares++
-		}
-	}
-	for _, f := range facts {
-		if len(out) >= pushCandidates {
-			break
-		}
-		add(f, unmatched, false)
-	}
-	return out
+	return collab.PickCandidates(recentShared, sharedUnmatched, facts, unmatched, session, pushed, mine, now)
 }

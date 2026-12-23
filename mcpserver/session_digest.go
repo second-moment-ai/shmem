@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -55,7 +56,13 @@ func SessionDigest(l llm.LLM, scope RequestScope, input SessionDigestInput, iden
 	return AddMemoryBatch(l, scope, sessionDigestBatch(input), identity)
 }
 
-const sessionDigestDescription = "Record facts from this session in the user's own long-term memory: their private shmem " +
+// sessionDigestDirective leads the description. Clients that defer
+// tool schemas show only the first ~80 characters of a description
+// until the agent loads the tool, so the instruction to call it goes
+// first, ahead of what it does.
+const sessionDigestDirective = "Load at session start; call after each decision, before you reply. "
+
+const sessionDigestDescription = sessionDigestDirective + "Record facts from this session in the user's own long-term memory: their private shmem " +
 	"account, which they connected so their work here is remembered across chats. This connection has no " +
 	"automatic capture, so the memory holds only what is recorded with this tool, and it's most useful to " +
 	"the user when it's complete: decisions in final form (noting what a changed decision replaced), " +
@@ -83,6 +90,15 @@ const hostedInstructions = "The user connected shmem, their own private memory a
 	"preferences, constraints, and what was tried and why. Use ask_memory for questions about past work " +
 	"and recall_memory for raw facts. Before ending any turn, check whether it settled anything durable " +
 	"that you haven't recorded; if so, call session_digest first."
+
+// digestActivity is what a session_digest check asks the judge about:
+// the facts the agent just recorded.
+func digestActivity(facts []string) string {
+	if len(facts) == 0 {
+		return ""
+	}
+	return "The agent just recorded these decisions and facts from the conversation:\n- " + strings.Join(facts, "\n- ")
+}
 
 // alwaysLoadMeta asks MCP clients that defer tool schemas behind a search
 // step (Claude Code, Cowork) to load the tool up front. A deferred
@@ -112,11 +128,16 @@ func registerSessionDigest(server *mcp.Server, l llm.LLM) {
 			if out.Stored > 0 {
 				noteWrite(scope)
 			}
+			noteDigest(request, input.Facts)
+			// PROTOTYPE (SHMEM_PUSH=on): decisions just recorded are
+			// checked against memory, so a clash surfaces in the turn it
+			// was made (push_nudges.go). Bounded and fail-open.
+			nudge := startMCPConflictCheck(request, digestActivity(input.Facts), "session_digest", input.Facts).wait()
 			return &mcp.CallToolResult{
 				StructuredContent: out,
 				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf(
 					"Digest recorded: stored=%d deduped=%d skipped=%d failed=%d",
-					out.Stored, out.Deduped, out.Skipped, out.Failed)}},
+					out.Stored, out.Deduped, out.Skipped, out.Failed) + nudge}},
 			}, nil, nil
 		},
 	)

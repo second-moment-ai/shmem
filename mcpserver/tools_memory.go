@@ -40,13 +40,14 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 		},
 		func(ctx context.Context, request *mcp.CallToolRequest, input RecallInput) (*mcp.CallToolResult, any, error) {
 			ctx, call := withMCPCall(ctx, request)
+			check := startMCPConflictCheck(request, "The agent searched memory for: "+input.Query, "recall_memory", nil)
 			res, err := opMemoriesRecall.Run(ctx, callerOf(request), input)
 			if err != nil {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
 				Meta:    finishMCPRead(call.read),
-				Content: []mcp.Content{&mcp.TextContent{Text: res.Result + draftNotice(call.scope, true)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: res.Result + draftNotice(call.scope, true) + check.wait() + digestReminder(request, hosted)}},
 			}, nil, nil
 		},
 	)
@@ -99,13 +100,14 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 		},
 		func(ctx context.Context, request *mcp.CallToolRequest, input AskInput) (*mcp.CallToolResult, any, error) {
 			ctx, call := withMCPCall(ctx, request)
+			check := startMCPConflictCheck(request, "The agent asked memory: "+input.Question, "ask_memory", nil)
 			res, err := opMemoriesAsk.Run(ctx, callerOf(request), input)
 			if err != nil {
 				return nil, nil, err
 			}
 			return &mcp.CallToolResult{
 				Meta:              finishMCPRead(call.read),
-				Content:           []mcp.Content{&mcp.TextContent{Text: res.Text + draftNotice(call.scope, true)}},
+				Content:           []mcp.Content{&mcp.TextContent{Text: res.Text + draftNotice(call.scope, true) + check.wait() + digestReminder(request, hosted)}},
 				StructuredContent: res.AskOutput,
 			}, nil, nil
 		},
