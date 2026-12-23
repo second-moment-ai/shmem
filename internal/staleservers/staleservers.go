@@ -64,6 +64,13 @@ func MaybeRestart(version string) {
 	if prev.Version == version {
 		return
 	}
+	exe, installed, ok := installedServerFunc()
+	if !ok || installed.Before(selfInstalledFunc()) {
+		// Mid-upgrade: this shmem is in place, the shmem-mcp beside it
+		// isn't yet. Scanning now would compare servers with the old
+		// one, so leave the version unclaimed for a run after it lands.
+		return
+	}
 	st := State{Version: version, At: time.Now()}
 	// Claim the version before scanning, so the burst of hooks a session
 	// fires at once scans once; a lost race only signals a process twice.
@@ -71,10 +78,6 @@ func MaybeRestart(version string) {
 		return
 	}
 	if !needsRestart(prev.Version) {
-		return
-	}
-	exe, installed, ok := installedServer()
-	if !ok {
 		return
 	}
 	out, err := exec.Command("ps", "-axo", "pid=,ppid=,uid=,etime=,args=").Output()
@@ -95,6 +98,19 @@ func MaybeRestart(version string) {
 	}
 	if st.Restarted > 0 {
 		writeState(path, st)
+	}
+}
+
+// NoteInstalled records an install of version by a newer CLI (`shmem
+// upgrade --version`). A build from before FixedIn never writes the state
+// file, so without this a later upgrade would take the newer version that
+// ran last for the one whose servers are running, and skip them.
+func NoteInstalled(version string) {
+	if update.CompareVersions(version, FixedIn) >= 0 {
+		return
+	}
+	if path, err := statePath(); err == nil {
+		writeState(path, State{Version: strings.TrimPrefix(version, "v"), At: time.Now()})
 	}
 }
 
@@ -131,6 +147,26 @@ func installedServer() (string, time.Time, bool) {
 		return "", time.Time{}, false
 	}
 	return exe, installedAt(info), true
+}
+
+// Lookups of the installed binaries; tests stub them.
+var (
+	installedServerFunc = installedServer
+	selfInstalledFunc   = selfInstalled
+)
+
+// selfInstalled is when the running shmem binary was installed; zero if
+// unknown, which doesn't hold the check off.
+func selfInstalled() time.Time {
+	self, err := os.Executable()
+	if err != nil {
+		return time.Time{}
+	}
+	info, err := os.Stat(self)
+	if err != nil {
+		return time.Time{}
+	}
+	return installedAt(info)
 }
 
 // resolveExe turns a process's argv[0] into the path it names: as given

@@ -52,8 +52,12 @@ func NewRootCmd(version string) *cobra.Command {
 		printAccountNotice(cmd)
 		update.MaybeNotify(version, os.Stderr, cmd.Name())
 		// The first run after an upgrade (usually a capture hook) restarts
-		// Claude Code's shmem servers still on the old binary.
-		staleservers.MaybeRestart(version)
+		// Claude Code's shmem servers still on the old binary. Not after
+		// `shmem upgrade` itself: this process is the build it replaced,
+		// and the new one runs the check (postUpgradeMigrate).
+		if cmd.Name() != "upgrade" {
+			staleservers.MaybeRestart(version)
+		}
 	}
 
 	// Core memory operations (top-level)

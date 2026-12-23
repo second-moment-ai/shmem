@@ -133,11 +133,61 @@ func TestStateRoundTrip(t *testing.T) {
 	}
 }
 
+// stubInstall makes this binary installed at self and the shmem-mcp
+// beside it at mcp.
+func stubInstall(t *testing.T, self, mcp time.Time) {
+	t.Helper()
+	prevServer, prevSelf := installedServerFunc, selfInstalledFunc
+	installedServerFunc = func() (string, time.Time, bool) { return "/nonexistent/shmem-mcp", mcp, true }
+	selfInstalledFunc = func() time.Time { return self }
+	t.Cleanup(func() { installedServerFunc, selfInstalledFunc = prevServer, prevSelf })
+}
+
+func TestMaybeRestartWaitsForShmemMCPMidUpgrade(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(OptOutEnv, "")
+	path := filepath.Join(home, ".shmem", stateFileName)
+	now := time.Now()
+	// shmem is in place; the old shmem-mcp beside it isn't replaced yet.
+	stubInstall(t, now, now.Add(-time.Hour))
+	MaybeRestart("0.3.60")
+	if _, err := readState(path); err == nil {
+		t.Fatal("claimed the version before shmem-mcp was installed")
+	}
+	// Once it lands, the next run claims it.
+	stubInstall(t, now, now.Add(time.Second))
+	MaybeRestart("0.3.60")
+	if st, _ := readState(path); st.Version != "0.3.60" {
+		t.Fatalf("state = %+v", st)
+	}
+}
+
+func TestNoteInstalledRecordsOnlyOldBuilds(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".shmem", stateFileName)
+	if err := writeState(path, State{Version: "0.3.60"}); err != nil {
+		t.Fatal(err)
+	}
+	NoteInstalled("v0.3.60")
+	NoteInstalled("0.3.61")
+	if st, _ := readState(path); st.Version != "0.3.60" {
+		t.Fatalf("an install of a fixed build was recorded: %+v", st)
+	}
+	NoteInstalled("v0.3.58")
+	st, _ := readState(path)
+	if st.Version != "0.3.58" || !needsRestart(st.Version) {
+		t.Fatalf("a downgrade below %s left %+v; the next upgrade would skip the scan", FixedIn, st)
+	}
+}
+
 func TestMaybeRestartRunsOncePerVersion(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv(OptOutEnv, "")
 	path := filepath.Join(home, ".shmem", stateFileName)
+	stubInstall(t, time.Now().Add(-time.Minute), time.Now())
 	// From a fixed release there is nothing to scan; the version is
 	// still recorded, so the next run returns after one read.
 	if err := writeState(path, State{Version: "0.3.59"}); err != nil {
