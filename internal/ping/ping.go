@@ -21,6 +21,7 @@ package ping
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -29,6 +30,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/second-moment-ai/shmem/internal/notice"
 )
 
 // maxBody caps a report. A real heartbeat is a few hundred bytes; this
@@ -107,7 +110,8 @@ func Handler(latest Latest, forwardURL, forwardKey string) http.HandlerFunc {
 
 // LatestHandler serves GET /v1/latest: {"latest":"vX.Y.Z"}, the newest
 // released version, which the shmem client's daily update check asks
-// for before falling back to GitHub. It answers 503 when it has no
+// for before falling back to GitHub, and any operator notices that
+// notices returns (nil for none; see NoticesFromEnv). It answers 503 when it has no
 // version to give — the lookup is off or has never succeeded — so the
 // client falls back rather than caching nothing.
 //
@@ -117,7 +121,7 @@ func Handler(latest Latest, forwardURL, forwardKey string) http.HandlerFunc {
 // The request carries no identifier, and this handler records nothing.
 // An operator who wants to count update checks does so at the edge, from
 // the access log, as shmem's hosted service does.
-func LatestHandler(latest Latest) http.HandlerFunc {
+func LatestHandler(latest Latest, notices Notices) http.HandlerFunc {
 	cache := &versionCache{lookup: latest}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -133,9 +137,79 @@ func LatestHandler(latest Latest) http.HandlerFunc {
 			http.Error(w, "latest version unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		resp := latestResponse{Latest: v}
+		if notices != nil {
+			resp.Notices = notice.Clean(notices(), "", time.Now())
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"latest": v})
+		_ = json.NewEncoder(w).Encode(resp)
 	}
+}
+
+// latestResponse is GET /v1/latest's answer. Notices ride along only
+// with a version: a 503 sends the client to GitHub, which has none.
+type latestResponse struct {
+	Latest  string          `json:"latest"`
+	Notices []notice.Notice `json:"notices,omitempty"`
+}
+
+// Notices returns the operator's current notices for GET /v1/latest.
+type Notices func() []notice.Notice
+
+// NoticesFromEnv serves the notices listed in the file that
+// SHMEM_NOTICES_FILE names (see internal/notice for the format), or nil
+// when it is unset. The file is re-read when its size or modification
+// time changes, so an operator edits it in place with no restart. A file
+// that fails to read or parse keeps the last good list, logged once per
+// change: a typo must not silently withdraw a critical notice.
+func NoticesFromEnv() Notices {
+	path := strings.TrimSpace(os.Getenv("SHMEM_NOTICES_FILE"))
+	if path == "" {
+		return nil
+	}
+	f := &noticeFile{path: path, size: -1}
+	return f.get
+}
+
+type noticeFile struct {
+	path string
+
+	mu      sync.Mutex
+	size    int64
+	modTime time.Time
+	list    []notice.Notice
+	lastErr string // logged once until it changes
+}
+
+func (f *noticeFile) get() []notice.Notice {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fi, err := os.Stat(f.path)
+	switch {
+	case err != nil:
+		f.size, f.modTime = -1, time.Time{} // re-read once it returns
+	case fi.Size() == f.size && fi.ModTime().Equal(f.modTime):
+		return f.list
+	case fi.Size() > maxBody:
+		err = fmt.Errorf("over %d bytes", maxBody)
+	default:
+		var data []byte
+		if data, err = os.ReadFile(f.path); err == nil {
+			var list []notice.Notice
+			if list, err = notice.ParseFile(data); err == nil {
+				f.list, f.lastErr = list, ""
+			}
+		}
+	}
+	if err == nil {
+		f.size, f.modTime = fi.Size(), fi.ModTime()
+		return f.list
+	}
+	if msg := err.Error(); msg != f.lastErr {
+		f.lastErr = msg
+		log.Printf("ping: notices file %s: %v; keeping the last good list", f.path, err)
+	}
+	return f.list
 }
 
 // HandlerFromEnv builds a Handler from the operator's environment:

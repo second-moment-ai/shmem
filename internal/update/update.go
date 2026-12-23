@@ -53,6 +53,12 @@
 // TTY-gated design never even fetched the latest version, so those
 // machines sat releases behind with no state file at all.
 //
+// The first-party answer can also carry operator notices
+// (internal/notice), which are cached with the version and shown on the
+// same surfaces: stderr, with a per-notice once-a-day limit shared with
+// the MCP read results (TakeNotices), and in full by status and get_stats
+// (ActiveNotices). The opt-outs above silence them too.
+//
 // No identifier is sent. The fetch is anonymous (no auth, no
 // anonymousId, no machine fingerprint).
 package update
@@ -62,16 +68,19 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/mattn/go-isatty"
 
+	"github.com/second-moment-ai/shmem/internal/notice"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 )
 
@@ -112,6 +121,12 @@ const (
 	// sessions can invoke shmem dozens of times an hour; one line per
 	// day is enough for the agent to notice and relay.
 	minNudgeGap = 24 * time.Hour
+	// noticeGap is how often a warning or critical notice repeats; an
+	// info notice shows once.
+	noticeGap = 24 * time.Hour
+	// noticeTTL is how long a cached notice list stands without the
+	// host confirming it.
+	noticeTTL   = 7 * 24 * time.Hour
 	httpTimeout = 3 * time.Second
 )
 
@@ -122,6 +137,16 @@ type cachedState struct {
 	// The TTY notice is deliberately not rate-limited — a human at a
 	// terminal sees it only when they run a command anyway.
 	LastNudge time.Time `json:"last_nudge,omitempty"`
+	// Notices are the operator notices shmem's own host (or
+	// SHMEM_UPDATE_CHECK_URL's) sent with its last answer, already
+	// cleaned; see internal/notice. NoticesFetched is when that was:
+	// a list that has not been confirmed in noticeTTL is ignored, so a
+	// host that stops answering cannot leave a notice up forever.
+	Notices        []notice.Notice `json:"notices,omitempty"`
+	NoticesFetched time.Time       `json:"notices_fetched,omitempty"`
+	// NoticesShown is when each notice, by ID, was last shown on a
+	// surface that rate-limits them (stderr, MCP read results).
+	NoticesShown map[string]time.Time `json:"notices_shown,omitempty"`
 }
 
 // MaybeNotify is the only public entry point. It prints a notice when
@@ -153,6 +178,14 @@ func MaybeNotify(currentVersion string, stderr io.Writer, calledCmd string) {
 			// write; losing it to a race just means one extra line.
 			printAgentNudge(stderr, currentVersion, state.LatestVersion)
 			state.LastNudge = time.Now().UTC()
+			_ = writeState(state)
+		}
+	}
+	if displayAllowed(calledCmd) {
+		if due := takeDue(&state, currentVersion, time.Now().UTC()); len(due) > 0 {
+			for _, n := range due {
+				fmt.Fprintln(stderr, n.Format())
+			}
 			_ = writeState(state)
 		}
 	}
@@ -339,7 +372,90 @@ func refreshLatest() {
 			state.LatestVersion = tag
 			_ = writeState(state)
 		}
+	}, func(ns []notice.Notice) {
+		mu.Lock()
+		defer mu.Unlock()
+		state, _ := readState()
+		recordNotices(&state, ns, time.Now().UTC())
+		_ = writeState(state)
 	})
+}
+
+// recordNotices replaces the cached notice list with ns, the host's
+// whole current list (an empty one withdraws every notice), and forgets
+// when withdrawn notices were shown.
+func recordNotices(state *cachedState, ns []notice.Notice, now time.Time) {
+	state.Notices = ns
+	state.NoticesFetched = now
+	for id := range state.NoticesShown {
+		if !slices.ContainsFunc(ns, func(n notice.Notice) bool { return n.ID == id }) {
+			delete(state.NoticesShown, id)
+		}
+	}
+}
+
+// activeNotices returns the cached notices that apply to version at now.
+func activeNotices(state cachedState, version string, now time.Time) []notice.Notice {
+	if now.Sub(state.NoticesFetched) > noticeTTL {
+		return nil
+	}
+	var out []notice.Notice
+	for _, n := range state.Notices {
+		if n.Applies(version, now) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// takeDue returns the active notices due to be shown at now, and marks
+// them shown in state; the caller writes it. An info notice is due once,
+// a warning or critical one every noticeGap.
+func takeDue(state *cachedState, version string, now time.Time) []notice.Notice {
+	var due []notice.Notice
+	for _, n := range activeNotices(*state, version, now) {
+		last, shown := state.NoticesShown[n.ID]
+		if shown && (n.Severity == notice.Info || now.Sub(last) < noticeGap) {
+			continue
+		}
+		if state.NoticesShown == nil {
+			state.NoticesShown = map[string]time.Time{}
+		}
+		state.NoticesShown[n.ID] = now
+		due = append(due, n)
+	}
+	return due
+}
+
+// ActiveNotices returns the operator notices that apply to
+// currentVersion, from the cached state alone — never the network — for
+// surfaces that list them on request (`shmem status`, get_stats). Nil
+// when the user has opted out of update checks.
+func ActiveNotices(currentVersion string) []notice.Notice {
+	if !Allowed() {
+		return nil
+	}
+	state, _ := readState()
+	return activeNotices(state, currentVersion, time.Now().UTC())
+}
+
+// TakeNotices returns the operator notices due to be shown to
+// currentVersion's user now, and records them as shown, sharing the
+// rate limit stderr uses: for surfaces an agent reads unasked (MCP read
+// results). Nil when nothing is due or the user has opted out.
+func TakeNotices(currentVersion string) []notice.Notice {
+	if !Allowed() {
+		return nil
+	}
+	state, err := readState()
+	if err != nil {
+		return nil
+	}
+	due := takeDue(&state, currentVersion, time.Now().UTC())
+	if len(due) > 0 {
+		_ = writeState(state)
+	}
+	return due
 }
 
 // fetchLatest returns the latest released tag (e.g. "v0.2.25"), the
@@ -356,7 +472,7 @@ func fetchLatest() (string, error) {
 		if best == "" || compareVersions(tag, best) > 0 {
 			best = tag
 		}
-	})
+	}, nil)
 	if best == "" {
 		return "", err
 	}
@@ -368,8 +484,18 @@ func fetchLatest() (string, error) {
 // done: nil if any answered, else an error naming every failure. Asking
 // both at once means a first-party host that hangs, rather than
 // refusing, cannot starve the GitHub fallback.
-func fetchLatestEach(found func(string)) error {
-	sources := []func() (string, error){fetchLatestFromFirstParty, FetchLatestFromGitHub}
+//
+// notices, when not nil, gets the first-party host's notice list
+// whenever that host answers, even with none; GitHub carries none.
+func fetchLatestEach(found func(string), notices func([]notice.Notice)) error {
+	firstParty := func() (string, error) {
+		tag, ns, err := fetchFirstParty()
+		if err == nil && notices != nil {
+			notices(ns)
+		}
+		return tag, err
+	}
+	sources := []func() (string, error){firstParty, FetchLatestFromGitHub}
 	errs := make([]error, len(sources))
 	var wg sync.WaitGroup
 	for i, src := range sources {
@@ -433,39 +559,69 @@ func userAgent() string {
 
 // fetchLatestFromFirstParty reads {"latest":"vX.Y.Z"} from checkURL.
 func fetchLatestFromFirstParty() (string, error) {
+	tag, _, err := fetchFirstParty()
+	return tag, err
+}
+
+// fetchFirstParty reads {"latest":"vX.Y.Z","notices":[...]} from
+// checkURL. The notices come back cleaned (notice.Clean), with links
+// kept only on checkURL's own host; a malformed notice list costs the
+// notices, never the version.
+func fetchFirstParty() (string, []notice.Notice, error) {
+	tag, ns, err := fetchFirstPartyRaw()
+	if err != nil {
+		return "", nil, err
+	}
+	host := ""
+	if u, perr := url.Parse(checkURL()); perr == nil {
+		host = u.Hostname()
+	}
+	if host == "" {
+		host = "invalid." // never matches: drop every link
+	}
+	return tag, notice.Clean(ns, host, time.Now().UTC()), nil
+}
+
+func fetchFirstPartyRaw() (string, []notice.Notice, error) {
 	client := &http.Client{Timeout: httpTimeout}
 	req, err := http.NewRequest("GET", checkURL(), nil)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	req.Header.Set("User-Agent", userAgent())
 	req.Header.Set("Accept", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("fetch latest from shmem: %w", err)
+		return "", nil, fmt.Errorf("fetch latest from shmem: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("fetch latest from shmem: HTTP %d", resp.StatusCode)
+		return "", nil, fmt.Errorf("fetch latest from shmem: HTTP %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	if err != nil {
-		return "", fmt.Errorf("read latest from shmem: %w", err)
+		return "", nil, fmt.Errorf("read latest from shmem: %w", err)
 	}
 	var r struct {
 		Latest string `json:"latest"`
 	}
 	if err := json.Unmarshal(body, &r); err != nil {
-		return "", fmt.Errorf("parse latest from shmem: %w", err)
+		return "", nil, fmt.Errorf("parse latest from shmem: %w", err)
 	}
 	tag := strings.TrimSpace(r.Latest)
 	if !releaseTag.MatchString(tag) {
-		return "", fmt.Errorf("latest from shmem: unusable version %q", r.Latest)
+		return "", nil, fmt.Errorf("latest from shmem: unusable version %q", r.Latest)
 	}
 	if !strings.HasPrefix(tag, "v") {
 		tag = "v" + tag
 	}
-	return tag, nil
+	// Decoded on its own, so a notice list this client can't read
+	// (a field of the wrong type, say) never costs it the version.
+	var n struct {
+		Notices []notice.Notice `json:"notices"`
+	}
+	_ = json.Unmarshal(body, &n)
+	return tag, n.Notices, nil
 }
 
 // fetchLatestFromRedirect asks github.com for the tap's releases/latest

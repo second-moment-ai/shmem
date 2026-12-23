@@ -120,7 +120,7 @@ func TestFetchLatestHangingFirstPartyDoesNotStarveGitHub(t *testing.T) {
 	withSources(t, redirectServer(t, "v1.2.3").URL+"/o/r/releases/latest", unroutable)
 
 	got := make(chan string, 2)
-	go func() { _ = fetchLatestEach(func(tag string) { got <- tag }) }()
+	go func() { _ = fetchLatestEach(func(tag string) { got <- tag }, nil) }()
 	select {
 	case tag := <-got:
 		if tag != "v1.2.3" {

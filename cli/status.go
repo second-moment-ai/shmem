@@ -223,6 +223,7 @@ func runStatus(version string, probe bool) error {
 	if line := staleRestartLine(time.Now()); line != "" {
 		fmt.Printf("         %s\n", line)
 	}
+	printNoticeLines(os.Stdout, version)
 
 	// Capture failures an integration recorded because its host shows
 	// plugins' errors nowhere (OpenCode 2.x).
@@ -371,6 +372,7 @@ func runPlainStatus(version string, probe bool) error {
 	if u := updateStatusLine(version, probe); strings.Contains(u, "available") {
 		fmt.Printf("%-9s%s\n", "Update:", u)
 	}
+	printNoticeLines(os.Stdout, version)
 
 	if health.Broken() && health.Advice != "" {
 		fmt.Println()
@@ -817,6 +819,15 @@ func updateStatusLine(currentVersion string, probe bool) string {
 		return fmt.Sprintf("%s installed, %s available — run 'shmem upgrade'", display, latest)
 	}
 	return fmt.Sprintf("%s (latest)", display)
+}
+
+// printNoticeLines prints a Notice: line for each operator notice that
+// applies to this binary (see internal/notice), from the update check's
+// cache. Status lists them all, every time: it is where a user looks.
+func printNoticeLines(w io.Writer, currentVersion string) {
+	for _, n := range update.ActiveNotices(currentVersion) {
+		fmt.Fprintf(w, "%-9s%s\n", "Notice:", n.Format())
+	}
 }
 
 // printAccountLines prints the Account: line, its details indented
