@@ -1916,8 +1916,19 @@ func temporalIndexStatus(stats db.MemoryStats) string {
 // embeddingIndexStatus renders the embedding index size, or why it is off
 // or failing: a bare size reads as healthy, so any state that isn't is
 // spelled out, and a setting that can't apply leads with WARNING.
-func embeddingIndexStatus(stats db.MemoryStats) string {
-	return embeddingIndexStatusFor(stats, llm.EmbedHealthFromEnv())
+//
+// remote is a signed-in caller of a hosted server: like the store's path,
+// the operator's embedder errors (internal URLs, cache paths) are not its
+// business, so it gets the state without the cause.
+func embeddingIndexStatus(stats db.MemoryStats, remote bool) string {
+	h := llm.EmbedHealthFromEnv()
+	if remote && h.Level != llm.EmbedOK {
+		h = llm.EmbedHealth{Level: h.Level, Label: "server", Problem: "unavailable on this server"}
+		if h.Level == llm.EmbedNote {
+			h.Problem = "not active on this server"
+		}
+	}
+	return embeddingIndexStatusFor(stats, h)
 }
 
 func embeddingIndexStatusFor(stats db.MemoryStats, h llm.EmbedHealth) string {
@@ -1994,7 +2005,7 @@ func GetStats(l llm.LLM, scope RequestScope) (string, error) {
 		fmt.Sprintf("Indexes: keyword=%d, temporal=%s, embedding=%s",
 			stats.KeywordIndexSize,
 			temporalIndexStatus(stats),
-			embeddingIndexStatus(stats)),
+			embeddingIndexStatus(stats, scope.User != "")),
 		fmt.Sprintf("Inserts: %d", stats.Inserts),
 		fmt.Sprintf("Deletes: %d", stats.Deletes),
 		fmt.Sprintf("Recalls: %d", stats.Recalls),

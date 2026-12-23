@@ -55,7 +55,7 @@ func TestTemporalIndexStatus(t *testing.T) {
 
 func TestEmbeddingIndexStatus(t *testing.T) {
 	// Off under go test: the message has to name the way out of it.
-	got := embeddingIndexStatus(db.MemoryStats{EmbeddingIndexEnabled: false})
+	got := embeddingIndexStatus(db.MemoryStats{EmbeddingIndexEnabled: false}, false)
 	if !strings.Contains(got, "disabled") {
 		t.Errorf("disabled embedding index should say so, got %q", got)
 	}
@@ -84,6 +84,15 @@ func TestEmbeddingIndexStatus(t *testing.T) {
 	got = embeddingIndexStatusFor(db.MemoryStats{}, broken)
 	if !strings.HasPrefix(got, "WARNING: disabled") || !strings.Contains(got, "has no default model") {
 		t.Errorf("misconfigured embedder = %q", got)
+	}
+
+	// A hosted server's signed-in callers get the state, not the
+	// operator's error text (internal URLs, paths).
+	t.Setenv("SHMEM_EMBED_PROVIDER", "ollama")
+	t.Setenv("SHMEM_EMBED_MODEL", "")
+	got = embeddingIndexStatus(db.MemoryStats{}, true)
+	if !strings.Contains(got, "WARNING") || !strings.Contains(got, llm.KeywordOnly) || strings.Contains(got, "SHMEM_EMBED") {
+		t.Errorf("remote caller = %q, want a warning without the server's settings", got)
 	}
 
 	downloading := llm.EmbedHealth{Level: llm.EmbedNote, Label: "potion/potion-retrieval-32M, default",
