@@ -5,8 +5,8 @@
 
 get-started#how-captured-memories-are-tagged cross-repo/#how-captured-memories-are-tagged
 get-started#llm-provider-options llm-providers/
-get-started#how-shmem-install-picks-one llm-providers/#how-shmem-install-picks-one
-get-started#provider-details llm-providers/#provider-details
+get-started#how-shmem-install-picks-one llm-providers/#how-shmem-chooses-a-provider
+get-started#provider-details llm-providers/#use-a-model-provider
 get-started#try-it try-it/
 get-started#pick-up-where-you-left-off try-it/#pick-up-where-you-left-off
 get-started#remember-decisions try-it/#remember-decisions
