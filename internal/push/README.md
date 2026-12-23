@@ -21,7 +21,8 @@ echo 'SHMEM_PUSH=on' >> ~/.shmem/.env
 Restart Claude Code. Your existing hooks drive it; there is nothing to
 reinstall. The judge uses your configured shmem LLM (`SHMEM_LLM_PROVIDER`),
 so each check sends the current prompt or tool use and up to 12 recalled
-facts to that provider.
+facts, teammates' shared facts among them, to that provider; once a session
+it also sends the titles of up to 15 recent shares.
 
 `SHMEM_PUSH_EVERY` (default 8) sets how many tool uses pass between checks.
 
@@ -39,6 +40,19 @@ run `shmem upgrade` or copy `~/shmem.release` back.
    agent as `additionalContext`, one line per note with a note id and the
    source fact id. Hooks only read a file; no model runs inside them.
 4. Each delivered note is appended to `~/.shmem/push/delivered.jsonl`.
+
+Teammates' shares count as memory here. The check's scope is the one
+`shmem ask` uses from the session's directory: the project plus the shared
+spaces this machine mirrors. A second recall looks only at the last 14 days
+so a recent share isn't crowded out, and the judge sees up to 4 teammates'
+facts labelled with who shared them. A share that contradicts what the
+agent is doing becomes an ordinary interrupt that names the teammate.
+
+Once a session, the first check may also queue a `shares_digest` note: the
+titles of up to 3 shares made since the last digest that bear on the task.
+Shares are first matched by recall, then a model picks the ones about the
+same component, decision or experiment, and usually picks none. It is its
+own kind so its used rate is measured separately from the interrupts.
 
 ## Reporting back
 

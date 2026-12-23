@@ -1,6 +1,7 @@
 package push
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -160,5 +161,88 @@ func TestJudgePromptTruncatesLongFacts(t *testing.T) {
 	}
 	if !strings.Contains(p, "editing auth.go") || !strings.Contains(p, "[1]") {
 		t.Fatal("prompt missing activity or numbered candidate")
+	}
+}
+
+func TestDigestNote(t *testing.T) {
+	since := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+	if DigestNote(nil, 40, since) != nil {
+		t.Fatal("digest with nothing new")
+	}
+	var shares []Share
+	for i := 0; i < maxDigestShares+2; i++ {
+		shares = append(shares, Share{By: "frankie", Space: "dan/shmem-team", Title: fmt.Sprintf("title %d", i), Facts: 3})
+	}
+	shares[0].Title = strings.Repeat("x", maxTitleChars+20)
+	n := DigestNote(shares, 40, since)
+	if n == nil || n.Kind != KindDigest || n.FactID != "" {
+		t.Fatalf("note %+v", n)
+	}
+	for _, want := range []string{"Of 40 share(s) by teammates since 2026-12-16, these may bear on this task", "frankie shared", "in dan/shmem-team", "and 2 more", "shmem ask", "…"} {
+		if !strings.Contains(n.Text, want) {
+			t.Errorf("digest %q missing %q", n.Text, want)
+		}
+	}
+	if strings.Contains(n.Text, "title 6") {
+		t.Error("digest names more than maxDigestShares shares")
+	}
+	if out := Format([]Note{*n}); strings.Contains(out, ", fact") {
+		t.Errorf("digest formatted with an empty fact id: %q", out)
+	}
+	if KindDigest.Valid() {
+		t.Error("the judge must not be able to return a digest")
+	}
+}
+
+func TestDigestCursor(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	if got := DigestSince(root, now, 7*24*time.Hour); !got.Equal(now.Add(-7 * 24 * time.Hour)) {
+		t.Fatalf("first digest since %v", got)
+	}
+	if err := MarkDigested(root, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := DigestSince(root, now.Add(time.Hour), 7*24*time.Hour); !got.Equal(now) {
+		t.Fatalf("digest since %v, want %v", got, now)
+	}
+}
+
+func TestJudgePromptLabelsShares(t *testing.T) {
+	p := JudgePrompt("x", []Candidate{{FactID: "f", When: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC), Content: "c", From: "dan"}})
+	if !strings.Contains(p, "2026-12-20, shared by dan") {
+		t.Fatalf("share not labelled: %s", p)
+	}
+}
+
+func TestParsePicks(t *testing.T) {
+	shares := []Share{{Title: "a"}, {Title: "b"}, {Title: "c"}, {Title: "d"}}
+	got := ParsePicks("```json\n[3, 1, 3, 9, 2, 4]\n```", shares)
+	if len(got) != 3 || got[0].Title != "c" || got[1].Title != "a" || got[2].Title != "b" {
+		t.Fatalf("picks %+v", got)
+	}
+	for _, r := range []string{"[]", "none", "", "[x]"} {
+		if got := ParsePicks(r, shares); len(got) != 0 {
+			t.Errorf("ParsePicks(%q) = %+v", r, got)
+		}
+	}
+}
+
+func TestUsableTitle(t *testing.T) {
+	for title, want := range map[string]bool{
+		"LoCoMo evidence recall per golden stack": true,
+		"<artifact-view-context artifact=\"x\">":  false,
+		"  ":                                      false,
+	} {
+		if UsableTitle(title) != want {
+			t.Errorf("UsableTitle(%q) = %v", title, !want)
+		}
+	}
+}
+
+func TestDigestPrompt(t *testing.T) {
+	p := DigestPrompt("rerun LoCoMo", []Share{{By: "frankie", Title: "LoCoMo recall\nper stack"}})
+	if !strings.Contains(p, "rerun LoCoMo") || !strings.Contains(p, "[1] frankie: LoCoMo recall per stack") {
+		t.Fatalf("prompt: %s", p)
 	}
 }

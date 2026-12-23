@@ -34,9 +34,14 @@ const (
 	KindConstraint Kind = "constraint"        // the agent is about to break a stated constraint
 	KindReversal   Kind = "reversed_decision" // the agent is about to undo an earlier decision
 	KindStale      Kind = "stale_assumption"  // the agent relies on something memory shows has changed
+
+	// KindDigest is not an interrupt: a once-a-session count of what
+	// teammates shared since the last digest. It is its own kind so its
+	// used rate is measured, and the digest cut, on its own.
+	KindDigest Kind = "shares_digest"
 )
 
-// Valid reports whether k is one of the kinds push may deliver.
+// Valid reports whether k is an interrupt kind the judge may return.
 func (k Kind) Valid() bool {
 	switch k {
 	case KindConstraint, KindReversal, KindStale:
@@ -150,7 +155,8 @@ func LogDelivered(root, session, hook string, notes []Note) error {
 // State is what a session's checks remember between runs.
 type State struct {
 	ToolUses int             `json:"tool_uses"`
-	Pushed   map[string]bool `json:"pushed"` // fact ids already pushed to this session
+	Pushed   map[string]bool `json:"pushed"`   // fact ids already pushed to this session
+	Digested bool            `json:"digested"` // this session has had its shares digest
 }
 
 // LoadState reads the session's state; a missing or unreadable file is
@@ -216,6 +222,30 @@ func TryLock(root, session string) (release func(), ok bool) {
 	}
 	f.Close()
 	return func() { os.Remove(p) }, true
+}
+
+// digestCursor is when the last shares digest was made, across
+// sessions, so each share is counted in one digest.
+type digestCursor struct {
+	Since time.Time `json:"since"`
+}
+
+// DigestSince returns the cutoff for the next shares digest: the last
+// digest's time, or fallback ago when there has been none.
+func DigestSince(root string, now time.Time, fallback time.Duration) time.Time {
+	var c digestCursor
+	if b, err := os.ReadFile(filepath.Join(Dir(root), "digest.json")); err == nil {
+		_ = json.Unmarshal(b, &c)
+	}
+	if c.Since.IsZero() || c.Since.After(now) {
+		return now.Add(-fallback)
+	}
+	return c.Since
+}
+
+// MarkDigested records a digest made at now.
+func MarkDigested(root string, now time.Time) error {
+	return writeJSON(filepath.Join(Dir(root), "digest.json"), digestCursor{Since: now.UTC()})
 }
 
 func writeJSON(p string, v any) error {

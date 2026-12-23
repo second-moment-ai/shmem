@@ -1,19 +1,24 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/push"
+	"github.com/second-moment-ai/shmem/internal/sharing"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -97,6 +102,7 @@ func maybeSpawnPushCheck(session, cwd, trigger, activity string) {
 		return
 	}
 	c := exec.Command(exe, "hook", "push-check", "--session", session, "--cwd", cwd, "--trigger", trigger)
+	c.Dir = cwd
 	c.Stdout, c.Stderr, c.Stdin = nil, nil, nil
 	if err := c.Start(); err != nil {
 		return
@@ -131,6 +137,14 @@ func runPushCheck(session, cwd, trigger string) error {
 	}
 	defer release()
 
+	// Scope resolves the session's project from the working directory,
+	// as `shmem ask` run there would.
+	if cwd != "" {
+		if err := os.Chdir(cwd); err != nil {
+			return nil
+		}
+	}
+
 	actPath := filepath.Join(push.Dir(root), session+".activity.txt")
 	act, err := os.ReadFile(actPath)
 	if err != nil || len(act) == 0 {
@@ -148,58 +162,209 @@ func runPushCheck(session, cwd, trigger string) error {
 	}
 	defer memDB.Close()
 
+	// The session's project plus the shared spaces it mirrors and
+	// teammates' facts in own projects: the scope `shmem ask` uses.
+	// A shared fact carries only its space's membership, so a filter on
+	// the session's project alone would never see a teammate's share.
+	scope := scopingFlags{}
+	if err := scope.validate(); err != nil {
+		return nil
+	}
+	scope.LoadSets(memDB.Store)
+	mine := scope.ownedByMe
+
+	now := time.Now()
+	var queued []push.Note
+	state := push.LoadState(root, session)
+
 	res, err := memDB.Recall(activity, pushRecallPool, 0)
 	if err != nil {
 		return fmt.Errorf("push-check: recall: %w", err)
 	}
-	state := push.LoadState(root, session)
-	cands := pushCandidatesFrom(res, session, projects.ResolveProjectTagFromCwd(cwd), state.Pushed, time.Now())
-	if len(cands) == 0 {
-		return nil
+	// Recent shares compete with the whole store in the main recall, so
+	// they get a pool of their own.
+	var shared types.RecallResult
+	if len(scope.spaces) > 0 {
+		shared, _ = memDB.Recall(activity, pushRecallPool, 0, db.RecallOptions{Since: now.Add(-recentShareWindow)})
 	}
+	if !state.Digested {
+		related := map[types.FactID]bool{}
+		for _, f := range scope.apply(shared.Facts) {
+			if !shared.Unmatched[f.ID] && !mine(f) {
+				related[f.ID] = true
+			}
+		}
+		if n := sharesDigest(memDB, l, activity, &scope, related, root, now); n != nil {
+			queued = append(queued, *n)
+		}
+	}
+	cands := pushCandidatesFrom(scope.apply(shared.Facts), shared.Unmatched, scope.apply(res.Facts), res.Unmatched, session, state.Pushed, mine, now)
 
-	reply, err := l.Generate(push.JudgePrompt(activity, cands))
-	if err != nil {
-		return fmt.Errorf("push-check: judge: %w", err)
+	if len(cands) > 0 {
+		reply, err := l.Generate(push.JudgePrompt(activity, cands))
+		if err != nil {
+			return fmt.Errorf("push-check: judge: %w", err)
+		}
+		queued = append(queued, push.ParseVerdicts(reply, cands, state.Pushed, trigger)...)
 	}
-	notes := push.ParseVerdicts(reply, cands, state.Pushed, trigger)
-	if len(notes) == 0 {
+	if len(queued) == 0 && state.Digested {
 		return nil
 	}
-	if err := push.Enqueue(root, session, notes); err != nil {
+	if err := push.Enqueue(root, session, queued); err != nil {
 		return err
 	}
 	// Reload before saving: the hooks bump the tool-use count meanwhile.
 	state = push.LoadState(root, session)
-	for _, n := range notes {
-		state.Pushed[n.FactID] = true
+	state.Digested = true
+	for _, n := range queued {
+		if n.FactID != "" {
+			state.Pushed[n.FactID] = true
+		}
 	}
 	return push.SaveState(root, session, state)
 }
 
-// pushCandidatesFrom picks the facts the judge sees: ones some index
-// matched, in the session's project, said by a person or an agent (tool
+const (
+	// recentShareWindow is how far back the shares-only recall looks.
+	recentShareWindow = 14 * 24 * time.Hour
+	// maxShareCandidates is how many of the judge's candidates may come
+	// from that recall.
+	maxShareCandidates = 4
+	// digestFallback is the first digest's window.
+	digestFallback = 7 * 24 * time.Hour
+	// maxDigestCandidates is how many related shares the digest judge
+	// sees, newest first.
+	maxDigestCandidates = 15
+	// digestScanLimit bounds the share events read per space for a digest.
+	digestScanLimit = 500
+)
+
+// sharesDigest names the shares teammates made into the scope's spaces
+// since the last digest that bear on the session: those holding a fact
+// in related, the session's recall over recent shares. Newest first,
+// with the count of all shares. It moves the digest cursor whether or
+// not one is related, and is nil when none is. It reads the spaces'
+// share events, one per share, the way `shmem share log` does.
+//
+// A team with share rules shares hundreds of times a week, so an
+// ungated digest would arrive every session naming unrelated work, and
+// a keyword match alone still names loosely related shares: a model
+// picks the ones that bear on the task, by title, and usually none.
+func sharesDigest(memDB *db.MemoryDB, l llm.LLM, activity string, scope *scopingFlags, related map[types.FactID]bool, root string, now time.Time) *push.Note {
+	if len(scope.spaces) == 0 {
+		return nil
+	}
+	since := push.DigestSince(root, now, digestFallback)
+	var shares []push.Share
+	var when []time.Time
+	total := 0
+	for _, sp := range scope.spaces {
+		facts, err := memDB.Store.FactsSinceMatching(since, digestScanLimit, sp, types.MetaFilter{"kind": {"share-event"}})
+		if err != nil {
+			continue
+		}
+		for _, ev := range facts {
+			actor := ev.Metadata["actor"]
+			if ev.Metadata["event"] != "share" || actor == "" || actor == scope.CallerUser || actor == scope.Account || scope.ownedByMe(ev) {
+				continue
+			}
+			var ids []types.FactID
+			for _, id := range strings.Split(ev.Metadata["fact_ids"], ",") {
+				if id = strings.TrimSpace(id); id != "" {
+					ids = append(ids, types.FactID(id))
+				}
+			}
+			total++
+			hit := false
+			for _, id := range ids {
+				if related[id] {
+					hit = true
+					break
+				}
+			}
+			if !hit {
+				continue
+			}
+			held, _ := memDB.Store.GetMany(ids)
+			title := sharing.ShareTitle(held)
+			if !push.UsableTitle(title) {
+				continue // retracted since, or a title that says nothing
+			}
+			shares = append(shares, push.Share{By: actor, Space: sp, Title: title, Facts: len(ids)})
+			when = append(when, ev.Timestamp)
+		}
+	}
+	// Newest first, so the digest names the latest shares.
+	idx := make([]int, len(shares))
+	for i := range idx {
+		idx[i] = i
+	}
+	sort.SliceStable(idx, func(a, b int) bool { return when[idx[a]].After(when[idx[b]]) })
+	ordered := make([]push.Share, len(shares))
+	for i, k := range idx {
+		ordered[i] = shares[k]
+	}
+	if total > 0 {
+		_ = push.MarkDigested(root, now)
+	}
+	if len(ordered) == 0 {
+		return nil
+	}
+	if len(ordered) > maxDigestCandidates {
+		ordered = ordered[:maxDigestCandidates]
+	}
+	reply, err := l.Generate(push.DigestPrompt(activity, ordered))
+	if err != nil {
+		return nil
+	}
+	return push.DigestNote(push.ParsePicks(reply, ordered), total, since)
+}
+
+// pushCandidatesFrom picks the facts the judge sees, already scoped to
+// the session's project and spaces: first up to maxShareCandidates
+// teammates' facts from the recent-shares recall, then the main recall.
+// It keeps facts some index matched, said by a person or an agent (tool
 // output is too noisy to interrupt with), not already pushed, and not
 // the session's own last half hour.
-func pushCandidatesFrom(res types.RecallResult, session, project string, pushed map[string]bool, now time.Time) []push.Candidate {
+func pushCandidatesFrom(recentShared []types.Fact, sharedUnmatched map[types.FactID]bool, facts []types.Fact, unmatched map[types.FactID]bool,
+	session string, pushed map[string]bool, mine func(types.Fact) bool, now time.Time) []push.Candidate {
 	var out []push.Candidate
-	for _, f := range res.Facts {
-		if res.Unmatched[f.ID] || pushed[string(f.ID)] {
-			continue
+	seen := map[types.FactID]bool{}
+	add := func(f types.Fact, unmatched map[types.FactID]bool, onlyTeammates bool) bool {
+		if seen[f.ID] || unmatched[f.ID] || pushed[string(f.ID)] {
+			return false
 		}
 		if f.Source != types.SourceUser && f.Source != types.SourceLLM {
-			continue
-		}
-		if project != "" && f.Project != "" && f.Project != project {
-			continue
+			return false
 		}
 		if f.Metadata["session_id"] == session && now.Sub(f.Timestamp) < sameSessionQuiet {
-			continue
+			return false
 		}
-		out = append(out, push.Candidate{FactID: string(f.ID), When: f.Timestamp, Content: f.Content})
-		if len(out) == pushCandidates {
+		from := ""
+		if !mine(f) {
+			from = cmp.Or(f.OwnerUser, f.CallerUser)
+		}
+		if onlyTeammates && from == "" {
+			return false
+		}
+		seen[f.ID] = true
+		out = append(out, push.Candidate{FactID: string(f.ID), When: f.Timestamp, Content: f.Content, From: from})
+		return true
+	}
+	shares := 0
+	for _, f := range recentShared {
+		if shares == maxShareCandidates {
 			break
 		}
+		if add(f, sharedUnmatched, true) {
+			shares++
+		}
+	}
+	for _, f := range facts {
+		if len(out) >= pushCandidates {
+			break
+		}
+		add(f, unmatched, false)
 	}
 	return out
 }
