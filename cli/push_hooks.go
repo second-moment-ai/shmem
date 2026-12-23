@@ -2,6 +2,7 @@ package cli
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/push"
 	"github.com/second-moment-ai/shmem/internal/sharing"
+	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -29,6 +31,8 @@ import (
 // unset none of this does anything.
 
 const (
+	// pushPullBudget bounds the pull a check makes before it recalls.
+	pushPullBudget = 8 * time.Second
 	// pushEveryDefault is how many tool uses pass between checks when
 	// SHMEM_PUSH_EVERY is unset.
 	pushEveryDefault = 8
@@ -166,6 +170,19 @@ func runPushCheck(session, cwd, trigger string) error {
 	}
 	defer memDB.Close()
 
+	// Pull first, so a teammate's share made since this machine last
+	// synced is a candidate: the judge is where conflicts between
+	// teammates are found (internal/collab), and a clash is usually
+	// raised by whoever speaks second, moments after the first.
+	if synced, closer := openHostedSync(memDB); synced != nil {
+		// Wait for a sync already running: the prompt hook starts one
+		// at the same moment, and skipping would judge stale data.
+		ctx, cancel := context.WithTimeout(context.Background(), pushPullBudget)
+		_ = synced.PullThenRead(ctx, sync.PullOptions{Wait: true})
+		cancel()
+		closer()
+	}
+
 	// The session's project plus the shared spaces it mirrors and
 	// teammates' facts in own projects: the scope `shmem ask` uses.
 	// A shared fact carries only its space's membership, so a filter on
@@ -211,11 +228,28 @@ func runPushCheck(session, cwd, trigger string) error {
 	}
 	cands := pushCandidatesFrom(scope.apply(shared.Facts), shared.Unmatched, scope.apply(res.Facts), res.Unmatched, session, skip, mine, now)
 
+	// SHMEM_PUSH_DEBUG=1 logs each check's candidates and the judge's
+	// reply to push/debug.log (a detached check has no stderr).
+	debug := os.Getenv("SHMEM_PUSH_DEBUG") != ""
+	if debug {
+		if f, err := os.OpenFile(filepath.Join(push.Dir(root), "debug.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			defer f.Close()
+			os.Stderr = f
+		}
+		fmt.Fprintf(os.Stderr, "\n== %s session=%s trigger=%s activity=%q\n", now.Format(time.RFC3339), session, trigger, collab.Snippet(activity, 120))
+		fmt.Fprintf(os.Stderr, "push-check: %d recalled, %d recent shared, %d candidates\n", len(res.Facts), len(shared.Facts), len(cands))
+		for _, c := range cands {
+			fmt.Fprintf(os.Stderr, "  cand %s from=%q %s\n", c.FactID[:8], c.From, collab.Snippet(c.Content, 80))
+		}
+	}
 	var escalated []string
 	if len(cands) > 0 {
 		reply, err := l.Generate(push.JudgePrompt(activity, cands))
 		if err != nil {
 			return fmt.Errorf("push-check: judge: %w", err)
+		}
+		if debug {
+			fmt.Fprintf(os.Stderr, "push-check: judge (%T) replied %q\n", l, reply)
 		}
 		notes := push.ParseVerdicts(reply, cands, skip, trigger)
 		if trigger == "prompt" {
