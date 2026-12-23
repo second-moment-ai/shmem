@@ -13,6 +13,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/indexjob"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/staleservers"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/update"
@@ -50,6 +51,9 @@ func NewRootCmd(version string) *cobra.Command {
 	root.PersistentPostRun = func(cmd *cobra.Command, args []string) {
 		printAccountNotice(cmd)
 		update.MaybeNotify(version, os.Stderr, cmd.Name())
+		// The first run after an upgrade (usually a capture hook) restarts
+		// Claude Code's shmem servers still on the old binary.
+		staleservers.MaybeRestart(version)
 	}
 
 	// Core memory operations (top-level)

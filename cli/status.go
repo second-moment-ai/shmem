@@ -22,6 +22,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/scope"
+	"github.com/second-moment-ai/shmem/internal/staleservers"
 	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/update"
 )
@@ -219,6 +220,9 @@ func runStatus(version string, probe bool) error {
 	// behind without anyone noticing (#389); status is the diagnostic
 	// surface, so it must say where the binary stands.
 	fmt.Printf("Update:  %s\n", updateStatusLine(version, probe))
+	if line := staleRestartLine(time.Now()); line != "" {
+		fmt.Printf("         %s\n", line)
+	}
 
 	// Capture failures an integration recorded because its host shows
 	// plugins' errors nowhere (OpenCode 2.x).
@@ -828,4 +832,21 @@ func printAccountLines(w io.Writer, st account.Status, now time.Time) {
 	if n := loginflow.PendingChoiceNotice("shmem login"); n != "" {
 		fmt.Fprintf(w, "%-9s%s\n", "", n)
 	}
+}
+
+// staleRestartLine reports agent servers restarted after the last upgrade
+// because they were stuck on the old binary (see internal/staleservers),
+// for a day after it happened: a session that briefly lost a tool call
+// then has an explanation.
+func staleRestartLine(now time.Time) string {
+	st, ok := staleservers.LastRun()
+	if !ok || st.Restarted == 0 || now.Sub(st.At) > 24*time.Hour {
+		return ""
+	}
+	servers := "servers"
+	if st.Restarted == 1 {
+		servers = "server"
+	}
+	return fmt.Sprintf("restarted %d Claude Code shmem %s left on the old binary by the upgrade to v%s (%s)",
+		st.Restarted, servers, strings.TrimPrefix(st.Version, "v"), st.At.Local().Format("2006-01-02 15:04"))
 }
