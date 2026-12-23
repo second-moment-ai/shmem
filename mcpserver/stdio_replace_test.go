@@ -155,6 +155,14 @@ func TestWithoutEnv(t *testing.T) {
 // executable, a script that answers the handoff check with probe.
 func fakeReplacement(t *testing.T, probe string) *exeWatch {
 	t.Helper()
+	return fakeReplacementScript(t, "#!/bin/sh\necho '"+probe+"'\n")
+}
+
+// fakeReplacementScript is fakeReplacement with the new binary's script
+// given whole. The file it replaces stays linked until the rename, so the
+// replacement can't reuse its inode (Linux does reuse a freed one).
+func fakeReplacementScript(t *testing.T, script string) *exeWatch {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "shmem-mcp")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -163,7 +171,6 @@ func fakeReplacement(t *testing.T, probe string) *exeWatch {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\necho '" + probe + "'\n"
 	if err := os.WriteFile(path+".new", []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -457,14 +464,7 @@ func TestMaybeReplaceKeepsAListenFromABuildThatCantTakeItOver(t *testing.T) {
 	session := newStdioSession()
 	session.observeIncoming([]byte(`{"jsonrpc":"2.0","id":"listen:0","method":"subscriptions/listen","params":{}}`))
 	// An older build: it answers the plain check but rejects the listens flag.
-	exe := fakeReplacement(t, SelfReplaceProtocol)
-	old := "#!/bin/sh\nfor a; do [ \"$a\" = --" + SelfReplaceListensFlag + " ] && exit 2; done\necho '" + SelfReplaceProtocol + "'\n"
-	if err := os.WriteFile(exe.path+".new", []byte(old), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(exe.path+".new", exe.path); err != nil {
-		t.Fatal(err)
-	}
+	exe := fakeReplacementScript(t, "#!/bin/sh\nfor a; do [ \"$a\" = --"+SelfReplaceListensFlag+" ] && exit 2; done\necho '"+SelfReplaceProtocol+"'\n")
 	r := &replacer{exe: exe, session: session, writer: &observingWriter{w: io.Discard, session: session}}
 
 	r.maybeReplace([]byte("{}\n")) // returns: the listen would be dropped
