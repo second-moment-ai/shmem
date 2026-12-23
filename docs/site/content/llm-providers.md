@@ -61,4 +61,14 @@ ollama pull qwen2.5:1.5b
 
 With the daemon running, `shmem install --provider ollama` configures it (or plain `shmem install`, when nothing else is available).
 
+Ollama answers questions; it doesn't need to compute embeddings too. The embedding index uses POTION by default, which runs inside shmem with no daemon or key, so a setup with Ollama for answers and POTION for embeddings keeps everything on the machine. Set `SHMEM_EMBED_MODEL` to a POTION model, or leave it unset for the default; you don't need `SHMEM_EMBED_PROVIDER`:
+
+```bash
+SHMEM_QA_PROVIDER=ollama
+SHMEM_QA_MODEL=qwen2.5:1.5b
+SHMEM_EMBED_MODEL=potion-retrieval-32M   # optional: this is the default
+```
+
+When `SHMEM_EMBED_MODEL` names a POTION model and `SHMEM_EMBED_PROVIDER` is unset, shmem uses POTION whatever the QA provider is. Releases before v0.3.47 sent the model name to the QA provider instead, so on those set `SHMEM_EMBED_PROVIDER=potion`. To check, run `shmem admin status`: its `Embeds:` line names the provider and model in use, such as `on (potion/potion-retrieval-32M)`. To embed with Ollama instead, set `SHMEM_EMBED_PROVIDER=ollama` and an Ollama embedding model such as `nomic-embed-text`. See [Environment variables](../environment/) for the rest.
+
 **mock** — No LLM at all. `recall_memory` / `shmem query` still work for keyword search, but `ask` will not synthesize answers.
