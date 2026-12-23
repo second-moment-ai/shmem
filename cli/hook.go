@@ -21,6 +21,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/injected"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/push"
 	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/stamps"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -54,6 +55,7 @@ func newHookCmd() *cobra.Command {
 		newHookToolUseCmd(),
 		newHookGeminiResponseCmd(),
 		newHookAntigravityStopCmd(),
+		newHookPushCheckCmd(),
 	)
 	return cmd
 }
@@ -121,7 +123,7 @@ func newHookUserMessageCmd() *cobra.Command {
 			// auto-shares) ride into the conversation as
 			// additionalContext with this prompt, even one that leaves
 			// nothing to save once system blocks are stripped.
-			deliverHookContext(payload.Cwd, resolveCallerAgent(cmd))
+			deliverHookContext(payload.Cwd, resolveCallerAgent(cmd), takePushContext(payload.SessionID, "UserPromptSubmit"))
 
 			// Keep a claude.ai shmem connector's rules current for one
 			// listed since login: off while signed in. Once a day; a
@@ -139,6 +141,9 @@ func newHookUserMessageCmd() *cobra.Command {
 			// Keep the local copy of shared projects current between
 			// explicit reads, without blocking the prompt.
 			maybeSpawnSweep()
+			// A new prompt is a push trigger: check it against memory
+			// in the background; notes arrive with a later hook.
+			maybeSpawnPushCheck(payload.SessionID, payload.Cwd, "prompt", prompt)
 
 			agent := resolveCallerAgent(cmd)
 			return saveToMemoryMeta(prompt, source, payload.Cwd, agent, payload.SessionID,
@@ -252,6 +257,13 @@ func newHookToolUseCmd() *cobra.Command {
 				return run.skip(skipBadInput)
 			}
 			run.payload(payload.SessionID, payload.ToolUseID, payload.Cwd)
+
+			// Push prototype: hand over notes a background check queued,
+			// and every few tool uses start another check.
+			deliverPushToolContext(payload.SessionID)
+			if push.Enabled() && push.CountToolUse(projects.GetShmemRoot(), payload.SessionID, pushEvery()) {
+				maybeSpawnPushCheck(payload.SessionID, payload.Cwd, "tools", formatToolUseFact(payload))
+			}
 
 			// A shmem ask/recall made over MCP recorded this tool-use id;
 			// the hook knows the agent's current session, so attribute
