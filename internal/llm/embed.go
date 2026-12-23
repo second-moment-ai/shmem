@@ -70,51 +70,68 @@ func EmbedProviderSupported(provider string) bool {
 var (
 	embedderMu    sync.Mutex
 	embedderCache = map[string]Embedder{}
+	// embedderErrs holds why a cached nil Embedder couldn't be built.
+	embedderErrs = map[string]error{}
 )
 
 // EmbedderFromEnv returns the Embedder configured by environment variables
 // (see EmbedConfigFromEnv): potion with DefaultPotionModel when nothing is
-// set, nil when embeddings are turned off. Returns nil with a warning logged
-// when the configured provider doesn't support embeddings.
+// set, nil when embeddings are turned off or the embedder can't be built
+// (EmbedderError says why; WarnEmbedConfig warns).
 //
 // The returned Embedder is SHARED and owned by this package. Callers must not
 // close it — see embedderCache.
 func EmbedderFromEnv() Embedder {
-	cfg := EmbedConfigFromEnv()
+	e, _ := embedderFor(EmbedConfigFromEnv())
+	return e
+}
+
+// embedderKey keys embedderCache and embedderErrs.
+func embedderKey(cfg EmbedConfig) string {
+	return strings.ToLower(cfg.Provider) + "\x00" + cfg.Model
+}
+
+// embedderFor returns the cached embedder for cfg, building it on first
+// use, and why it is nil when it is.
+func embedderFor(cfg EmbedConfig) (Embedder, error) {
 	if cfg.Off {
-		return nil
+		return nil, nil
 	}
 	provider, model := cfg.Provider, cfg.Model
-
-	key := strings.ToLower(provider) + "\x00" + model
+	key := embedderKey(cfg)
 
 	embedderMu.Lock()
 	defer embedderMu.Unlock()
 	if e, ok := embedderCache[key]; ok {
-		return e
+		return e, embedderErrs[key]
 	}
-	e := newEmbedder(provider, model)
+	e, err := newEmbedder(provider, model)
+	if err != nil {
+		// Reported by EmbedHealthFromEnv / WarnEmbedConfig, with the fix.
+		embedderErrs[key] = err
+	}
 	// A nil Embedder is cached too: the failure is a bad provider name or a
 	// missing key, neither of which changes within a process, and re-reporting
 	// it per operation would turn one warning into a log flood.
 	embedderCache[key] = e
-	return e
+	return e, err
 }
 
-func newEmbedder(provider, model string) Embedder {
+// newEmbedder builds the embedder for provider and model, or says why it
+// can't.
+func newEmbedder(provider, model string) (Embedder, error) {
 	switch strings.ToLower(provider) {
 	case "potion":
 		// Local static embeddings: in-process, no daemon, no key, no CGO.
 		e, err := NewPotionEmbedder(model)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "shmem: embedding disabled: %v\n", err)
-			return nil
+			return nil, err
 		}
-		return e
+		return e, nil
 
 	case "ollama":
 		baseURL := os.Getenv("SHMEM_OLLAMA_URL")
-		return NewOllamaEmbedder(model, baseURL)
+		return NewOllamaEmbedder(model, baseURL), nil
 
 	case "openai":
 		baseURL := os.Getenv("SHMEM_OPENAI_BASE_URL")
@@ -124,13 +141,18 @@ func newEmbedder(provider, model string) Embedder {
 		}
 		e, err := NewOpenAIEmbedder(model, baseURL, apiKey)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "shmem: embedding disabled: %v\n", err)
-			return nil
+			return nil, err
 		}
-		return e
+		return e, nil
 
 	default:
-		fmt.Fprintf(os.Stderr, "shmem: SHMEM_EMBED_MODEL set but provider %q does not support embeddings — set SHMEM_EMBED_PROVIDER=potion, ollama or openai\n", provider)
-		return nil
+		return nil, fmt.Errorf("embedding provider %q has no embeddings API — set SHMEM_EMBED_PROVIDER=potion, ollama or openai", provider)
 	}
+}
+
+// EmbedderError returns why EmbedderFromEnv returned nil for the current
+// configuration, or nil if it didn't (or hasn't been asked yet).
+func EmbedderError() error {
+	_, err := embedderFor(EmbedConfigFromEnv())
+	return err
 }

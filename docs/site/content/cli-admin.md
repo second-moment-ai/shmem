@@ -12,6 +12,7 @@ Administrative commands.
 Setup:   OK · capturing from Claude Code, Codex
 Memory:  24,779 memories · since Mar 3
 QA LLM:  anthropic (claude-haiku-5-5)
+Embeds:  potion/potion-retrieval-32M, default
 Account: you@example.com on shmem.secondmoment.ai
          synced 2 min ago
 ```

@@ -232,6 +232,7 @@ func Main(o Options) {
 	defer endServe()
 
 	configureHTTPEmbedModel(serveCtx)
+	go logEmbedHealth(log.Printf, embedStartupProbeTimeout)
 	apiKey := os.Getenv("SHMEM_API_KEY")
 	root := shmemRoot()
 	keysFile, err := keysFilePath(root)
@@ -360,6 +361,49 @@ func downloadEmbedModel(ctx context.Context, model string) {
 		return
 	}
 	log.Printf("embedding model %s downloaded", model)
+}
+
+// embedStartupProbeTimeout bounds the startup check of an HTTP embedder.
+const embedStartupProbeTimeout = 30 * time.Second
+
+// logEmbedHealth logs, once at startup, the embedder this server's recalls
+// will use: a setting that can't apply (the operator's to fix: callers get
+// no note in their results), an HTTP embedder (Ollama, OpenAI) that fails
+// or doesn't answer a probe, or embeddings turned off. A missing POTION
+// model is configureHTTPEmbedModel's to report. Later failures are logged
+// by internal/index when a recall hits them.
+func logEmbedHealth(logf func(string, ...any), timeout time.Duration) {
+	cfg := llm.EmbedConfigFromEnv()
+	h := llm.EmbedHealthFromEnv()
+	if note := llm.InferredProviderNote(cfg); note != "" {
+		logf("embeddings: %s", note)
+	}
+	switch {
+	case h.Level == llm.EmbedWarn:
+		logf("WARNING: %s", h.Message())
+		return
+	case cfg.Off:
+		logf("embeddings are off (%s); recall is keyword-only", cfg.Reason)
+		return
+	case h.Level == llm.EmbedNote || strings.EqualFold(cfg.Provider, "potion"):
+		return
+	}
+	e := llm.EmbedderFromEnv()
+	if e == nil {
+		return
+	}
+	probed, err := llm.ProbeEmbedder(e, timeout)
+	switch {
+	case !probed:
+		logf("WARNING: embeddings (%s): no answer within %s; while it stays like this each recall waits up to %s per embedding call before falling back to keyword search",
+			h.Label, timeout, llm.EmbedHTTPTimeout)
+	case err != nil:
+		llm.RecordEmbedResult(e.ModelID(), err)
+		logf("WARNING: %s", llm.EmbedHealthFromEnv().Message())
+	default:
+		llm.RecordEmbedResult(e.ModelID(), nil)
+		logf("embeddings: %s answers", h.Label)
+	}
 }
 
 // configureHTTPEmbedModel decides what an HTTP server does about a missing

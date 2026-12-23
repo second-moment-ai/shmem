@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
 )
 
 // A bare "0" collapses three different states: disabled, enabled-but-not-yet-
@@ -53,7 +54,7 @@ func TestTemporalIndexStatus(t *testing.T) {
 }
 
 func TestEmbeddingIndexStatus(t *testing.T) {
-	// Disabled is the default, so the message has to name the way out of it.
+	// Off under go test: the message has to name the way out of it.
 	got := embeddingIndexStatus(db.MemoryStats{EmbeddingIndexEnabled: false})
 	if !strings.Contains(got, "disabled") {
 		t.Errorf("disabled embedding index should say so, got %q", got)
@@ -62,8 +63,34 @@ func TestEmbeddingIndexStatus(t *testing.T) {
 		t.Errorf("disabled message should name the env var that enables it, got %q", got)
 	}
 
-	if got := embeddingIndexStatus(db.MemoryStats{EmbeddingIndexEnabled: true, EmbeddingIndexSize: 42}); got != "42" {
-		t.Errorf("enabled embedding index = %q, want %q", got, "42")
+	ok := llm.EmbedHealth{Level: llm.EmbedOK, Label: "ollama/nomic-embed-text"}
+	if got := embeddingIndexStatusFor(db.MemoryStats{EmbeddingIndexEnabled: true, EmbeddingIndexSize: 42}, ok); got != "42" {
+		t.Errorf("healthy embedding index = %q, want %q", got, "42")
+	}
+
+	// A created-but-failing embedder used to read as a healthy "0".
+	failing := llm.EmbedHealth{Level: llm.EmbedWarn, Label: "ollama/nomic-embed-text",
+		Problem: "dial tcp 127.0.0.1:11434: connection refused", Fix: "Check that Ollama is running"}
+	got = embeddingIndexStatusFor(db.MemoryStats{EmbeddingIndexEnabled: true}, failing)
+	for _, want := range []string{"0 — WARNING", "connection refused", llm.KeywordOnly, "Check that Ollama"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("failing embedder = %q, want it to contain %q", got, want)
+		}
+	}
+
+	// A nil embedder says why, not just "check the variables".
+	broken := llm.EmbedHealth{Level: llm.EmbedWarn, Label: "off",
+		Problem: "SHMEM_EMBED_PROVIDER=ollama has no default model; set SHMEM_EMBED_MODEL"}
+	got = embeddingIndexStatusFor(db.MemoryStats{}, broken)
+	if !strings.HasPrefix(got, "WARNING: disabled") || !strings.Contains(got, "has no default model") {
+		t.Errorf("misconfigured embedder = %q", got)
+	}
+
+	downloading := llm.EmbedHealth{Level: llm.EmbedNote, Label: "potion/potion-retrieval-32M, default",
+		Problem: "the model is downloading in the background; recall is keyword-only until it arrives"}
+	got = embeddingIndexStatusFor(db.MemoryStats{EmbeddingIndexEnabled: true}, downloading)
+	if strings.Contains(got, "WARNING") || !strings.Contains(got, "downloading") {
+		t.Errorf("default model downloading = %q, want a mild note", got)
 	}
 }
 

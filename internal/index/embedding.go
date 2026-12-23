@@ -187,7 +187,9 @@ func (e *EmbeddingIndex) pass(vs VectorStore) {
 		more = true
 		e.retryAt.Store(time.Now().Add(notReadyBackoff).UnixNano())
 	case err != nil:
-		warn.Warnf("embedding", "embedding new facts failed, searching what is stored: %v", err)
+		if llm.RecordEmbedResult(e.model, err) {
+			warn.Warnf("embedding", "%s", llm.EmbedFailureWarning("embedding new facts failed", err))
+		}
 	}
 	if more {
 		e.stale.Store(true)
@@ -636,7 +638,16 @@ func (e *EmbeddingIndex) QueryFiltered(query string, limit int, since, before ti
 		return nil
 	}
 	embs, err := e.embedder.Embed([]string{query})
-	if err != nil || len(embs) == 0 {
+	if err == nil && len(embs) == 0 {
+		err = errors.New("the embedder returned no vector for the query")
+	}
+	// A failure here is what turns recall keyword-only, so it is recorded
+	// for the surfaces that report embedding health (MCP results, stats,
+	// server logs) and warned once per distinct error.
+	if llm.RecordEmbedResult(e.model, err) {
+		warn.Warnf("embedding", "%s", llm.EmbedFailureWarning("embedding the query failed", err))
+	}
+	if err != nil {
 		return nil
 	}
 	q := embs[0]

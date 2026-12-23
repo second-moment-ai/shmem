@@ -41,7 +41,18 @@ func TestResolveEmbedConfig(t *testing.T) {
 		{
 			name: "a configured model is kept, with the provider chain as before",
 			env:  map[string]string{"SHMEM_EMBED_MODEL": "nomic-embed-text", "SHMEM_QA_PROVIDER": "ollama"},
-			want: EmbedConfig{Provider: "ollama", Model: "nomic-embed-text"},
+			want: EmbedConfig{Provider: "ollama", Model: "nomic-embed-text", InferredFrom: "SHMEM_QA_PROVIDER"},
+		},
+		{
+			name: "a non-POTION model with no provider anywhere is inferred to be ollama",
+			env:  map[string]string{"SHMEM_EMBED_MODEL": "nomic-embed-text"},
+			want: EmbedConfig{Provider: "ollama", Model: "nomic-embed-text", InferredFrom: "the default"},
+		},
+		{
+			name: "a misspelled POTION name is a misconfiguration, not a model for the QA provider",
+			env:  map[string]string{"SHMEM_EMBED_MODEL": "potion-retrieval-64M", "SHMEM_QA_PROVIDER": "ollama"},
+			want: EmbedConfig{Off: true, Misconfigured: true,
+				Reason: "SHMEM_EMBED_MODEL=potion-retrieval-64M is not a POTION model shmem knows (try " + DefaultPotionModel + ")"},
 		},
 		{
 			name: "a configured model and provider override the default",
@@ -76,7 +87,7 @@ func TestResolveEmbedConfig(t *testing.T) {
 		{
 			name: "another provider has no default model",
 			env:  map[string]string{"SHMEM_EMBED_PROVIDER": "ollama"},
-			want: EmbedConfig{Off: true, Reason: "SHMEM_EMBED_PROVIDER=ollama has no default model; set SHMEM_EMBED_MODEL"},
+			want: EmbedConfig{Off: true, Misconfigured: true, Reason: "SHMEM_EMBED_PROVIDER=ollama has no default model; set SHMEM_EMBED_MODEL"},
 		},
 		{
 			name:      "off under go test unless asked for",

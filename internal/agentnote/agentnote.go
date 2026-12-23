@@ -27,6 +27,15 @@ func Local(note, advice string) string {
 	return fmt.Sprintf("%s%s. Tell the user once, briefly. %s)", localPrefix, note, advice)
 }
 
+// Embedding is the note telling the agent, once per session, that an
+// embedding setting the user chose can't apply. message is
+// llm.EmbedHealth.Message: the problem, that recall is keyword-only, and
+// the fix.
+func Embedding(message string) string {
+	return fmt.Sprintf("%s%s. Results still come from keyword search, so they can look normal. Tell the user once, briefly.)",
+		localPrefix, strings.TrimRight(message, "."))
+}
+
 // TrimPrefix opens the note qa appends to an answer whose evidence was
 // cut to fit the context budget (qa.Result.TrimNote). It is about one
 // answer only, so it is stripped like the notes above.

@@ -1735,6 +1735,7 @@ func askMemory(rec *usage.Read, l llm.LLM, scope RequestScope, question string, 
 	if stdioTransport.Load() && llm.IsLocal(qaLLM) && localQANoted.CompareAndSwap(false, true) {
 		body = agentnote.Append(body, agentnote.Local(llm.LocalQANote, llm.LocalQAAdvice(config.EnvFilePath())))
 	}
+	body = withEmbedNote(body)
 	// Once per machine, after an answer that drew on the user's facts:
 	// the agent is the only one who can put the usage-reporting question
 	// to someone who never opens a terminal.
@@ -1757,6 +1758,27 @@ func askMemory(rec *usage.Read, l llm.LLM, scope RequestScope, question string, 
 // session's agent has been told, once, that answers come from a local
 // model.
 var stdioTransport, localQANoted atomic.Bool
+
+// embedNoted records that this session's agent has been told, once, that
+// an embedding setting can't apply and recall is keyword-only.
+var embedNoted atomic.Bool
+
+// withEmbedNote appends, once per stdio session, a note that an embedding
+// setting the user chose can't apply, so the agent can tell them: results
+// look normal while semantic search is off. Call it after the recall ran,
+// so a failure that recall hit is counted. An HTTP server's callers get
+// the operator's embedder, which they can't change; the server logs it
+// instead (servermain at startup, internal/index on a failing call).
+func withEmbedNote(body string) string {
+	if !stdioTransport.Load() || embedNoted.Load() {
+		return body
+	}
+	h := llm.EmbedHealthFromEnv()
+	if h.Level != llm.EmbedWarn || !embedNoted.CompareAndSwap(false, true) {
+		return body
+	}
+	return agentnote.Append(body, agentnote.Embedding(h.Message()))
+}
 
 // resolveEffectiveProject returns the project tag to filter retrievals by
 // and whether that tag came from the auto-default (cwd marker or env)
@@ -1891,15 +1913,26 @@ func temporalIndexStatus(stats db.MemoryStats) string {
 	}
 }
 
-// embeddingIndexStatus renders the embedding index size, or why it is off.
+// embeddingIndexStatus renders the embedding index size, or why it is off
+// or failing: a bare size reads as healthy, so any state that isn't is
+// spelled out, and a setting that can't apply leads with WARNING.
 func embeddingIndexStatus(stats db.MemoryStats) string {
-	if !stats.EmbeddingIndexEnabled {
-		if cfg := llm.EmbedConfigFromEnv(); cfg.Off {
-			return "disabled (" + cfg.Reason + ")"
-		}
-		return "disabled (check SHMEM_EMBED_MODEL and SHMEM_EMBED_PROVIDER)"
+	return embeddingIndexStatusFor(stats, llm.EmbedHealthFromEnv())
+}
+
+func embeddingIndexStatusFor(stats db.MemoryStats, h llm.EmbedHealth) string {
+	size := strconv.Itoa(stats.EmbeddingIndexSize)
+	switch {
+	case h.Level == llm.EmbedWarn && !stats.EmbeddingIndexEnabled:
+		return "WARNING: disabled — " + h.Message()
+	case h.Level == llm.EmbedWarn:
+		return size + " — WARNING: " + h.Message()
+	case !stats.EmbeddingIndexEnabled:
+		return "disabled — " + h.Problem
+	case h.Level == llm.EmbedNote:
+		return size + " — " + h.Problem
 	}
-	return strconv.Itoa(stats.EmbeddingIndexSize)
+	return size
 }
 
 // legacyMigrationNotice warns when the resolved store is empty and legacy
