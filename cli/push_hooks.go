@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/collab"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
@@ -50,6 +51,9 @@ func takePushContext(session, hook string) string {
 	}
 	root := projects.GetShmemRoot()
 	notes := push.Take(root, session)
+	// Notes from teammates' agents wait in the user queue for whichever
+	// session's hook comes first (internal/collab).
+	notes = append(notes, push.TakeUser(root)...)
 	if len(notes) == 0 {
 		return ""
 	}
@@ -335,6 +339,11 @@ func pushCandidatesFrom(recentShared []types.Fact, sharedUnmatched map[types.Fac
 			return false
 		}
 		if f.Source != types.SourceUser && f.Source != types.SourceLLM {
+			return false
+		}
+		// Nudges and conflicts reach the agent through the collab path;
+		// judging them again would push the same thing twice.
+		if collab.IsCollab(f) {
 			return false
 		}
 		if f.Metadata["session_id"] == session && now.Sub(f.Timestamp) < sameSessionQuiet {

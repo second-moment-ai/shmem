@@ -115,12 +115,17 @@ func Format(notes []Note) string {
 	}
 	var b strings.Builder
 	b.WriteString("shmem push (unrequested, from memory; verify before acting — `shmem share show <fact>` prints the source):")
+	collab := false
 	for _, n := range notes {
+		collab = collab || n.Kind.IsCollab()
 		if n.FactID != "" {
 			fmt.Fprintf(&b, "\n- [%s %s, fact %s] %s", n.ID, n.Kind, n.FactID, n.Text)
 		} else {
 			fmt.Fprintf(&b, "\n- [%s %s] %s", n.ID, n.Kind, n.Text)
 		}
+	}
+	if collab {
+		b.WriteString("\n" + collabFooter)
 	}
 	return b.String()
 }
@@ -219,6 +224,9 @@ func ParsePicks(reply string, shares []Share) []Share {
 	}
 	return out
 }
+
+// NewID is a fresh note id.
+func NewID() string { return newID() }
 
 func newID() string {
 	var b [4]byte
