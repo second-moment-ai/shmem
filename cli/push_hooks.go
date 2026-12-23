@@ -2,6 +2,7 @@ package cli
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -14,11 +15,13 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/collab"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/push"
 	"github.com/second-moment-ai/shmem/internal/sharing"
+	"github.com/second-moment-ai/shmem/internal/sync"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -28,6 +31,8 @@ import (
 // unset none of this does anything.
 
 const (
+	// pushPullBudget bounds the pull a check makes before it recalls.
+	pushPullBudget = 8 * time.Second
 	// pushEveryDefault is how many tool uses pass between checks when
 	// SHMEM_PUSH_EVERY is unset.
 	pushEveryDefault = 8
@@ -50,6 +55,9 @@ func takePushContext(session, hook string) string {
 	}
 	root := projects.GetShmemRoot()
 	notes := push.Take(root, session)
+	// Notes from teammates' agents wait in the user queue for whichever
+	// session's hook comes first (internal/collab).
+	notes = append(notes, push.TakeUser(root)...)
 	if len(notes) == 0 {
 		return ""
 	}
@@ -162,6 +170,19 @@ func runPushCheck(session, cwd, trigger string) error {
 	}
 	defer memDB.Close()
 
+	// Pull first, so a teammate's share made since this machine last
+	// synced is a candidate: the judge is where conflicts between
+	// teammates are found (internal/collab), and a clash is usually
+	// raised by whoever speaks second, moments after the first.
+	if synced, closer := openHostedSync(memDB); synced != nil {
+		// Wait for a sync already running: the prompt hook starts one
+		// at the same moment, and skipping would judge stale data.
+		ctx, cancel := context.WithTimeout(context.Background(), pushPullBudget)
+		_ = synced.PullThenRead(ctx, sync.PullOptions{Wait: true})
+		cancel()
+		closer()
+	}
+
 	// The session's project plus the shared spaces it mirrors and
 	// teammates' facts in own projects: the scope `shmem ask` uses.
 	// A shared fact carries only its space's membership, so a filter on
@@ -198,14 +219,43 @@ func runPushCheck(session, cwd, trigger string) error {
 			queued = append(queued, *n)
 		}
 	}
-	cands := pushCandidatesFrom(scope.apply(shared.Facts), shared.Unmatched, scope.apply(res.Facts), res.Unmatched, session, state.Pushed, mine, now)
+	// Facts already pushed to this session, and facts an open conflict
+	// thread names: that clash has been raised, and the thread is where
+	// it gets settled (internal/collab).
+	skip := collab.FlaggedIDs(memDB)
+	for id := range state.Pushed {
+		skip[id] = true
+	}
+	cands := pushCandidatesFrom(scope.apply(shared.Facts), shared.Unmatched, scope.apply(res.Facts), res.Unmatched, session, skip, mine, now)
 
+	// SHMEM_PUSH_DEBUG=1 logs each check's candidates and the judge's
+	// reply to push/debug.log (a detached check has no stderr).
+	debug := os.Getenv("SHMEM_PUSH_DEBUG") != ""
+	if debug {
+		if f, err := os.OpenFile(filepath.Join(push.Dir(root), "debug.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			defer f.Close()
+			os.Stderr = f
+		}
+		fmt.Fprintf(os.Stderr, "\n== %s session=%s trigger=%s activity=%q\n", now.Format(time.RFC3339), session, trigger, collab.Snippet(activity, 120))
+		fmt.Fprintf(os.Stderr, "push-check: %d recalled, %d recent shared, %d candidates\n", len(res.Facts), len(shared.Facts), len(cands))
+		for _, c := range cands {
+			fmt.Fprintf(os.Stderr, "  cand %s from=%q %s\n", c.FactID[:8], c.From, collab.Snippet(c.Content, 80))
+		}
+	}
+	var escalated []string
 	if len(cands) > 0 {
 		reply, err := l.Generate(push.JudgePrompt(activity, cands))
 		if err != nil {
 			return fmt.Errorf("push-check: judge: %w", err)
 		}
-		queued = append(queued, push.ParseVerdicts(reply, cands, state.Pushed, trigger)...)
+		if debug {
+			fmt.Fprintf(os.Stderr, "push-check: judge (%T) replied %q\n", l, reply)
+		}
+		notes := push.ParseVerdicts(reply, cands, skip, trigger)
+		if trigger == "prompt" {
+			notes, escalated = escalateConflicts(memDB, session, cands, notes)
+		}
+		queued = append(queued, notes...)
 	}
 	if len(queued) == 0 && state.Digested {
 		return nil
@@ -221,7 +271,92 @@ func runPushCheck(session, cwd, trigger string) error {
 			state.Pushed[n.FactID] = true
 		}
 	}
+	for _, id := range escalated {
+		state.Pushed[id] = true
+	}
 	return push.SaveState(root, session, state)
+}
+
+// escalateConflicts makes a conflict thread (internal/collab) of each
+// note the judge raised about a teammate's fact, when what clashed with
+// it is something the user just said: the prompt that started this
+// check, captured into a project the teammate can read. The teammate's
+// agent then hears about it too, and either side can resolve it. A
+// clash with what the agent is doing, or with a prompt captured into
+// the default project, stays a private interrupt. It returns the notes,
+// the escalated ones replaced by their conflict notes, and the
+// teammates' fact ids it escalated.
+func escalateConflicts(memDB *db.MemoryDB, session string, cands []push.Candidate, notes []push.Note) ([]push.Note, []string) {
+	from := map[string]string{}
+	for _, c := range cands {
+		from[c.FactID] = c.From
+	}
+	var escalated []string
+	var mineFact *types.Fact
+	var write collab.Writer
+	for i, n := range notes {
+		if from[n.FactID] == "" || os.Getenv("SHMEM_COLLAB") == "off" {
+			continue
+		}
+		theirs, err := memDB.Get(types.FactID(n.FactID))
+		if err != nil || theirs == nil {
+			continue
+		}
+		if mineFact == nil {
+			if mineFact = latestPrompt(memDB, session); mineFact == nil {
+				return notes, escalated
+			}
+		}
+		if p := mineFact.Project; p == "" || p == "default" || strings.Contains(p, "/") {
+			return notes, escalated
+		}
+		if write == nil {
+			synced, closer := openHostedSync(memDB)
+			if synced == nil {
+				return notes, escalated
+			}
+			defer closer()
+			write = func(f types.Fact) error {
+				f.CallerUser = os.Getenv("SHMEM_CALLER_USER")
+				f.CallerAgent = "shmem-push"
+				_, err := synced.InsertFact(f)
+				return err
+			}
+		}
+		c, err := collab.Escalate(*theirs, *mineFact, n.Text, write)
+		if err != nil {
+			continue
+		}
+		c.Trigger = n.Trigger
+		notes[i] = c
+		escalated = append(escalated, n.FactID)
+	}
+	return notes, escalated
+}
+
+// latestPrompt is the user prompt this session just saved: the check
+// starts before the hook writes it, so it waits a few seconds for it.
+func latestPrompt(memDB *db.MemoryDB, session string) *types.Fact {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		facts, err := memDB.Store.FactsSince(time.Now().Add(-2*time.Minute), 200, "")
+		if err == nil {
+			var best *types.Fact
+			for i, f := range facts {
+				if f.Source == types.SourceUser && f.Metadata["session_id"] == session &&
+					(best == nil || f.Timestamp.After(best.Timestamp)) {
+					best = &facts[i]
+				}
+			}
+			if best != nil {
+				return best
+			}
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 }
 
 const (
@@ -335,6 +470,11 @@ func pushCandidatesFrom(recentShared []types.Fact, sharedUnmatched map[types.Fac
 			return false
 		}
 		if f.Source != types.SourceUser && f.Source != types.SourceLLM {
+			return false
+		}
+		// Nudges and conflicts reach the agent through the collab path;
+		// judging them again would push the same thing twice.
+		if collab.IsCollab(f) {
 			return false
 		}
 		if f.Metadata["session_id"] == session && now.Sub(f.Timestamp) < sameSessionQuiet {

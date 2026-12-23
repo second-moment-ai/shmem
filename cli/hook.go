@@ -144,6 +144,7 @@ func newHookUserMessageCmd() *cobra.Command {
 			// A new prompt is a push trigger: check it against memory
 			// in the background; notes arrive with a later hook.
 			maybeSpawnPushCheck(payload.SessionID, payload.Cwd, "prompt", prompt)
+			maybeSpawnCollabSweep() // PROTOTYPE (internal/collab)
 
 			agent := resolveCallerAgent(cmd)
 			return saveToMemoryMeta(prompt, source, payload.Cwd, agent, payload.SessionID,
@@ -224,6 +225,7 @@ func newHookResponseCmd() *cobra.Command {
 			// this session has accumulated a share-worthy outcome. The
 			// gate is cheap; real work happens in a detached scan.
 			maybeSpawnScan(payload.Cwd)
+			maybeSpawnCollabSweep() // PROTOTYPE (internal/collab)
 
 			return err
 		},
@@ -261,6 +263,7 @@ func newHookToolUseCmd() *cobra.Command {
 			// Push prototype: hand over notes a background check queued,
 			// and every few tool uses start another check.
 			deliverPushToolContext(payload.SessionID)
+			maybeSpawnCollabSweep() // PROTOTYPE (internal/collab)
 			if push.Enabled() && push.CountToolUse(projects.GetShmemRoot(), payload.SessionID, pushEvery()) {
 				maybeSpawnPushCheck(payload.SessionID, payload.Cwd, "tools", formatToolUseFact(payload))
 			}

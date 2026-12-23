@@ -208,6 +208,9 @@ func pullSinceCursor(remoteName string, timeout time.Duration, verbose bool, onI
 		}
 		printIgnoreMerge(rep)
 	}
+	if isDefaultRemote(remoteName) {
+		runCollabSweep(memDB, synced) // PROTOTYPE (internal/collab)
+	}
 	// An older-history download that stopped picks up again here.
 	resumeHistoryDownload(remoteName, false)
 	return totalImported, nil
@@ -248,6 +251,9 @@ func runBackgroundPull(remoteName string, timeout time.Duration) error {
 	_ = synced.PullThenRead(ctx)
 	if isDefaultRemote(remoteName) {
 		_, _ = syncIgnoreRules(ctx, false)
+		// PROTOTYPE: deliver nudges and check new teammate facts for
+		// conflicts (internal/collab).
+		runCollabSweep(memDB, synced)
 	}
 	resumeHistoryDownload(remoteName, true)
 	return nil
