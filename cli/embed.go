@@ -112,12 +112,18 @@ func runEmbed(w io.Writer, dbPath string) error {
 		fmt.Fprintf(w, "Indexing facts for ranking failed (a running MCP server or dashboard retries it while idle): %v\n", err)
 	}
 	cfg := llm.EmbedConfigFromEnv()
+	if cfg.Off && cfg.Misconfigured {
+		return fmt.Errorf("embeddings can't be turned on: %s", cfg.Reason)
+	}
 	if cfg.Off {
 		fmt.Fprintf(w, "Embeddings are off (%s); nothing to do.\n", cfg.Reason)
 		return nil
 	}
 	e := llm.EmbedderFromEnv()
 	if e == nil {
+		if err := llm.EmbedderError(); err != nil {
+			return fmt.Errorf("embedder %s could not be created: %w", cfg.Label(), err)
+		}
 		return fmt.Errorf("embedder %s could not be created", cfg.Label())
 	}
 	if !llm.EmbedderReady(e) {
