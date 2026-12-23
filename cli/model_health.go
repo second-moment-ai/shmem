@@ -108,7 +108,7 @@ func checkModelHealth(role llm.Role, provider, model string) modelHealth {
 		Provider: provider,
 		Model:    model,
 		Role:     role,
-		BaseURL:  os.Getenv("SHMEM_OPENAI_BASE_URL"),
+		BaseURL:  llm.OpenAIBaseURLFor(provider),
 	})
 	h.ShutdownDate = info.ShutdownDate
 
@@ -210,7 +210,7 @@ permissions.`,
 
 			catalog, err := llm.ListModelsDetailed(ctx, llm.ProviderConfig{
 				Provider: provider,
-				BaseURL:  os.Getenv("SHMEM_OPENAI_BASE_URL"),
+				BaseURL:  llm.OpenAIBaseURLFor(provider),
 			})
 			if err != nil {
 				return fmt.Errorf("list %s models: %w", provider, err)

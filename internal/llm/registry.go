@@ -199,7 +199,7 @@ func NewLLMFromEnv() (LLM, error) {
 	return NewLLM(ProviderConfig{
 		Provider:  resolved,
 		Model:     model,
-		BaseURL:   llmBaseURL(),
+		BaseURL:   OpenAIBaseURLFor(resolved),
 		MaxTokens: DefaultRoutingMaxTokens,
 		Role:      RoleRouting,
 	})
@@ -219,7 +219,7 @@ func NewQALLMFromEnv() (LLM, error) {
 	return NewLLM(ProviderConfig{
 		Provider:  resolved,
 		Model:     model,
-		BaseURL:   llmBaseURL(),
+		BaseURL:   OpenAIBaseURLFor(resolved),
 		MaxTokens: QAMaxTokens(),
 		Role:      RoleQA,
 	})
@@ -281,7 +281,7 @@ func NewScanLLMFromEnv() (LLM, error) {
 	return NewLLM(ProviderConfig{
 		Provider:  resolved,
 		Model:     model,
-		BaseURL:   llmBaseURL(),
+		BaseURL:   OpenAIBaseURLFor(resolved),
 		MaxTokens: DefaultQAMaxTokens,
 		Role:      RoleQA,
 	})
@@ -347,10 +347,15 @@ func detectProvider() string {
 	return ""
 }
 
-// llmBaseURL returns the OpenAI-compatible base URL override, if any.
-// Only applies to openai/openrouter providers. The Ollama URL is handled
-// separately via SHMEM_OLLAMA_URL inside NewLLM's ollama case.
-func llmBaseURL() string {
+// OpenAIBaseURLFor returns SHMEM_OPENAI_BASE_URL when provider is openai,
+// and "" for every other provider. The variable points at an
+// OpenAI-compatible API; handing it to Ollama would send Ollama requests
+// there instead of to SHMEM_OLLAMA_URL. Callers building a ProviderConfig
+// from env use this rather than reading the variable directly.
+func OpenAIBaseURLFor(provider string) string {
+	if !strings.EqualFold(provider, "openai") {
+		return ""
+	}
 	return os.Getenv("SHMEM_OPENAI_BASE_URL")
 }
 
