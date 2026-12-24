@@ -704,7 +704,9 @@ func embedStatusLineFor(cfg llm.EmbedConfig, vs vectorCounter, factCount int, pr
 	case cfg.Off:
 		return fmt.Sprintf("off (%s)", cfg.Reason)
 	case !llm.EmbedProviderSupported(cfg.Provider):
-		return fmt.Sprintf("unavailable — provider %q has no embeddings API; set SHMEM_EMBED_PROVIDER=potion, ollama or openai; %s", cfg.Provider, llm.KeywordOnly)
+		// The health's problem names an inferred provider's source.
+		h := llm.EmbedHealthFor(cfg)
+		return fmt.Sprintf("unavailable — %s; set SHMEM_EMBED_PROVIDER=potion, ollama or openai; %s", h.Problem, llm.KeywordOnly)
 	}
 
 	label := cfg.Label()
@@ -744,7 +746,7 @@ func embedStatusLineFor(cfg llm.EmbedConfig, vs vectorCounter, factCount int, pr
 			state = "broken"
 		}
 		from := "from huggingface.co"
-		if strings.EqualFold(cfg.Model, llm.DefaultPotionModel) {
+		if llm.IsDefaultPotionModel(cfg.Model) {
 			from = "~125 MB " + from
 		}
 		return fmt.Sprintf("%s (%s) — model not downloaded yet (%s; %s); recall is keyword-only until then; %s", state, label, from, modelFetchState(e, time.Now()), coverage)

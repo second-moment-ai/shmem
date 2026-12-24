@@ -136,7 +136,7 @@ func TestFormatToolUseFact_RecallMemoryDropsAgentNotes(t *testing.T) {
 		ToolInput:    json.RawMessage(`{"query":"limiter"}`),
 		ToolResponse: resp,
 	})
-	if !strings.HasSuffix(got, "\n"+result) || strings.Contains(got, "shown once per session") {
+	if !strings.HasSuffix(got, "\n"+result) || strings.Contains(got, "(shmem note: ") {
 		t.Errorf("fact = %q, want it to end with the result and no note", got)
 	}
 }

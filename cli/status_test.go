@@ -161,7 +161,7 @@ func TestEmbedStatusLine(t *testing.T) {
 		{
 			name:  "unreachable on anthropic without override",
 			model: "nomic-embed-text", qaProv: "anthropic",
-			want: `unavailable — provider "anthropic" has no embeddings API; set SHMEM_EMBED_PROVIDER=potion, ollama or openai`,
+			want: `unavailable — provider "anthropic" has no embeddings API (SHMEM_EMBED_PROVIDER is unset, so the provider came from SHMEM_QA_PROVIDER); set SHMEM_EMBED_PROVIDER=potion, ollama or openai`,
 		},
 		{
 			name:  "working embedder reports coverage",

@@ -128,7 +128,7 @@ func embedHealthWith(cfg EmbedConfig, now time.Time, runtime bool) EmbedHealth {
 	// fallback picked the wrong one.
 	inferred := func(h EmbedHealth) EmbedHealth {
 		if cfg.InferredFrom != "" {
-			h.Problem += fmt.Sprintf(" (SHMEM_EMBED_PROVIDER is unset, so the provider came from %s)", cfg.InferredFrom)
+			h.Problem += inferredSuffix(cfg)
 		}
 		return h
 	}
@@ -304,17 +304,37 @@ func WarnEmbedConfig() {
 // what failed, that recall is keyword-only, and the configured provider's
 // usual fix.
 func EmbedFailureWarning(what string, err error) string {
-	msg := fmt.Sprintf("%s: %s; %s", what, cleanEmbedErr(err.Error()), KeywordOnly)
-	if fix := embedFailureFix(EmbedConfigFromEnv().Provider); fix != "" {
+	cfg := EmbedConfigFromEnv()
+	msg := fmt.Sprintf("%s: %s", what, cleanEmbedErr(err.Error()))
+	if cfg.InferredFrom != "" {
+		msg += inferredSuffix(cfg)
+	}
+	msg += "; " + KeywordOnly
+	if fix := embedFailureFix(cfg.Provider); fix != "" {
 		msg += ". " + fix
 	}
 	return msg
 }
 
+// inferredSuffix says where an inferred embedding provider came from.
+func inferredSuffix(cfg EmbedConfig) string {
+	return fmt.Sprintf(" (SHMEM_EMBED_PROVIDER is unset, so the provider came from %s)", cfg.InferredFrom)
+}
+
 var (
-	embedFailMu sync.Mutex
-	embedFails  = map[string]error{}
+	embedFailMu  sync.Mutex
+	embedFails   = map[string]error{}
+	embedOutages uint64
 )
+
+// EmbedOutageCount is how many embedding outages (failures with none
+// recorded before) this process has seen, so a surface that reports one
+// once can tell a new outage from the one it reported.
+func EmbedOutageCount() uint64 {
+	embedFailMu.Lock()
+	defer embedFailMu.Unlock()
+	return embedOutages
+}
 
 // RecordEmbedResult records how the latest embedding call for modelID
 // went: a failure is kept, a success clears it. A model that is still
@@ -334,6 +354,9 @@ func RecordEmbedResult(modelID string, err error) bool {
 	}
 	prev := embedFails[modelID]
 	embedFails[modelID] = cleanErr{err}
+	if prev == nil {
+		embedOutages++
+	}
 	return prev == nil
 }
 
@@ -368,23 +391,42 @@ func ProbeEmbedder(e Embedder, timeout time.Duration) (probed bool, err error) {
 // server, the dashboard) sends its HTTP embedder at start.
 const StartupProbeTimeout = 30 * time.Second
 
+// ProbeResult is what ProbeConfiguredEmbedder found.
+type ProbeResult struct {
+	// Ran is false when there was nothing to probe (off, POTION, or a
+	// configuration that already warns).
+	Ran bool
+	// Answered is false when the embedder gave no answer in time.
+	Answered bool
+	Err      error
+}
+
 // ProbeConfiguredEmbedder asks a configured HTTP embedder (Ollama, OpenAI)
 // to embed one string and records the result, so a server that is down
 // shows in stats and the dashboard before the first recall hits it.
 // POTION is local and not probed: loading it would wait on a download.
-// ran is false when there was nothing to probe; probed is false on timeout.
-func ProbeConfiguredEmbedder(timeout time.Duration) (ran, probed bool, err error) {
+// With warnNew, a failure that starts an outage warns on stderr as a
+// failing recall would, since that recall will now find it recorded and
+// stay quiet.
+func ProbeConfiguredEmbedder(timeout time.Duration, warnNew bool) ProbeResult {
 	cfg := EmbedConfigFromEnv()
 	if cfg.Off || strings.EqualFold(cfg.Provider, "potion") || EmbedHealthFor(cfg).Level != EmbedOK {
-		return false, false, nil
+		return ProbeResult{}
 	}
 	e := EmbedderFromEnv()
 	if e == nil {
-		return false, false, nil
+		return ProbeResult{}
 	}
-	probed, err = ProbeEmbedder(e, timeout)
-	if probed {
-		RecordEmbedResult(e.ModelID(), err)
+	probed, err := ProbeEmbedder(e, timeout)
+	if probed && RecordEmbedResult(e.ModelID(), err) && warnNew {
+		warn.Repeatf("embedding", "%s", EmbedFailureWarning("the embedder failed", err))
 	}
-	return true, probed, err
+	return ProbeResult{Ran: true, Answered: probed, Err: err}
+}
+
+// IsDefaultPotionModel reports whether name resolves to the default POTION
+// model, under any of the names it is accepted by.
+func IsDefaultPotionModel(name string) bool {
+	m, ok := potionModels[strings.ToLower(name)]
+	return ok && m == potionModels[strings.ToLower(DefaultPotionModel)]
 }

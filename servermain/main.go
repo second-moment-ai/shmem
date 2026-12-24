@@ -196,7 +196,7 @@ func Main(o Options) {
 		llm.SetModelFetcher(fetchEmbedModel(ctx))
 		// Probe an HTTP embedder now, so get_stats reports one that is
 		// down before the first recall does.
-		go llm.ProbeConfiguredEmbedder(llm.StartupProbeTimeout)
+		go llm.ProbeConfiguredEmbedder(llm.StartupProbeTimeout, true)
 
 		// STDIO is a local install serving the user's own database:
 		// when a hosted remote is configured, keep that replica current
@@ -391,13 +391,14 @@ func logEmbedHealth(logf func(string, ...any), timeout time.Duration) {
 	case h.Level == llm.EmbedNote || strings.EqualFold(cfg.Provider, "potion"):
 		return
 	}
-	ran, probed, err := llm.ProbeConfiguredEmbedder(timeout)
+	// The startup WARNING below reports a failure; no stderr warning too.
+	r := llm.ProbeConfiguredEmbedder(timeout, false)
 	switch {
-	case !ran:
-	case !probed:
+	case !r.Ran:
+	case !r.Answered:
 		logf("WARNING: embeddings (%s): no answer within %s; while it stays like this each recall waits up to %s per embedding call before falling back to keyword search",
 			h.Label, timeout, llm.EmbedHTTPTimeout)
-	case err != nil:
+	case r.Err != nil:
 		logf("WARNING: %s", llm.EmbedHealthFromEnv().Message())
 	default:
 		logf("embeddings: %s answers", h.Label)
@@ -421,7 +422,7 @@ func configureHTTPEmbedModel(ctx context.Context) {
 	}
 	if !cfg.Default {
 		if !llm.AutoFetchAllowed() {
-			log.Printf("embedding model %s is not downloaded and SHMEM_EMBED_DOWNLOAD is off, so recall is keyword-only. Run `shmem admin embed` with this server's environment, or put the model under GO_POTION_HOME", cfg.Label())
+			// logEmbedHealth logs this one as a WARNING.
 			return
 		}
 		log.Printf("embedding model %s is not downloaded; downloading it in the background on first recall (recall is keyword-only until then)", cfg.Label())

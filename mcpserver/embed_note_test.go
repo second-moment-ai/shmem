@@ -23,9 +23,9 @@ func brokenOllamaEmbedder(t *testing.T, model string) {
 	t.Setenv("SHMEM_EMBED_PROVIDER", "ollama")
 	t.Setenv("SHMEM_EMBED_MODEL", model)
 	t.Setenv("SHMEM_OLLAMA_URL", dead.URL)
-	prev := embedNoted.Load()
-	embedNoted.Store(false)
-	t.Cleanup(func() { embedNoted.Store(prev) })
+	prev := embedNotedAt.Load()
+	embedNotedAt.Store(0)
+	t.Cleanup(func() { embedNotedAt.Store(prev) })
 	facts := []BatchAddFact{{Content: "the deploy runbook lives in the ops wiki"}, {Content: "deploys go out on Tuesdays"}}
 	if out, err := AddMemoryBatch(newTestLLM(), RequestScope{}, facts, types.CallerIdentity{}); err != nil || out.Stored != len(facts) {
 		t.Fatalf("AddMemoryBatch: %+v, %v", out, err)
@@ -57,7 +57,7 @@ func TestRecallMemory_EmbedWarningNote(t *testing.T) {
 	if !strings.Contains(first, "deploy runbook") {
 		t.Fatalf("recall lost its keyword results:\n%s", first)
 	}
-	for _, want := range []string{"shown once per session", "ollama/embed-note-stdio-test", llm.KeywordOnly, "SHMEM_OLLAMA_URL"} {
+	for _, want := range []string{"(shmem note: ", "ollama/embed-note-stdio-test", llm.KeywordOnly, "SHMEM_OLLAMA_URL"} {
 		if !strings.Contains(first, want) {
 			t.Errorf("first recall lacks %q:\n%s", want, first)
 		}
@@ -85,9 +85,9 @@ func TestRecallMemory_NoEmbedNoteOverHTTP(t *testing.T) {
 func TestRecallMemory_NoEmbedNoteWhenOff(t *testing.T) {
 	t.Setenv("SHMEM_DB_PATH", t.TempDir())
 	t.Setenv("SHMEM_EMBED_MODEL", "off")
-	embedNoted.Store(false)
+	embedNotedAt.Store(0)
 	cs := localSession(t)
-	if got := toolText(t, cs, "recall_memory", map[string]any{"query": "anything"}); strings.Contains(got, "shown once per session") {
+	if got := toolText(t, cs, "recall_memory", map[string]any{"query": "anything"}); strings.Contains(got, "(shmem note: ") {
 		t.Errorf("embeddings turned off produced a note:\n%s", got)
 	}
 }
@@ -99,10 +99,29 @@ func TestAskMemory_EmbedWarningNote(t *testing.T) {
 	t.Cleanup(func() { testQALLMHook = nil })
 	cs := localSession(t)
 	ask := toolText(t, cs, "ask_memory", map[string]any{"question": "where is the deploy runbook?"})
-	if !strings.Contains(ask, "shown once per session") || !strings.Contains(ask, llm.KeywordOnly) {
+	if !strings.Contains(ask, "(shmem note: ") || !strings.Contains(ask, llm.KeywordOnly) {
 		t.Errorf("ask_memory lacks the note:\n%s", ask)
 	}
 	if got := toolText(t, cs, "recall_memory", map[string]any{"query": "deploy runbook"}); strings.Contains(got, llm.KeywordOnly) {
 		t.Errorf("the note repeated after ask_memory:\n%s", got)
+	}
+}
+
+// A second outage, after the embedder recovered, is told again: the
+// agent would otherwise read keyword-only results as normal.
+func TestRecallMemory_EmbedNoteAgainAfterRecovery(t *testing.T) {
+	brokenOllamaEmbedder(t, "embed-note-second-outage")
+	cs := localSession(t)
+	if first := toolText(t, cs, "recall_memory", map[string]any{"query": "deploy runbook"}); !strings.Contains(first, llm.KeywordOnly) {
+		t.Fatalf("first recall lacks the note:\n%s", first)
+	}
+	e := llm.EmbedderFromEnv()
+	llm.RecordEmbedResult(e.ModelID(), nil) // the embedder answered once
+	t.Cleanup(func() { llm.RecordEmbedResult(e.ModelID(), nil) })
+	if again := toolText(t, cs, "recall_memory", map[string]any{"query": "deploy runbook"}); !strings.Contains(again, llm.KeywordOnly) {
+		t.Errorf("a new outage was not told:\n%s", again)
+	}
+	if third := toolText(t, cs, "recall_memory", map[string]any{"query": "deploy runbook"}); strings.Contains(third, llm.KeywordOnly) {
+		t.Errorf("the note repeated within one outage:\n%s", third)
 	}
 }

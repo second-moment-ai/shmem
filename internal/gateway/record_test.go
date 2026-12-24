@@ -326,7 +326,7 @@ func TestGatewayReadDropsAgentNotes(t *testing.T) {
 	if len(facts) != 1 {
 		t.Fatalf("stored %d facts, want 1", len(facts))
 	}
-	if c := facts[0].Content; strings.Contains(c, "shown once per session") || !strings.HasSuffix(c, result) {
+	if c := facts[0].Content; strings.Contains(c, "(shmem note: ") || !strings.HasSuffix(c, result) {
 		t.Errorf("fact = %q, want the result without the note", c)
 	}
 }

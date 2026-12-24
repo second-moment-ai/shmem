@@ -127,7 +127,11 @@ func runEmbed(w io.Writer, dbPath string) error {
 		return fmt.Errorf("embedder %s could not be created", cfg.Label())
 	}
 	if !llm.EmbedderReady(e) {
-		fmt.Fprintf(w, "Downloading the %s model (once; ~125 MB)...\n", cfg.Label())
+		size := ""
+		if llm.IsDefaultPotionModel(cfg.Model) {
+			size = "; ~125 MB"
+		}
+		fmt.Fprintf(w, "Downloading the %s model (once%s)...\n", cfg.Label(), size)
 		ctx, cancel := context.WithTimeout(context.Background(), embedFetchTimeout)
 		defer cancel()
 		if err := llm.FetchEmbedder(ctx, e); err != nil {

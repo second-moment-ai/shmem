@@ -285,9 +285,18 @@ func TestProbeConfiguredEmbedder(t *testing.T) {
 	t.Setenv("SHMEM_EMBED_PROVIDER", "ollama")
 	t.Setenv("SHMEM_EMBED_MODEL", "probe-at-start")
 	t.Setenv("SHMEM_OLLAMA_URL", srv.URL)
-	ran, probed, err := ProbeConfiguredEmbedder(5 * time.Second)
-	if !ran || !probed || err == nil {
-		t.Fatalf("ran=%v probed=%v err=%v, want a failed probe", ran, probed, err)
+	var buf bytes.Buffer
+	warn.Reset()
+	warn.SetOutput(&buf)
+	t.Cleanup(func() { warn.SetOutput(os.Stderr); warn.Reset() })
+	r := ProbeConfiguredEmbedder(5*time.Second, true)
+	if !r.Ran || !r.Answered || r.Err == nil {
+		t.Fatalf("%+v, want a failed probe", r)
+	}
+	// The first recall will find the failure recorded and stay quiet, so
+	// the probe warns for it.
+	if n := strings.Count(buf.String(), "warning [embedding]"); n != 1 {
+		t.Errorf("want one stderr warning from the probe, got %d:\n%s", n, buf.String())
 	}
 	t.Cleanup(func() { RecordEmbedResult(EmbedderFromEnv().ModelID(), nil) })
 	if h := EmbedHealthFromEnv(); h.Level != EmbedWarn {
@@ -296,7 +305,7 @@ func TestProbeConfiguredEmbedder(t *testing.T) {
 
 	t.Setenv("SHMEM_EMBED_PROVIDER", "")
 	t.Setenv("SHMEM_EMBED_MODEL", "potion-base-8m")
-	if ran, _, _ := ProbeConfiguredEmbedder(time.Second); ran {
+	if r := ProbeConfiguredEmbedder(time.Second, true); r.Ran {
 		t.Error("POTION was probed")
 	}
 }
@@ -348,5 +357,26 @@ func TestPotionMultilingualName(t *testing.T) {
 	t.Setenv("SHMEM_EMBED_MODEL", "potion-multilingual-128M")
 	if cfg := EmbedConfigFromEnv(); cfg.Off || cfg.Provider != "potion" {
 		t.Errorf("potion-multilingual-128M: %+v, want potion", cfg)
+	}
+}
+
+// The stderr warning for a failing call names an inferred provider's
+// source too.
+func TestEmbedFailureWarningNamesInferredProvider(t *testing.T) {
+	clearEmbedEnv(t)
+	t.Setenv("SHMEM_EMBED_MODEL", "inferred-warning")
+	t.Setenv("SHMEM_QA_PROVIDER", "ollama")
+	w := EmbedFailureWarning("embedding the query failed", errors.New("connection refused"))
+	if !strings.Contains(w, "came from SHMEM_QA_PROVIDER") || !strings.Contains(w, KeywordOnly) {
+		t.Errorf("warning = %q", w)
+	}
+}
+
+// The default model goes by several names; each gets its size.
+func TestIsDefaultPotionModel(t *testing.T) {
+	for name, want := range map[string]bool{"potion-retrieval-32M": true, "retrieval32m": true, "potion-base-2M": false, "nomic-embed-text": false} {
+		if got := IsDefaultPotionModel(name); got != want {
+			t.Errorf("IsDefaultPotionModel(%q) = %v, want %v", name, got, want)
+		}
 	}
 }

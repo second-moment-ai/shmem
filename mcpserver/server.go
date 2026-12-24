@@ -1759,22 +1759,30 @@ func askMemory(rec *usage.Read, l llm.LLM, scope RequestScope, question string, 
 // model.
 var stdioTransport, localQANoted atomic.Bool
 
-// embedNoted records that this session's agent has been told, once, that
-// an embedding setting can't apply and recall is keyword-only.
-var embedNoted atomic.Bool
+// embedNotedAt records that this session's agent has been told that an
+// embedding setting can't apply and recall is keyword-only: it holds
+// llm.EmbedOutageCount()+1 at the time (0 before any note), so an outage
+// that starts later, after the embedder recovered, is told too.
+var embedNotedAt atomic.Uint64
 
-// withEmbedNote appends, once per stdio session, a note that an embedding
-// setting the user chose can't apply, so the agent can tell them: results
-// look normal while semantic search is off. Call it after the recall ran,
-// so a failure that recall hit is counted. An HTTP server's callers get
-// the operator's embedder, which they can't change; the server logs it
-// instead (servermain at startup, internal/index on a failing call).
+// withEmbedNote appends, once per stdio session and again for each later
+// outage, a note that an embedding setting the user chose can't apply, so
+// the agent can tell them: results look normal while semantic search is
+// off. Call it after the recall ran, so a failure that recall hit is
+// counted. An HTTP server's callers get the operator's embedder, which
+// they can't change; the server logs it instead (servermain at startup,
+// internal/index on a failing call).
 func withEmbedNote(body string) string {
-	if !stdioTransport.Load() || embedNoted.Load() {
+	if !stdioTransport.Load() {
+		return body
+	}
+	want := llm.EmbedOutageCount() + 1
+	had := embedNotedAt.Load()
+	if had == want {
 		return body
 	}
 	h := llm.EmbedHealthFromEnv()
-	if h.Level != llm.EmbedWarn || !embedNoted.CompareAndSwap(false, true) {
+	if h.Level != llm.EmbedWarn || !embedNotedAt.CompareAndSwap(had, want) {
 		return body
 	}
 	return agentnote.Append(body, agentnote.Embedding(h.Message()))
