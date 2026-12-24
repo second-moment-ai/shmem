@@ -194,6 +194,11 @@ func TestEmbedStatusLine(t *testing.T) {
 			want: "misconfigured — SHMEM_EMBED_MODEL=potion-retrieval-64M is not a POTION model",
 		},
 		{
+			name:  "an inferred provider is named on a working line",
+			model: "status-inferred", qaProv: "ollama", vectors: 2, facts: 2, probe: true,
+			want: "on (ollama/status-inferred) — 2/2 facts embedded. SHMEM_EMBED_PROVIDER is unset, so the provider came from SHMEM_QA_PROVIDER",
+		},
+		{
 			name:  "embedder that cannot be created",
 			model: "no-such-potion-model", embedProv: "potion", probe: true,
 			want: `broken (potion/no-such-potion-model) — unknown potion model "no-such-potion-model"`,
@@ -212,7 +217,7 @@ func TestEmbedStatusLine(t *testing.T) {
 			// server that has since closed.
 			url := fakeOllama(t, tc.ollamaFails)
 			model, want := tc.model, tc.want
-			if tc.embedProv == "ollama" && tc.model != "" {
+			if (tc.embedProv == "ollama" || tc.embedProv == "" && tc.qaProv == "ollama") && tc.model != "" && !strings.HasPrefix(tc.model, "potion-") {
 				model += "@" + url
 				want = strings.Replace(want, tc.model, model, 1)
 			}

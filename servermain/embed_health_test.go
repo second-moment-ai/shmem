@@ -1,14 +1,17 @@
 package servermain
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/warn"
 )
 
 // startupLog runs logEmbedHealth and returns what it logged.
@@ -42,6 +45,14 @@ func TestLogEmbedHealth(t *testing.T) {
 		got := startupLog(t, time.Second)
 		if !strings.Contains(got, "WARNING") || !strings.Contains(got, "has no default model") || !strings.Contains(got, llm.KeywordOnly) {
 			t.Errorf("log:\n%s", got)
+		}
+		// The first recall's warning would repeat the startup line.
+		var buf bytes.Buffer
+		warn.SetOutput(&buf)
+		t.Cleanup(func() { warn.SetOutput(os.Stderr); warn.Reset() })
+		llm.WarnEmbedConfig()
+		if buf.Len() != 0 {
+			t.Errorf("the startup warning printed again at recall:\n%s", buf.String())
 		}
 	})
 	t.Run("off by choice", func(t *testing.T) {

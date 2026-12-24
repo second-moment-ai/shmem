@@ -86,8 +86,10 @@ func plainEmbedLines(h llm.EmbedHealth) []string {
 }
 
 // printEmbedInstallLine is install's embeddings line, under "answers via":
-// ✓ when the embedder works or the default model is on its way, ! with the
-// problem and the fix when a setting can't apply.
+// ✓ when the embedder works or its model is on its way, ! with the problem
+// and the fix when a setting can't apply, and a quiet - for the rest (off,
+// a default model that can't download, a server that didn't answer the
+// probe in time).
 func printEmbedInstallLine(w io.Writer, h llm.EmbedHealth) {
 	switch {
 	case h.Level == llm.EmbedWarn:
@@ -98,8 +100,10 @@ func printEmbedInstallLine(w io.Writer, h llm.EmbedHealth) {
 		}
 	case h.Label == "off":
 		fmt.Fprintf(w, "  %s %s\n", dim("-"), dim("embeddings "+h.Problem))
-	case h.Level == llm.EmbedNote:
+	case h.Level == llm.EmbedNote && h.Pending:
 		fmt.Fprintf(w, "  %s embeds via %s %s\n", markOK(), h.Label, dim("("+h.Problem+")"))
+	case h.Level == llm.EmbedNote:
+		fmt.Fprintf(w, "  %s %s\n", dim("-"), dim("embeddings ("+h.Label+"): "+h.Problem))
 	case h.Info != "":
 		fmt.Fprintf(w, "  %s embeds via %s %s\n", markOK(), h.Label, dim("("+h.Info+")"))
 	default:

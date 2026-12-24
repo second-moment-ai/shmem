@@ -91,3 +91,18 @@ func TestRecallMemory_NoEmbedNoteWhenOff(t *testing.T) {
 		t.Errorf("embeddings turned off produced a note:\n%s", got)
 	}
 }
+
+// ask_memory carries the note too, and the recall after it does not.
+func TestAskMemory_EmbedWarningNote(t *testing.T) {
+	brokenOllamaEmbedder(t, "embed-note-ask-test")
+	testQALLMHook = func() llm.LLM { return citingLLM{llm.NewMockLLM()} }
+	t.Cleanup(func() { testQALLMHook = nil })
+	cs := localSession(t)
+	ask := toolText(t, cs, "ask_memory", map[string]any{"question": "where is the deploy runbook?"})
+	if !strings.Contains(ask, "shown once per session") || !strings.Contains(ask, llm.KeywordOnly) {
+		t.Errorf("ask_memory lacks the note:\n%s", ask)
+	}
+	if got := toolText(t, cs, "recall_memory", map[string]any{"query": "deploy runbook"}); strings.Contains(got, llm.KeywordOnly) {
+		t.Errorf("the note repeated after ask_memory:\n%s", got)
+	}
+}

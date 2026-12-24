@@ -77,6 +77,23 @@ func TestPrintEmbedInstallLine(t *testing.T) {
 		t.Errorf("a broken setting got a ✓:\n%s", out)
 	}
 
+	// ✓ only for a model on its way; other notes get a quiet -.
+	buf.Reset()
+	printEmbedInstallLine(&buf, llm.EmbedHealth{Level: llm.EmbedNote, Label: "potion/potion-retrieval-32M, default", Pending: true, Problem: "the model is downloading"})
+	if !strings.Contains(buf.String(), "✓ embeds via potion/potion-retrieval-32M") {
+		t.Errorf("downloading line:\n%s", buf.String())
+	}
+	for _, h := range []llm.EmbedHealth{
+		{Level: llm.EmbedNote, Label: "potion/potion-retrieval-32M, default", Problem: "the model is not downloaded and SHMEM_EMBED_DOWNLOAD turns downloads off"},
+		{Level: llm.EmbedNote, Label: "ollama/nomic-embed-text", Problem: "no answer within 6s"},
+	} {
+		buf.Reset()
+		printEmbedInstallLine(&buf, h)
+		if strings.Contains(buf.String(), "✓") || !strings.Contains(buf.String(), h.Problem) {
+			t.Errorf("note %q got a ✓ or lost its text:\n%s", h.Problem, buf.String())
+		}
+	}
+
 	buf.Reset()
 	printEmbedInstallLine(&buf, llm.EmbedHealth{Label: "openai/text-embedding-3-small"})
 	if !strings.Contains(buf.String(), "✓ embeds via openai/text-embedding-3-small") {

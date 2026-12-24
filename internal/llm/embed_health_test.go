@@ -300,3 +300,53 @@ func TestProbeConfiguredEmbedder(t *testing.T) {
 		t.Error("POTION was probed")
 	}
 }
+
+// When SHMEM_EMBED_PROVIDER is unset and the inferred provider fails, the
+// warning says where it came from: the likeliest cause is a wrong pick.
+func TestEmbedHealthInferredProviderFailing(t *testing.T) {
+	resetEmbedderCache(t)
+	clearEmbedEnv(t)
+	t.Setenv("SHMEM_EMBED_MODEL", "inferred-failing")
+	t.Setenv("SHMEM_QA_PROVIDER", "ollama")
+	e := EmbedderFromEnv()
+	RecordEmbedResult(e.ModelID(), errors.New("connection refused"))
+	t.Cleanup(func() { RecordEmbedResult(e.ModelID(), nil) })
+	if h := EmbedHealthFromEnv(); h.Level != EmbedWarn || !strings.Contains(h.Problem, "came from SHMEM_QA_PROVIDER") {
+		t.Errorf("inferred and failing: %+v, want the source named", h)
+	}
+}
+
+// With no OpenAI key the fix says where the key goes.
+func TestEmbedHealthOpenAINoKeyFix(t *testing.T) {
+	resetEmbedderCache(t)
+	clearEmbedEnv(t)
+	t.Setenv("SHMEM_EMBED_PROVIDER", "openai")
+	t.Setenv("SHMEM_EMBED_MODEL", "text-embedding-3-small")
+	if h := EmbedHealthFromEnv(); h.Level != EmbedWarn || !strings.Contains(h.Fix, "OPENAI_API_KEY") {
+		t.Errorf("openai with no key: %+v, want a fix naming OPENAI_API_KEY", h)
+	}
+}
+
+// Install marks a model on its way as fine; only those notes are Pending.
+func TestEmbedHealthPending(t *testing.T) {
+	resetEmbedderCache(t)
+	clearEmbedEnv(t)
+	cfg := EmbedConfig{Provider: DefaultEmbedProvider, Model: DefaultPotionModel, Default: true}
+	if h := embedHealth(cfg, time.Now()); !h.Pending {
+		t.Errorf("default model to download: %+v, want Pending", h)
+	}
+	t.Setenv("SHMEM_EMBED_DOWNLOAD", "off")
+	if h := embedHealth(cfg, time.Now()); h.Pending {
+		t.Errorf("default model with downloads off: %+v, want not Pending", h)
+	}
+}
+
+// The Hugging Face name of the multilingual model is a POTION name, not a
+// misspelling.
+func TestPotionMultilingualName(t *testing.T) {
+	clearEmbedEnv(t)
+	t.Setenv("SHMEM_EMBED_MODEL", "potion-multilingual-128M")
+	if cfg := EmbedConfigFromEnv(); cfg.Off || cfg.Provider != "potion" {
+		t.Errorf("potion-multilingual-128M: %+v, want potion", cfg)
+	}
+}

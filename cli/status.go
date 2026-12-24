@@ -711,6 +711,12 @@ func embedStatusLineFor(cfg llm.EmbedConfig, vs vectorCounter, factCount int, pr
 	if cfg.Default {
 		label += ", default"
 	}
+	// info is the remark on a working embedder (an inferred provider), for
+	// the lines that say it works.
+	info := ""
+	if i := llm.EmbedHealthFor(cfg).Info; i != "" {
+		info = ". " + i
+	}
 	broken := func(h llm.EmbedHealth) string {
 		line := fmt.Sprintf("broken (%s) — %s; %s", label, h.Problem, llm.KeywordOnly)
 		if h.Fix != "" {
@@ -737,16 +743,20 @@ func embedStatusLineFor(cfg llm.EmbedConfig, vs vectorCounter, factCount int, pr
 		if llm.EmbedHealthFor(cfg).Level == llm.EmbedWarn {
 			state = "broken"
 		}
-		return fmt.Sprintf("%s (%s) — model not downloaded yet (~125 MB from huggingface.co; %s); recall is keyword-only until then; %s", state, label, modelFetchState(e, time.Now()), coverage)
+		from := "from huggingface.co"
+		if strings.EqualFold(cfg.Model, llm.DefaultPotionModel) {
+			from = "~125 MB " + from
+		}
+		return fmt.Sprintf("%s (%s) — model not downloaded yet (%s; %s); recall is keyword-only until then; %s", state, label, from, modelFetchState(e, time.Now()), coverage)
 	}
 	local := strings.EqualFold(cfg.Provider, "potion")
 	if !probe {
 		if local {
-			return fmt.Sprintf("on (%s) — %s%s", label, coverage, backlog)
+			return fmt.Sprintf("on (%s) — %s%s%s", label, coverage, backlog, info)
 		}
 		// Nothing was asked of the server, so say no more than that it is
 		// configured.
-		return fmt.Sprintf("configured (%s) — %s; not checked (--no-probe)%s", label, coverage, backlog)
+		return fmt.Sprintf("configured (%s) — %s; not checked (--no-probe)%s%s", label, coverage, backlog, info)
 	}
 	probed, err := probeEmbedder(e, embedProbeTimeout)
 	if !probed {
@@ -760,7 +770,7 @@ func embedStatusLineFor(cfg llm.EmbedConfig, vs vectorCounter, factCount int, pr
 	if err != nil {
 		return broken(llm.EmbedHealthFor(cfg))
 	}
-	return fmt.Sprintf("on (%s) — %s%s", label, coverage, backlog)
+	return fmt.Sprintf("on (%s) — %s%s%s", label, coverage, backlog, info)
 }
 
 // embedProbeTimeout is how long status waits for the embedder to answer;

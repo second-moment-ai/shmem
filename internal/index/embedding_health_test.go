@@ -84,3 +84,28 @@ func TestEmbeddingIndex_PassRecordsOnlyEmbedderErrors(t *testing.T) {
 		t.Errorf("embedder failure not recorded: %v", err)
 	}
 }
+
+// A long-running process warns at the start of each outage: after the
+// embedder recovers, the same failure again is a new outage.
+func TestEmbeddingIndex_SecondOutageWarnsAgain(t *testing.T) {
+	var buf bytes.Buffer
+	warn.Reset()
+	warn.SetOutput(&buf)
+	t.Cleanup(func() { warn.SetOutput(os.Stderr); warn.Reset() })
+
+	vs := newFakeVectorStore(manyFacts(3)...)
+	emb := &downEmbedder{}
+	emb.model = "second-outage"
+	e := NewPersistentEmbeddingIndex(emb, vs)
+	t.Cleanup(func() { llm.RecordEmbedResult(e.ModelID(), nil) })
+	if err := e.BuildFrom(nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, down := range []bool{true, true, false, true, true} {
+		emb.down = down
+		e.QueryWindow("anything", 3, time.Time{}, time.Time{})
+	}
+	if n := strings.Count(buf.String(), "warning [embedding]"); n != 2 {
+		t.Errorf("want one warning per outage (2), got %d:\n%s", n, buf.String())
+	}
+}

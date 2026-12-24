@@ -197,7 +197,7 @@ func (e *EmbeddingIndex) pass(vs VectorStore) {
 		// Only the embedder's own failures count against its health; a
 		// store error (a locked database, say) says nothing about it.
 		if llm.RecordEmbedResult(e.model, err) {
-			warn.Warnf("embedding", "%s", llm.EmbedFailureWarning("embedding new facts failed", err))
+			warn.Repeatf("embedding", "%s", llm.EmbedFailureWarning("the embedder failed", err))
 		}
 	case err != nil:
 		warn.Warnf("embedding", "embedding new facts failed, searching what is stored: %v", err)
@@ -258,10 +258,10 @@ func (e *EmbeddingIndex) prepare(vs VectorStore) error {
 	if dim == 0 {
 		probe, err := e.embedder.Embed([]string{dimensionProbe})
 		if err != nil {
-			return fmt.Errorf("probe embedder: %w", embedderError{err})
+			return embedderError{err}
 		}
 		if len(probe) != 1 || len(probe[0]) == 0 {
-			return fmt.Errorf("probe embedder: %w", embedderError{errors.New("no vector")})
+			return embedderError{errors.New("the embedder returned no vector")}
 		}
 		dim = len(probe[0])
 	}
@@ -654,9 +654,10 @@ func (e *EmbeddingIndex) QueryFiltered(query string, limit int, since, before ti
 	}
 	// A failure here is what turns recall keyword-only, so it is recorded
 	// for the surfaces that report embedding health (MCP results, stats,
-	// server logs) and warned once per distinct error.
+	// server logs) and warned at the start of each outage: RecordEmbedResult
+	// says when one starts, so a second outage after a recovery warns again.
 	if llm.RecordEmbedResult(e.model, err) {
-		warn.Warnf("embedding", "%s", llm.EmbedFailureWarning("embedding the query failed", err))
+		warn.Repeatf("embedding", "%s", llm.EmbedFailureWarning("embedding the query failed", err))
 	}
 	if err != nil {
 		return nil

@@ -28,6 +28,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
+	"github.com/second-moment-ai/shmem/internal/warn"
 	"github.com/second-moment-ai/shmem/mcpserver"
 	"github.com/second-moment-ai/shmem/serverauth/accountdb"
 	"github.com/second-moment-ai/shmem/serverauth/bearerauth"
@@ -381,6 +382,8 @@ func logEmbedHealth(logf func(string, ...any), timeout time.Duration) {
 	switch {
 	case h.Level == llm.EmbedWarn:
 		logf("WARNING: %s", h.Message())
+		// The first recall's WarnEmbedConfig would print the same text.
+		warn.MarkSeen("embedding", "%s", h.Message())
 		return
 	case cfg.Off:
 		logf("embeddings are off (%s); recall is keyword-only", cfg.Reason)

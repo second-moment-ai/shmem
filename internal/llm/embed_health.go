@@ -42,6 +42,10 @@ type EmbedHealth struct {
 	Problem string
 	// Fix says what to change, when there is something to say.
 	Fix string
+	// Pending is set on a note for a model that is on its way: downloading,
+	// or downloading on the next recall. Install marks only these, and a
+	// working embedder, as fine.
+	Pending bool
 	// Info is a remark on a working embedder that status and install
 	// show and nothing warns about, such as a provider inferred because
 	// SHMEM_EMBED_PROVIDER is unset.
@@ -119,14 +123,19 @@ func embedHealthWith(cfg EmbedConfig, now time.Time, runtime bool) EmbedHealth {
 	if cfg.Default {
 		label += ", default"
 	}
-	if !EmbedProviderSupported(cfg.Provider) {
-		h := EmbedHealth{Level: EmbedWarn, Label: label,
-			Problem: fmt.Sprintf("provider %q has no embeddings API", cfg.Provider),
-			Fix:     "Set SHMEM_EMBED_PROVIDER=potion, ollama or openai"}
+	// inferred adds, to a warning, where the provider came from when
+	// SHMEM_EMBED_PROVIDER is unset: the likeliest cause is that the
+	// fallback picked the wrong one.
+	inferred := func(h EmbedHealth) EmbedHealth {
 		if cfg.InferredFrom != "" {
-			h.Problem += fmt.Sprintf(" (SHMEM_EMBED_PROVIDER is unset, so it came from %s)", cfg.InferredFrom)
+			h.Problem += fmt.Sprintf(" (SHMEM_EMBED_PROVIDER is unset, so the provider came from %s)", cfg.InferredFrom)
 		}
 		return h
+	}
+	if !EmbedProviderSupported(cfg.Provider) {
+		return inferred(EmbedHealth{Level: EmbedWarn, Label: label,
+			Problem: fmt.Sprintf("provider %q has no embeddings API", cfg.Provider),
+			Fix:     "Set SHMEM_EMBED_PROVIDER=potion, ollama or openai"})
 	}
 	e, err := embedderFor(cfg)
 	if e == nil {
@@ -134,10 +143,15 @@ func embedHealthWith(cfg EmbedConfig, now time.Time, runtime bool) EmbedHealth {
 		if err != nil {
 			problem = cleanEmbedErr(err.Error())
 		}
-		return EmbedHealth{Level: EmbedWarn, Label: label, Problem: problem, Fix: fixVars}
+		fix := fixVars
+		if strings.EqualFold(cfg.Provider, "openai") {
+			// The usual cause is a missing key; say where it goes.
+			fix = embedFailureFix(cfg.Provider)
+		}
+		return inferred(EmbedHealth{Level: EmbedWarn, Label: label, Problem: problem, Fix: fix})
 	}
 	if err := LastEmbedFailure(e.ModelID()); runtime && err != nil {
-		return EmbedHealth{Level: EmbedWarn, Label: label, Problem: err.Error(), Fix: embedFailureFix(cfg.Provider)}
+		return inferred(EmbedHealth{Level: EmbedWarn, Label: label, Problem: err.Error(), Fix: embedFailureFix(cfg.Provider)})
 	}
 	if !EmbedderReady(e) {
 		return notReadyHealth(cfg, label, e, now)
@@ -187,7 +201,7 @@ func notReadyHealth(cfg EmbedConfig, label string, e Embedder, now time.Time) Em
 	case at.IsZero() || age >= retry:
 		// No download yet, or the last one is old enough that the next
 		// recall starts another.
-		return EmbedHealth{Level: EmbedNote, Label: label,
+		return EmbedHealth{Level: EmbedNote, Label: label, Pending: true,
 			Problem: "the model is not downloaded; it downloads in the background on the next recall, and recall is keyword-only until it arrives"}
 	case !cfg.Default && age >= configuredFetchGrace:
 		// No elapsed time in the text: warnings print once per distinct
@@ -196,7 +210,7 @@ func notReadyHealth(cfg EmbedConfig, label string, e Embedder, now time.Time) Em
 			Problem: "the model is not downloaded; a background download started and hasn't finished (offline?)",
 			Fix:     fix}
 	}
-	return EmbedHealth{Level: EmbedNote, Label: label,
+	return EmbedHealth{Level: EmbedNote, Label: label, Pending: true,
 		Problem: "the model is downloading in the background; recall is keyword-only until it arrives"}
 }
 
