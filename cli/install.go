@@ -227,6 +227,9 @@ type StatusJSON struct {
 	AccountServer string `json:"account_server,omitempty"`
 	AccountName   string `json:"account_name,omitempty"`
 	ClaudeApp     bool   `json:"claude_app,omitempty"`
+
+	// EmbedStatus is the embedding index's health (see EmbedStatusJSON).
+	EmbedStatus *EmbedStatusJSON `json:"embed_status,omitempty"`
 }
 
 // emitStatusJSON gathers the lightweight install-state probe used by
@@ -265,6 +268,7 @@ func emitStatusJSON(version string, probe bool) error {
 	}
 
 	st.ConfiguredHosts = detectConfiguredHosts()
+	st.EmbedStatus = embedStatusJSON(checkedEmbedHealth(probe))
 
 	acct := account.Load()
 	st.Account, st.AccountServer, st.AccountName, st.ClaudeApp = acct.Kind.String(), acct.Server, acct.Account, acct.ClaudeApp

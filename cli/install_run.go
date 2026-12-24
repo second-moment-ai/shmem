@@ -291,6 +291,7 @@ func runInstall(opts installOpts) error {
 
 	// 4. An LLM to answer with.
 	haveLLM := installProvider(opts.provider)
+	printEmbedInstallLine(os.Stdout, checkedEmbedHealth(true))
 
 	telemetry.Activation(telemetry.MilestoneConfigured)
 

@@ -43,6 +43,9 @@ func newDashboardCmd() *cobra.Command {
 			// every tag. Users can scope to a specific project via the
 			// dropdown, or start scoped via --project.
 			srv := dashboard.NewServer(routingLLM, qaLLM, startProject)
+			// Probe an HTTP embedder now, so the banner shows one that is
+			// down before the first recall does.
+			go llm.ProbeConfiguredEmbedder(llm.StartupProbeTimeout, true)
 			tok, err := dashboard.LoadOrCreateToken()
 			if err != nil {
 				return fmt.Errorf("dashboard token: %w", err)

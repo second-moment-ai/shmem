@@ -161,7 +161,7 @@ func TestEmbedStatusLine(t *testing.T) {
 		{
 			name:  "unreachable on anthropic without override",
 			model: "nomic-embed-text", qaProv: "anthropic",
-			want: `unavailable — provider "anthropic" has no embeddings API; set SHMEM_EMBED_PROVIDER=potion, ollama or openai`,
+			want: `unavailable — provider "anthropic" has no embeddings API (SHMEM_EMBED_PROVIDER is unset, so the provider came from SHMEM_QA_PROVIDER); set SHMEM_EMBED_PROVIDER=potion, ollama or openai`,
 		},
 		{
 			name:  "working embedder reports coverage",
@@ -181,12 +181,27 @@ func TestEmbedStatusLine(t *testing.T) {
 		{
 			name:  "no-probe does not claim the embedder works",
 			model: "status-noprobe", embedProv: "ollama", ollamaFails: true, vectors: 3, facts: 5,
-			want: "on (ollama/status-noprobe) — 3/5 facts embedded (60%); embedder not checked (--no-probe)",
+			want: "configured (ollama/status-noprobe) — 3/5 facts embedded (60%); not checked (--no-probe)",
+		},
+		{
+			name:      "a provider with no model is misconfigured, not off",
+			embedProv: "ollama",
+			want:      "misconfigured — SHMEM_EMBED_PROVIDER=ollama has no default model; set SHMEM_EMBED_MODEL; " + llm.KeywordOnly,
+		},
+		{
+			name:  "a misspelled POTION name is misconfigured",
+			model: "potion-retrieval-64M", qaProv: "ollama",
+			want: "misconfigured — SHMEM_EMBED_MODEL=potion-retrieval-64M is not a POTION model",
+		},
+		{
+			name:  "an inferred provider is named on a working line",
+			model: "status-inferred", qaProv: "ollama", vectors: 2, facts: 2, probe: true,
+			want: "on (ollama/status-inferred) — 2/2 facts embedded. SHMEM_EMBED_PROVIDER is unset, so the provider came from SHMEM_QA_PROVIDER",
 		},
 		{
 			name:  "embedder that cannot be created",
 			model: "no-such-potion-model", embedProv: "potion", probe: true,
-			want: "broken (potion/no-such-potion-model) — embedder could not be created; recall is keyword-only",
+			want: `broken (potion/no-such-potion-model) — unknown potion model "no-such-potion-model"`,
 		},
 	}
 	for _, tc := range cases {
@@ -202,7 +217,7 @@ func TestEmbedStatusLine(t *testing.T) {
 			// server that has since closed.
 			url := fakeOllama(t, tc.ollamaFails)
 			model, want := tc.model, tc.want
-			if tc.embedProv == "ollama" {
+			if (tc.embedProv == "ollama" || tc.embedProv == "" && tc.qaProv == "ollama") && tc.model != "" && !strings.HasPrefix(tc.model, "potion-") {
 				model += "@" + url
 				want = strings.Replace(want, tc.model, model, 1)
 			}
@@ -213,6 +228,41 @@ func TestEmbedStatusLine(t *testing.T) {
 				t.Errorf("embedStatusLine() = %q, want prefix %q", got, want)
 			}
 		})
+	}
+}
+
+// A failing embedder says recall is keyword-only and where to look.
+func TestEmbedStatusLineBrokenSaysKeywordOnly(t *testing.T) {
+	url := fakeOllama(t, true)
+	t.Setenv("SHMEM_EMBED_PROVIDER", "ollama")
+	t.Setenv("SHMEM_EMBED_MODEL", "status-broken-fix@"+url)
+	t.Setenv("SHMEM_OLLAMA_URL", url)
+	got := embedStatusLine(fakeVectors(0), 5, true)
+	for _, want := range []string{"broken (", llm.KeywordOnly, "ollama pull"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("embedStatusLine() = %q, want it to contain %q", got, want)
+		}
+	}
+}
+
+// A server that accepts the connection but never answers is "not
+// verified", never "on", and status says what it costs each recall.
+func TestEmbedStatusLineNoAnswer(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-release }))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	prev := embedProbeTimeout
+	embedProbeTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { embedProbeTimeout = prev })
+	t.Setenv("SHMEM_EMBED_PROVIDER", "ollama")
+	t.Setenv("SHMEM_EMBED_MODEL", "status-stall@"+srv.URL)
+	t.Setenv("SHMEM_OLLAMA_URL", srv.URL)
+	got := embedStatusLine(fakeVectors(0), 5, true)
+	for _, want := range []string{"not verified (", "no answer within 50ms", "each recall waits up to 2m0s"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("embedStatusLine() = %q, want it to contain %q", got, want)
+		}
 	}
 }
 

@@ -28,6 +28,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/store"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
+	"github.com/second-moment-ai/shmem/internal/warn"
 	"github.com/second-moment-ai/shmem/mcpserver"
 	"github.com/second-moment-ai/shmem/serverauth/accountdb"
 	"github.com/second-moment-ai/shmem/serverauth/bearerauth"
@@ -194,6 +195,9 @@ func Main(o Options) {
 		// A local install fetches a missing embedding model out of band,
 		// like the CLI. HTTP servers: see configureHTTPEmbedModel.
 		llm.SetModelFetcher(fetchEmbedModel(ctx))
+		// Probe an HTTP embedder now, so get_stats reports one that is
+		// down before the first recall does.
+		go llm.ProbeConfiguredEmbedder(llm.StartupProbeTimeout, true)
 
 		// STDIO is a local install serving the user's own database:
 		// when a hosted remote is configured, keep that replica current
@@ -233,6 +237,7 @@ func Main(o Options) {
 	defer endServe()
 
 	configureHTTPEmbedModel(serveCtx)
+	go logEmbedHealth(log.Printf, llm.StartupProbeTimeout)
 	apiKey := os.Getenv("SHMEM_API_KEY")
 	root := shmemRoot()
 	keysFile, err := keysFilePath(root)
@@ -363,6 +368,44 @@ func downloadEmbedModel(ctx context.Context, model string) {
 	log.Printf("embedding model %s downloaded", model)
 }
 
+// logEmbedHealth logs, once at startup, the embedder this server's recalls
+// will use: a setting that can't apply (the operator's to fix: callers get
+// no note in their results), an HTTP embedder (Ollama, OpenAI) that fails
+// or doesn't answer a probe, or embeddings turned off. A missing POTION
+// model is configureHTTPEmbedModel's to report. Later failures are logged
+// by internal/index when a recall hits them.
+func logEmbedHealth(logf func(string, ...any), timeout time.Duration) {
+	cfg := llm.EmbedConfigFromEnv()
+	h := llm.EmbedHealthFromEnv()
+	if note := llm.InferredProviderNote(cfg); note != "" {
+		logf("embeddings: %s", note)
+	}
+	switch {
+	case h.Level == llm.EmbedWarn:
+		logf("WARNING: %s", h.Message())
+		// The first recall's WarnEmbedConfig would print the same text.
+		warn.MarkSeen("embedding", "%s", h.Message())
+		return
+	case cfg.Off:
+		logf("embeddings are off (%s); recall is keyword-only", cfg.Reason)
+		return
+	case h.Level == llm.EmbedNote || strings.EqualFold(cfg.Provider, "potion"):
+		return
+	}
+	// The startup WARNING below reports a failure; no stderr warning too.
+	r := llm.ProbeConfiguredEmbedder(timeout, false)
+	switch {
+	case !r.Ran:
+	case !r.Answered:
+		logf("WARNING: embeddings (%s): no answer within %s; while it stays like this each recall waits up to %s per embedding call before falling back to keyword search",
+			h.Label, timeout, llm.EmbedHTTPTimeout)
+	case r.Err != nil:
+		logf("WARNING: %s", llm.EmbedHealthFromEnv().Message())
+	default:
+		logf("embeddings: %s answers", h.Label)
+	}
+}
+
 // configureHTTPEmbedModel decides what an HTTP server does about a missing
 // potion model. A model someone configured (SHMEM_EMBED_MODEL) downloads
 // in this process in the background, as configured servers always got it
@@ -380,7 +423,7 @@ func configureHTTPEmbedModel(ctx context.Context) {
 	}
 	if !cfg.Default {
 		if !llm.AutoFetchAllowed() {
-			log.Printf("embedding model %s is not downloaded and SHMEM_EMBED_DOWNLOAD is off, so recall is keyword-only. Run `shmem admin embed` with this server's environment, or put the model under GO_POTION_HOME", cfg.Label())
+			// logEmbedHealth logs this one as a WARNING.
 			return
 		}
 		log.Printf("embedding model %s is not downloaded; downloading it in the background on first recall (recall is keyword-only until then)", cfg.Label())

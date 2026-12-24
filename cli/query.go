@@ -11,6 +11,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/caller"
 	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/telemetry"
 	"github.com/second-moment-ai/shmem/internal/timearg"
@@ -89,8 +90,11 @@ Other filters:
 
 			dbPath := resolveQueryDBPath()
 
-			routingLLM := getLLM()
-			memDB, err := db.Open(dbPath, routingLLM, nil)
+			// Recall generates no text, so no model is built (building one
+			// warned about an unset routing provider that query never
+			// uses). --ollama-url still reaches an Ollama embedder.
+			applyLLMFlags()
+			memDB, err := db.Open(dbPath, llm.NewMockLLM(), nil)
 			if err != nil {
 				return fmt.Errorf("open MemoryDB: %w", err)
 			}

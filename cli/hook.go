@@ -373,10 +373,11 @@ func formatToolUseFact(p hookToolUseInput) string {
 	} else {
 		response = formatBuiltinToolResponse(p.ToolName, p.ToolResponse)
 	}
-	if readfact.ToolName(p.ToolName) == "ask_memory" {
-		// The notes on an answer are for the agent in this turn;
-		// stored, they would come back in later recalls. Any
-		// harness's name for the tool (OpenCode's shmem_ask_memory).
+	if readfact.IsReadTool(p.ToolName) {
+		// The notes on a read's result (ask_memory's, and recall_memory's
+		// embedding note) are for the agent in this turn; stored, they
+		// would come back in later recalls. Any harness's name for the
+		// tool (OpenCode's shmem_ask_memory).
 		response = agentnote.Strip(response)
 	}
 

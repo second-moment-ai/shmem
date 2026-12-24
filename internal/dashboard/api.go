@@ -192,6 +192,12 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			cfg["account"] = acct
 		}
 	}
+	// A setting the user chose for embeddings that can't apply: the page
+	// shows it as a banner, since searches still return keyword results
+	// and look normal. Includes a failure this dashboard's own recalls hit.
+	if h := llm.EmbedHealthFromEnv(); h.Level == llm.EmbedWarn {
+		cfg["embed_warning"] = h.Message()
+	}
 	writeJSON(w, cfg)
 }
 

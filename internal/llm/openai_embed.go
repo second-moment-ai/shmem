@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 )
 
 // OpenAIEmbedder calls the OpenAI /v1/embeddings endpoint (or any compatible
@@ -36,7 +35,7 @@ func NewOpenAIEmbedder(model, baseURL, apiKey string) (*OpenAIEmbedder, error) {
 		Model:   model,
 		BaseURL: strings.TrimRight(baseURL, "/"),
 		APIKey:  apiKey,
-		client:  &http.Client{Timeout: 2 * time.Minute},
+		client:  &http.Client{Timeout: EmbedHTTPTimeout},
 	}, nil
 }
 

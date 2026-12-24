@@ -595,6 +595,10 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// sync.Once inside each index makes concurrent first-callers serialize on
 	// the build (not on db.mu) and provides happens-before for subsequent
 	// readers.
+	// A recall is where a broken embedding setting costs something, so it
+	// is where the CLI says so, on stderr (warn prints each message once
+	// per process).
+	llm.WarnEmbedConfig()
 	if err := db.ensureIndexesBuilt(); err != nil {
 		return types.RecallResult{Query: query}, err
 	}

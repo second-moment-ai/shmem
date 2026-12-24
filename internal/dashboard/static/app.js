@@ -77,6 +77,14 @@
       el.hidden = false;
     }
 
+    // An embedding setting that can't apply: searches still answer from
+    // keyword search and look normal, so say so on every page.
+    if (config.embed_warning) {
+      const el = $('#embed-warning');
+      el.textContent = config.embed_warning;
+      el.hidden = false;
+    }
+
     const data = await api('/api/projects');
     const sel = $('#project-select');
     sel.innerHTML = '';

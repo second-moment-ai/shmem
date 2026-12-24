@@ -256,7 +256,7 @@ var opMemoriesRecall = &ops.Op[RecallInput, MemoryResult]{
 		if err != nil {
 			return MemoryResult{}, classifyMemory(err)
 		}
-		return MemoryResult{Result: result}, nil
+		return MemoryResult{Result: withEmbedNote(result)}, nil
 	},
 }
 

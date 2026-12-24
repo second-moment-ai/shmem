@@ -171,7 +171,7 @@ To make embeddings with Ollama instead of POTION:
 3. Set `SHMEM_EMBED_MODEL=nomic-embed-text` (or another Ollama embedding model).
 4. Re-embed your existing facts (see [Re-embed your facts after changing the embedder](#re-embed-your-facts-after-changing-the-embedder)).
 
-shmem reaches the daemon at `SHMEM_OLLAMA_URL` (default `http://localhost:11434`). Ollama has no POTION model. `SHMEM_EMBED_PROVIDER=ollama` with `SHMEM_EMBED_MODEL=potion-retrieval-32M` asks Ollama for a model it does not have, so semantic search stops and recall and `ask` use keyword search alone. As with OpenAI, set both variables: `SHMEM_EMBED_PROVIDER=ollama` with no model turns embeddings off. [When the embedder is misconfigured](#when-the-embedder-is-misconfigured) lists what you see in each case.
+shmem reaches the daemon at `SHMEM_OLLAMA_URL` (default `http://localhost:11434`). Ollama has no POTION model. `SHMEM_EMBED_PROVIDER=ollama` with `SHMEM_EMBED_MODEL=potion-retrieval-32M` asks Ollama for a model it does not have, so semantic search stops and recall and `ask` use keyword search alone. As with OpenAI, set both variables: `SHMEM_EMBED_PROVIDER=ollama` with no model leaves embeddings off, and shmem warns. [When the embedder is misconfigured](#when-the-embedder-is-misconfigured) lists what you see in each case.
 
 ## Check and change the embedder
 
@@ -184,22 +184,22 @@ shmem chooses the embedder from two variables:
 | Ollama | `ollama` | an embedding model, e.g. `nomic-embed-text` |
 | No embeddings (keyword search only) | `off` | unset, or `off` (either `off` is enough) |
 
-If `SHMEM_EMBED_MODEL` names a model that is not POTION and `SHMEM_EMBED_PROVIDER` is unset, shmem takes the embedding provider from `SHMEM_QA_PROVIDER`, then `SHMEM_LLM_PROVIDER`, then `ollama`. A misspelled POTION name, such as `potion-retrieval-64M`, is not a POTION model, so it takes this path too. If the provider found this way has no embeddings API (for example `anthropic`), shmem makes no embedder and recall is keyword-only. Set `SHMEM_EMBED_PROVIDER` whenever you leave POTION.
+If `SHMEM_EMBED_MODEL` names a model that is not POTION and `SHMEM_EMBED_PROVIDER` is unset, shmem takes the embedding provider from `SHMEM_QA_PROVIDER`, then `SHMEM_LLM_PROVIDER`, then `ollama`; `shmem status` and `shmem install` say which one it took, and so does the warning when that provider fails. If the provider found this way has no embeddings API (for example `anthropic`), shmem makes no embedder, recall is keyword-only, and shmem warns. A name that starts with `potion-` but is not a POTION model, such as `potion-retrieval-64M`, is taken as a misspelling: embeddings stay off, with a warning. Set `SHMEM_EMBED_PROVIDER` whenever you leave POTION.
 
 To check the embedder, run `shmem admin status` (or `shmem status -v`) and read its `Embeds:` line:
 
 ```
 Embeds:  on (potion/potion-retrieval-32M, default) — 12/12 facts embedded
-Embeds:  off (SHMEM_EMBED_PROVIDER=ollama has no default model; set SHMEM_EMBED_MODEL)
+Embeds:  misconfigured — SHMEM_EMBED_PROVIDER=ollama has no default model; set SHMEM_EMBED_MODEL; semantic search is off; recall is keyword-only
 ```
 
-`shmem admin status` sends one test text to the embedder, so it catches a model that is missing or a server that does not answer. Plain `shmem status` and `shmem status --json` have no `Embeds:` line.
+`shmem admin status` sends one test text to the embedder (a POTION model only once it is downloaded), so it catches a model that is missing or a server that does not answer. Plain `shmem status` has a short `Embeds:` line, marked `!` when a setting can't apply, and `shmem status --json` has an `embed_status` object (`level` `ok`, `note`, or `warn`).
 
-If the line shows `broken`, `unavailable`, or an unexpected `off`, see [When the embedder is misconfigured](#when-the-embedder-is-misconfigured) in the appendix for what each case means and how to fix it. The MCP tools your agent uses give no sign of these failures, so check `shmem admin status` after you change the embedder.
+If the line shows `broken`, `unavailable`, `misconfigured`, or `not verified`, see [When the embedder is misconfigured](#when-the-embedder-is-misconfigured) in the appendix for what each case means and how to fix it.
 
 The embedding ranking is merged with the keyword ranking. POTION's ranking has weight 0.2 and the keyword ranking has 0.4. Ollama and OpenAI embedders have weight 0.4; this value is not tuned. `SHMEM_EMBED_WEIGHT` overrides the embedding ranking's weight.
 
-An HTTP server (`shmem-mcp --transport streamable-http`) does not download the default POTION model on its own; it logs that recall is keyword-only. Run `shmem admin embed` with the same environment variables as the server, or set `SHMEM_EMBED_MODEL=potion-retrieval-32M` so the server downloads the model in the background on the first recall.
+An HTTP server (`shmem-mcp --transport streamable-http`) does not download the default POTION model on its own; it logs that recall is keyword-only. At startup it also checks the embedder and logs a `WARNING:` line when a setting can't apply or an Ollama or OpenAI embedder fails or does not answer. Run `shmem admin embed` with the same environment variables as the server, or set `SHMEM_EMBED_MODEL=potion-retrieval-32M` so the server downloads the model in the background on the first recall.
 
 [Embedding index](../how-it-works/#embedding-index) explains how the embedding ranking fits into retrieval, and [Environment variables](../environment/) lists every embedding setting.
 
@@ -213,26 +213,31 @@ An HTTP server (`shmem-mcp --transport streamable-http`) does not download the d
 
 A misconfigured embedder never makes capture, recall, or `ask` fail. In every case below, semantic search stops and recall uses keyword search alone. A server that accepts the connection but never replies also slows recall down (see the table). Facts embedded earlier do not help: shmem must also embed the question, and that fails too.
 
-The table shows what each case prints. The `Embeds:` column is an excerpt of the line from `shmem admin status`, after `Embeds:  `; `…` marks text left out. The stderr column is what `shmem query` and `shmem ask` print, once per command; their results are keyword results. The `warning [embedding]` line appears only on recall. The `embedding disabled` and `does not support embeddings` lines appear whenever a command or server opens the store, including `shmem admin status` and the hooks.
+Every case except the last two is a setting you chose that can't apply, and shmem says so wherever you look:
+
+- `shmem query` and `shmem ask` print a `shmem: warning [embedding]: …` line on stderr, once per command, with the fix. Their results are keyword results.
+- `recall_memory` and `ask_memory` add a note to the first result of a local (stdio) MCP session, and again when a new outage starts after a recovery, for your agent to pass on.
+- `get_stats` marks the `embedding=` entry of its `Indexes:` line `WARNING`, with the cause. A hosted server's signed-in callers see only that embeddings are unavailable on that server.
+- `shmem status` shows `!` on its `Embeds:` line, and `shmem status --json` sets `embed_status.level` to `warn`.
+- `shmem install` prints a `!` embeddings line under the answering model.
+- The dashboard shows a banner.
+- An HTTP server logs a `WARNING:` line at startup, and a `shmem: warning [embedding]: …` line when a call fails later, once at the start of each outage. Its callers' results carry no note: the embedder is the operator's to fix.
+
+The table shows what each case prints. The `Embeds:` column is an excerpt of the line from `shmem admin status`, after `Embeds:  `; `…` marks text left out. The stderr column is what `shmem query` and `shmem ask` print. `SHMEM_QUIET=1` hides the stderr lines.
 
 | Case | `Embeds:` line | `shmem query` / `shmem ask` stderr | Fix |
 |---|---|---|---|
-| The model is not on the server: an Ollama model not pulled, a POTION name sent to Ollama, a wrong OpenAI model name | `broken (ollama/<model>) — ollama embed status 404: …; recall is keyword-only` (OpenAI: `openai embed status 404`) | `shmem: warning [embedding]: embedding new facts failed, searching what is stored: probe embedder: ollama embed status 404: …` | `ollama pull <model>`, or correct `SHMEM_EMBED_MODEL` |
-| The server does not answer: Ollama not running, a wrong `SHMEM_OLLAMA_URL` or `SHMEM_OPENAI_BASE_URL` | `broken (…) — ollama embed: Post "…/api/embed": … connection refused; recall is keyword-only` | the same `warning [embedding]` line, with the connection error | start Ollama, or correct the URL |
-| The server accepts the connection but never replies | `on (…) — …; embedder not verified (no answer within 6s)` | the same `warning [embedding]` line, after a wait: each embedding call waits up to 2 minutes, and a recall makes two, so a recall can take about 4 minutes | start or restart the server, or correct the URL |
-| OpenAI rejects the API key | `broken (openai/<model>) — openai embed status 401: …; recall is keyword-only` | the same `warning [embedding]` line, with the 401 | correct the key |
-| `openai` with no API key | `broken (openai/<model>) — embedder could not be created; recall is keyword-only` | `shmem: embedding disabled: no API key for OpenAI embedder: …` | set `SHMEM_OPENAI_API_KEY` or `OPENAI_API_KEY` |
-| `SHMEM_EMBED_PROVIDER=potion` with a name that is not a POTION model | `broken (potion/<name>) — embedder could not be created; recall is keyword-only` | `shmem: embedding disabled: unknown potion model "<name>" (try potion-retrieval-32M)` | use a POTION name, such as `potion-retrieval-32M` |
-| A provider with no embeddings API: `SHMEM_EMBED_PROVIDER` set to `anthropic`, `gemini`, or an unknown name, or reached by the fallback above | `unavailable — provider "anthropic" has no embeddings API; set SHMEM_EMBED_PROVIDER=potion, ollama or openai` | `shmem: SHMEM_EMBED_MODEL set but provider "anthropic" does not support embeddings — …` | set `SHMEM_EMBED_PROVIDER` to `potion`, `ollama`, or `openai` |
-| A provider other than `potion` with no `SHMEM_EMBED_MODEL` | `off (SHMEM_EMBED_PROVIDER=ollama has no default model; set SHMEM_EMBED_MODEL)` | nothing | set `SHMEM_EMBED_MODEL` |
-| The POTION model is not downloaded yet | `on (potion/…) — model not downloaded yet (~125 MB from huggingface.co; …); recall is keyword-only until then`. The text in brackets says whether a download is on its way, is turned off by `SHMEM_EMBED_DOWNLOAD`, or started and has not finished (for example, offline) | nothing | wait for the download, or run `shmem admin embed` with network access to Hugging Face |
+| The model is not on the server: an Ollama model not pulled, a POTION name sent to Ollama, a wrong OpenAI model name | `broken (ollama/<model>) — ollama embed status 404: …; semantic search is off; recall is keyword-only. Check that Ollama is running …` (OpenAI: `openai embed status 404`) | `shmem: warning [embedding]: the embedder failed: ollama embed status 404: …; semantic search is off; recall is keyword-only. Check that Ollama is running …` | `ollama pull <model>`, or correct `SHMEM_EMBED_MODEL` |
+| The server does not answer: Ollama not running, a wrong `SHMEM_OLLAMA_URL` or `SHMEM_OPENAI_BASE_URL` | `broken (…) — ollama embed: Post "…/api/embed": … connection refused; semantic search is off; …` | the same `warning [embedding]` line, with the connection error | start Ollama, or correct the URL |
+| The server accepts the connection but never replies | `not verified (…) — …; no answer within 6s. If it stays like this, each recall waits up to 2m0s per embedding call before falling back to keyword search` | the same `warning [embedding]` line, after a wait: each embedding call waits up to 2 minutes, and a recall makes two, so a recall can take about 4 minutes | start or restart the server, or correct the URL |
+| OpenAI rejects the API key | `broken (openai/<model>) — openai embed status 401: …; semantic search is off; …` | the same `warning [embedding]` line, with the 401 | correct the key |
+| `openai` with no API key | `broken (openai/<model>) — no API key for OpenAI embedder: …; semantic search is off; …` | `shmem: warning [embedding]: embeddings (openai/<model>): no API key for OpenAI embedder: …` | set `SHMEM_OPENAI_API_KEY` or `OPENAI_API_KEY` |
+| `SHMEM_EMBED_PROVIDER=potion` with a name that is not a POTION model | `broken (potion/<name>) — unknown potion model "<name>" (try potion-retrieval-32M); …` | `shmem: warning [embedding]: embeddings (potion/<name>): unknown potion model "<name>" …` | use a POTION name, such as `potion-retrieval-32M` |
+| A `potion-` name that is not a POTION model, with `SHMEM_EMBED_PROVIDER` unset | `misconfigured — SHMEM_EMBED_MODEL=potion-retrieval-64M is not a POTION model shmem knows (try potion-retrieval-32M); …` | `shmem: warning [embedding]: embeddings: SHMEM_EMBED_MODEL=potion-retrieval-64M is not a POTION model shmem knows …` | correct the name |
+| A provider with no embeddings API: `SHMEM_EMBED_PROVIDER` set to `anthropic`, `gemini`, or an unknown name, or reached by the fallback above | `unavailable — provider "anthropic" has no embeddings API; set SHMEM_EMBED_PROVIDER=potion, ollama or openai; …` | `shmem: warning [embedding]: embeddings (anthropic/<model>): provider "anthropic" has no embeddings API …` | set `SHMEM_EMBED_PROVIDER` to `potion`, `ollama`, or `openai` |
+| A provider other than `potion` with no `SHMEM_EMBED_MODEL` | `misconfigured — SHMEM_EMBED_PROVIDER=ollama has no default model; set SHMEM_EMBED_MODEL; …` | `shmem: warning [embedding]: embeddings: SHMEM_EMBED_PROVIDER=ollama has no default model …` | set `SHMEM_EMBED_MODEL` |
+| A POTION model you set in `SHMEM_EMBED_MODEL` that can't arrive: `SHMEM_EMBED_DOWNLOAD` is off, the model cache is not writable, or its download started 5 minutes ago and has not finished (for example, offline) | `broken (potion/…) — model not downloaded yet (… from huggingface.co; …); recall is keyword-only until then`. The text in brackets says which | `shmem: warning [embedding]: embeddings (potion/…): the model is not downloaded …` | run `shmem admin embed` with network access to Hugging Face, set `GO_POTION_HOME` to a writable directory, or set `SHMEM_EMBED_MODEL=off` for keyword-only |
+| The default POTION model is not downloaded: still downloading, or kept away by `SHMEM_EMBED_DOWNLOAD=off` or an unwritable cache | `on (potion/…, default) — model not downloaded yet (…); recall is keyword-only until then` | nothing | wait for the download, run `shmem admin embed`, or set `SHMEM_EMBED_MODEL=off` to run keyword-only on purpose |
 | `SHMEM_EMBED_MODEL=off` or `SHMEM_EMBED_PROVIDER=off` | `off (SHMEM_EMBED_MODEL=off)` or `off (SHMEM_EMBED_PROVIDER=off)`, naming the variable you set | nothing | none: this turns embeddings off on purpose |
 
-In the `broken` and `unavailable` cases, `shmem admin embed` also exits with an error that names the cause. `SHMEM_QUIET=1` hides the `warning [embedding]` lines, but not the `shmem: embedding disabled` and `SHMEM_EMBED_MODEL set but provider` lines.
-
-**Warning:** the MCP tools give no sign of these failures. Check `shmem admin status` after you change the embedder. These places say nothing, or too little:
-
-- `recall_memory` and `ask_memory` return keyword results with no note. The MCP server writes the CLI's stderr lines to its own stderr, once per server process. That is your agent's MCP log, which you do not usually see.
-- `get_stats` shows `embedding=<number>` on its `Indexes:` line. The number is how many facts have a vector, so it stays at `0` when the embedder never worked. When shmem made no embedder, the line shows `embedding=disabled (…)`.
-- `shmem admin status --no-probe` does not send the test text. For an Ollama or OpenAI embedder it shows `on (…) — …; embedder not checked (--no-probe)`, even when the model is missing or the server is down.
-- An HTTP server (`shmem-mcp --transport streamable-http`) opens the store at startup, so it logs the `embedding disabled` and `does not support embeddings` lines then, and also when a POTION model is not downloaded. It writes the `warning [embedding]` cases to its stderr only when a request first uses the embedder, once per server process.
+In the `broken`, `unavailable`, and `misconfigured` cases, `shmem admin embed` also exits with an error that names the cause. `shmem admin status --no-probe` sends no test text, so for an Ollama or OpenAI embedder it shows `configured (…) — …; not checked (--no-probe)`, which does not mean it works.
