@@ -174,6 +174,13 @@ func (e *EmbeddingIndex) BuildFrom(src FactSource) error {
 // cost every read the write lock and a probe.
 const notReadyBackoff = time.Minute
 
+// embedderError marks an error the embedder itself returned, as opposed to
+// one from the vector store.
+type embedderError struct{ err error }
+
+func (e embedderError) Error() string { return e.err.Error() }
+func (e embedderError) Unwrap() error { return e.err }
+
 // pass runs one budgeted embedMissing over vs. A pass left unfinished by
 // its budget, by another process's backfill, or by a model that is still
 // downloading marks the index stale, so a later read continues it.
@@ -186,10 +193,14 @@ func (e *EmbeddingIndex) pass(vs VectorStore) {
 	case errors.Is(err, llm.ErrModelNotReady):
 		more = true
 		e.retryAt.Store(time.Now().Add(notReadyBackoff).UnixNano())
-	case err != nil:
+	case errors.As(err, new(embedderError)):
+		// Only the embedder's own failures count against its health; a
+		// store error (a locked database, say) says nothing about it.
 		if llm.RecordEmbedResult(e.model, err) {
 			warn.Warnf("embedding", "%s", llm.EmbedFailureWarning("embedding new facts failed", err))
 		}
+	case err != nil:
+		warn.Warnf("embedding", "embedding new facts failed, searching what is stored: %v", err)
 	}
 	if more {
 		e.stale.Store(true)
@@ -247,10 +258,10 @@ func (e *EmbeddingIndex) prepare(vs VectorStore) error {
 	if dim == 0 {
 		probe, err := e.embedder.Embed([]string{dimensionProbe})
 		if err != nil {
-			return fmt.Errorf("probe embedder: %w", err)
+			return fmt.Errorf("probe embedder: %w", embedderError{err})
 		}
 		if len(probe) != 1 || len(probe[0]) == 0 {
-			return fmt.Errorf("probe embedder: no vector")
+			return fmt.Errorf("probe embedder: %w", embedderError{errors.New("no vector")})
 		}
 		dim = len(probe[0])
 	}

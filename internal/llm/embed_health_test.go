@@ -3,6 +3,9 @@ package llm
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +26,7 @@ func clearEmbedEnv(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	t.Setenv("GO_POTION_HOME", t.TempDir())
+	resetWritableCache()
 	// A process that downloads missing models (the CLI, a stdio server);
 	// tests of one that doesn't unregister it.
 	SetModelFetcher(func(string) {})
@@ -45,7 +49,7 @@ func TestEmbedHealth(t *testing.T) {
 		{"inferred provider with no embeddings API names the source", map[string]string{"SHMEM_EMBED_MODEL": "some-model", "SHMEM_QA_PROVIDER": "gemini"}, EmbedWarn, "came from SHMEM_QA_PROVIDER"},
 		{"openai with no key", map[string]string{"SHMEM_EMBED_MODEL": "text-embedding-3-small", "SHMEM_EMBED_PROVIDER": "openai"}, EmbedWarn, "API"},
 		{"configured POTION model with downloads off", map[string]string{"SHMEM_EMBED_MODEL": "potion-base-8m", "SHMEM_EMBED_DOWNLOAD": "off"}, EmbedWarn, "SHMEM_EMBED_DOWNLOAD"},
-		{"configured POTION model still arriving is a note", map[string]string{"SHMEM_EMBED_MODEL": "potion-base-8m"}, EmbedNote, "downloading"},
+		{"configured POTION model not fetched yet is a note", map[string]string{"SHMEM_EMBED_MODEL": "potion-base-8m"}, EmbedNote, "on the next recall"},
 		{"ollama with a model is ok until a call fails", map[string]string{"SHMEM_EMBED_MODEL": "nomic-embed-text", "SHMEM_EMBED_PROVIDER": "ollama"}, EmbedOK, ""},
 	}
 	for _, tc := range cases {
@@ -69,19 +73,45 @@ func TestEmbedHealth(t *testing.T) {
 	}
 }
 
-// The default model (off under go test, so built by hand here) arriving in
-// the background is a note; with downloads off it can never arrive, so
-// it warns.
+// The default model (off under go test, so built by hand here) is a note
+// whatever keeps it away: nobody chose it. With downloads off it can't
+// arrive, so the note says how to get it or turn embeddings off.
 func TestEmbedHealthDefaultModel(t *testing.T) {
 	resetEmbedderCache(t)
 	clearEmbedEnv(t)
 	cfg := EmbedConfig{Provider: DefaultEmbedProvider, Model: DefaultPotionModel, Default: true}
 	if h := embedHealth(cfg, time.Now()); h.Level != EmbedNote || !strings.Contains(h.Label, "default") {
-		t.Fatalf("default model downloading: %+v, want a note", h)
+		t.Fatalf("default model not fetched yet: %+v, want a note", h)
 	}
 	t.Setenv("SHMEM_EMBED_DOWNLOAD", "off")
-	if h := embedHealth(cfg, time.Now()); h.Level != EmbedWarn {
-		t.Fatalf("default model with downloads off: %+v, want a warning", h)
+	h := embedHealth(cfg, time.Now())
+	if h.Level != EmbedNote || !strings.Contains(h.Fix, "SHMEM_EMBED_MODEL=off") {
+		t.Fatalf("default model with downloads off: %+v, want a note naming SHMEM_EMBED_MODEL=off", h)
+	}
+}
+
+// The writability check writes a file, and recall asks on every call while
+// the model is missing, so its answer stands for a minute.
+func TestPotionCacheWritableCached(t *testing.T) {
+	clearEmbedEnv(t)
+	home := filepath.Join(t.TempDir(), "cache")
+	t.Setenv("GO_POTION_HOME", home)
+	now := time.Now()
+	if !potionCacheWritableCached(now) {
+		t.Fatal("fresh directory should be writable")
+	}
+	if err := os.Chmod(home, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(home, 0o755) })
+	if !potionCacheWritableCached(now.Add(30 * time.Second)) {
+		t.Error("within the minute the cached answer should stand")
+	}
+	if PotionCacheWritable() {
+		t.Skip("directory still writable after chmod (running as root?)")
+	}
+	if potionCacheWritableCached(now.Add(writableCheckTTL + time.Second)) {
+		t.Error("after the minute the check should run again")
 	}
 }
 
@@ -111,11 +141,22 @@ func TestEmbedHealthConfiguredModelDownloadStalled(t *testing.T) {
 	}
 	cfg := EmbedConfigFromEnv()
 	now := time.Now()
-	if h := embedHealth(cfg, now); h.Level != EmbedNote {
-		t.Fatalf("download just started: level = %v, want note", h.Level)
+	if h := embedHealth(cfg, now); h.Level != EmbedNote || !strings.Contains(h.Problem, "downloading") {
+		t.Fatalf("download just started: %+v, want a downloading note", h)
 	}
-	if h := embedHealth(cfg, now.Add(configuredFetchGrace+time.Minute)); h.Level != EmbedWarn || !strings.Contains(h.Problem, "offline") {
-		t.Fatalf("download stalled: %+v, want a warning", h)
+	h1 := embedHealth(cfg, now.Add(configuredFetchGrace+time.Minute))
+	if h1.Level != EmbedWarn || !strings.Contains(h1.Problem, "offline") {
+		t.Fatalf("download stalled: %+v, want a warning", h1)
+	}
+	// Warnings print once per distinct text, so the text must not change
+	// as the download stays stalled.
+	if h2 := embedHealth(cfg, now.Add(configuredFetchGrace+3*time.Minute)); h2.Message() != h1.Message() {
+		t.Errorf("stalled warning changed over time:\n%s\n%s", h1.Message(), h2.Message())
+	}
+	// Past the retry interval the stamp is stale: the next recall starts
+	// another download, so it is no longer stalled.
+	if h := embedHealth(cfg, now.Add(fetchRetry+time.Minute)); h.Level != EmbedNote || !strings.Contains(h.Problem, "next recall") {
+		t.Fatalf("stale stamp: %+v, want a next-recall note", h)
 	}
 
 	cfg.Default = true
@@ -159,8 +200,9 @@ func TestEmbedHealthRuntimeFailure(t *testing.T) {
 	}
 }
 
-// WarnEmbedConfig names an inferred provider and warns on a broken
-// setting, through warn so SHMEM_QUIET silences both.
+// WarnEmbedConfig warns on a broken setting, through warn so SHMEM_QUIET
+// silences it. A working embedder with an inferred provider is an Info
+// for status, not a warning; a failed call is the index's to warn about.
 func TestWarnEmbedConfig(t *testing.T) {
 	resetEmbedderCache(t)
 	clearEmbedEnv(t)
@@ -172,8 +214,18 @@ func TestWarnEmbedConfig(t *testing.T) {
 	t.Setenv("SHMEM_EMBED_MODEL", "nomic-embed-text")
 	t.Setenv("SHMEM_QA_PROVIDER", "ollama")
 	WarnEmbedConfig()
-	if !strings.Contains(buf.String(), "goes to ollama (from SHMEM_QA_PROVIDER)") {
-		t.Errorf("inferred provider not named:\n%s", buf.String())
+	if buf.Len() != 0 {
+		t.Errorf("inferred provider on a working setup warned:\n%s", buf.String())
+	}
+	if h := EmbedHealthFromEnv(); h.Level != EmbedOK || !strings.Contains(h.Info, "came from SHMEM_QA_PROVIDER") {
+		t.Errorf("inferred provider: %+v, want ok with an Info naming the source", h)
+	}
+	e := EmbedderFromEnv()
+	RecordEmbedResult(e.ModelID(), errors.New("connection refused"))
+	t.Cleanup(func() { RecordEmbedResult(e.ModelID(), nil) })
+	WarnEmbedConfig()
+	if buf.Len() != 0 {
+		t.Errorf("a runtime failure warned from WarnEmbedConfig:\n%s", buf.String())
 	}
 
 	buf.Reset()
@@ -189,5 +241,62 @@ func TestWarnEmbedConfig(t *testing.T) {
 	WarnEmbedConfig()
 	if buf.Len() != 0 {
 		t.Errorf("SHMEM_QUIET did not silence:\n%s", buf.String())
+	}
+}
+
+// Provider errors can carry a whole response body. The note and warnings
+// get one line (a blank line would end an agent note early), cut short;
+// errors.Is still sees the original.
+func TestEmbedFailureTextIsCleaned(t *testing.T) {
+	resetEmbedderCache(t)
+	clearEmbedEnv(t)
+	t.Setenv("SHMEM_EMBED_MODEL", "nomic-embed-text")
+	t.Setenv("SHMEM_EMBED_PROVIDER", "ollama")
+	e := EmbedderFromEnv()
+	sentinel := errors.New("status 502")
+	body := fmt.Errorf("%w:\n\n<html>\n<body>%s</body>\n</html>", sentinel, strings.Repeat("x", 500))
+	RecordEmbedResult(e.ModelID(), body)
+	t.Cleanup(func() { RecordEmbedResult(e.ModelID(), nil) })
+	h := EmbedHealthFromEnv()
+	if strings.Contains(h.Problem, "\n") || len([]rune(h.Problem)) > maxEmbedErrLen+1 {
+		t.Errorf("problem not cleaned (%d runes): %q", len([]rune(h.Problem)), h.Problem)
+	}
+	if !strings.HasPrefix(h.Problem, "status 502: <html> <body>") {
+		t.Errorf("problem = %q", h.Problem)
+	}
+	if !errors.Is(LastEmbedFailure(e.ModelID()), sentinel) {
+		t.Error("cleaning lost the wrapped error")
+	}
+	if w := EmbedFailureWarning("embedding the query failed", body); strings.Contains(w, "\n") {
+		t.Errorf("warning has a line break: %q", w)
+	}
+}
+
+// The MCP server and the dashboard probe an HTTP embedder at start, so a
+// server that is down shows in stats before the first recall. POTION is
+// not probed.
+func TestProbeConfiguredEmbedder(t *testing.T) {
+	resetEmbedderCache(t)
+	clearEmbedEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "model not found", http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("SHMEM_EMBED_PROVIDER", "ollama")
+	t.Setenv("SHMEM_EMBED_MODEL", "probe-at-start")
+	t.Setenv("SHMEM_OLLAMA_URL", srv.URL)
+	ran, probed, err := ProbeConfiguredEmbedder(5 * time.Second)
+	if !ran || !probed || err == nil {
+		t.Fatalf("ran=%v probed=%v err=%v, want a failed probe", ran, probed, err)
+	}
+	t.Cleanup(func() { RecordEmbedResult(EmbedderFromEnv().ModelID(), nil) })
+	if h := EmbedHealthFromEnv(); h.Level != EmbedWarn {
+		t.Errorf("after a failed startup probe: %+v, want a warning", h)
+	}
+
+	t.Setenv("SHMEM_EMBED_PROVIDER", "")
+	t.Setenv("SHMEM_EMBED_MODEL", "potion-base-8m")
+	if ran, _, _ := ProbeConfiguredEmbedder(time.Second); ran {
+		t.Error("POTION was probed")
 	}
 }

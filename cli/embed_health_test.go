@@ -16,8 +16,8 @@ func TestCheckedEmbedHealth(t *testing.T) {
 	t.Setenv("SHMEM_EMBED_PROVIDER", "ollama")
 	t.Setenv("SHMEM_EMBED_MODEL", "checked-health@"+url)
 	t.Setenv("SHMEM_OLLAMA_URL", url)
-	if h := checkedEmbedHealth(false); h.Level != llm.EmbedOK {
-		t.Fatalf("without probe: %+v, want ok (nothing checked)", h)
+	if h := checkedEmbedHealth(false); h.Level != llm.EmbedOK || !strings.Contains(h.Info, "not checked") {
+		t.Fatalf("without probe: %+v, want ok marked not checked", h)
 	}
 	h := checkedEmbedHealth(true)
 	if h.Level != llm.EmbedWarn || !strings.Contains(h.Fix, "ollama pull") {
@@ -54,6 +54,14 @@ func TestPlainEmbedLines(t *testing.T) {
 	}
 	if got := plainEmbedLines(llm.EmbedHealth{Label: "potion/potion-retrieval-32M"}); got[0] != "potion/potion-retrieval-32M" {
 		t.Errorf("healthy line = %q", got)
+	}
+	off := llm.EmbedHealth{Level: llm.EmbedNote, Label: "off", Problem: "off (SHMEM_EMBED_MODEL=off)"}
+	if got := plainEmbedLines(off); len(got) != 1 || got[0] != "off (SHMEM_EMBED_MODEL=off)" {
+		t.Errorf("off line = %q, want the state once", got)
+	}
+	info := llm.EmbedHealth{Label: "ollama/nomic-embed-text", Info: "not checked (--no-probe)"}
+	if got := plainEmbedLines(info); got[0] != "ollama/nomic-embed-text · not checked (--no-probe)" {
+		t.Errorf("info line = %q", got)
 	}
 }
 

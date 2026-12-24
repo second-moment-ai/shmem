@@ -42,6 +42,10 @@ type EmbedHealth struct {
 	Problem string
 	// Fix says what to change, when there is something to say.
 	Fix string
+	// Info is a remark on a working embedder that status and install
+	// show and nothing warns about, such as a provider inferred because
+	// SHMEM_EMBED_PROVIDER is unset.
+	Info string
 }
 
 // Message is the one-line warning: the problem, what it means for recall,
@@ -98,6 +102,12 @@ func EmbedHealthFor(cfg EmbedConfig) EmbedHealth {
 }
 
 func embedHealth(cfg EmbedConfig, now time.Time) EmbedHealth {
+	return embedHealthWith(cfg, now, true)
+}
+
+// embedHealthWith grades cfg. With runtime off, the last embedding call's
+// failure is left out: only what the configuration and disk say counts.
+func embedHealthWith(cfg EmbedConfig, now time.Time, runtime bool) EmbedHealth {
 	const fixVars = "Check SHMEM_EMBED_MODEL and SHMEM_EMBED_PROVIDER, or set SHMEM_EMBED_MODEL=off to turn embeddings off"
 	switch {
 	case cfg.Off && cfg.Misconfigured:
@@ -122,43 +132,42 @@ func embedHealth(cfg EmbedConfig, now time.Time) EmbedHealth {
 	if e == nil {
 		problem := "the embedder could not be created"
 		if err != nil {
-			problem = err.Error()
+			problem = cleanEmbedErr(err.Error())
 		}
 		return EmbedHealth{Level: EmbedWarn, Label: label, Problem: problem, Fix: fixVars}
 	}
-	if err := LastEmbedFailure(e.ModelID()); err != nil {
+	if err := LastEmbedFailure(e.ModelID()); runtime && err != nil {
 		return EmbedHealth{Level: EmbedWarn, Label: label, Problem: err.Error(), Fix: embedFailureFix(cfg.Provider)}
 	}
 	if !EmbedderReady(e) {
 		return notReadyHealth(cfg, label, e, now)
 	}
-	return EmbedHealth{Level: EmbedOK, Label: label}
+	h := EmbedHealth{Level: EmbedOK, Label: label}
+	if cfg.InferredFrom != "" {
+		h.Info = fmt.Sprintf("SHMEM_EMBED_PROVIDER is unset, so the provider came from %s", cfg.InferredFrom)
+	}
+	return h
 }
 
-// notReadyHealth grades a POTION model that is not on disk. The default
-// model arriving in the background is a note. A model that can't arrive
-// (download off, cache unwritable) warns, and so does a configured model
-// whose download has had time to finish and hasn't.
+// notReadyHealth grades a POTION model that is not on disk. A configured
+// model that can't arrive (download off, cache unwritable) warns, and so
+// does one whose background download has had time to finish and hasn't.
+// The default model is a note in every case: nobody chose it, and recall
+// still works on keywords.
 func notReadyHealth(cfg EmbedConfig, label string, e Embedder, now time.Time) EmbedHealth {
-	const fix = "Run `shmem admin embed` to download it and see any error, or put the model files under GO_POTION_HOME"
+	const fix = "Run `shmem admin embed` to download it and see any error, put the model files under GO_POTION_HOME, or set SHMEM_EMBED_MODEL=off for keyword-only"
+	level := EmbedWarn
+	if cfg.Default {
+		level = EmbedNote
+	}
 	switch {
 	case !AutoFetchAllowed():
-		return EmbedHealth{Level: EmbedWarn, Label: label,
+		return EmbedHealth{Level: level, Label: label,
 			Problem: "the model is not downloaded and SHMEM_EMBED_DOWNLOAD turns downloads off", Fix: fix}
-	case !PotionCacheWritable():
-		return EmbedHealth{Level: EmbedWarn, Label: label,
+	case !potionCacheWritableCached(now):
+		return EmbedHealth{Level: level, Label: label,
 			Problem: "the model is not downloaded and the model cache is not writable",
-			Fix:     "Set GO_POTION_HOME to a writable directory, then run `shmem admin embed`"}
-	}
-	if !cfg.Default {
-		if p, ok := e.(interface{ Model() string }); ok {
-			if at, _ := LastFetchAttempt(p.Model()); !at.IsZero() && now.Sub(at) >= configuredFetchGrace {
-				return EmbedHealth{Level: EmbedWarn, Label: label,
-					Problem: fmt.Sprintf("the model is not downloaded; a background download started %s ago and hasn't finished (offline?)",
-						now.Sub(at).Round(time.Minute)),
-					Fix: fix}
-			}
-		}
+			Fix:     "Set GO_POTION_HOME to a writable directory, then run `shmem admin embed`, or set SHMEM_EMBED_MODEL=off for keyword-only"}
 	}
 	if !FetcherRegistered() {
 		// Nothing downloads it in this process (an HTTP server with the
@@ -168,9 +177,81 @@ func notReadyHealth(cfg EmbedConfig, label string, e Embedder, now time.Time) Em
 			Problem: "the model is not downloaded; recall is keyword-only until it is",
 			Fix:     "Run `shmem admin embed` with this process's environment to download it"}
 	}
+	var at time.Time
+	retry := fetchRetry
+	if p, ok := e.(interface{ Model() string }); ok {
+		at, retry = LastFetchAttempt(p.Model())
+	}
+	age := now.Sub(at)
+	switch {
+	case at.IsZero() || age >= retry:
+		// No download yet, or the last one is old enough that the next
+		// recall starts another.
+		return EmbedHealth{Level: EmbedNote, Label: label,
+			Problem: "the model is not downloaded; it downloads in the background on the next recall, and recall is keyword-only until it arrives"}
+	case !cfg.Default && age >= configuredFetchGrace:
+		// No elapsed time in the text: warnings print once per distinct
+		// message, and a minute count would make each one new.
+		return EmbedHealth{Level: EmbedWarn, Label: label,
+			Problem: "the model is not downloaded; a background download started and hasn't finished (offline?)",
+			Fix:     fix}
+	}
 	return EmbedHealth{Level: EmbedNote, Label: label,
 		Problem: "the model is downloading in the background; recall is keyword-only until it arrives"}
 }
+
+// writableCheckTTL is how long a model-cache writability check stands.
+// The check writes a file, and recall asks on every call while the model
+// is missing.
+const writableCheckTTL = time.Minute
+
+var (
+	writableMu  sync.Mutex
+	writableAt  time.Time
+	writableDir string
+	writableOK  bool
+)
+
+// potionCacheWritableCached is PotionCacheWritable, checked again after
+// writableCheckTTL or when the cache directory changes.
+func potionCacheWritableCached(now time.Time) bool {
+	dir, _ := potionCacheDir()
+	writableMu.Lock()
+	defer writableMu.Unlock()
+	if writableAt.IsZero() || dir != writableDir || now.Sub(writableAt) >= writableCheckTTL || now.Before(writableAt) {
+		writableOK = PotionCacheWritable()
+		writableAt, writableDir = now, dir
+	}
+	return writableOK
+}
+
+// resetWritableCache forgets the cached writability check (tests).
+func resetWritableCache() {
+	writableMu.Lock()
+	writableAt = time.Time{}
+	writableMu.Unlock()
+}
+
+// maxEmbedErrLen bounds an embedding error in a warning or note. Provider
+// errors can carry a whole response body.
+const maxEmbedErrLen = 200
+
+// cleanEmbedErr puts an error on one line (a blank line would end an agent
+// note early) and cuts it to maxEmbedErrLen runes.
+func cleanEmbedErr(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > maxEmbedErrLen {
+		s = string(r[:maxEmbedErrLen]) + "…"
+	}
+	return s
+}
+
+// cleanErr is an error whose text went through cleanEmbedErr; errors.Is
+// and errors.As still see the original.
+type cleanErr struct{ err error }
+
+func (c cleanErr) Error() string { return cleanEmbedErr(c.err.Error()) }
+func (c cleanErr) Unwrap() error { return c.err }
 
 // embedFailureFix says where a failing embedder most likely went wrong.
 func embedFailureFix(provider string) string {
@@ -197,14 +278,10 @@ func InferredProviderNote(cfg EmbedConfig) string {
 
 // WarnEmbedConfig warns on stderr (through warn.Warnf, so SHMEM_QUIET
 // silences it and each message prints once per process) when a setting
-// the user chose can't apply, and names an inferred embedding provider.
-// Called wherever a process sets up recall.
+// the user chose can't apply. Called wherever a process sets up recall. A
+// failing embedding call is left to the index, which warns once per outage.
 func WarnEmbedConfig() {
-	cfg := EmbedConfigFromEnv()
-	if note := InferredProviderNote(cfg); note != "" {
-		warn.Warnf("embedding", "%s", note)
-	}
-	if h := embedHealth(cfg, time.Now()); h.Level == EmbedWarn {
+	if h := embedHealthWith(EmbedConfigFromEnv(), time.Now(), false); h.Level == EmbedWarn {
 		warn.Warnf("embedding", "%s", h.Message())
 	}
 }
@@ -213,7 +290,7 @@ func WarnEmbedConfig() {
 // what failed, that recall is keyword-only, and the configured provider's
 // usual fix.
 func EmbedFailureWarning(what string, err error) string {
-	msg := fmt.Sprintf("%s: %v; %s", what, err, KeywordOnly)
+	msg := fmt.Sprintf("%s: %s; %s", what, cleanEmbedErr(err.Error()), KeywordOnly)
 	if fix := embedFailureFix(EmbedConfigFromEnv().Provider); fix != "" {
 		msg += ". " + fix
 	}
@@ -242,7 +319,7 @@ func RecordEmbedResult(modelID string, err error) bool {
 		return false
 	}
 	prev := embedFails[modelID]
-	embedFails[modelID] = err
+	embedFails[modelID] = cleanErr{err}
 	return prev == nil
 }
 
@@ -271,4 +348,29 @@ func ProbeEmbedder(e Embedder, timeout time.Duration) (probed bool, err error) {
 	case <-time.After(timeout):
 		return false, nil
 	}
+}
+
+// StartupProbeTimeout bounds the probe a long-running process (the MCP
+// server, the dashboard) sends its HTTP embedder at start.
+const StartupProbeTimeout = 30 * time.Second
+
+// ProbeConfiguredEmbedder asks a configured HTTP embedder (Ollama, OpenAI)
+// to embed one string and records the result, so a server that is down
+// shows in stats and the dashboard before the first recall hits it.
+// POTION is local and not probed: loading it would wait on a download.
+// ran is false when there was nothing to probe; probed is false on timeout.
+func ProbeConfiguredEmbedder(timeout time.Duration) (ran, probed bool, err error) {
+	cfg := EmbedConfigFromEnv()
+	if cfg.Off || strings.EqualFold(cfg.Provider, "potion") || EmbedHealthFor(cfg).Level != EmbedOK {
+		return false, false, nil
+	}
+	e := EmbedderFromEnv()
+	if e == nil {
+		return false, false, nil
+	}
+	probed, err = ProbeEmbedder(e, timeout)
+	if probed {
+		RecordEmbedResult(e.ModelID(), err)
+	}
+	return true, probed, err
 }

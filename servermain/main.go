@@ -193,6 +193,9 @@ func Main(o Options) {
 		// A local install fetches a missing embedding model out of band,
 		// like the CLI. HTTP servers: see configureHTTPEmbedModel.
 		llm.SetModelFetcher(fetchEmbedModel(ctx))
+		// Probe an HTTP embedder now, so get_stats reports one that is
+		// down before the first recall does.
+		go llm.ProbeConfiguredEmbedder(llm.StartupProbeTimeout)
 
 		// STDIO is a local install serving the user's own database:
 		// when a hosted remote is configured, keep that replica current
@@ -232,7 +235,7 @@ func Main(o Options) {
 	defer endServe()
 
 	configureHTTPEmbedModel(serveCtx)
-	go logEmbedHealth(log.Printf, embedStartupProbeTimeout)
+	go logEmbedHealth(log.Printf, llm.StartupProbeTimeout)
 	apiKey := os.Getenv("SHMEM_API_KEY")
 	root := shmemRoot()
 	keysFile, err := keysFilePath(root)
@@ -363,9 +366,6 @@ func downloadEmbedModel(ctx context.Context, model string) {
 	log.Printf("embedding model %s downloaded", model)
 }
 
-// embedStartupProbeTimeout bounds the startup check of an HTTP embedder.
-const embedStartupProbeTimeout = 30 * time.Second
-
 // logEmbedHealth logs, once at startup, the embedder this server's recalls
 // will use: a setting that can't apply (the operator's to fix: callers get
 // no note in their results), an HTTP embedder (Ollama, OpenAI) that fails
@@ -388,20 +388,15 @@ func logEmbedHealth(logf func(string, ...any), timeout time.Duration) {
 	case h.Level == llm.EmbedNote || strings.EqualFold(cfg.Provider, "potion"):
 		return
 	}
-	e := llm.EmbedderFromEnv()
-	if e == nil {
-		return
-	}
-	probed, err := llm.ProbeEmbedder(e, timeout)
+	ran, probed, err := llm.ProbeConfiguredEmbedder(timeout)
 	switch {
+	case !ran:
 	case !probed:
 		logf("WARNING: embeddings (%s): no answer within %s; while it stays like this each recall waits up to %s per embedding call before falling back to keyword search",
 			h.Label, timeout, llm.EmbedHTTPTimeout)
 	case err != nil:
-		llm.RecordEmbedResult(e.ModelID(), err)
 		logf("WARNING: %s", llm.EmbedHealthFromEnv().Message())
 	default:
-		llm.RecordEmbedResult(e.ModelID(), nil)
 		logf("embeddings: %s answers", h.Label)
 	}
 }

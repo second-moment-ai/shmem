@@ -2,6 +2,7 @@ package index
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -45,5 +46,41 @@ func TestEmbeddingIndex_QueryFailureIsRecorded(t *testing.T) {
 	e.QueryWindow("recovered", 3, time.Time{}, time.Time{})
 	if err := llm.LastEmbedFailure(e.ModelID()); err != nil {
 		t.Errorf("a query that embeds should clear the failure, still %v", err)
+	}
+}
+
+// probeDownEmbedder fails every call, the dimension probe included.
+type probeDownEmbedder struct{ countingEmbedder }
+
+func (probeDownEmbedder) Embed([]string) ([][]float32, error) {
+	return nil, errors.New("connection refused")
+}
+
+// A pass records the embedder's own failure, not the store's: a locked
+// database says nothing about whether embeddings work.
+func TestEmbeddingIndex_PassRecordsOnlyEmbedderErrors(t *testing.T) {
+	var buf bytes.Buffer
+	warn.Reset()
+	warn.SetOutput(&buf)
+	t.Cleanup(func() { warn.SetOutput(os.Stderr); warn.Reset() })
+
+	vs := newFakeVectorStore(manyFacts(3)...)
+	vs.prepErr = errors.New("database is locked")
+	e := NewPersistentEmbeddingIndex(&countingEmbedder{model: "pass-store-err"}, vs)
+	t.Cleanup(func() { llm.RecordEmbedResult(e.ModelID(), nil) })
+	e.pass(vs)
+	if err := llm.LastEmbedFailure(e.ModelID()); err != nil {
+		t.Errorf("store error recorded as an embedder failure: %v", err)
+	}
+	if !strings.Contains(buf.String(), "database is locked") {
+		t.Errorf("store error not warned:\n%s", buf.String())
+	}
+
+	vs2 := newFakeVectorStore(manyFacts(3)...)
+	e2 := NewPersistentEmbeddingIndex(&probeDownEmbedder{countingEmbedder{model: "pass-embed-err"}}, vs2)
+	t.Cleanup(func() { llm.RecordEmbedResult(e2.ModelID(), nil) })
+	e2.pass(vs2)
+	if err := llm.LastEmbedFailure(e2.ModelID()); err == nil || !strings.Contains(err.Error(), "connection refused") {
+		t.Errorf("embedder failure not recorded: %v", err)
 	}
 }

@@ -16,7 +16,13 @@ import (
 func checkedEmbedHealth(probe bool) llm.EmbedHealth {
 	h := llm.EmbedHealthFromEnv()
 	cfg := llm.EmbedConfigFromEnv()
-	if !probe || h.Level != llm.EmbedOK || strings.EqualFold(cfg.Provider, "potion") {
+	if h.Level != llm.EmbedOK || strings.EqualFold(cfg.Provider, "potion") {
+		return h
+	}
+	if !probe {
+		// Nothing was asked of the server: healthy on paper is all that
+		// is known.
+		h.Info = joinInfo("not checked (--no-probe)", h.Info)
 		return h
 	}
 	e := llm.EmbedderFromEnv()
@@ -27,7 +33,7 @@ func checkedEmbedHealth(probe bool) llm.EmbedHealth {
 		llm.RecordEmbedResult(e.ModelID(), err)
 		return llm.EmbedHealthFromEnv()
 	}
-	h.Level = llm.EmbedNote
+	h.Level, h.Info = llm.EmbedNote, ""
 	h.Problem = "no answer within " + embedProbeTimeout.String() + "; if it stays like this each recall waits up to " +
 		llm.EmbedHTTPTimeout.String() + " per embedding call"
 	return h
@@ -43,7 +49,18 @@ type EmbedStatusJSON struct {
 }
 
 func embedStatusJSON(h llm.EmbedHealth) *EmbedStatusJSON {
-	return &EmbedStatusJSON{Level: h.LevelName(), Label: h.Label, Message: h.Message()}
+	msg := h.Message()
+	if h.Level == llm.EmbedOK {
+		msg = h.Info
+	}
+	return &EmbedStatusJSON{Level: h.LevelName(), Label: h.Label, Message: msg}
+}
+
+func joinInfo(a, b string) string {
+	if a == "" || b == "" {
+		return a + b
+	}
+	return a + "; " + b
 }
 
 // plainEmbedLines is plain status's Embeds: line, and a fix line when a
@@ -57,7 +74,13 @@ func plainEmbedLines(h llm.EmbedHealth) []string {
 		}
 		return lines
 	case llm.EmbedNote:
+		if h.Label == "off" {
+			return []string{h.Problem}
+		}
 		return []string{h.Label + " · " + h.Problem}
+	}
+	if h.Info != "" {
+		return []string{h.Label + " · " + h.Info}
 	}
 	return []string{h.Label}
 }
@@ -77,6 +100,8 @@ func printEmbedInstallLine(w io.Writer, h llm.EmbedHealth) {
 		fmt.Fprintf(w, "  %s %s\n", dim("-"), dim("embeddings "+h.Problem))
 	case h.Level == llm.EmbedNote:
 		fmt.Fprintf(w, "  %s embeds via %s %s\n", markOK(), h.Label, dim("("+h.Problem+")"))
+	case h.Info != "":
+		fmt.Fprintf(w, "  %s embeds via %s %s\n", markOK(), h.Label, dim("("+h.Info+")"))
 	default:
 		fmt.Fprintf(w, "  %s embeds via %s\n", markOK(), h.Label)
 	}
