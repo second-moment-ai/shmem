@@ -125,6 +125,22 @@ func TestFormatToolUseFact_AskMemoryDropsAgentNotes(t *testing.T) {
 	}
 }
 
+// recall_memory results carry the once-per-session embedding note; stored
+// in the read fact, it would come back in later recalls as an instruction.
+func TestFormatToolUseFact_RecallMemoryDropsAgentNotes(t *testing.T) {
+	result := "Found 1 memories:\n\n1. [2026-01-01 10:00] (user) the limiter reset on deploy"
+	text := agentnote.Append(result, agentnote.Embedding("embeddings (ollama/nomic-embed-text): connection refused; semantic search is off; recall is keyword-only"))
+	resp, _ := json.Marshal([]map[string]string{{"type": "text", "text": text}})
+	got := formatToolUseFact(hookToolUseInput{
+		ToolName:     "mcp__shmem__recall_memory",
+		ToolInput:    json.RawMessage(`{"query":"limiter"}`),
+		ToolResponse: resp,
+	})
+	if !strings.HasSuffix(got, "\n"+result) || strings.Contains(got, "shown once per session") {
+		t.Errorf("fact = %q, want it to end with the result and no note", got)
+	}
+}
+
 // Built-in tools answer with objects whose shape depends on the tool. Known
 // shapes are stored as the text they carry, with real newlines, so the first
 // word of every line is indexed under its own spelling.

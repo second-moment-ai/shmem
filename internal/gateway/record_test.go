@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"github.com/second-moment-ai/shmem/internal/agentnote"
 	"strings"
 	"testing"
 	"time"
@@ -312,6 +313,21 @@ func TestGatewayReadIsStoredLabelled(t *testing.T) {
 		if _, ok := m[readfact.KeyQuery]; ok {
 			t.Errorf("%s: read_query in metadata would bypass .shmemignore", c.tool)
 		}
+	}
+}
+
+// As in the capture hook, the agent notes on any read tool's result are
+// left out of the stored fact, recall_memory's embedding note included.
+func TestGatewayReadDropsAgentNotes(t *testing.T) {
+	result := "Found 1 memories:\n\n1. [2026-01-01 10:00] (user) cursor pagination"
+	withNote := agentnote.Append(result, agentnote.Embedding("embeddings: SHMEM_EMBED_PROVIDER=ollama has no default model; semantic search is off; recall is keyword-only"))
+	r := Record{ToolName: "recall_memory", ToolArgs: `{"query":"pagination"}`, ToolResult: withNote, Attrs: map[string]string{}}
+	facts := r.ToFacts(NewDeduper(), Options{})
+	if len(facts) != 1 {
+		t.Fatalf("stored %d facts, want 1", len(facts))
+	}
+	if c := facts[0].Content; strings.Contains(c, "shown once per session") || !strings.HasSuffix(c, result) {
+		t.Errorf("fact = %q, want the result without the note", c)
 	}
 }
 

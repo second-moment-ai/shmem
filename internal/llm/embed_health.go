@@ -160,6 +160,14 @@ func notReadyHealth(cfg EmbedConfig, label string, e Embedder, now time.Time) Em
 			}
 		}
 	}
+	if !FetcherRegistered() {
+		// Nothing downloads it in this process (an HTTP server with the
+		// default model): saying it is downloading would have the
+		// operator wait for nothing.
+		return EmbedHealth{Level: EmbedNote, Label: label,
+			Problem: "the model is not downloaded; recall is keyword-only until it is",
+			Fix:     "Run `shmem admin embed` with this process's environment to download it"}
+	}
 	return EmbedHealth{Level: EmbedNote, Label: label,
 		Problem: "the model is downloading in the background; recall is keyword-only until it arrives"}
 }

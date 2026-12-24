@@ -109,6 +109,15 @@ func SetModelFetcher(f func(model string)) {
 	fetcherMu.Unlock()
 }
 
+// FetcherRegistered reports whether a model fetcher is registered, that is
+// whether a missing model is downloaded without being asked. An HTTP
+// server registers none for the default model.
+func FetcherRegistered() bool {
+	fetcherMu.Lock()
+	defer fetcherMu.Unlock()
+	return fetcher != nil
+}
+
 // AutoFetchAllowed reports whether missing models may be downloaded in the
 // background. SHMEM_EMBED_DOWNLOAD=off stops it, for machines that must not
 // reach Hugging Face; a model placed in the cache by hand still loads.

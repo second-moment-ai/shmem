@@ -23,6 +23,10 @@ func clearEmbedEnv(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	t.Setenv("GO_POTION_HOME", t.TempDir())
+	// A process that downloads missing models (the CLI, a stdio server);
+	// tests of one that doesn't unregister it.
+	SetModelFetcher(func(string) {})
+	t.Cleanup(func() { SetModelFetcher(nil) })
 }
 
 // Every case where a setting the user chose can't apply grades as a
@@ -78,6 +82,19 @@ func TestEmbedHealthDefaultModel(t *testing.T) {
 	t.Setenv("SHMEM_EMBED_DOWNLOAD", "off")
 	if h := embedHealth(cfg, time.Now()); h.Level != EmbedWarn {
 		t.Fatalf("default model with downloads off: %+v, want a warning", h)
+	}
+}
+
+// An HTTP server registers no fetcher for the default model, so nothing
+// downloads it: the note must not say it is downloading.
+func TestEmbedHealthDefaultModelNoFetcher(t *testing.T) {
+	resetEmbedderCache(t)
+	clearEmbedEnv(t)
+	SetModelFetcher(nil)
+	cfg := EmbedConfig{Provider: DefaultEmbedProvider, Model: DefaultPotionModel, Default: true}
+	h := embedHealth(cfg, time.Now())
+	if h.Level != EmbedNote || strings.Contains(h.Problem, "downloading") || !strings.Contains(h.Fix, "shmem admin embed") {
+		t.Fatalf("default model with no fetcher: %+v, want a note pointing at shmem admin embed", h)
 	}
 }
 
