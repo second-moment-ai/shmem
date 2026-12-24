@@ -116,7 +116,6 @@ To embed with OpenAI:
 2. Set `SHMEM_EMBED_PROVIDER=openai`.
 3. Set `SHMEM_EMBED_MODEL` to an embedding model, for example `text-embedding-3-small`.
 4. Optional: set `SHMEM_OPENAI_BASE_URL` to use any OpenAI-compatible embeddings endpoint.
-   **Caution:** do not set `SHMEM_OPENAI_BASE_URL` if Ollama answers your questions. shmem also sends Ollama's answer requests to that URL. This is a known bug.
 5. Re-embed your existing facts (see [Re-embed your facts after changing the embedder](#re-embed-your-facts-after-changing-the-embedder)).
 
 ```bash
