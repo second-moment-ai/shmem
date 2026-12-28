@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -125,5 +126,60 @@ func TestSessionDigestHostedSurface(t *testing.T) {
 		if capture.Meta["anthropic/alwaysLoad"] != true {
 			t.Errorf("%s _meta = %v, want anthropic/alwaysLoad: true", captureTool, capture.Meta)
 		}
+	}
+}
+
+// TestSessionDigestLegacyFacts pins the path for clients that still hold the
+// tool list from before the tool took a turn: a call with a list of facts is
+// stored as it is, and the listed schema asks only for the turn.
+func TestSessionDigestLegacyFacts(t *testing.T) {
+	t.Setenv("SHMEM_TREE_PATH", t.TempDir())
+	t.Setenv("SHMEM_CALLER_USER", "")
+	t.Setenv("SHMEM_CALLER_AGENT", "")
+	l := newTestLLM()
+	ctx := context.Background()
+	serverT, clientT := mcp.NewInMemoryTransports()
+	if _, err := NewServer(l, "test", true).Connect(ctx, serverT, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "agent", Version: "test"}, nil).Connect(ctx, clientT, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	tools, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if tool.Name != captureTool {
+			continue
+		}
+		raw, _ := json.Marshal(tool.InputSchema)
+		for _, want := range []string{`"user"`, `"steps"`, `"reply"`} {
+			if !strings.Contains(string(raw), want) {
+				t.Errorf("listed schema lacks %s: %s", want, raw)
+			}
+		}
+		if strings.Contains(string(raw), `"facts"`) {
+			t.Errorf("listed schema should not offer the legacy facts argument: %s", raw)
+		}
+	}
+
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: captureTool, Arguments: map[string]any{
+		"facts": []string{"the refund window moved from 30 days to 45 days on December 1"},
+	}})
+	if err != nil || res.IsError {
+		t.Fatalf("legacy facts call: err=%v result=%+v", err, res)
+	}
+	got, err := RecallMemory(l, RequestScope{}, "refund window", 10, 0, 0, "", "", "", "")
+	if err != nil || !strings.Contains(got, "refund window moved from 30 days to 45 days") {
+		t.Errorf("legacy fact not stored: %q err=%v", got, err)
+	}
+
+	res, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: captureTool, Arguments: map[string]any{}})
+	if err != nil || !res.IsError {
+		t.Errorf("an empty call should come back as a tool error: err=%v result=%+v", err, res)
 	}
 }

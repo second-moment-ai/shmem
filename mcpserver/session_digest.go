@@ -2,10 +2,12 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/second-moment-ai/shmem/internal/llm"
@@ -71,6 +73,21 @@ func sessionDigestBatch(input SessionDigestInput) []BatchAddFact {
 	return out
 }
 
+// sessionDigestWrite writes a turn, or a legacy call's facts as they are.
+func sessionDigestWrite(l llm.LLM, scope RequestScope, input legacyDigestInput, identity types.CallerIdentity) (BatchAddOutput, error) {
+	batch := sessionDigestBatch(input.SessionDigestInput)
+	meta := writeStamps(mcpClient{}, map[string]string{"capture": captureTool}, input.AppProject, "")
+	for _, fact := range input.Facts {
+		if fact = strings.TrimSpace(fact); fact != "" {
+			batch = append(batch, BatchAddFact{Content: fact, Source: "llm", Metadata: meta})
+		}
+	}
+	if len(batch) == 0 {
+		return BatchAddOutput{}, errors.New("nothing to record: give what the user said in user and what was answered in reply")
+	}
+	return AddMemoryBatch(l, scope, batch, identity)
+}
+
 // SessionDigest writes one turn to the caller's scoped memory. It reuses
 // AddMemoryBatch (mcpserver, server.go) so dedup, .shmemignore filtering,
 // and the write lock behave exactly as on add_memory_batch.
@@ -129,24 +146,51 @@ const hostedInstructions = "The user connected shmem, their own private memory a
 // rarely does on its own.
 var alwaysLoadMeta = mcp.Meta{"anthropic/alwaysLoad": true}
 
+// legacyDigestInput is what the capture tool accepted before it took a turn:
+// a list of facts. Clients hold a server's tool list for a long time (a
+// connector added to an app before the change keeps calling with facts until
+// it is refreshed), so the call is still accepted. The tool's listed schema
+// does not mention it.
+type legacyDigestInput struct {
+	SessionDigestInput
+	Facts []string `json:"facts"`
+}
+
 // registerSessionDigest wires the session_digest tool. Called from NewServer only when
 // the server is hosted (non-stdio transport).
+//
+// It uses the server's untyped AddTool so that the arguments can be read
+// leniently: the typed helper rejects a legacy call before the handler runs.
 func registerSessionDigest(server *mcp.Server, l llm.LLM) {
-	mcp.AddTool(server,
+	schema, err := jsonschema.For[SessionDigestInput](nil)
+	if err != nil {
+		panic(fmt.Sprintf("%s input schema: %v", captureTool, err))
+	}
+	fail := func(err error) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil
+	}
+	server.AddTool(
 		&mcp.Tool{
 			Name:        captureTool,
 			Meta:        alwaysLoadMeta,
 			Annotations: annAdditive,
 			Description: sessionDigestDescription,
+			InputSchema: schema,
 		},
-		func(_ context.Context, request *mcp.CallToolRequest, input SessionDigestInput) (*mcp.CallToolResult, any, error) {
+		func(_ context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			var input legacyDigestInput
+			if len(request.Params.Arguments) > 0 {
+				if err := json.Unmarshal(request.Params.Arguments, &input); err != nil {
+					return fail(fmt.Errorf("invalid arguments: %w", err))
+				}
+			}
 			scope := scopeFromRequest(request)
 			if err := checkPermission(&scope, permissions.PermWrite); err != nil {
-				return nil, nil, err
+				return fail(err)
 			}
-			out, err := SessionDigest(l, scope, input, callerFromRequest(request))
+			out, err := sessionDigestWrite(l, scope, input, callerFromRequest(request))
 			if err != nil {
-				return nil, nil, err
+				return fail(err)
 			}
 			if out.Stored > 0 {
 				noteWrite(scope)
@@ -156,7 +200,7 @@ func registerSessionDigest(server *mcp.Server, l llm.LLM) {
 				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf(
 					"Turn recorded: stored=%d deduped=%d skipped=%d failed=%d",
 					out.Stored, out.Deduped, out.Skipped, out.Failed)}},
-			}, nil, nil
+			}, nil
 		},
 	)
 }
