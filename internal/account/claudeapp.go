@@ -23,6 +23,17 @@ import (
 // where local shmem already syncs with the account, shmem denies every
 // tool of each shmem connector. It records which rules it wrote, so it
 // removes those and never one the user wrote.
+//
+// The Claude app's shmem plugin is handled alongside. An account's
+// plugins sync into Claude Code, and the plugin brings a skill written
+// for an app with no local shmem and its own server to the same
+// account, whose tools Claude Code names mcp__plugin_shmem_shmem__<tool>.
+// While this machine covers the account and the plugin is here, shmem
+// turns the plugin off (enabledPlugins "shmem@synced": false), so that
+// neither loads, and denies the server's tools as well: a plugin an
+// organization requires ignores the switch, and the deny rule still
+// holds. The switch is recorded like the rules, and an entry the user
+// wrote, or changed after shmem wrote it, is theirs and stays.
 
 // ClaudeConfigDir is Claude Code's config directory: $CLAUDE_CONFIG_DIR,
 // else ~/.claude. "" when there is no home directory.
@@ -142,11 +153,129 @@ func readShmemConnectors(path string) []string {
 	return out
 }
 
-// addedRules records the deny rules shmem wrote, and to which settings
-// file, so RestoreConnectors removes exactly those.
+// HostedPluginRule is the permissions.deny rule that removes the tools
+// of the Claude app's shmem plugin: the server named "shmem" in the
+// plugin named "shmem".
+const HostedPluginRule = "mcp__plugin_shmem_shmem__*"
+
+// hostedPluginName is the Claude app's shmem plugin. hostedPluginKey is
+// its key in settings' enabledPlugins once Claude Code has synced it
+// from the account, and localPluginKey that of a plugin of the same
+// name in Claude Code's skills directory, which is this machine's own
+// and no sign of the hosted one.
+const (
+	hostedPluginName = "shmem"
+	hostedPluginKey  = hostedPluginName + "@synced"
+	localPluginKey   = hostedPluginName + "@skills-dir"
+)
+
+// hostedPluginSynced reports whether Claude Code holds a copy of the
+// account's shmem plugin: a directory named shmem, or shmem~<suffix>,
+// in plugins/synced/<account>/ under its config directory.
+func hostedPluginSynced(configDir string) bool {
+	buckets, err := os.ReadDir(filepath.Join(configDir, "plugins", "synced"))
+	if err != nil {
+		return false
+	}
+	for _, bucket := range buckets {
+		if !bucket.IsDir() {
+			continue
+		}
+		plugins, err := os.ReadDir(filepath.Join(configDir, "plugins", "synced", bucket.Name()))
+		if err != nil {
+			continue
+		}
+		for _, p := range plugins {
+			name, _, _ := strings.Cut(p.Name(), "~")
+			if p.IsDir() && name == hostedPluginName {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hostedPluginEnabled reports whether settings turn on a shmem plugin
+// from anywhere but the skills directory: an enabledPlugins key
+// shmem@<source> that isn't set to false.
+func hostedPluginEnabled(settings map[string]any) bool {
+	enabled, _ := settings["enabledPlugins"].(map[string]any)
+	for key, v := range enabled {
+		if !strings.HasPrefix(key, hostedPluginName+"@") || key == localPluginKey {
+			continue
+		}
+		if on, isBool := v.(bool); isBool && !on {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// pluginSwitchedOff reports whether settings' enabledPlugins holds key
+// set to false.
+func pluginSwitchedOff(settings map[string]any, key string) bool {
+	enabled, _ := settings["enabledPlugins"].(map[string]any)
+	on, isBool := enabled[key].(bool)
+	return isBool && !on
+}
+
+// hasPluginEntry reports whether settings' enabledPlugins holds key,
+// whatever its value.
+func hasPluginEntry(settings map[string]any, key string) bool {
+	enabled, _ := settings["enabledPlugins"].(map[string]any)
+	_, ok := enabled[key]
+	return ok
+}
+
+// switchPluginOff sets enabledPlugins[key] to false, keeping the other
+// entries.
+func switchPluginOff(settings map[string]any, key string) {
+	enabled, _ := settings["enabledPlugins"].(map[string]any)
+	if enabled == nil {
+		enabled = map[string]any{}
+	}
+	enabled[key] = false
+	settings["enabledPlugins"] = enabled
+}
+
+// dropPluginEntry removes enabledPlugins[key], and an enabledPlugins
+// that leaves empty.
+func dropPluginEntry(settings map[string]any, key string) {
+	enabled, _ := settings["enabledPlugins"].(map[string]any)
+	delete(enabled, key)
+	if len(enabled) == 0 {
+		delete(settings, "enabledPlugins")
+	}
+}
+
+// addedRules records what shmem wrote to Claude Code's settings, and to
+// which settings file, so RestoreConnectors removes exactly that: the
+// deny rules, and the enabledPlugins keys it set to false. A record
+// from before shmem switched plugins off has no plugins_off.
 type addedRules struct {
-	Settings string   `json:"settings"`
-	Rules    []string `json:"rules,omitempty"`
+	Settings   string   `json:"settings"`
+	Rules      []string `json:"rules,omitempty"`
+	PluginsOff []string `json:"plugins_off,omitempty"`
+}
+
+func (a addedRules) empty() bool { return len(a.Rules) == 0 && len(a.PluginsOff) == 0 }
+
+func (a addedRules) clone() addedRules {
+	return addedRules{Settings: a.Settings, Rules: slices.Clone(a.Rules), PluginsOff: slices.Clone(a.PluginsOff)}
+}
+
+// standingSwitchOff reports whether a plugin switch-off shmem wrote is
+// still in settings as written. While one is, the plugin counts as
+// here: Claude Code need not keep a copy of a plugin that is off, and
+// taking that for the plugin having gone would turn it back on.
+func (a addedRules) standingSwitchOff(settings map[string]any) bool {
+	for _, key := range a.PluginsOff {
+		if pluginSwitchedOff(settings, key) {
+			return true
+		}
+	}
+	return false
 }
 
 func addedRulesPath() string {
@@ -159,11 +288,15 @@ func loadAppState() addedRules {
 	return a
 }
 
-// DisableConnectors brings the connector rules in line with this
-// machine: every tool of each listed shmem connector denied while signed
-// in, no rule otherwise. A rule shmem wrote before and the user has since
-// removed stays removed: they turned the tool back on. It changes
-// nothing when no connector is listed and shmem wrote no rule.
+// DisableConnectors brings Claude Code's settings in line with this
+// machine: every tool of each listed shmem connector, and of the Claude
+// app's shmem plugin when it is here, denied while signed in, and that
+// plugin switched off; none of it otherwise. A rule shmem wrote before
+// and the user has since removed stays removed: they turned the tools
+// back on. The same goes for the plugin's switch: one the user wrote is
+// never touched, and one shmem wrote that the user changed or removed
+// is left as they have it. It changes nothing when no connector is
+// listed, no plugin is here and shmem wrote nothing.
 func DisableConnectors() error {
 	dir := ClaudeConfigDir()
 	if dir == "" {
@@ -180,15 +313,24 @@ func DisableConnectors() error {
 		added = addedRules{}
 	}
 	names := ShmemConnectors()
-	if len(names) == 0 && len(added.Rules) == 0 {
-		return nil
-	}
+	synced := hostedPluginSynced(dir)
 	settings, err := readSettings(path)
 	if err != nil {
+		if len(names) == 0 && !synced && added.empty() {
+			// Nothing readable calls for a change, so there is nothing
+			// to write and the file is not this function's to report on.
+			return nil
+		}
 		return err
 	}
-	want := wantedRules(names)
-	before := addedRules{Settings: added.Settings, Rules: slices.Clone(added.Rules)}
+	synced = synced || added.standingSwitchOff(settings)
+	plugin := synced || hostedPluginEnabled(settings)
+	if len(names) == 0 && !plugin && added.empty() {
+		return nil
+	}
+	want := wantedRules(names, plugin)
+	wantOff := wantedPluginsOff(synced)
+	before := added.clone()
 	deny := denyList(settings)
 	changed := false
 	var kept []string
@@ -211,10 +353,36 @@ func DisableConnectors() error {
 		added.Rules = append(added.Rules, rule)
 		changed = true
 	}
+	setDenyList(settings, deny)
+
+	var keptOff []string
+	for _, key := range added.PluginsOff {
+		if slices.Contains(wantOff, key) {
+			keptOff = append(keptOff, key)
+			continue
+		}
+		// Only the switch as shmem wrote it goes: one the user has
+		// since turned on is theirs.
+		if pluginSwitchedOff(settings, key) {
+			dropPluginEntry(settings, key)
+		}
+		changed = true
+	}
+	added.PluginsOff = keptOff
+	for _, key := range wantOff {
+		// A recorded key is shmem's switch, standing or changed by the
+		// user since; any other entry for the plugin is the user's own.
+		// Neither is written again.
+		if slices.Contains(added.PluginsOff, key) || hasPluginEntry(settings, key) {
+			continue
+		}
+		switchPluginOff(settings, key)
+		added.PluginsOff = append(added.PluginsOff, key)
+		changed = true
+	}
 	if !changed {
 		return nil
 	}
-	setDenyList(settings, deny)
 	// Record before writing settings: a crash between the two leaves a
 	// record of a rule that isn't there, which removal tolerates, never
 	// a rule shmem wrote but forgot.
@@ -228,42 +396,63 @@ func DisableConnectors() error {
 		_ = writeJSON(addedRulesPath(), before)
 		return err
 	}
-	if len(added.Rules) == 0 {
+	if added.empty() {
 		return os.Remove(addedRulesPath())
 	}
 	return writeJSON(addedRulesPath(), added)
 }
 
 // mergeRecords is the record to hold while settings are written: every
-// rule either version has, so neither a rule being removed nor one being
-// added can be lost to a crash.
+// rule and plugin switch either version has, so neither one being
+// removed nor one being added can be lost to a crash.
 func mergeRecords(before, after addedRules) addedRules {
-	out := addedRules{Settings: after.Settings, Rules: slices.Clone(after.Rules)}
+	out := after.clone()
 	for _, rule := range before.Rules {
 		if !slices.Contains(out.Rules, rule) {
 			out.Rules = append(out.Rules, rule)
 		}
 	}
+	for _, key := range before.PluginsOff {
+		if !slices.Contains(out.PluginsOff, key) {
+			out.PluginsOff = append(out.PluginsOff, key)
+		}
+	}
 	return out
 }
 
-// wantedRules are the deny rules this machine's state calls for.
-func wantedRules(names []string) []string {
+// wantedRules are the deny rules this machine's state calls for: one
+// per connector, and the plugin's when plugin is set.
+func wantedRules(names []string, plugin bool) []string {
 	if !coversConnector() {
 		return nil
 	}
-	want := make([]string, 0, len(names))
+	want := make([]string, 0, len(names)+1)
 	for _, name := range names {
 		want = append(want, DenyRule(name))
+	}
+	if plugin {
+		want = append(want, HostedPluginRule)
 	}
 	return want
 }
 
+// wantedPluginsOff are the enabledPlugins keys this machine's state
+// calls for switching off: the synced shmem plugin's when synced is
+// set. A shmem plugin installed from elsewhere has another key, and
+// only its tools are denied.
+func wantedPluginsOff(synced bool) []string {
+	if !synced || !coversConnector() {
+		return nil
+	}
+	return []string{hostedPluginKey}
+}
+
 // RestoreConnectors removes every deny rule DisableConnectors wrote,
-// leaving every other rule and setting as it is.
+// and each plugin switch it wrote that still reads false, leaving every
+// other rule and setting as it is.
 func RestoreConnectors() error {
 	added := loadAppState()
-	if len(added.Rules) == 0 {
+	if added.empty() {
 		return nil
 	}
 	settings, err := readSettings(added.Settings)
@@ -277,8 +466,17 @@ func RestoreConnectors() error {
 			kept = append(kept, rule)
 		}
 	}
-	if len(kept) != len(deny) {
+	changed := len(kept) != len(deny)
+	if changed {
 		setDenyList(settings, kept)
+	}
+	for _, key := range added.PluginsOff {
+		if pluginSwitchedOff(settings, key) {
+			dropPluginEntry(settings, key)
+			changed = true
+		}
+	}
+	if changed {
 		if err := writeSettings(added.Settings, settings); err != nil {
 			return err
 		}
@@ -286,8 +484,8 @@ func RestoreConnectors() error {
 	return os.Remove(addedRulesPath())
 }
 
-// SyncConnectors brings the connector rules in line with this machine's
-// sign-in (DisableConnectors). An ended session changes
+// SyncConnectors brings the connector rules and the plugin's switch in
+// line with this machine's sign-in (DisableConnectors). An ended session changes
 // nothing; it is usually signed in again soon.
 func SyncConnectors() error {
 	if r, ok := SignedInRemote(); ok && r.SignedOut() {
@@ -297,10 +495,10 @@ func SyncConnectors() error {
 }
 
 // coversConnector reports whether this machine is signed in to the
-// server a claude.ai shmem connector reaches, so local shmem covers it.
-// Claude Code doesn't say where a connector points, so that is taken to
-// be the default login server (LoginServer); a machine signed in anywhere else leaves the
-// connector on, since it reaches a different account.
+// server a claude.ai shmem connector or plugin reaches, so local shmem
+// covers it. Claude Code doesn't say where either points, so that is
+// taken to be the default login server (LoginServer); a machine signed
+// in anywhere else leaves them on, since they reach a different account.
 func coversConnector() bool {
 	r, ok := SignedInRemote()
 	return ok && !r.SignedOut() && strings.EqualFold(login.HostOf(r.URL), login.HostOf(LoginServer()))
@@ -324,9 +522,9 @@ func LoginServer() string {
 const connectorCheckEvery = 24 * time.Hour
 
 // DailyConnectorCheck runs SyncConnectors at most once per day, for the
-// capture hook: a connector added after login (an organization's owner
-// adding it, say) is turned off within a day. When not due it costs one
-// stat.
+// capture hook: a connector or plugin added after login (an
+// organization's owner adding it, say) is turned off within a day. When
+// not due it costs one stat.
 func DailyConnectorCheck() {
 	stamp := filepath.Join(projects.GetShmemRoot(), ".claude-app-check")
 	if fi, err := os.Stat(stamp); err == nil && time.Since(fi.ModTime()) < connectorCheckEvery {

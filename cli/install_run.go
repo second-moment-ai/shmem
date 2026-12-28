@@ -60,7 +60,7 @@ func installHosts() []installHost {
 		{
 			name:   "claude-code",
 			label:  "Claude Code",
-			wiring: "capture hooks, memory tools (MCP) and a recall note in CLAUDE.md",
+			wiring: "capture hooks, memory tools (MCP) and the shmem skill",
 			present: func() bool {
 				return os.Getenv("CLAUDECODE") == "1" || dirExists(claudeConfigDir()) || onPath("claude")
 			},
@@ -138,9 +138,15 @@ func installHosts() []installHost {
 	}
 }
 
+// claudeCodeNoteWiring is what install reports for Claude Code when the
+// skill couldn't go in and the recall note stands in for it.
+const claudeCodeNoteWiring = "capture hooks, memory tools (MCP) and a recall note in CLAUDE.md"
+
 // wireClaudeCode merges shmem's hooks into Claude Code's user settings,
-// registers the MCP server at user scope, and adds the recall note to its
-// user CLAUDE.md.
+// registers the MCP server at user scope, and installs the shmem skill,
+// which takes the place of the recall note in its user CLAUDE.md. Where
+// skills/shmem is someone else's, the skill is not installed and the
+// note is kept current instead.
 func wireClaudeCode(shmemCmd, shmemMCP string) error {
 	dir := claudeConfigDir()
 	if dir == "" {
@@ -161,7 +167,18 @@ func wireClaudeCode(shmemCmd, shmemMCP string) error {
 	if err := wireClaudeCodeMCP(shmemMCP); err != nil {
 		return err
 	}
-	return appendClaudeMDSnippetStr(filepath.Join(dir, "CLAUDE.md"), claudeMDSnippet)
+	notePath := filepath.Join(dir, "CLAUDE.md")
+	installed, err := installClaudeSkill(dir)
+	if err != nil {
+		return err
+	}
+	if !installed {
+		return appendClaudeMDSnippetStr(notePath, claudeMDSnippet)
+	}
+	if err := removeAgentDocSnippet(notePath); err != nil {
+		return fmt.Errorf("remove the recall note from %s: %w", notePath, err)
+	}
+	return nil
 }
 
 func runInstall(opts installOpts) error {
@@ -240,7 +257,17 @@ func runInstall(opts installOpts) error {
 		if !present {
 			found = "" // named with --for before it's installed
 		}
-		fmt.Printf("  %s %s%s: installed %s\n", markOK(), bold(h.label), found, h.wiring)
+		wiring := h.wiring
+		// Wiring succeeded, so a skills/shmem that still isn't shmem's is
+		// one install left alone.
+		skillKept := h.name == "claude-code" && claudeSkillForeign(claudeSkillDir(claudeConfigDir()))
+		if skillKept {
+			wiring = claudeCodeNoteWiring
+		}
+		fmt.Printf("  %s %s%s: installed %s\n", markOK(), bold(h.label), found, wiring)
+		if skillKept {
+			fmt.Println(dim("    " + tildePath(claudeSkillDir(claudeConfigDir())) + " holds a skill that isn't shmem's, so it was left as it is."))
+		}
 		if h.name == "codex-cli" {
 			fmt.Println(dim("    Codex asks once to trust shmem's hooks; choose Trust."))
 		}

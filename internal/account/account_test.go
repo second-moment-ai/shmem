@@ -289,6 +289,432 @@ func TestConnectorStaysOnForAnotherServer(t *testing.T) {
 	}
 }
 
+// syncPlugin puts a copy of an account's plugin where Claude Code keeps
+// the ones it syncs.
+func syncPlugin(t *testing.T, claude, dirName string) {
+	t.Helper()
+	put(t, filepath.Join(claude, "plugins", "synced", "acct-1", dirName, ".claude-plugin", "plugin.json"), `{"name":"shmem"}`)
+}
+
+// pluginsOf returns settings.json's enabledPlugins (nil when it has none).
+func pluginsOf(t *testing.T, claude string) map[string]any {
+	t.Helper()
+	var s struct {
+		EnabledPlugins map[string]any `json:"enabledPlugins"`
+	}
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(claude, "settings.json"))), &s); err != nil {
+		t.Fatal(err)
+	}
+	return s.EnabledPlugins
+}
+
+// recordOf returns the record of what shmem wrote, as the file holds it.
+func recordOf(t *testing.T, root string) map[string]any {
+	t.Helper()
+	var rec map[string]any
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(root, "claude-app-rules.json"))), &rec); err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+// While this machine covers the account, the Claude app's shmem plugin
+// is switched off and its tools denied, both recorded, and both undone
+// when the machine is no longer signed in.
+func TestPluginOffFollowsSignIn(t *testing.T) {
+	for _, dirName := range []string{"shmem", "shmem~g2"} {
+		t.Run(dirName, func(t *testing.T) {
+			root, claude := env(t)
+			remotesPath := filepath.Join(root, "remotes.json")
+			put(t, remotesPath, signedIn)
+			syncPlugin(t, claude, dirName)
+			settingsPath := filepath.Join(claude, "settings.json")
+			put(t, settingsPath, `{"permissions":{"deny":["Read(.env)"]},"enabledPlugins":{"notes@market":true},"theme":"dark"}`)
+
+			if err := SyncConnectors(); err != nil {
+				t.Fatal(err)
+			}
+			if got := denyOf(t, claude); !reflect.DeepEqual(got, []string{"Read(.env)", HostedPluginRule}) {
+				t.Fatalf("signed in: deny = %v", got)
+			}
+			if got := pluginsOf(t, claude); !reflect.DeepEqual(got, map[string]any{"notes@market": true, "shmem@synced": false}) {
+				t.Fatalf("signed in: enabledPlugins = %v", got)
+			}
+			wantRecord := map[string]any{
+				"settings":    settingsPath,
+				"rules":       []any{HostedPluginRule},
+				"plugins_off": []any{"shmem@synced"},
+			}
+			if got := recordOf(t, root); !reflect.DeepEqual(got, wantRecord) {
+				t.Fatalf("record = %v, want %v", got, wantRecord)
+			}
+			if st := Load(); !st.PluginOff || !st.PluginToolsOff || st.ConnectorOff {
+				t.Fatalf("Load = %+v, want only the plugin off", st)
+			}
+			// Idempotent.
+			before := readFile(t, settingsPath)
+			if err := SyncConnectors(); err != nil {
+				t.Fatal(err)
+			}
+			if got := readFile(t, settingsPath); got != before {
+				t.Fatalf("second run changed settings:\n%s", got)
+			}
+
+			// An ended session leaves it all; no sign-in removes it.
+			put(t, remotesPath, signedOut)
+			if err := SyncConnectors(); err != nil {
+				t.Fatal(err)
+			}
+			if got := readFile(t, settingsPath); got != before {
+				t.Fatalf("signed out changed settings:\n%s", got)
+			}
+			os.Remove(remotesPath)
+			if err := SyncConnectors(); err != nil {
+				t.Fatal(err)
+			}
+			if got := denyOf(t, claude); !reflect.DeepEqual(got, []string{"Read(.env)"}) {
+				t.Fatalf("not signed in: deny = %v", got)
+			}
+			if got := pluginsOf(t, claude); !reflect.DeepEqual(got, map[string]any{"notes@market": true}) {
+				t.Fatalf("not signed in: enabledPlugins = %v", got)
+			}
+			if !strings.Contains(readFile(t, settingsPath), `"theme": "dark"`) {
+				t.Error("other settings lost")
+			}
+			if _, err := os.Stat(filepath.Join(root, "claude-app-rules.json")); !os.IsNotExist(err) {
+				t.Error("record of what shmem wrote left behind")
+			}
+		})
+	}
+}
+
+// A shmem plugin turned on in settings counts as here, whatever it was
+// installed from, and has its tools denied; one in the skills
+// directory, and one turned off, do not. None of these entries is
+// shmem's, so none is changed, and no switch is added for a plugin
+// that didn't come by sync.
+func TestPluginRuleFromEnabledPlugins(t *testing.T) {
+	cases := []struct {
+		name, enabled string
+		want          bool
+	}{
+		{"synced", `{"shmem@synced": true}`, true},
+		{"marketplace", `{"other@market": true, "shmem@acme-market": true}`, true},
+		{"skills dir", `{"shmem@skills-dir": true}`, false},
+		{"turned off", `{"shmem@synced": false}`, false},
+		{"another plugin", `{"shmem-tools@market": true, "notes@synced": true}`, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root, claude := env(t)
+			put(t, filepath.Join(root, "remotes.json"), signedIn)
+			settingsPath := filepath.Join(claude, "settings.json")
+			before := `{"enabledPlugins": ` + c.enabled + `}`
+			put(t, settingsPath, before)
+			var entries map[string]any
+			if err := json.Unmarshal([]byte(c.enabled), &entries); err != nil {
+				t.Fatal(err)
+			}
+			if err := DisableConnectors(); err != nil {
+				t.Fatal(err)
+			}
+			if !c.want {
+				if got := readFile(t, settingsPath); got != before {
+					t.Fatalf("settings rewritten with no hosted plugin here:\n%s", got)
+				}
+				return
+			}
+			if got := denyOf(t, claude); !reflect.DeepEqual(got, []string{HostedPluginRule}) {
+				t.Fatalf("deny = %v", got)
+			}
+			if got := pluginsOf(t, claude); !reflect.DeepEqual(got, entries) {
+				t.Fatalf("enabledPlugins = %v, want it as the user had it", got)
+			}
+			if rec := recordOf(t, root); rec["plugins_off"] != nil {
+				t.Fatalf("record claims a switch shmem didn't write: %v", rec)
+			}
+			if st := Load(); st.PluginOff || !st.PluginToolsOff {
+				t.Fatalf("Load = %+v, want only the plugin's tools off", st)
+			}
+		})
+	}
+}
+
+// With no connector listed and no plugin here, nothing is written, and
+// a settings file that can't be read is nobody's error.
+func TestNoPluginNoRule(t *testing.T) {
+	root, claude := env(t)
+	put(t, filepath.Join(root, "remotes.json"), signedIn)
+	// Other accounts' plugins, and names that only start the same way.
+	syncPlugin(t, claude, "notes")
+	syncPlugin(t, claude, "shmem-tools")
+	put(t, filepath.Join(claude, "plugins", "synced", "acct-1", "shmem"), "a file, not a plugin")
+	if err := DisableConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	settingsPath := filepath.Join(claude, "settings.json")
+	if _, err := os.Stat(settingsPath); !os.IsNotExist(err) {
+		t.Fatal("no connector and no plugin, but settings.json was written")
+	}
+	if _, err := os.Stat(filepath.Join(root, "claude-app-rules.json")); !os.IsNotExist(err) {
+		t.Fatal("a record was written for no rule")
+	}
+	put(t, settingsPath, `{not json`)
+	if err := DisableConnectors(); err != nil {
+		t.Fatalf("unreadable settings with nothing to write: %v", err)
+	}
+	if readFile(t, settingsPath) != `{not json` {
+		t.Fatal("unparseable settings overwritten")
+	}
+}
+
+// The plugin is only turned off for the account this machine covers.
+func TestPluginStaysOnWhenNotCovered(t *testing.T) {
+	root, claude := env(t)
+	syncPlugin(t, claude, "shmem")
+	if err := SyncConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(claude, "settings.json")); !os.IsNotExist(err) {
+		t.Fatal("plugin turned off on a machine that isn't signed in")
+	}
+	put(t, filepath.Join(root, "remotes.json"), strings.ReplaceAll(signedIn, "shmem.example.com", "memory.corp.example"))
+	if err := DisableConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(claude, "settings.json")); !os.IsNotExist(err) {
+		t.Fatal("plugin turned off for another server")
+	}
+}
+
+// An entry for the synced plugin that the user wrote is theirs, on or
+// off: shmem neither changes it, records it, nor removes it later.
+func TestPluginSwitchLeavesUserEntry(t *testing.T) {
+	for _, value := range []string{"true", "false"} {
+		t.Run(value, func(t *testing.T) {
+			root, claude := env(t)
+			remotesPath := filepath.Join(root, "remotes.json")
+			put(t, remotesPath, signedIn)
+			syncPlugin(t, claude, "shmem")
+			put(t, filepath.Join(claude, "settings.json"), `{"enabledPlugins":{"shmem@synced":`+value+`}}`)
+			want := map[string]any{"shmem@synced": value == "true"}
+
+			if err := DisableConnectors(); err != nil {
+				t.Fatal(err)
+			}
+			if got := pluginsOf(t, claude); !reflect.DeepEqual(got, want) {
+				t.Fatalf("enabledPlugins = %v, want the user's %v", got, want)
+			}
+			// The copy is here, so the tools are still denied.
+			if got := denyOf(t, claude); !reflect.DeepEqual(got, []string{HostedPluginRule}) {
+				t.Fatalf("deny = %v", got)
+			}
+			if rec := recordOf(t, root); rec["plugins_off"] != nil {
+				t.Fatalf("record claims the user's entry: %v", rec)
+			}
+
+			os.Remove(remotesPath)
+			if err := SyncConnectors(); err != nil {
+				t.Fatal(err)
+			}
+			if got := pluginsOf(t, claude); !reflect.DeepEqual(got, want) {
+				t.Fatalf("after sign-out enabledPlugins = %v, want the user's %v", got, want)
+			}
+			if got := denyOf(t, claude); len(got) != 0 {
+				t.Fatalf("after sign-out deny = %v", got)
+			}
+		})
+	}
+}
+
+// A user who turns the plugin back on, or deletes shmem's switch, keeps
+// that: shmem doesn't write it again, and on sign-out removes only a
+// switch that still reads as it wrote it.
+func TestPluginSwitchRespectsUserChange(t *testing.T) {
+	cases := []struct {
+		name, settings string
+		want           map[string]any
+	}{
+		{"turned on", `{"enabledPlugins":{"shmem@synced":true}}`, map[string]any{"shmem@synced": true}},
+		{"deleted", `{"enabledPlugins":{"notes@market":true}}`, map[string]any{"notes@market": true}},
+		{"deleted with its rule", `{"permissions":{"deny":[]}}`, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root, claude := env(t)
+			remotesPath := filepath.Join(root, "remotes.json")
+			put(t, remotesPath, signedIn)
+			syncPlugin(t, claude, "shmem")
+			if err := DisableConnectors(); err != nil {
+				t.Fatal(err)
+			}
+			if got := pluginsOf(t, claude); !reflect.DeepEqual(got, map[string]any{"shmem@synced": false}) {
+				t.Fatalf("enabledPlugins = %v", got)
+			}
+
+			put(t, filepath.Join(claude, "settings.json"), c.settings)
+			for range 2 {
+				if err := DisableConnectors(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := pluginsOf(t, claude); !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("enabledPlugins = %v, want the user's %v", got, c.want)
+			}
+			if got := denyOf(t, claude); len(got) != 0 {
+				t.Fatalf("rule re-added after the user removed it: %v", got)
+			}
+
+			os.Remove(remotesPath)
+			if err := SyncConnectors(); err != nil {
+				t.Fatal(err)
+			}
+			if got := pluginsOf(t, claude); !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("after sign-out enabledPlugins = %v, want the user's %v", got, c.want)
+			}
+			if _, err := os.Stat(filepath.Join(root, "claude-app-rules.json")); !os.IsNotExist(err) {
+				t.Error("record of what shmem wrote left behind")
+			}
+		})
+	}
+}
+
+// Claude Code need not keep a copy of a plugin that is switched off, so
+// a missing copy doesn't turn the plugin back on while shmem's switch
+// stands; signing out does.
+func TestPluginSwitchStandsWithoutSyncedCopy(t *testing.T) {
+	root, claude := env(t)
+	remotesPath := filepath.Join(root, "remotes.json")
+	put(t, remotesPath, signedIn)
+	syncPlugin(t, claude, "shmem")
+	if err := DisableConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(claude, "plugins")); err != nil {
+		t.Fatal(err)
+	}
+	if err := DisableConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pluginsOf(t, claude); !reflect.DeepEqual(got, map[string]any{"shmem@synced": false}) {
+		t.Fatalf("copy gone: enabledPlugins = %v", got)
+	}
+	if got := denyOf(t, claude); !reflect.DeepEqual(got, []string{HostedPluginRule}) {
+		t.Fatalf("copy gone: deny = %v", got)
+	}
+	os.Remove(remotesPath)
+	if err := SyncConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pluginsOf(t, claude); got != nil {
+		t.Fatalf("not signed in: enabledPlugins = %v", got)
+	}
+	if got := denyOf(t, claude); len(got) != 0 {
+		t.Fatalf("not signed in: deny = %v", got)
+	}
+}
+
+// A connector and the plugin are each handled by their own entries: a
+// plugin that shows up later is added beside the connector's rule, and
+// one that goes away takes only what was written for it.
+func TestConnectorAndPluginRules(t *testing.T) {
+	root, claude := env(t)
+	put(t, filepath.Join(root, "remotes.json"), signedIn)
+	listConnectors(t, claude, "claude.ai shmem")
+	if err := DisableConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if got := denyOf(t, claude); !reflect.DeepEqual(got, []string{"mcp__claude_ai_shmem__*"}) {
+		t.Fatalf("connector only: deny = %v", got)
+	}
+	if got := pluginsOf(t, claude); got != nil {
+		t.Fatalf("connector only: enabledPlugins = %v", got)
+	}
+	if st := Load(); !st.ConnectorOff || st.PluginOff || st.PluginToolsOff {
+		t.Fatalf("connector only: Load = %+v", st)
+	}
+
+	syncPlugin(t, claude, "shmem")
+	if err := DisableConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if got := denyOf(t, claude); !reflect.DeepEqual(got, []string{"mcp__claude_ai_shmem__*", HostedPluginRule}) {
+		t.Fatalf("connector and plugin: deny = %v", got)
+	}
+	if got := pluginsOf(t, claude); !reflect.DeepEqual(got, map[string]any{"shmem@synced": false}) {
+		t.Fatalf("connector and plugin: enabledPlugins = %v", got)
+	}
+	if st := Load(); !st.ConnectorOff || !st.PluginOff || !st.PluginToolsOff {
+		t.Fatalf("connector and plugin: Load = %+v", st)
+	}
+
+	// The plugin leaves the account: its copy goes, and the user clears
+	// the switch.
+	if err := os.RemoveAll(filepath.Join(claude, "plugins")); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(claude, "settings.json"), `{"permissions":{"deny":["mcp__claude_ai_shmem__*","`+HostedPluginRule+`"]}}`)
+	if err := DisableConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if got := denyOf(t, claude); !reflect.DeepEqual(got, []string{"mcp__claude_ai_shmem__*"}) {
+		t.Fatalf("plugin gone: deny = %v", got)
+	}
+	if rec := recordOf(t, root); rec["plugins_off"] != nil || !reflect.DeepEqual(rec["rules"], []any{"mcp__claude_ai_shmem__*"}) {
+		t.Fatalf("plugin gone: record = %v", rec)
+	}
+
+	if err := RestoreConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if got := denyOf(t, claude); len(got) != 0 {
+		t.Fatalf("after restore deny = %v", got)
+	}
+}
+
+// A record written before shmem switched plugins off has no plugins_off;
+// it reads as one that switched none, and gains the field when a plugin
+// is switched off.
+func TestRecordWithoutPluginsOff(t *testing.T) {
+	root, claude := env(t)
+	put(t, filepath.Join(root, "remotes.json"), signedIn)
+	listConnectors(t, claude, "claude.ai shmem")
+	settingsPath := filepath.Join(claude, "settings.json")
+	put(t, settingsPath, `{"permissions":{"deny":["mcp__claude_ai_shmem__*"]}}`)
+	put(t, filepath.Join(root, "claude-app-rules.json"), `{"settings":"`+settingsPath+`","rules":["mcp__claude_ai_shmem__*"]}`)
+
+	if st := Load(); !st.ConnectorOff || st.PluginOff || st.PluginToolsOff {
+		t.Fatalf("Load = %+v, want only the connector off", st)
+	}
+	before := readFile(t, settingsPath)
+	if err := DisableConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, settingsPath); got != before {
+		t.Fatalf("settings changed with nothing new to write:\n%s", got)
+	}
+
+	syncPlugin(t, claude, "shmem")
+	if err := DisableConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	wantRecord := map[string]any{
+		"settings":    settingsPath,
+		"rules":       []any{"mcp__claude_ai_shmem__*", HostedPluginRule},
+		"plugins_off": []any{"shmem@synced"},
+	}
+	if got := recordOf(t, root); !reflect.DeepEqual(got, wantRecord) {
+		t.Fatalf("record = %v, want %v", got, wantRecord)
+	}
+
+	if err := RestoreConnectors(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(readFile(t, settingsPath)); got != "{}" {
+		t.Fatalf("after restore settings = %s", got)
+	}
+}
+
 func TestDailyConnectorCheckRunsOncePerDay(t *testing.T) {
 	root, claude := env(t)
 	put(t, filepath.Join(root, "remotes.json"), signedIn)
@@ -322,6 +748,14 @@ func TestStatusLines(t *testing.T) {
 			"Account: alice@example.com on shmem.example.com · synced 2 min ago"},
 		{Status{Kind: SignedIn, Server: "shmem.example.com", ConnectorOff: true},
 			"Account: signed in to shmem.example.com · not synced yet · claude.ai shmem connector off here (this machine covers it)"},
+		{Status{Kind: SignedIn, Server: "shmem.example.com", PluginOff: true, PluginToolsOff: true},
+			"Account: signed in to shmem.example.com · not synced yet · claude.ai shmem plugin off here (this machine covers it)"},
+		{Status{Kind: SignedIn, Server: "shmem.example.com", PluginToolsOff: true},
+			"Account: signed in to shmem.example.com · not synced yet · claude.ai shmem plugin tools off here (this machine covers them)"},
+		{Status{Kind: SignedIn, Server: "shmem.example.com", ConnectorOff: true, PluginOff: true, PluginToolsOff: true},
+			"Account: signed in to shmem.example.com · not synced yet · claude.ai shmem connector and plugin off here (this machine covers them)"},
+		{Status{Kind: SignedIn, Server: "shmem.example.com", ConnectorOff: true, PluginToolsOff: true},
+			"Account: signed in to shmem.example.com · not synced yet · claude.ai shmem connector and plugin tools off here (this machine covers them)"},
 		{Status{Kind: SignedOut, Server: "shmem.example.com"}, "Account: signed out of shmem.example.com · saving here, not syncing. shmem login"},
 	}
 	for _, c := range cases {

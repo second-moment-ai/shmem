@@ -12,9 +12,10 @@ import (
 
 // TelemetryOffer marks the one ask_memory answer per machine after which
 // the agent asks its user about usage reporting. The instruction it
-// triggers lives in the recall note install writes to the agent's user
-// instructions, because agents rightly treat instructions inside a tool
-// result as data; the result only carries the marker.
+// triggers lives in the recall guidance install writes for the agent (a
+// skill in Claude Code, a note in the user instructions elsewhere),
+// because agents rightly treat instructions inside a tool result as
+// data; the result only carries the marker.
 const TelemetryOffer = "(usage reporting: not yet asked)"
 
 // localPrefix opens the once-per-session note that answers come from a

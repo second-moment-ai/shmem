@@ -26,7 +26,7 @@ The default one-liner detects your OS and architecture, installs `shmem` and `sh
 Welcome to shmem, long-term memory for you and your agents.
 
   ✓ memory created at ~/.shmem
-  ✓ Claude Code found: installed capture hooks, memory tools (MCP) and a recall note in CLAUDE.md
+  ✓ Claude Code found: installed capture hooks, memory tools (MCP) and the shmem skill
   ✓ Codex found: installed capture hooks, memory tools (MCP) and a recall note in AGENTS.md
     From now on, their sessions are saved to memory automatically.
   · importing past sessions
@@ -176,7 +176,7 @@ If you're not using Claude Code, or prefer to configure by hand:
 
 1. `~/.shmem/.env` — API key for your LLM provider
 2. Hooks or MCP config, depending on your client — call `shmem hook user-message` / `shmem hook response` from `UserPromptSubmit` / `Stop` events, or register `shmem-mcp` as an MCP server
-3. `CLAUDE.md` (or equivalent) — instructions teaching your agent when to use `ask_memory` and `recall_memory`
+3. Instructions teaching your agent when to use `ask_memory` and `recall_memory` — a skill in Claude Code, a section of `AGENTS.md` or your agent's equivalent elsewhere
 
 See the [Reference](../reference/) page for the full CLI, MCP tool, environment variable, and transport details.
 

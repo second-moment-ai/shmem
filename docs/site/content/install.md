@@ -38,7 +38,7 @@ The pitch is *cross-agent context* — what the user discussed with Claude Code 
 Each step is idempotent; re-running picks up a newly installed agent or a newly added key.
 
 1. **Creates the memory store** at `~/.shmem` (or `$SHMEM_ROOT`), records the user's author stamp, and writes default credential filters.
-2. **Wires every agent it detects** — see [Per-agent wiring](#per-agent-wiring). New agent sessions capture automatically; running sessions pick it up when restarted.
+2. **Wires every agent it detects** with capture hooks, the memory tools, and guidance on when to read memory: a skill in Claude Code, a section of the agent's instructions file elsewhere. See [Per-agent wiring](#per-agent-wiring). New agent sessions capture automatically; running sessions pick it up when restarted.
 3. **Imports past agent sessions** from Claude Code, Codex, Cursor, Cline, and OpenCode, with a progress line per source. Imports are local parse-and-insert: no network, no LLM calls. A ChatGPT export or GitHub history it finds is only pointed at (`shmem import --from chatgpt` / `--from github`), since importing those is the user's choice.
 4. **Finds an LLM for answering questions**, in this order:
    1. an existing `SHMEM_QA_PROVIDER` setting
@@ -73,7 +73,13 @@ Run the one-liner anyway, or just `shmem install` — it re-wires idempotently a
 
 ### Claude Code
 
-Merges `UserPromptSubmit` / `PostToolUse` / `Stop` hooks into `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`), each tagged `--caller-agent claude-code`, registers the `shmem-mcp` server at user scope (through `claude mcp add-json --scope user` when `claude` is on `PATH`, otherwise in `~/.claude.json`), and adds a short memory section to the user-level `CLAUDE.md` so Claude reaches for `ask_memory` / `recall_memory`. A `shmem` server entry that doesn't run `shmem-mcp` (a hosted URL, say) is left as it is.
+Merges `UserPromptSubmit` / `PostToolUse` / `Stop` hooks into `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`), each tagged `--caller-agent claude-code`, registers the `shmem-mcp` server at user scope (through `claude mcp add-json --scope user` when `claude` is on `PATH`, otherwise in `~/.claude.json`), and installs the shmem skill so Claude reaches for `ask_memory` / `recall_memory`. A `shmem` server entry that doesn't run `shmem-mcp` (a hosted URL, say) is left as it is.
+
+**The skill.** Install writes one file to Claude Code's skills directory, `~/.claude/skills/shmem/SKILL.md` (under `$CLAUDE_CONFIG_DIR` when that is set), which Claude Code loads as the user skill `shmem`. The skill says when to read memory before answering, when to save (only when asked, since the hooks already save the conversation), and how sharing works. Only its description is in every session; Claude reads the rest when it uses the skill.
+
+The file's frontmatter carries a `metadata` block with `installed-by: shmem install`, which is how install knows the file is its own. It rewrites the file when its content has changed, so put your own instructions elsewhere. If `~/.claude/skills/shmem` already holds a `SKILL.md` without that block, or a plugin, install leaves it untouched, says so, and keeps a `## Memory (shmem)` section current in the user-level `CLAUDE.md` instead.
+
+With the skill in place, install removes a `## Memory (shmem)` section from the user-level `CLAUDE.md` when there is one, from that heading to the next `## ` heading or the end of the file, and leaves the rest of the file as it is.
 
 **Auto mode and the allow rule.** In Claude Code's auto permission mode, a safety classifier reviews every tool call that no `permissions.allow` rule covers. It judges calls one at a time, so it can refuse one memory save among several alike, even one the user asked for. Install asks once, on a terminal, whether to allow shmem's memory tools. A yes adds `permissions.allow` rules to `~/.claude/settings.json` for reading and adding memory (`mcp__shmem__ask_memory`, `recall_memory`, `add_memory` and the other read tools, and `Bash(shmem ask:*)`, `Bash(shmem query:*)`, `Bash(shmem add:*)` for the shell fallback). Deleting memory and the sharing, group and project tools stay under review, since they remove facts or publish them to other people. shmem records the rules it wrote: `shmem install --allow-memory-tools=no` removes those and no others, and a rule you remove yourself stays removed.
 

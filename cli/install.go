@@ -43,7 +43,8 @@ func newInstallCmd() *cobra.Command {
 
   - creates the memory store (~/.shmem, or $SHMEM_ROOT)
   - wires every agent it detects — Claude Code, Codex CLI, Antigravity,
-    OpenCode — with capture hooks and a short note on recalling memory;
+    OpenCode — with capture hooks and a short guide to recalling memory
+    (a skill in Claude Code, a note in the others' instructions file);
     for Muse, which has no hooks, it writes shmem's connector and prints
     a setup block for the Muse agent to create its capture job
   - imports those agents' past sessions (Claude Code, Codex, Cursor,
@@ -75,7 +76,8 @@ one, it prints the setting to add instead. It is off unless you ask, and
 later installs keep whichever you chose. shmem statusline off removes it.
 
 On a signed-in machine it turns Claude Code's claude.ai shmem connector
-off, since local shmem covers the same account. Claude Code's config directory honors CLAUDE_CONFIG_DIR,
+off, and the Claude app's shmem plugin, since local shmem covers the
+same account. Claude Code's config directory honors CLAUDE_CONFIG_DIR,
 Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
 
   shmem install                       # everything detected

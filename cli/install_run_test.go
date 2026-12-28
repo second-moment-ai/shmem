@@ -97,6 +97,37 @@ func runInstallCaptured(t *testing.T, opts installOpts) string {
 	return out
 }
 
+// A skills/shmem the user wrote stays theirs: install says so, and says
+// it wrote the recall note in the skill's place.
+func TestInstall_ReportsASkillItLeftAlone(t *testing.T) {
+	_, claudeDir, _ := installSandbox(t)
+	own := filepath.Join(claudeDir, "skills", "shmem", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(own), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(own, []byte("---\nname: shmem\ndescription: My own notes on shmem.\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out := runInstallCaptured(t, installOpts{noImport: true})
+
+	for _, want := range []string{
+		"Claude Code found: installed capture hooks, memory tools (MCP) and a recall note in CLAUDE.md",
+		"skills/shmem holds a skill that isn't shmem's, so it was left as it is.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("install output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "the shmem skill") {
+		t.Errorf("install claims a skill it didn't write:\n%s", out)
+	}
+	note, _ := os.ReadFile(filepath.Join(claudeDir, "CLAUDE.md"))
+	if !strings.Contains(string(note), "## Memory (shmem)") {
+		t.Errorf("recall note not written beside the user's skill:\n%s", note)
+	}
+}
+
 func TestInstall_WiresClaudeConfigDirAndExplainsMissingLLM(t *testing.T) {
 	root, claudeDir, _ := installSandbox(t)
 
@@ -124,8 +155,14 @@ func TestInstall_WiresClaudeConfigDirAndExplainsMissingLLM(t *testing.T) {
 	if err != nil || !strings.Contains(string(settings), "shmem hook user-message") {
 		t.Errorf("hooks not written to $CLAUDE_CONFIG_DIR/settings.json: %v\n%s", err, settings)
 	}
-	if _, err := os.Stat(filepath.Join(claudeDir, "CLAUDE.md")); err != nil {
-		t.Errorf("recall note not written to $CLAUDE_CONFIG_DIR: %v", err)
+	if !strings.Contains(out, "memory tools (MCP) and the shmem skill") {
+		t.Errorf("the ✓ line should name the skill:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(claudeDir, "skills", "shmem", "SKILL.md")); err != nil {
+		t.Errorf("skill not written to $CLAUDE_CONFIG_DIR: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(claudeDir, "CLAUDE.md")); err == nil {
+		t.Error("install wrote a recall note to CLAUDE.md beside the skill")
 	}
 	if _, err := os.Stat(filepath.Join(os.Getenv("HOME"), ".claude")); err == nil {
 		t.Error("install wrote to ~/.claude despite CLAUDE_CONFIG_DIR")

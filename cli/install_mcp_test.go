@@ -56,9 +56,9 @@ func TestInstall_RegistersClaudeCodeMCPAtUserScope(t *testing.T) {
 	if root["numStartups"] != float64(3) || root["mcpServers"].(map[string]any)["other"] == nil {
 		t.Errorf("other keys and servers must survive: %v", root)
 	}
-	note, _ := os.ReadFile(filepath.Join(claudeDir, "CLAUDE.md"))
-	if !strings.Contains(string(note), "ask_memory") {
-		t.Errorf("recall note should point at the MCP tools:\n%s", note)
+	skill, _ := os.ReadFile(filepath.Join(claudeDir, "skills", "shmem", "SKILL.md"))
+	if !strings.Contains(string(skill), "ask_memory") {
+		t.Errorf("the skill should point at the MCP tools:\n%s", skill)
 	}
 }
 

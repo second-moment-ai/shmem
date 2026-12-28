@@ -61,18 +61,19 @@ var (
 	connectorsDaily    = account.DailyConnectorCheck
 )
 
-// claudeAppSignedIn turns off Claude Code's claude.ai shmem connector
-// now that this machine is signed in: local shmem covers the same
-// account. Silent, and best-effort: the capture hook retries daily.
+// claudeAppSignedIn turns off Claude Code's claude.ai shmem connector,
+// and the Claude app's shmem plugin, now that this machine is signed
+// in: local shmem covers the same account. Silent, and best-effort: the
+// capture hook retries daily.
 func claudeAppSignedIn() {
 	_ = connectorsOnLogin()
 }
 
-// claudeAppSignedOut turns the connector back on, since it is now the
-// only way to the account.
+// claudeAppSignedOut turns the connector and the plugin back on, since
+// they are now the only way to the account.
 func claudeAppSignedOut() {
 	if err := connectorsOnLogout(); err != nil {
-		fmt.Fprintf(os.Stderr, "note: couldn't turn the claude.ai shmem connector back on in Claude Code: %v\n", err)
+		fmt.Fprintf(os.Stderr, "note: couldn't turn the claude.ai shmem tools back on in Claude Code: %v\n", err)
 	}
 }
 

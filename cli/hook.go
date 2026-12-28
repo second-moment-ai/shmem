@@ -123,9 +123,9 @@ func newHookUserMessageCmd() *cobra.Command {
 			// nothing to save once system blocks are stripped.
 			deliverHookContext(payload.Cwd, resolveCallerAgent(cmd))
 
-			// Keep a claude.ai shmem connector's rules current for one
-			// listed since login: off while signed in. Once a day; a
-			// stat otherwise.
+			// Keep a claude.ai shmem connector or plugin that arrived
+			// since login off while signed in. Once a day; a stat
+			// otherwise.
 			connectorsDaily()
 
 			// No length floor: a short prompt ("no", "ship it", "use B")

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/second-moment-ai/shmem/internal/agentnote"
 )
@@ -198,5 +199,278 @@ func TestAppendAgentDocSnippet_ErrorMessageUsesFileLabel(t *testing.T) {
 func TestRecallNoteNamesTheUsageReportingMarker(t *testing.T) {
 	if !strings.Contains(claudeMDSnippet, agentnote.TelemetryOffer) || !strings.Contains(claudeMDSnippet, "set_telemetry") {
 		t.Error("recall note should name the ask_memory marker and set_telemetry")
+	}
+	if !strings.Contains(claudeSkillDoc, agentnote.TelemetryOffer) || !strings.Contains(claudeSkillDoc, "set_telemetry") {
+		t.Error("the skill should name the ask_memory marker and set_telemetry")
+	}
+}
+
+// Claude Code gets the recall guidance as a user skill, one SKILL.md
+// under skills/shmem in its config directory. These tests pin down what
+// install writes there and what it does to the note it used to write.
+
+func skillPath(claudeDir string) string {
+	return filepath.Join(claudeSkillDir(claudeDir), "SKILL.md")
+}
+
+// skillFiles lists every file under skills/ in a Claude config dir,
+// relative to it.
+func skillFiles(t *testing.T, claudeDir string) []string {
+	t.Helper()
+	var files []string
+	root := filepath.Join(claudeDir, "skills")
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(root, p)
+			files = append(files, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	return files
+}
+
+func TestInstallClaudeSkill_WritesOneFile(t *testing.T) {
+	claudeDir := t.TempDir()
+	installed, err := installClaudeSkill(claudeDir)
+	if err != nil || !installed {
+		t.Fatalf("installClaudeSkill = %v, %v", installed, err)
+	}
+	skill, err := os.ReadFile(skillPath(claudeDir))
+	if err != nil || string(skill) != claudeSkillDoc {
+		t.Errorf("SKILL.md is not the embedded skill: %v", err)
+	}
+	if fi, err := os.Stat(skillPath(claudeDir)); err != nil || fi.Mode().Perm() != 0o644 {
+		t.Errorf("SKILL.md: mode %v, err %v; want 0644", fi.Mode().Perm(), err)
+	}
+	// A user skill, not a plugin: nothing but the one file.
+	if got := skillFiles(t, claudeDir); len(got) != 1 || got[0] != "shmem/SKILL.md" {
+		t.Errorf("files under skills/ = %v, want only shmem/SKILL.md", got)
+	}
+}
+
+// The embedded skill is named shmem and carries the marker install
+// recognizes its own file by, with a version to bump beside the text.
+func TestEmbeddedSkillCarriesTheMarker(t *testing.T) {
+	if !strings.HasPrefix(claudeSkillDoc, "---\nname: shmem\n") {
+		t.Errorf("the skill's frontmatter should open by naming it shmem:\n%.80s", claudeSkillDoc)
+	}
+	installedBy, version := skillMarker(claudeSkillDoc)
+	if installedBy != claudeSkillInstalledBy {
+		t.Errorf("installed-by = %q, want %q: install would treat its own skill as the user's", installedBy, claudeSkillInstalledBy)
+	}
+	if version == "" {
+		t.Error("the skill's metadata should carry a version")
+	}
+}
+
+// The marker is read from the metadata block alone, whatever the rest of
+// the frontmatter says and however it is written.
+func TestSkillMarker(t *testing.T) {
+	cases := []struct {
+		name, doc         string
+		installedBy, vers string
+	}{
+		{"ours", "---\nname: shmem\ndescription: Anything: even a colon, or \"quotes\".\nmetadata:\n  installed-by: shmem install\n  version: \"3\"\n---\n\nBody.\n", "shmem install", "3"},
+		{"metadata first, unquoted, tabs, CRLF", "---\r\nmetadata:\r\n\tversion: 2\r\n\tinstalled-by: 'shmem install'\r\nname: shmem\r\n---\r\n", "shmem install", "2"},
+		{"no metadata", "---\nname: shmem\ndescription: Mine.\n---\n", "", ""},
+		{"someone else's metadata", "---\nname: shmem\nmetadata:\n  author: alice\n---\n", "", ""},
+		{"the words in a description", "---\nname: shmem\ndescription: >\n  installed-by: shmem install\n---\n", "", ""},
+		{"the words in the body", "---\nname: shmem\n---\n\nmetadata:\n  installed-by: shmem install\n", "", ""},
+		{"a block that ended", "---\nmetadata:\n  version: \"1\"\nname: shmem\n  installed-by: shmem install\n---\n", "", "1"},
+		{"no frontmatter", "metadata:\n  installed-by: shmem install\n", "", ""},
+		{"empty", "", "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			installedBy, version := skillMarker(c.doc)
+			if installedBy != c.installedBy || version != c.vers {
+				t.Errorf("skillMarker = %q, %q; want %q, %q", installedBy, version, c.installedBy, c.vers)
+			}
+		})
+	}
+}
+
+// A second install finds the file current and doesn't rewrite it, and
+// no temp file is left beside it.
+func TestInstallClaudeSkill_Idempotent(t *testing.T) {
+	claudeDir := t.TempDir()
+	if _, err := installClaudeSkill(claudeDir); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(skillPath(claudeDir), old, old); err != nil {
+		t.Fatal(err)
+	}
+	installed, err := installClaudeSkill(claudeDir)
+	if err != nil || !installed {
+		t.Fatalf("second install = %v, %v", installed, err)
+	}
+	if fi, err := os.Stat(skillPath(claudeDir)); err != nil || !fi.ModTime().Equal(old) {
+		t.Error("SKILL.md was rewritten by an install that changed nothing")
+	}
+	if got := skillFiles(t, claudeDir); len(got) != 1 {
+		t.Errorf("files under skills/ = %v, want one", got)
+	}
+}
+
+// An earlier release's skill, marked as shmem's, is brought up to the
+// current text, whatever its description and version said.
+func TestInstallClaudeSkill_Upgrades(t *testing.T) {
+	claudeDir := t.TempDir()
+	seedFile(t, skillPath(claudeDir), "---\nname: shmem\ndescription: An earlier skill.\nmetadata:\n  installed-by: shmem install\n  version: \"0\"\n---\n\nOld text.\n")
+
+	installed, err := installClaudeSkill(claudeDir)
+	if err != nil || !installed {
+		t.Fatalf("installClaudeSkill = %v, %v", installed, err)
+	}
+	if skill, _ := os.ReadFile(skillPath(claudeDir)); string(skill) != claudeSkillDoc {
+		t.Errorf("SKILL.md was not brought up to date:\n%.120s", skill)
+	}
+}
+
+// A skills/shmem directory with no skill in it is free to use, and what
+// else it holds stays.
+func TestInstallClaudeSkill_UsesAnEmptyDirectory(t *testing.T) {
+	claudeDir := t.TempDir()
+	other := filepath.Join(claudeSkillDir(claudeDir), "notes.txt")
+	seedFile(t, other, "kept")
+	if installed, err := installClaudeSkill(claudeDir); err != nil || !installed {
+		t.Fatalf("installClaudeSkill = %v, %v", installed, err)
+	}
+	if got, _ := os.ReadFile(other); string(got) != "kept" {
+		t.Errorf("a file beside the skill was changed: %q", got)
+	}
+}
+
+// A skills/shmem that shmem didn't write is the user's: install leaves
+// every file in it as it was and adds none.
+func TestInstallClaudeSkill_LeavesAForeignSkillAlone(t *testing.T) {
+	cases := []struct {
+		name, file, content string
+	}{
+		{"a skill with no marker", "SKILL.md", "---\nname: shmem\ndescription: My own notes on shmem.\n---\n"},
+		{"a skill marked by someone else", "SKILL.md", "---\nname: shmem\nmetadata:\n  installed-by: alice\n---\n"},
+		{"a skill with no frontmatter", "SKILL.md", "Notes on shmem.\n"},
+		{"a plugin", ".claude-plugin/plugin.json", `{"name": "shmem", "version": "2.0.0"}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			claudeDir := t.TempDir()
+			path := filepath.Join(claudeSkillDir(claudeDir), filepath.FromSlash(c.file))
+			seedFile(t, path, c.content)
+
+			installed, err := installClaudeSkill(claudeDir)
+			if err != nil || installed {
+				t.Fatalf("installClaudeSkill = %v, %v; want it left alone", installed, err)
+			}
+			if got, _ := os.ReadFile(path); string(got) != c.content {
+				t.Errorf("%s was changed:\n%s", c.file, got)
+			}
+			if got := skillFiles(t, claudeDir); len(got) != 1 {
+				t.Errorf("install added files to a skill that isn't shmem's: %v", got)
+			}
+		})
+	}
+	t.Run("a file in the way", func(t *testing.T) {
+		claudeDir := t.TempDir()
+		seedFile(t, claudeSkillDir(claudeDir), "not a directory")
+		if installed, err := installClaudeSkill(claudeDir); err != nil || installed {
+			t.Fatalf("installClaudeSkill = %v, %v; want it left alone", installed, err)
+		}
+	})
+}
+
+func seedFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// With the skill in place, the note earlier installs wrote to CLAUDE.md
+// comes out, and everything around it stays as it was.
+func TestWireClaudeCode_RemovesTheRecallNote(t *testing.T) {
+	const before = "# My notes\n\nAlways run the linter.\n"
+	const after = "## Style\n\nTabs, not spaces.\n"
+	cases := []struct {
+		name, seed, want string
+	}{
+		{"current note at the end", before + "\n" + claudeMDSnippet, before},
+		{"legacy note at the end", before + "\n" + legacyCLISnippet, before},
+		{"current note in the middle", before + "\n" + claudeMDSnippet + "\n" + after, before + "\n" + after},
+		{"legacy note in the middle", before + "\n" + legacyCLISnippet + "\n" + after, before + "\n" + after},
+		{"note at the top", legacyCLISnippet + "\n" + after, after},
+		{"only the note", claudeMDSnippet, ""},
+		{"no note", before + "\n" + after, before + "\n" + after},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, claudeDir, _ := installSandbox(t)
+			notePath := filepath.Join(claudeDir, "CLAUDE.md")
+			seedFile(t, notePath, c.seed)
+
+			if err := wireClaudeCode("shmem", "shmem-mcp"); err != nil {
+				t.Fatalf("wireClaudeCode: %v", err)
+			}
+			got, err := os.ReadFile(notePath)
+			if err != nil {
+				t.Fatalf("CLAUDE.md should still exist: %v", err)
+			}
+			if string(got) != c.want {
+				t.Errorf("CLAUDE.md after install:\n%q\nwant:\n%q", got, c.want)
+			}
+			if !fileExistsAt(skillPath(claudeDir)) {
+				t.Error("the skill was not installed")
+			}
+		})
+	}
+}
+
+// Install neither creates a CLAUDE.md nor leaves one behind for a
+// machine that never had it.
+func TestWireClaudeCode_WritesNoCLAUDEmd(t *testing.T) {
+	_, claudeDir, _ := installSandbox(t)
+	if err := wireClaudeCode("shmem", "shmem-mcp"); err != nil {
+		t.Fatalf("wireClaudeCode: %v", err)
+	}
+	if fileExistsAt(filepath.Join(claudeDir, "CLAUDE.md")) {
+		t.Error("install created a CLAUDE.md")
+	}
+}
+
+// Where skills/shmem is the user's own, the skill stays out and the
+// note is what carries the recall guidance, kept current as before.
+func TestWireClaudeCode_KeepsTheRecallNoteBesideAForeignSkill(t *testing.T) {
+	_, claudeDir, _ := installSandbox(t)
+	own := filepath.Join(claudeSkillDir(claudeDir), "SKILL.md")
+	const ownSkill = "---\nname: shmem\ndescription: My own notes on shmem.\n---\n"
+	seedFile(t, own, ownSkill)
+	notePath := filepath.Join(claudeDir, "CLAUDE.md")
+	seedFile(t, notePath, "# My notes\n\n"+legacyCLISnippet)
+
+	if err := wireClaudeCode("shmem", "shmem-mcp"); err != nil {
+		t.Fatalf("wireClaudeCode: %v", err)
+	}
+	if got, _ := os.ReadFile(own); string(got) != ownSkill {
+		t.Errorf("the user's skill was changed:\n%s", got)
+	}
+	note, _ := os.ReadFile(notePath)
+	got := string(note)
+	if !strings.HasPrefix(got, "# My notes\n") || strings.Count(got, "## Memory (shmem)") != 1 ||
+		!strings.Contains(got, "shmem-memory-snippet: v9-mcp") || strings.Contains(got, "v4-cli") {
+		t.Errorf("the recall note should be kept and current:\n%s", got)
+	}
+}
+
+func TestRemoveAgentDocSnippet_MissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "CLAUDE.md")
+	if err := removeAgentDocSnippet(path); err != nil {
+		t.Fatalf("removeAgentDocSnippet: %v", err)
+	}
+	if fileExistsAt(path) {
+		t.Error("a missing file was created")
 	}
 }

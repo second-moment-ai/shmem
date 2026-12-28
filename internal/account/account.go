@@ -2,8 +2,9 @@
 // from local state only: signed in (as whom, on which server, synced
 // when), signed out, or not signed in, and whether the person already
 // has an account through the Claude app. It also keeps Claude Code's
-// claude.ai shmem connector off while this machine is signed in
-// (claudeapp.go). Nothing here touches the network.
+// claude.ai shmem connector, and the Claude app's shmem plugin, off
+// while this machine is signed in (claudeapp.go). Nothing here touches
+// the network.
 package account
 
 import (
@@ -58,6 +59,13 @@ type Status struct {
 	// ConnectorOff reports that shmem turned that connector off in
 	// Claude Code because this machine covers it.
 	ConnectorOff bool
+	// PluginOff reports that shmem switched the Claude app's shmem
+	// plugin off in Claude Code, for the same reason.
+	PluginOff bool
+	// PluginToolsOff reports that shmem denied that plugin's tools in
+	// Claude Code. Alone, the plugin still loads: its switch is the
+	// user's own.
+	PluginToolsOff bool
 }
 
 // Load reads this machine's account standing.
@@ -76,7 +84,17 @@ func Load() Status {
 		st.Account = state.Account
 		st.PulledAt = state.PulledAt
 	}
-	st.ConnectorOff = st.Kind == SignedIn && len(loadAppState().Rules) > 0
+	if st.Kind == SignedIn {
+		added := loadAppState()
+		for _, rule := range added.Rules {
+			if rule == HostedPluginRule {
+				st.PluginToolsOff = true
+			} else {
+				st.ConnectorOff = true
+			}
+		}
+		st.PluginOff = len(added.PluginsOff) > 0
+	}
 	return st
 }
 
@@ -94,8 +112,22 @@ func (s Status) Lines(now time.Time) []string {
 			synced = "synced " + Ago(now.Sub(s.PulledAt))
 		}
 		lines := []string{head, synced}
-		if s.ConnectorOff {
+		plugin := ""
+		switch {
+		case s.PluginOff:
+			plugin = "plugin"
+		case s.PluginToolsOff:
+			plugin = "plugin tools"
+		}
+		switch {
+		case s.ConnectorOff && plugin != "":
+			lines = append(lines, "claude.ai shmem connector and "+plugin+" off here (this machine covers them)")
+		case s.ConnectorOff:
 			lines = append(lines, "claude.ai shmem connector off here (this machine covers it)")
+		case s.PluginOff:
+			lines = append(lines, "claude.ai shmem plugin off here (this machine covers it)")
+		case s.PluginToolsOff:
+			lines = append(lines, "claude.ai shmem plugin tools off here (this machine covers them)")
 		}
 		return lines
 	case SignedOut:

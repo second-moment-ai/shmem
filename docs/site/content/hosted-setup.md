@@ -121,7 +121,7 @@ Every machine with shmem installed uses local shmem, signed in with `shmem login
 | Claude Code without shmem installed | `claude mcp add --transport http shmem https://shmem.secondmoment.ai/mcp` (OAuth) | Model-dependent |
 | ChatGPT | Developer Mode → add an MCP server with the URL | Model-dependent |
 
-On a machine where shmem is installed and signed in, a claude.ai shmem connector is turned off in Claude Code automatically, since local shmem covers the same account. See [The Claude app](../claude-app/#on-a-computer-with-shmem-installed).
+On a machine where shmem is installed and signed in, a claude.ai shmem connector, and a shmem plugin synced from the Claude app, are turned off in Claude Code automatically, since local shmem covers the same account. See [The Claude app](../claude-app/#on-a-computer-with-shmem-installed).
 
 Without hooks, capture relies on the model saving what matters. The hosted server's instructions ask it to; for a client that ignores server instructions, add something like this to its system prompt:
 

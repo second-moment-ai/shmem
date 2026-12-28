@@ -11,7 +11,7 @@ import (
 // claudeConfigDir returns Claude Code's user config directory:
 // $CLAUDE_CONFIG_DIR when set (Claude Code's own override), else
 // ~/.claude. Everything shmem reads or writes there — user-level hooks,
-// the memory note in CLAUDE.md, session transcripts to import — goes
+// the shmem skill, session transcripts to import — goes
 // through this, so a relocated Claude Code config (or a test sandbox)
 // is wired and imported consistently.
 func claudeConfigDir() string { return account.ClaudeConfigDir() }
