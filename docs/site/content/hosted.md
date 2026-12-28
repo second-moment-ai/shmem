@@ -39,7 +39,7 @@ In the Claude app, add the connector `https://shmem.secondmoment.ai/mcp` and sig
 
 Add shmem as a custom connector with the URL `https://shmem.secondmoment.ai/mcp`, and sign in when asked.
 
-There are no hooks here, so the agent records your session itself with `session_digest`, usually once in each turn that settles a decision. Cowork asks you to approve each call. Choose **Allow for this task** on the first prompt so the rest of the session records without asking again; **Allow once** brings the prompt back on every call.
+There are no hooks here, so the agent records your session itself with `session_digest`, usually once in each turn that settles a decision. If a conversation goes a while without one, shmem's next answer to the agent reminds it (see [Digest reminder](../environment/#digest-reminder)). Cowork asks you to approve each call. Choose **Allow for this task** on the first prompt so the rest of the session records without asking again; **Allow once** brings the prompt back on every call.
 
 ## What we store, and where
 
