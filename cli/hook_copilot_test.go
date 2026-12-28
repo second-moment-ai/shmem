@@ -223,7 +223,7 @@ func TestHookCopilot_ToolCalls(t *testing.T) {
 // A memory read's answer can quote what others shared, so the capture must
 // carry the read label, which keeps it from being shared.
 func TestHookCopilot_LabelsMemoryReads(t *testing.T) {
-	for _, tool := range []string{"shmem-ask_memory", "shmem-recall_memory", "lab-server-ask_memory"} {
+	for _, tool := range []string{"shmem-ask_memory", "shmem-recall_memory", "shmem-team-ask_memory", "team-server-recall_memory"} {
 		t.Run(tool, func(t *testing.T) {
 			store := copilotHookSandbox(t)
 			facts := runCopilotHook(t, store, `{"hook_event_name":"PostToolUse","session_id":"s1","cwd":"/w","tool_use_id":"c1","tool_name":"`+tool+`","tool_input":{"question":"which cache?","query":"which cache?"},"tool_result":{"result_type":"success","text_result_for_llm":"Postgres, says a teammate."}}`)
@@ -270,6 +270,7 @@ func TestHookCopilot_DeliversShareUpdatesWhereTheAgentSeesThem(t *testing.T) {
 			for _, quiet := range []string{
 				`{"hook_event_name":"UserPromptSubmit","session_id":"s1","cwd":"/w","prompt":"go on"}`,
 				`{"session_id":"sub","agent_id":"sub",` + tool + `}`,
+				`{"hook_event_name":"SessionStart","session_id":"sub","agent_id":"sub","cwd":"/w"}`,
 			} {
 				if out := run(quiet); out != "" {
 					t.Errorf("%s printed %q", quiet, out)
@@ -295,6 +296,7 @@ func TestCopilotToolName(t *testing.T) {
 		"shmem-add_memory":           "mcp__shmem__add_memory",
 		"shmem-ask_memory":           "mcp__shmem__ask_memory",
 		"my-shmem-recall_memory":     "mcp__my-shmem__recall_memory",
+		"shmem-team-ask_memory":      "mcp__shmem-team__ask_memory",
 		"github-mcp-server-get_file": "github-mcp-server-get_file",
 	} {
 		if got := copilotToolName(in); got != want {
@@ -391,6 +393,7 @@ func TestCopilotPresent(t *testing.T) {
 			bin := t.TempDir()
 			t.Setenv("PATH", bin+":/usr/bin:/bin")
 			t.Setenv("COPILOT_HOME", filepath.Join(t.TempDir(), "copilot"))
+			t.Setenv("SHMEM_ROOT", t.TempDir())
 			if c.dir {
 				if err := os.MkdirAll(copilotConfigDir(), 0o700); err != nil {
 					t.Fatal(err)
@@ -405,5 +408,58 @@ func TestCopilotPresent(t *testing.T) {
 				t.Errorf("copilotPresent() = %v, want %v", got, c.want)
 			}
 		})
+	}
+}
+
+// Every shmem command looks for new agents, so AWS's binary is run once, and
+// again only when it changes.
+func TestCopilotPresent_AsksAnotherCopilotOnce(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv("COPILOT_HOME", filepath.Join(t.TempDir(), "copilot"))
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	runs := filepath.Join(t.TempDir(), "runs")
+	install := func(version string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(bin, "copilot"), []byte("#!/bin/sh\necho run >> '"+runs+"'\necho '"+version+"'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	install("copilot version: v1.34.0")
+	for range 3 {
+		if copilotPresent() {
+			t.Fatal("AWS Copilot CLI was taken for GitHub's")
+		}
+	}
+	if data, _ := os.ReadFile(runs); strings.Count(string(data), "run") != 1 {
+		t.Errorf("the binary was run %d times, want once", strings.Count(string(data), "run"))
+	}
+	install("GitHub Copilot CLI 1.0.129.")
+	if !copilotPresent() {
+		t.Error("GitHub's binary in its place wasn't noticed")
+	}
+}
+
+func TestInstall_CopilotKeyNote(t *testing.T) {
+	const note = "Copilot CLI doesn't pass ANTHROPIC_API_KEY to memory tools"
+	root, _, _ := installSandbox(t)
+	if err := os.MkdirAll(copilotConfigDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out := runInstallCaptured(t, installOpts{noImport: true}); strings.Contains(out, "doesn't pass") {
+		t.Errorf("a note with no key set:\n%s", out)
+	}
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+	if out := runInstallCaptured(t, installOpts{noImport: true}); !strings.Contains(out, note) {
+		t.Errorf("want %q in:\n%s", note, out)
+	}
+	f, err := os.OpenFile(filepath.Join(root, ".env"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("ANTHROPIC_API_KEY=sk-ant-test\n")
+	f.Close()
+	if out := runInstallCaptured(t, installOpts{noImport: true}); strings.Contains(out, "doesn't pass") {
+		t.Errorf("a note though .env has the key:\n%s", out)
 	}
 }

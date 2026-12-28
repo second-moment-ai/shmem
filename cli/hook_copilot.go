@@ -48,7 +48,9 @@ func newHookCopilotCmd() *cobra.Command {
 			parseErr := json.Unmarshal(input, &payload)
 			if payload.Event == "SessionStart" {
 				// Nothing to capture, so no run to record.
-				deliverCopilotContext(payload.Cwd, resolveCallerAgent(cmd))
+				if payload.AgentID == "" {
+					deliverCopilotContext(payload.Cwd, resolveCallerAgent(cmd))
+				}
 				return nil
 			}
 			run := startHookRun(cmd, payload.Event)
@@ -127,13 +129,14 @@ func (p hookCopilotInput) toolUse() hookToolUseInput {
 // <server>-<tool>, so other servers' names can't be split reliably and are
 // kept.
 func copilotToolName(name string) string {
-	if tool, ok := strings.CutPrefix(name, mcpServerName+"-"); ok {
-		return "mcp__" + mcpServerName + "__" + tool
-	}
+	// Reads first: the server may have any name, "shmem-team" included.
 	for _, read := range []string{"ask_memory", "recall_memory"} {
 		if server, ok := strings.CutSuffix(name, "-"+read); ok {
 			return "mcp__" + server + "__" + read
 		}
+	}
+	if tool, ok := strings.CutPrefix(name, mcpServerName+"-"); ok {
+		return "mcp__" + mcpServerName + "__" + tool
 	}
 	return name
 }

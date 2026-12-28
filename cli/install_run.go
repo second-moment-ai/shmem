@@ -251,6 +251,11 @@ func runInstall(opts installOpts) error {
 		if h.name == "codex-cli" {
 			fmt.Println(dim("    Codex asks once to trust shmem's hooks; choose Trust."))
 		}
+		if h.name == "copilot-cli" {
+			if note := copilotKeyNote(); note != "" {
+				fmt.Println(dim("    " + note))
+			}
+		}
 		if h.next != nil {
 			h.next(shmemCmd, shmemMCP)
 		}

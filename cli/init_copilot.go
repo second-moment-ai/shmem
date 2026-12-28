@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/caller"
+	"github.com/second-moment-ai/shmem/internal/config"
+	"github.com/second-moment-ai/shmem/internal/projects"
 )
 
 // GitHub Copilot CLI keeps its user configuration in ~/.copilot: every
@@ -36,6 +38,9 @@ func copilotHooksPath() string {
 // copilotPresent reports whether GitHub Copilot CLI is installed: the
 // directory it creates on its first run, or a `copilot` on PATH that says it
 // is GitHub's. AWS Copilot CLI installs a binary of the same name.
+//
+// Every shmem command checks for new agents, so a binary that isn't GitHub's
+// is remembered and not run again until it changes.
 func copilotPresent() bool {
 	if dirExists(copilotConfigDir()) {
 		return true
@@ -44,10 +49,45 @@ func copilotPresent() bool {
 	if err != nil {
 		return false
 	}
+	fi, err := os.Stat(bin)
+	if err != nil {
+		return false
+	}
+	id := fmt.Sprintf("%s %d %d", bin, fi.Size(), fi.ModTime().UnixNano())
+	seen := filepath.Join(projects.GetShmemRoot(), "not-github-copilot")
+	if data, err := os.ReadFile(seen); err == nil && string(data) == id {
+		return false
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, bin, "--version").Output()
-	return err == nil && strings.Contains(string(out), "GitHub Copilot")
+	if err == nil && strings.Contains(string(out), "GitHub Copilot") {
+		return true
+	}
+	_ = os.WriteFile(seen, []byte(id), 0o600)
+	return false
+}
+
+// copilotKeyNote says which API keys set in the shell shmem's memory tools
+// won't see under Copilot CLI, or "". Copilot CLI passes MCP servers its
+// environment without these two, and an "env" entry can't bring them back:
+// "${ANTHROPIC_API_KEY}" arrives as that text, which shmem would take for a
+// key.
+func copilotKeyNote() string {
+	var hidden []string
+	for _, k := range []struct{ name, own string }{
+		{"ANTHROPIC_API_KEY", "SHMEM_ANTHROPIC_KEY"},
+		{"OPENAI_API_KEY", "SHMEM_OPENAI_API_KEY"},
+	} {
+		if os.Getenv(k.name) != "" && os.Getenv(k.own) == "" && !fileMentions(config.EnvFilePath(), k.name+"=") {
+			hidden = append(hidden, k.name)
+		}
+	}
+	if len(hidden) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Copilot CLI doesn't pass %s to memory tools. To answer with it there, add it to %s.",
+		strings.Join(hidden, " or "), tildePath(config.EnvFilePath()))
 }
 
 // wireCopilot installs the capture hooks, registers the MCP server and adds

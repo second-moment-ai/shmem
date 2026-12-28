@@ -87,6 +87,8 @@ Writes the same three hooks to `~/.codex/hooks.json` (or `$CODEX_HOME/hooks.json
 
 Writes `~/.copilot/hooks/shmem.json` (or under `$COPILOT_HOME`), a hooks file of shmem's own, registers `shmem-mcp` under `mcpServers` in `mcp-config.json`, and appends the memory section to `copilot-instructions.md`. Prompts and tool calls are saved from the hooks. Copilot CLI's `Stop` hook doesn't carry the reply, so shmem reads it from the session's `events.jsonl` once the turn is written there. Share updates reach the agent at session start and after its tool calls, because Copilot CLI documents that it ignores what a prompt hook prints. `--for copilot` works as an alias.
 
+Copilot CLI starts MCP servers without the shell's `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`. If shmem answers with one of them, put the key in `~/.shmem/.env`; install says so when it applies.
+
 Copilot CLI's past sessions aren't imported. AWS Copilot CLI, which also installs a `copilot` command, isn't taken for it.
 
 An organization can limit which MCP servers and hooks Copilot CLI runs. If Copilot CLI refuses the `shmem` server, tell the user that their Copilot administrator has to allow it.
