@@ -28,7 +28,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 	addMemoryAtomicSuffix := "\n\nFacts are atomic: store one self-contained statement per call, with the names and keywords it should be found by. Retrieval is keyword-based, so an entity buried mid-paragraph in a multi-fact blob becomes unfindable. Never concatenate several facts into one write — split them into separate calls.\n\nArgs:\n    content: One atomic fact — a single self-contained statement\n    source: Origin — one of \"user\", \"llm\", \"tool\" (default: \"user\")\n    app_project: The Claude app project this conversation belongs to, if you are working inside one (omit otherwise)"
 	addMemoryDesc := "Use to preserve information across sessions — decisions, preferences, important context. Usually saved automatically by hooks; call directly only when the user explicitly asks to remember something." + addMemoryAtomicSuffix
 	if hosted {
-		addMemoryDesc = "Use to preserve a single fact across sessions — a decision, preference, or piece of context — when the user explicitly asks to remember something. This session has no automatic hook capture; to record decisions and deliverables as they settle, use session_digest rather than many add_memory calls." + addMemoryAtomicSuffix
+		addMemoryDesc = "Use to preserve a single fact across sessions — a decision, preference, or piece of context — when the user explicitly asks to remember something. This session has no automatic hook capture; the conversation itself is recorded turn by turn with " + captureTool + ", not with add_memory calls." + addMemoryAtomicSuffix
 	}
 
 	// recall_memory

@@ -178,13 +178,13 @@ func TestWriteStamps(t *testing.T) {
 }
 
 func TestSessionDigestRecordsAppProject(t *testing.T) {
-	b := sessionDigestBatch(SessionDigestInput{Facts: []string{"a", "b"}, AppProject: "Launch plan"})
+	b := sessionDigestBatch(SessionDigestInput{User: "a", Reply: "b", AppProject: "Launch plan"})
 	for _, f := range b {
-		if f.Metadata[types.StampAppProject] != "Launch plan" || f.Metadata["capture"] != "session_digest" {
-			t.Errorf("digest metadata = %v", f.Metadata)
+		if f.Metadata[types.StampAppProject] != "Launch plan" || f.Metadata["capture"] != captureTool {
+			t.Errorf("turn metadata = %v", f.Metadata)
 		}
 	}
-	for _, f := range sessionDigestBatch(SessionDigestInput{Facts: []string{"a"}}) {
+	for _, f := range sessionDigestBatch(SessionDigestInput{User: "a"}) {
 		if _, ok := f.Metadata[types.StampAppProject]; ok {
 			t.Errorf("no app project reported, but stamped: %v", f.Metadata)
 		}
