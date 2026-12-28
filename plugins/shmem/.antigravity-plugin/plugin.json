@@ -1,0 +1,12 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "shmem",
+  "displayName": "shmem",
+  "version": "0.1.0",
+  "description": "Memory across sessions and apps: your work here is remembered, recalled when it matters, and shared with your team when you say so.",
+  "author": { "name": "Second Moment AI", "url": "https://secondmoment.ai" },
+  "homepage": "https://shmem.secondmoment.ai/docs/",
+  "repository": "https://github.com/second-moment-ai/shmem",
+  "license": "Apache-2.0",
+  "keywords": ["memory", "mcp", "recall", "team"]
+}

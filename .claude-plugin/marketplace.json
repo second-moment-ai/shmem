@@ -1,15 +1,13 @@
 {
   "$schema": "https://cdn.claude.ai/plugin-marketplace/v1/marketplace.schema.json",
   "name": "shmem",
-  "description": "Persistent memory for AI agents with multi-index retrieval",
+  "description": "Memory across sessions and apps for AI agents",
+  "owner": { "name": "Second Moment AI", "url": "https://secondmoment.ai" },
   "plugins": [
     {
-      "name": "shmem-memory",
-      "description": "Teaches agents how to use shmem for persistent memory across sessions",
-      "source": {
-        "type": "directory",
-        "path": "skills/shmem-memory"
-      }
+      "name": "shmem",
+      "description": "Connects the hosted shmem server and teaches the agent to keep memory complete, look things up, and share when asked",
+      "source": "./plugins/shmem"
     }
   ]
 }

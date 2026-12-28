@@ -1,0 +1,33 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "shmem",
+  "version": "0.1.0",
+  "description": "Memory across sessions and apps: your work here is remembered, recalled when it matters, and shared with your team when you say so.",
+  "author": {
+    "name": "Second Moment AI",
+    "url": "https://secondmoment.ai"
+  },
+  "homepage": "https://shmem.secondmoment.ai/docs/",
+  "repository": "https://github.com/second-moment-ai/shmem",
+  "license": "Apache-2.0",
+  "keywords": [
+    "memory",
+    "mcp",
+    "recall",
+    "team"
+  ],
+  "extensions": {
+    "com.openai": {
+      "onboardingSkill": "./skills/shmem-setup/SKILL.md",
+      "interface": {
+        "displayName": "shmem",
+        "shortDescription": "Memory across chats and apps",
+        "longDescription": "shmem remembers your work across chats and apps. It records what you decide and produce here, answers questions about past work, and shares with your team when you say so.",
+        "developerName": "Second Moment AI",
+        "category": "Productivity",
+        "websiteURL": "https://shmem.secondmoment.ai",
+        "privacyPolicyURL": "https://shmem.secondmoment.ai/privacy/"
+      }
+    }
+  }
+}

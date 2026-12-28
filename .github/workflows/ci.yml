@@ -332,7 +332,7 @@ jobs:
 
       - name: Validate SKILL.md exists
         run: |
-          for dir in skills/*/; do
+          for dir in skills/*/ plugins/*/skills/*/; do
             if [ ! -f "${dir}SKILL.md" ]; then
               echo "::error::Missing SKILL.md in ${dir}"
               exit 1

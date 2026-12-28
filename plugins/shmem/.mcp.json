@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "shmem": { "type": "http", "url": "https://shmem.secondmoment.ai/mcp" }
+  }
+}

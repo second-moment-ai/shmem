@@ -19,6 +19,7 @@
 ## Hosted and teams
 - [Hosted shmem](hosted/)
 - [The Claude app](claude-app/)
+- [Plugins](plugins/)
 - [Muse](muse/)
 - [Signing in](hosted-setup/)
 - [Team setup (self-hosted)](team-setup/)
