@@ -60,7 +60,7 @@ func SessionDigest(l llm.LLM, scope RequestScope, input SessionDigestInput, iden
 // start of a description until the agent loads the tool (one was seen
 // cutting it near 80 characters), and a reader skimming the full text
 // meets the instruction first.
-const sessionDigestDirective = "Load at session start; call after each decision, before you reply. "
+const sessionDigestDirective = "Load at session start; call in every turn that adds facts. "
 
 const sessionDigestDescription = sessionDigestDirective + "Record facts from this session in the user's own long-term memory: their private shmem " +
 	"account, which they connected so their work here is remembered across chats. This connection has no " +
@@ -119,7 +119,9 @@ func registerSessionDigest(server *mcp.Server, l llm.LLM) {
 			if out.Stored > 0 {
 				noteWrite(scope)
 			}
-			noteDigest(request)
+			if out.Stored+out.Deduped > 0 {
+				noteDigest(request)
+			}
 			return &mcp.CallToolResult{
 				StructuredContent: out,
 				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf(

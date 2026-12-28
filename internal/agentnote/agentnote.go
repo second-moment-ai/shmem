@@ -32,6 +32,11 @@ func Local(note, advice string) string {
 // answer only, so it is stripped like the notes above.
 const TrimPrefix = "[partial evidence: "
 
+// DigestReminder is the line a hosted server adds to an ask_memory or
+// recall_memory result when the session has gone a while without
+// calling session_digest. It is for the agent in that turn only.
+const DigestReminder = "[shmem: this conversation hasn't called session_digest recently. If anything was decided, required or produced since, call session_digest before you reply.]"
+
 // Strip removes the notes Append added to the end of an answer.
 func Strip(answer string) string {
 	for {
@@ -50,7 +55,8 @@ func Strip(answer string) string {
 func isNote(p string) bool {
 	return p == TelemetryOffer ||
 		strings.HasPrefix(p, localPrefix) && strings.HasSuffix(p, ")") ||
-		strings.HasPrefix(p, TrimPrefix) && strings.HasSuffix(p, "]")
+		strings.HasPrefix(p, TrimPrefix) && strings.HasSuffix(p, "]") ||
+		p == DigestReminder
 }
 
 // Append adds a note to an answer, set off as its own paragraph.

@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/second-moment-ai/shmem/internal/agentnote"
 )
 
 // Digest reminder. Agents on MCP-only clients often skip session_digest,
@@ -17,11 +19,14 @@ import (
 const (
 	digestReminderGrace    = 10 * time.Minute
 	digestReminderInterval = 20 * time.Minute
-	digestSessionIdle      = 24 * time.Hour
-	maxDigestSessions      = 10000
+	// The session map is capped. Once full, sessions idle longer than
+	// digestSessionIdle are pruned, at most once per digestPruneEvery;
+	// if that frees nothing, new sessions go untracked (no reminder)
+	// until it does.
+	digestSessionIdle = 2 * time.Hour
+	digestPruneEvery  = time.Minute
+	maxDigestSessions = 10000
 )
-
-const digestReminderText = "\n\n[shmem: this conversation hasn't called session_digest recently. If anything was decided, required or produced since, call session_digest before you reply.]"
 
 // digestSession is what the server remembers about one client session
 // for the reminder.
@@ -34,7 +39,8 @@ type digestSession struct {
 
 var digestSessions = struct {
 	sync.Mutex
-	m map[string]*digestSession
+	m         map[string]*digestSession
+	lastPrune time.Time
 }{m: map[string]*digestSession{}}
 
 // digestSessionKey names the client session a request belongs to: the
@@ -53,24 +59,30 @@ func digestSessionKey(request *mcp.CallToolRequest) string {
 }
 
 // withDigestSession runs fn on the session's state under the lock,
-// creating it on first sight and pruning sessions long idle.
-func withDigestSession(key string, now time.Time, fn func(*digestSession)) {
+// creating it on first sight. It reports false, without running fn,
+// when the map is full and the session is new.
+func withDigestSession(key string, now time.Time, fn func(*digestSession)) bool {
 	digestSessions.Lock()
 	defer digestSessions.Unlock()
 	s := digestSessions.m[key]
 	if s == nil {
-		if len(digestSessions.m) >= maxDigestSessions {
+		if len(digestSessions.m) >= maxDigestSessions && now.Sub(digestSessions.lastPrune) >= digestPruneEvery {
+			digestSessions.lastPrune = now
 			for k, old := range digestSessions.m {
 				if now.Sub(old.lastSeen) > digestSessionIdle {
 					delete(digestSessions.m, k)
 				}
 			}
 		}
+		if len(digestSessions.m) >= maxDigestSessions {
+			return false
+		}
 		s = &digestSession{firstSeen: now}
 		digestSessions.m[key] = s
 	}
 	s.lastSeen = now
 	fn(s)
+	return true
 }
 
 // noteDigest records that the session just called session_digest.
@@ -79,7 +91,8 @@ func noteDigest(request *mcp.CallToolRequest) {
 	withDigestSession(digestSessionKey(request), now, func(s *digestSession) { s.lastDigest = now })
 }
 
-// digestReminder is the reminder line for a hosted read, or "".
+// digestReminder is the reminder note for a hosted read, or "". Add it
+// with withDigestReminder, so capture hooks can strip it.
 func digestReminder(request *mcp.CallToolRequest, hosted bool) string {
 	if !hosted || os.Getenv("SHMEM_DIGEST_REMINDER") == "off" {
 		return ""
@@ -101,7 +114,16 @@ func digestReminder(request *mcp.CallToolRequest, hosted bool) string {
 			return
 		}
 		s.reminded = now
-		out = digestReminderText
+		out = agentnote.DigestReminder
 	})
 	return out
+}
+
+// withDigestReminder appends the digest reminder to a hosted read's
+// text, as its own paragraph, when one is due.
+func withDigestReminder(text string, request *mcp.CallToolRequest, hosted bool) string {
+	if note := digestReminder(request, hosted); note != "" {
+		return agentnote.Append(text, note)
+	}
+	return text
 }
