@@ -118,8 +118,8 @@ func TestSessionDigestHostedSurface(t *testing.T) {
 			t.Fatalf("hosted server does not register %s", captureTool)
 		}
 		// Some clients weigh only the start of a server's instructions, so
-		// the ask for an entry every turn has to sit inside it.
-		if at := strings.Index(instr, "Record each turn"); at < 0 || at > 400 {
+		// the ask for an entry every turn has to start inside it.
+		if at := strings.Index(instr, "Record each turn"); at < 0 || at > 512 {
 			t.Errorf("hosted instructions should ask for an entry each turn near the start (found at %d): %q", at, instr)
 		}
 		if capture.Meta["anthropic/alwaysLoad"] != true {

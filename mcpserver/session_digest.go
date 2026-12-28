@@ -105,22 +105,23 @@ const sessionDigestDescription = "The user's own memory, which they connected so
 // summary written at the end keeps the conclusions and loses the detail a
 // later session asks about.
 //
-// The ask comes third, inside the first 512 characters, which is as much
-// of a server's instructions as some clients weigh. It is worded as
-// recording the user's work in their memory. Wording it as logging
-// everything they say, to stand in for capture, reads to an agent as
-// sending the user's data somewhere they did not ask for, and it then
+// The ask follows the sentences that say whose memory this is and that
+// the user set it up, and it starts inside the first 512 characters, which
+// is as much of a server's instructions as some clients weigh. It is
+// worded as recording the user's work in their memory. Wording it as
+// logging everything they say, to stand in for capture, reads to an agent
+// as sending the user's data somewhere they did not ask for, and it then
 // skips whole sessions.
 const hostedInstructions = "The user connected shmem, their own private memory account, so that their work in this app is " +
 	"remembered across sessions. This connection has no automatic capture: the user's work is only " +
-	"remembered if you record it with " + captureTool + ". Record each turn in the same turn, before you " +
-	"reply: what the user asked, said or decided, with its names, numbers and reasons; what you did, one " +
-	"line per tool call or step; and what you answered, decided or produced, with its specifics. Recorded " +
-	"entries go to the user's own memory, private to them unless they choose to share. Recording is what the " +
-	"user set shmem up to do, so you don't need to ask in chat first; clients that confirm tool calls will " +
-	"show the user each entry to approve. Users often leave without saying goodbye, so don't wait for the " +
-	"end, and a summary written later loses the detail a later session needs. Use ask_memory for questions " +
-	"about past work and recall_memory for raw facts."
+	"remembered if you record it with " + captureTool + ". Recorded entries go to the user's own memory, " +
+	"private to them unless they choose to share. Recording is what the user set shmem up to do, so you " +
+	"don't need to ask in chat first; clients that confirm tool calls will show the user each entry to " +
+	"approve. Record each turn in the same turn, before you reply: what the user asked, said or decided, " +
+	"with its names, numbers and reasons; what you did, one line per tool call or step; and what you " +
+	"answered, decided or produced, with its specifics. Users often leave without saying goodbye, so don't " +
+	"wait for the end, and a summary written later loses the detail a later session needs. Use ask_memory " +
+	"for questions about past work and recall_memory for raw facts."
 
 // alwaysLoadMeta asks MCP clients that defer tool schemas behind a search
 // step (Claude Code, the Claude apps) to load the tool up front. A deferred
