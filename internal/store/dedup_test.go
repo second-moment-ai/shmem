@@ -1,11 +1,13 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/types"
+	"github.com/second-moment-ai/shmem/internal/usage"
 )
 
 // New store methods backing hosted-mode sync (issue #113):
@@ -79,20 +81,46 @@ func TestFindByDedupKey_Miss(t *testing.T) {
 	}
 }
 
-// Insert with a duplicate dedup_key must fail at the unique index. The
-// AddMemoryFull path on the server checks for an existing fact BEFORE
-// inserting (using FindByDedupKey), so this error path shouldn't fire in
-// production — but the constraint is the last line of defense.
+// Insert with a duplicate dedup_key must fail at the unique index, with
+// ErrDuplicateDedupKey in the error. Writers that check FindByDedupKey
+// first can still reach it when two of them race, as concurrent capture
+// hooks do, and they tell this case apart from a real failure.
 func TestAdd_DuplicateDedupKeyErrors(t *testing.T) {
 	s := newTestStore(t)
 	f1 := types.Fact{ID: types.NewFactID(), Content: "one", Source: types.SourceUser, Timestamp: time.Now(), DedupKey: "same"}
 	f2 := types.Fact{ID: types.NewFactID(), Content: "two", Source: types.SourceUser, Timestamp: time.Now(), DedupKey: "same"}
+	f3 := types.Fact{ID: types.NewFactID(), Content: "three", Source: types.SourceUser, Timestamp: time.Now(), DedupKey: "same"}
 
 	if err := s.Add(f1); err != nil {
 		t.Fatalf("first Add: %v", err)
 	}
-	if err := s.Add(f2); err == nil {
-		t.Error("second Add with same dedup_key should fail (unique index)")
+	err := s.Add(f2)
+	if err == nil {
+		t.Fatal("second Add with same dedup_key should fail (unique index)")
+	}
+	if !errors.Is(err, ErrDuplicateDedupKey) {
+		t.Errorf("Add error = %v, want ErrDuplicateDedupKey", err)
+	}
+	if _, err := s.AddWithLog(f3, func(usage.DBTX) error { return nil }); !errors.Is(err, ErrDuplicateDedupKey) {
+		t.Errorf("AddWithLog error = %v, want ErrDuplicateDedupKey", err)
+	}
+}
+
+// Another constraint failure, such as a repeated fact id, is not a
+// duplicate dedup_key.
+func TestAdd_DuplicateIDIsNotDedupConflict(t *testing.T) {
+	s := newTestStore(t)
+	f := types.Fact{ID: types.NewFactID(), Content: "one", Source: types.SourceUser, Timestamp: time.Now(), DedupKey: "a"}
+	if err := s.Add(f); err != nil {
+		t.Fatalf("first Add: %v", err)
+	}
+	f.DedupKey = "b"
+	err := s.Add(f)
+	if err == nil {
+		t.Fatal("second Add with the same id should fail")
+	}
+	if errors.Is(err, ErrDuplicateDedupKey) {
+		t.Errorf("duplicate id reported as ErrDuplicateDedupKey: %v", err)
 	}
 }
 

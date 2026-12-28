@@ -25,6 +25,7 @@ const (
 	skipShmemignore      = "shmemignore"        // a .shmemignore drop rule matched
 	skipEmptyAfterFilter = "empty_after_filter" // nothing left once .shmemignore redacted
 	skipOversize         = "oversize"           // over types.MaxFactSize
+	skipDuplicateKey     = "duplicate_key"      // a concurrent capture already stored the same fact
 	skipTranscript       = "transcript_error"   // the transcript could not be read
 	skipNoKey            = "no_conversation"    // Antigravity: no conversation id or transcript
 	skipLocked           = "locked"             // Antigravity: another Stop for the conversation is saving

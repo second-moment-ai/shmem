@@ -1271,6 +1271,10 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 	if synced, closer := openHostedSync(memDB); synced != nil {
 		defer closer()
 		_, logged, err := synced.InsertFactWithLog(fact, logFn)
+		if errors.Is(err, store.ErrDuplicateDedupKey) {
+			hookSkip(skipDuplicateKey)
+			return nil
+		}
 		if err != nil {
 			return hookFailure("write fact to memory (hosted sync): %v", err)
 		}
@@ -1279,6 +1283,10 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 		}
 	} else {
 		_, logged, err := memDB.InsertFactWithLog(fact, logFn)
+		if errors.Is(err, store.ErrDuplicateDedupKey) {
+			hookSkip(skipDuplicateKey)
+			return nil
+		}
 		if err != nil {
 			return hookFailure("write fact to memory: %v", err)
 		}
