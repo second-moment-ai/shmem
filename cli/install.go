@@ -42,10 +42,11 @@ func newInstallCmd() *cobra.Command {
 		Long: `Sets up shmem on this machine in one non-interactive step:
 
   - creates the memory store (~/.shmem, or $SHMEM_ROOT)
-  - wires every agent it detects — Claude Code, Codex CLI, Antigravity,
-    OpenCode — with capture hooks and a short note on recalling memory;
-    for Muse, which has no hooks, it writes shmem's connector and prints
-    a setup block for the Muse agent to create its capture job
+  - wires every agent it detects — Claude Code, Codex CLI, GitHub Copilot
+    CLI, Antigravity, OpenCode — with capture hooks and a short note on
+    recalling memory; for Muse, which has no hooks, it writes shmem's
+    connector and prints a setup block for the Muse agent to create its
+    capture job
   - imports those agents' past sessions (Claude Code, Codex, Cursor,
     Cline, OpenCode), printing progress as it goes
   - finds an LLM for answering questions, in this order: an existing
@@ -135,7 +136,7 @@ shmem admin scope shows and changes the mode.`,
 // Gemini CLI is deliberately absent: it is deprecated in favor of
 // Antigravity, so it is no longer advertised. normalizeHost and
 // installHosts still handle it, so existing setups keep working.
-var autoInstallableHosts = []string{"claude-code", "codex-cli", "antigravity", "opencode", "muse"}
+var autoInstallableHosts = []string{"claude-code", "codex-cli", "copilot-cli", "antigravity", "opencode", "muse"}
 
 // manualHosts are recognized hosts that shmem cannot wire unattended —
 // either the harness has no public hooks API (cursor) or the config lives
@@ -301,6 +302,9 @@ func detectConfiguredHosts() []string {
 	}
 	if dir, err := codexHomeDir(); err == nil {
 		mark(filepath.Join(dir, "hooks.json"), "codex-cli")
+	}
+	if path := copilotHooksPath(); path != "" {
+		mark(path, "copilot-cli")
 	}
 	if dir := antigravityConfigDir(); dir != "" {
 		mark(filepath.Join(dir, "hooks.json"), "antigravity")

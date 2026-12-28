@@ -54,6 +54,7 @@ func newHookCmd() *cobra.Command {
 		newHookToolUseCmd(),
 		newHookGeminiResponseCmd(),
 		newHookAntigravityStopCmd(),
+		newHookCopilotCmd(),
 	)
 	return cmd
 }
@@ -85,66 +86,73 @@ func newHookUserMessageCmd() *cobra.Command {
 			if err != nil {
 				return run.skip(skipBadInput) // swallow read errors silently in hooks
 			}
-
-			var payload hookUserMessageInput
-			if err := json.Unmarshal(input, &payload); err != nil {
-				return run.skip(skipBadInput)
-			}
-			run.payload(payload.SessionID, "", payload.Cwd)
-
-			raw := strings.TrimSpace(payload.Prompt)
-
-			// Skip empty prompts and slash commands
-			if raw == "" {
-				return run.skip(skipEmpty)
-			}
-			if strings.HasPrefix(raw, "/") {
-				return run.skip(skipSlashCommand)
-			}
-			// A turn the harness injected (another agent's message, a
-			// notification, a scheduled run) is not the user's words. Agent
-			// messages carry content, so they are kept as llm; a turn that
-			// was only harness framing is dropped below.
-			origin, prompt := classifyUserTurn(raw)
-			source := types.SourceUser
-			var extra map[string]string
-			if origin == injected.Agent {
-				source = types.SourceLLM
-				extra = map[string]string{"origin": origin.String()}
-			}
-
-			if shouldSkipHookEvent("UserPromptSubmit", payload.Cwd, payload.SessionID+"\x00"+prompt) {
-				return nil // reason set by shouldSkipHookEvent
-			}
-
-			// A nudge to sign in and the scan delta (new nominations,
-			// auto-shares) ride into the conversation as
-			// additionalContext with this prompt, even one that leaves
-			// nothing to save once system blocks are stripped.
-			deliverHookContext(payload.Cwd, resolveCallerAgent(cmd))
-
-			// Keep a claude.ai shmem connector's rules current for one
-			// listed since login: off while signed in. Once a day; a
-			// stat otherwise.
-			connectorsDaily()
-
-			// No length floor: a short prompt ("no", "ship it", "use B")
-			// is often the decision the session turns on. Only a prompt
-			// that was nothing but injected blocks, or a notification, has
-			// nothing to save.
-			if origin == injected.Harness || strings.TrimSpace(prompt) == "" {
-				return run.skip(skipInjected)
-			}
-
-			// Keep the local copy of shared projects current between
-			// explicit reads, without blocking the prompt.
-			maybeSpawnSweep()
-
-			agent := resolveCallerAgent(cmd)
-			return saveToMemoryMeta(prompt, source, payload.Cwd, agent, payload.SessionID,
-				messageFields(msgHookPrompt, agent, input, sessionFields(input, extra)))
+			return captureUserMessage(cmd, run, input, deliverHookContext)
 		},
 	}
+}
+
+// captureUserMessage saves the prompt in a prompt-submit payload. deliver,
+// unless nil, prints what shmem has to tell the agent (deliverHookContext).
+func captureUserMessage(cmd *cobra.Command, run *hookRun, input []byte, deliver func(cwd, agent string)) error {
+	var payload hookUserMessageInput
+	if err := json.Unmarshal(input, &payload); err != nil {
+		return run.skip(skipBadInput)
+	}
+	run.payload(payload.SessionID, "", payload.Cwd)
+
+	raw := strings.TrimSpace(payload.Prompt)
+
+	// Skip empty prompts and slash commands
+	if raw == "" {
+		return run.skip(skipEmpty)
+	}
+	if strings.HasPrefix(raw, "/") {
+		return run.skip(skipSlashCommand)
+	}
+	// A turn the harness injected (another agent's message, a
+	// notification, a scheduled run) is not the user's words. Agent
+	// messages carry content, so they are kept as llm; a turn that
+	// was only harness framing is dropped below.
+	origin, prompt := classifyUserTurn(raw)
+	source := types.SourceUser
+	var extra map[string]string
+	if origin == injected.Agent {
+		source = types.SourceLLM
+		extra = map[string]string{"origin": origin.String()}
+	}
+
+	if shouldSkipHookEvent("UserPromptSubmit", payload.Cwd, payload.SessionID+"\x00"+prompt) {
+		return nil // reason set by shouldSkipHookEvent
+	}
+
+	// A nudge to sign in and the scan delta (new nominations,
+	// auto-shares) ride into the conversation as
+	// additionalContext with this prompt, even one that leaves
+	// nothing to save once system blocks are stripped.
+	if deliver != nil {
+		deliver(payload.Cwd, resolveCallerAgent(cmd))
+	}
+
+	// Keep a claude.ai shmem connector's rules current for one
+	// listed since login: off while signed in. Once a day; a
+	// stat otherwise.
+	connectorsDaily()
+
+	// No length floor: a short prompt ("no", "ship it", "use B")
+	// is often the decision the session turns on. Only a prompt
+	// that was nothing but injected blocks, or a notification, has
+	// nothing to save.
+	if origin == injected.Harness || strings.TrimSpace(prompt) == "" {
+		return run.skip(skipInjected)
+	}
+
+	// Keep the local copy of shared projects current between
+	// explicit reads, without blocking the prompt.
+	maybeSpawnSweep()
+
+	agent := resolveCallerAgent(cmd)
+	return saveToMemoryMeta(prompt, source, payload.Cwd, agent, payload.SessionID,
+		messageFields(msgHookPrompt, agent, input, sessionFields(input, extra)))
 }
 
 // hookResponseInput is the JSON payload from Claude Code's Stop hook.
@@ -252,62 +260,66 @@ func newHookToolUseCmd() *cobra.Command {
 				return run.skip(skipBadInput)
 			}
 			run.payload(payload.SessionID, payload.ToolUseID, payload.Cwd)
-
-			// A shmem ask/recall made over MCP recorded this tool-use id;
-			// the hook knows the agent's current session, so attribute
-			// the read to it (it wins over a stale client id, e.g. after
-			// /clear). A direct update of the read's row; the store is
-			// not opened for this.
-			joinReadToolUse(payload.ToolName, payload.ToolUseID, payload.SessionID)
-			// A Bash call that made a shmem read, by whatever route, claims
-			// it here, before the capture is labelled: a claimed read makes
-			// the capture a read (readfact's package comment has the rule).
-			claimed := claimBashRead(payload.ToolName, payload.ToolInput, payload.ToolUseID, payload.SessionID, payload.Cwd)
-			if payload.ToolName == "Bash" {
-				run.shellRead = usage.ShellReadAnswer(bashCommandParsesAsRead(payload.ToolInput), len(claimed) > 0)
-			}
-
-			// The answer to an AskUserQuestion is the user's pick: keep
-			// it as their words, the way the importer does, not as tool
-			// output. A result with no answer falls through to the usual
-			// tool fact.
-			// An answer is always kept, however short: the minimum
-			// length is for tool summaries.
-			source := types.SourceTool
-			var extra map[string]string
-			content := ""
-			if payload.ToolName == askUserQuestionTool {
-				if content = formatAskUserQuestionAnswers(payload.ToolResponse); content != "" {
-					source = types.SourceUser
-					extra = map[string]string{"capture": askUserQuestionCapture}
-				}
-			}
-			if content == "" {
-				content = formatToolUseFact(payload)
-				if content == "" {
-					return run.skip(skipEmpty)
-				}
-				if len(content) < 20 {
-					return run.skip(skipShort)
-				}
-			}
-
-			seed := payload.SessionID + "\x00" + payload.ToolUseID
-			if payload.ToolUseID == "" {
-				seed = payload.SessionID + "\x00" + content
-			}
-			if shouldSkipHookEvent("PostToolUse", payload.Cwd, seed) {
-				return nil
-			}
-
-			agent := resolveCallerAgent(cmd)
-			meta := messageFields(msgHookTool, agent, input, sessionFields(input, extra))
-			if len(claimed) > 0 || readfact.IsReadCapture(content) {
-				meta = toolReadMeta(payload, claimed, meta)
-			}
-			return saveToMemoryMeta(content, source, payload.Cwd, agent, payload.SessionID, meta)
+			return captureToolUse(cmd, run, input, payload)
 		},
 	}
+}
+
+// captureToolUse saves one tool call. input is the raw payload.
+func captureToolUse(cmd *cobra.Command, run *hookRun, input []byte, payload hookToolUseInput) error {
+	// A shmem ask/recall made over MCP recorded this tool-use id;
+	// the hook knows the agent's current session, so attribute
+	// the read to it (it wins over a stale client id, e.g. after
+	// /clear). A direct update of the read's row; the store is
+	// not opened for this.
+	joinReadToolUse(payload.ToolName, payload.ToolUseID, payload.SessionID)
+	// A Bash call that made a shmem read, by whatever route, claims
+	// it here, before the capture is labelled: a claimed read makes
+	// the capture a read (readfact's package comment has the rule).
+	claimed := claimBashRead(payload.ToolName, payload.ToolInput, payload.ToolUseID, payload.SessionID, payload.Cwd)
+	if payload.ToolName == "Bash" {
+		run.shellRead = usage.ShellReadAnswer(bashCommandParsesAsRead(payload.ToolInput), len(claimed) > 0)
+	}
+
+	// The answer to an AskUserQuestion is the user's pick: keep
+	// it as their words, the way the importer does, not as tool
+	// output. A result with no answer falls through to the usual
+	// tool fact.
+	// An answer is always kept, however short: the minimum
+	// length is for tool summaries.
+	source := types.SourceTool
+	var extra map[string]string
+	content := ""
+	if payload.ToolName == askUserQuestionTool {
+		if content = formatAskUserQuestionAnswers(payload.ToolResponse); content != "" {
+			source = types.SourceUser
+			extra = map[string]string{"capture": askUserQuestionCapture}
+		}
+	}
+	if content == "" {
+		content = formatToolUseFact(payload)
+		if content == "" {
+			return run.skip(skipEmpty)
+		}
+		if len(content) < 20 {
+			return run.skip(skipShort)
+		}
+	}
+
+	seed := payload.SessionID + "\x00" + payload.ToolUseID
+	if payload.ToolUseID == "" {
+		seed = payload.SessionID + "\x00" + content
+	}
+	if shouldSkipHookEvent("PostToolUse", payload.Cwd, seed) {
+		return nil
+	}
+
+	agent := resolveCallerAgent(cmd)
+	meta := messageFields(msgHookTool, agent, input, sessionFields(input, extra))
+	if len(claimed) > 0 || readfact.IsReadCapture(content) {
+		meta = toolReadMeta(payload, claimed, meta)
+	}
+	return saveToMemoryMeta(content, source, payload.Cwd, agent, payload.SessionID, meta)
 }
 
 // formatToolUseFact formats a PostToolUse payload into a human-readable fact.

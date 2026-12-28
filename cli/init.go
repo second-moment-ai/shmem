@@ -32,6 +32,8 @@ func normalizeHost(in string) (string, error) {
 		return "codex-cli", nil
 	case "antigravity", "agy", "antigravity-cli":
 		return "antigravity", nil
+	case "copilot-cli", "copilot", "github-copilot", "github-copilot-cli":
+		return "copilot-cli", nil
 	case "gemini-cli", "gemini":
 		// Still accepted for existing setups, but no longer advertised:
 		// Gemini CLI is deprecated in favor of Antigravity.
@@ -41,7 +43,7 @@ func normalizeHost(in string) (string, error) {
 	case "muse":
 		return "muse", nil
 	default:
-		return "", fmt.Errorf("unknown host %q (supported: claude-code, codex-cli, antigravity, opencode, muse)", in)
+		return "", fmt.Errorf("unknown host %q (supported: claude-code, codex-cli, copilot-cli, antigravity, opencode, muse)", in)
 	}
 }
 

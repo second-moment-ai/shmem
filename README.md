@@ -67,10 +67,10 @@ curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
 
 That installs `shmem` and `shmem-mcp` and runs `shmem install`, which sets
 everything up without asking questions. It connects every agent it finds
-(Claude Code, Codex, Antigravity, OpenCode) with hooks that save each session,
-imports the sessions they already have, and picks an LLM to answer with: an API
-key in your environment, a local Ollama model, or your signed-in Claude Code or
-Codex.
+(Claude Code, Codex, GitHub Copilot CLI, Antigravity, OpenCode) with hooks that
+save each session, imports the sessions they already have where it can read
+them, and picks an LLM to answer with: an API key in your environment, a local
+Ollama model, or your signed-in Claude Code or Codex.
 
 **Prefer to choose what shmem sees?** Install in
 [scoped mode](https://shmem.secondmoment.ai/docs/environment/#scoped-mode)

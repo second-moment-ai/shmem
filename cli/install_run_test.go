@@ -27,6 +27,7 @@ func installSandbox(t *testing.T) (root, claudeDir, binDir string) {
 	}
 	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
 	t.Setenv("CODEX_HOME", filepath.Join(base, "codex"))
+	t.Setenv("COPILOT_HOME", filepath.Join(base, "copilot"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "xdg"))
 	binDir = filepath.Join(base, "bin")
 	if err := os.MkdirAll(binDir, 0o700); err != nil {

@@ -89,6 +89,13 @@ func installHosts() []installHost {
 			},
 		},
 		{
+			name:    "copilot-cli",
+			label:   "GitHub Copilot CLI",
+			wiring:  "capture hooks, memory tools (MCP) and a recall note in copilot-instructions.md",
+			present: copilotPresent,
+			wire:    wireCopilot,
+		},
+		{
 			name:    "antigravity",
 			label:   "Antigravity",
 			wiring:  "a capture hook, memory tools (MCP) and a recall note in ~/.gemini/AGENTS.md",
@@ -260,7 +267,7 @@ func runInstall(opts installOpts) error {
 	// that failed here.
 	recordPresentAgents(askedNoImport, failed)
 	if wired == 0 && len(failed) == 0 {
-		fmt.Printf("  %s no supported agents found (Claude Code, Codex, Antigravity, OpenCode, Muse).\n", markNote())
+		fmt.Printf("  %s no supported agents found (Claude Code, Codex, GitHub Copilot CLI, Antigravity, OpenCode, Muse).\n", markNote())
 		fmt.Println(dim("    Install one and shmem connects it the next time it runs."))
 	} else if wired == 1 && wiredNames["muse"] {
 		fmt.Println(dim("    Muse's chat is saved to memory once its agent creates the capture job above."))

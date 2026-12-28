@@ -15,7 +15,7 @@ import (
 func TestInstall_WritesCustomRootIntoAgentConfig(t *testing.T) {
 	root, claudeDir, _ := installSandbox(t)
 	codexDir, _ := codexHomeDir()
-	for _, d := range []string{codexDir, antigravityConfigDir(), openCodeConfigDir()} {
+	for _, d := range []string{codexDir, copilotConfigDir(), antigravityConfigDir(), openCodeConfigDir()} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -34,6 +34,7 @@ func TestInstall_WritesCustomRootIntoAgentConfig(t *testing.T) {
 	for _, path := range []string{
 		filepath.Join(claudeDir, "settings.json"),
 		filepath.Join(codexDir, "hooks.json"),
+		copilotHooksPath(),
 		filepath.Join(antigravityConfigDir(), "hooks.json"),
 	} {
 		s := read(path)
@@ -45,6 +46,7 @@ func TestInstall_WritesCustomRootIntoAgentConfig(t *testing.T) {
 	for _, path := range []string{
 		claudeJSONPath(),
 		filepath.Join(codexDir, "config.toml"),
+		filepath.Join(copilotConfigDir(), "mcp-config.json"),
 		filepath.Join(antigravityConfigDir(), "mcp_config.json"),
 		filepath.Join(openCodeConfigDir(), "opencode.json"),
 	} {

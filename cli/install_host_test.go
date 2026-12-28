@@ -37,6 +37,7 @@ func TestNormalizeHost_Aliases(t *testing.T) {
 	for in, want := range map[string]string{
 		"claude":    "claude-code",
 		"codex":     "codex-cli",
+		"copilot":   "copilot-cli",
 		"gemini":    "gemini-cli",
 		"open-code": "opencode",
 		"":          "claude-code",

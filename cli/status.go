@@ -269,7 +269,7 @@ func runStatus(version string, probe bool) error {
 		fmt.Println("\nRun 'shmem install' to add them.")
 	default:
 		fmt.Println("Setup: no agent connected")
-		fmt.Println("\nInstall Claude Code, Codex, Antigravity or OpenCode, then run 'shmem install' (from Muse: 'shmem install --for muse').")
+		fmt.Println("\nInstall Claude Code, Codex, GitHub Copilot CLI, Antigravity or OpenCode, then run 'shmem install' (from Muse: 'shmem install --for muse').")
 	}
 
 	return nil
@@ -327,7 +327,7 @@ func runPlainStatus(version string, probe bool) error {
 		setupHelp = "Run 'shmem install' to add them."
 	default:
 		setup = "no agent connected"
-		setupHelp = "Install Claude Code, Codex, Antigravity or OpenCode, then run 'shmem install' (from Muse: 'shmem install --for muse')."
+		setupHelp = "Install Claude Code, Codex, GitHub Copilot CLI, Antigravity or OpenCode, then run 'shmem install' (from Muse: 'shmem install --for muse')."
 	}
 	fmt.Printf("%-9s%s\n", "Setup:", setup)
 	if sc := scope.Load(); sc.Scoped {
@@ -450,6 +450,9 @@ func connectedAgents(claudeHooks, claudeMCP bool) []string {
 	}
 	if dir, err := codexHomeDir(); err == nil && fileMentions(filepath.Join(dir, "hooks.json"), "shmem hook") {
 		out = append(out, "Codex")
+	}
+	if path := copilotHooksPath(); path != "" && fileMentions(path, "shmem hook") {
+		out = append(out, "GitHub Copilot CLI")
 	}
 	if dir := antigravityConfigDir(); dir != "" && fileMentions(filepath.Join(dir, "hooks.json"), "shmem hook") {
 		out = append(out, "Antigravity")

@@ -12,6 +12,7 @@ Consumed by both `shmem` and `shmem-mcp`.
 | `SHMEM_ROOT` | Root data directory | `~/.shmem` |
 | `CLAUDE_CONFIG_DIR` | Claude Code's config directory (Claude Code's own variable). `shmem install` writes hooks and the memory note there and imports transcripts from its `projects/`. | `~/.claude` |
 | `CODEX_HOME` | Codex's home directory (Codex's own variable). `shmem install` writes hooks there and imports its `sessions/`. | `~/.codex` |
+| `COPILOT_HOME` | GitHub Copilot CLI's configuration directory (Copilot CLI's own variable). `shmem install` writes its hooks, MCP entry and recall note there. | `~/.copilot` |
 | `SHMEM_DB_PATH` | Explicit DB path (advanced, overrides project system) | — |
 | `SHMEM_TREE_PATH` | **Deprecated** — renamed to `SHMEM_DB_PATH`. Still honoured, with a one-shot warning; removed two minor releases after v0.3.7. The old name predates the removal of the MTree page-file engine in v0.2.28: there is no tree, and the value names a directory holding a SQLite database. | — |
 | `SHMEM_EMBED_MODEL` | Embedding model for the dense-embedding index (e.g. `potion-retrieval-32M` for POTION, `nomic-embed-text` for Ollama, `text-embedding-3-small` for OpenAI). Vectors are persisted and embedded incrementally. `off` turns embeddings off (keyword + temporal only). | `potion-retrieval-32M` with provider `potion` |

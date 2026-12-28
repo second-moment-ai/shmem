@@ -53,7 +53,7 @@ Each step is idempotent; re-running picks up a newly installed agent or a newly 
 Flags, for when you need them:
 
 ```bash
-shmem install --for codex-cli        # wire one agent only: claude-code | codex-cli | antigravity | opencode
+shmem install --for codex-cli        # wire one agent only: claude-code | codex-cli | copilot-cli | antigravity | opencode
 shmem install --provider anthropic   # skip LLM detection
 shmem install --no-import            # skip importing past sessions
 shmem install --allow-memory-tools   # Claude Code: let auto mode run the memory tools (=no removes the rules)
@@ -82,6 +82,14 @@ Run by an agent, install can't ask, and prints a note instead. Relay it: ask the
 ### Codex CLI
 
 Writes the same three hooks to `~/.codex/hooks.json` (or `$CODEX_HOME/hooks.json`), sets `[features] hooks = true` in `config.toml` (Codex only runs hooks with this flag), registers `shmem-mcp` under `[mcp_servers.shmem]` there, and appends the memory section to `AGENTS.md`.
+
+### GitHub Copilot CLI
+
+Writes `~/.copilot/hooks/shmem.json` (or under `$COPILOT_HOME`), a hooks file of shmem's own, registers `shmem-mcp` under `mcpServers` in `mcp-config.json`, and appends the memory section to `copilot-instructions.md`. Prompts and tool calls are saved from the hooks. Copilot CLI's `Stop` hook doesn't carry the reply, so shmem reads it from the session's `events.jsonl` once the turn is written there. Share updates reach the agent at session start and after its tool calls, because Copilot CLI documents that it ignores what a prompt hook prints. `--for copilot` works as an alias.
+
+Copilot CLI's past sessions aren't imported. AWS Copilot CLI, which also installs a `copilot` command, isn't taken for it.
+
+An organization can limit which MCP servers and hooks Copilot CLI runs. If Copilot CLI refuses the `shmem` server, tell the user that their Copilot administrator has to allow it.
 
 ### Antigravity
 
