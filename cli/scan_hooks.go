@@ -51,22 +51,30 @@ func maybeSpawnScan(string) {
 // the agent as additionalContext, if anything: a nudge to sign in and
 // the scan delta.
 func deliverHookContext(cwd, agent string) {
+	text := hookContext(cwd, agent)
+	if text == "" {
+		return
+	}
+	out := map[string]any{
+		"hookSpecificOutput": map[string]any{
+			"hookEventName":     "UserPromptSubmit",
+			"additionalContext": text,
+		},
+	}
+	json.NewEncoder(os.Stdout).Encode(out)
+}
+
+// hookContext is what shmem has to tell the agent now, or "". It takes the
+// share updates out of the inbox, so call it only where the agent will see
+// the result.
+func hookContext(cwd, agent string) string {
 	var parts []string
 	for _, p := range []string{signInReminder(cwd, agent), scanDelta()} {
 		if p != "" {
 			parts = append(parts, p)
 		}
 	}
-	if len(parts) == 0 {
-		return
-	}
-	out := map[string]any{
-		"hookSpecificOutput": map[string]any{
-			"hookEventName":     "UserPromptSubmit",
-			"additionalContext": strings.Join(parts, "\n\n"),
-		},
-	}
-	json.NewEncoder(os.Stdout).Encode(out)
+	return strings.Join(parts, "\n\n")
 }
 
 // scanDelta is a compact status update on what the scan produced since

@@ -123,6 +123,9 @@ func agentHasShmemMCP(agent, cwd string) bool {
 	case "codex-cli", "codex":
 		dir, err := codexHomeDir()
 		return err == nil && fileMentions(filepath.Join(dir, "config.toml"), "shmem-mcp")
+	case "copilot-cli":
+		dir := copilotConfigDir()
+		return dir != "" && fileMentions(filepath.Join(dir, "mcp-config.json"), "shmem-mcp")
 	case "gemini-cli", "gemini":
 		dir := geminiConfigDir()
 		return dir != "" && fileMentions(filepath.Join(dir, "settings.json"), "shmem-mcp")

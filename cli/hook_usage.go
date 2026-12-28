@@ -28,6 +28,7 @@ const (
 	skipTranscript       = "transcript_error"   // the transcript could not be read
 	skipNoKey            = "no_conversation"    // Antigravity: no conversation id or transcript
 	skipLocked           = "locked"             // Antigravity: another Stop for the conversation is saving
+	skipSubagent         = "subagent"           // Copilot CLI: a sub-agent's prompt or reply, which its Agent call records
 	skipNothingNew       = "nothing_new"        // Antigravity: every turn already saved
 	skipDupMessage       = "dup_message"        // the session already has a fact from this message
 	skipUnknown          = "unknown"            // returned without saving and without a reason

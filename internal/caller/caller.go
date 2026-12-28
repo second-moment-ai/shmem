@@ -16,6 +16,7 @@ const (
 	Pi         = "pi"
 	// Antigravity matches the label its Stop hook passes.
 	Antigravity = "antigravity"
+	Copilot     = "copilot-cli"
 	CLI         = "cli"
 )
 
@@ -40,6 +41,8 @@ var agentEnv = []struct {
 	{Pi, "PI_CODING_AGENT", equals("true")},
 	{Antigravity, "ANTIGRAVITY_AGENT", equals("1")},
 	{Antigravity, "ANTIGRAVITY_CONVERSATION_ID", nonEmpty},
+	{Copilot, "COPILOT_CLI", equals("1")},
+	{Copilot, "COPILOT_AGENT_SESSION_ID", nonEmpty},
 	{ClaudeCode, "CLAUDECODE", equals("1")},
 	{ClaudeCode, "AI_AGENT", hasPrefix("claude-code")},
 }

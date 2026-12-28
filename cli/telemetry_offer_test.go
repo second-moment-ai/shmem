@@ -20,6 +20,7 @@ func TestOfferTelemetryOnlyToAPersonAtATerminal(t *testing.T) {
 		{caller.ClaudeCode, true, true, false},
 		{caller.Codex, true, true, false},
 		{caller.Antigravity, true, true, false},
+		{caller.Copilot, true, true, false},
 		{"cursor", true, true, false},
 	} {
 		if got := offerTelemetryTo(tc.agent, tc.stdinTTY, tc.outTTY); got != tc.want {
