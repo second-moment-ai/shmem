@@ -9,7 +9,7 @@ import (
 )
 
 func TestDropCachesUnder(t *testing.T) {
-	t.Cleanup(ResetCacheForTests)
+	closeCachesOnCleanup(t)
 	dir := t.TempDir()
 	gone := filepath.Join(dir, "users", "alice")
 	kept := filepath.Join(dir, "users", "alice-2")

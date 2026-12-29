@@ -46,6 +46,7 @@ func TestParseMetaFilter(t *testing.T) {
 // recall_memory and ask_memory read the filter from the request scope; a
 // recall scoped to one thread returns that thread's facts and no others.
 func TestRecallMemory_MetaFilter(t *testing.T) {
+	closeCachesOnCleanup(t)
 	t.Setenv("SHMEM_DB_PATH", t.TempDir())
 	l := newTestLLM()
 	facts := []BatchAddFact{
@@ -86,6 +87,7 @@ func TestRecallMemory_MetaFilter(t *testing.T) {
 // list_facts_since reads the filter from the request scope and applies it
 // before the limit: has_more and next_since page through matching facts only.
 func TestListFactsSince_MetaFilter(t *testing.T) {
+	closeCachesOnCleanup(t)
 	t.Setenv("SHMEM_DB_PATH", t.TempDir())
 	l := newTestLLM()
 	facts := []BatchAddFact{

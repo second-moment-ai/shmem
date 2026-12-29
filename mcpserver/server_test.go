@@ -27,6 +27,7 @@ func newTestLLM() llm.LLM {
 // leaks a phantom membership into these assertions.
 func isolateProjectEnv(t *testing.T) {
 	t.Helper()
+	closeCachesOnCleanup(t)
 	t.Setenv("SHMEM_DB_PATH", t.TempDir())
 	t.Setenv("SHMEM_PROJECT", "")
 	t.Setenv("SHMEM_DEFAULT_PROJECT", "")
@@ -39,6 +40,7 @@ func addMemory(l llm.LLM, content, source string) (string, error) {
 }
 
 func TestAddMemory(t *testing.T) {
+	closeCachesOnCleanup(t)
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_TREE_PATH", tmp)
 	t.Setenv("SHMEM_CALLER_USER", "")
@@ -59,6 +61,7 @@ func TestAddMemory(t *testing.T) {
 }
 
 func TestAddMemoryMultiple(t *testing.T) {
+	closeCachesOnCleanup(t)
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_TREE_PATH", tmp)
 	t.Setenv("SHMEM_CALLER_USER", "")
@@ -83,6 +86,7 @@ func TestAddMemoryMultiple(t *testing.T) {
 }
 
 func TestAddMemoryWithCallerIdentity(t *testing.T) {
+	closeCachesOnCleanup(t)
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_TREE_PATH", tmp)
 	t.Setenv("SHMEM_CALLER_USER", "alice@macbook")
@@ -99,6 +103,7 @@ func TestAddMemoryWithCallerIdentity(t *testing.T) {
 }
 
 func TestAddMemoryInvalidSource(t *testing.T) {
+	closeCachesOnCleanup(t)
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_TREE_PATH", tmp)
 	t.Setenv("SHMEM_CALLER_USER", "")
@@ -116,6 +121,7 @@ func TestAddMemoryInvalidSource(t *testing.T) {
 }
 
 func TestRecallMemoryEmpty(t *testing.T) {
+	closeCachesOnCleanup(t)
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_TREE_PATH", tmp)
 
@@ -130,6 +136,7 @@ func TestRecallMemoryEmpty(t *testing.T) {
 }
 
 func TestRecallMemoryWithFacts(t *testing.T) {
+	closeCachesOnCleanup(t)
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_TREE_PATH", tmp)
 	t.Setenv("SHMEM_CALLER_USER", "")
@@ -156,6 +163,7 @@ func TestRecallMemoryWithFacts(t *testing.T) {
 }
 
 func TestRecallMemoryWithCallerFilter(t *testing.T) {
+	closeCachesOnCleanup(t)
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_TREE_PATH", tmp)
 
@@ -180,6 +188,7 @@ func TestRecallMemoryWithCallerFilter(t *testing.T) {
 }
 
 func TestRecallMemoryTruncation(t *testing.T) {
+	closeCachesOnCleanup(t)
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_TREE_PATH", tmp)
 	t.Setenv("SHMEM_CALLER_USER", "")
@@ -215,6 +224,7 @@ func TestRecallMemoryTruncation(t *testing.T) {
 }
 
 func TestGetStats(t *testing.T) {
+	closeCachesOnCleanup(t)
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_TREE_PATH", tmp)
 	t.Setenv("SHMEM_CALLER_USER", "")
@@ -240,6 +250,7 @@ func TestGetStats(t *testing.T) {
 }
 
 func TestListSources(t *testing.T) {
+	closeCachesOnCleanup(t)
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_TREE_PATH", tmp)
 	t.Setenv("SHMEM_CALLER_USER", "")
@@ -277,6 +288,7 @@ func TestListSources(t *testing.T) {
 }
 
 func TestAskMemory(t *testing.T) {
+	closeCachesOnCleanup(t)
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_TREE_PATH", tmp)
 	// Isolate from the real remotes.json: with no local LLM, AskMemory
@@ -294,6 +306,7 @@ func TestAskMemory(t *testing.T) {
 }
 
 func TestListAllProjects(t *testing.T) {
+	closeCachesOnCleanup(t)
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_ROOT", tmp)
 	t.Setenv("SHMEM_PROJECT", "")
@@ -398,6 +411,7 @@ func TestGetCallerIdentityEmpty(t *testing.T) {
 // With no local LLM and no remote, ask_memory returns the setup note as
 // an error rather than raw facts or an Ollama connection failure.
 func TestAskMemory_NoLLMReturnsSetupNote(t *testing.T) {
+	closeCachesOnCleanup(t)
 	t.Setenv("SHMEM_TREE_PATH", t.TempDir())
 	t.Setenv("SHMEM_ROOT", t.TempDir())
 	for _, k := range append(append([]string{}, llm.QAProviderChain...),
@@ -422,6 +436,7 @@ func TestAskMemory_NoLLMReturnsSetupNote(t *testing.T) {
 // An LLM set up after install is found at ask time and saved, so
 // ask_memory answers without install being run again.
 func TestAskMemory_AdoptsLLMSetUpSinceInstall(t *testing.T) {
+	closeCachesOnCleanup(t)
 	t.Setenv("SHMEM_TREE_PATH", t.TempDir())
 	root := t.TempDir()
 	t.Setenv("SHMEM_ROOT", root)

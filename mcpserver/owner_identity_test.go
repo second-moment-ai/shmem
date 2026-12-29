@@ -11,6 +11,7 @@ import (
 // canonical identity every authorization decision reads, so letting a
 // grantee claim someone else's would hand them that person's voice.
 func TestAddMembershipRejectsOwnerSpoof(t *testing.T) {
+	closeCachesOnCleanup(t)
 	t.Setenv("SHMEM_TREE_PATH", t.TempDir())
 	l := newTestLLM()
 
@@ -32,6 +33,7 @@ func TestAddMembershipRejectsOwnerSpoof(t *testing.T) {
 // An absent owner_user is normalized to the authenticated pusher, so a
 // client that predates the field still shares correctly.
 func TestAddMembershipNormalizesAbsentOwner(t *testing.T) {
+	closeCachesOnCleanup(t)
 	t.Setenv("SHMEM_TREE_PATH", t.TempDir())
 	l := newTestLLM()
 
@@ -60,6 +62,7 @@ func TestAddMembershipNormalizesAbsentOwner(t *testing.T) {
 // "writer is owner" fallback in insertArgs — that fallback would stamp a
 // device-qualified author stamp as the canonical owner on the server.
 func TestAddMembershipOwnerComesFromToken(t *testing.T) {
+	closeCachesOnCleanup(t)
 	t.Setenv("SHMEM_TREE_PATH", t.TempDir())
 	l := newTestLLM()
 

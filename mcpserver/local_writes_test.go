@@ -144,6 +144,7 @@ func TestLocalAddMemoryBatchReachesRemote(t *testing.T) {
 // No remote configured: writes stay local and nothing sync-related is
 // created on disk.
 func TestLocalWritesWithoutRemoteDoNotQueue(t *testing.T) {
+	closeCachesOnCleanup(t)
 	root := t.TempDir()
 	t.Setenv("SHMEM_ROOT", root)
 	t.Setenv("HOME", root)
@@ -184,11 +185,6 @@ func TestHostedWritesNeverQueue(t *testing.T) {
 		defer EnableLocalSync()()
 		write(RequestScope{User: "bob"})
 		otherRoot := t.TempDir()
-		// The cached stores run background work (the ranking backfill,
-		// session tracking) that can write into otherRoot while its
-		// cleanup removes it; stop them first (cleanups run last-in,
-		// first-out).
-		t.Cleanup(ResetCacheForTests)
 		write(RequestScope{User: "alice", Root: otherRoot, Owner: "bob", CrossUser: true})
 	}()
 

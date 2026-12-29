@@ -13,6 +13,7 @@ import (
 // Pairs with the activity_log expectation (which only records the call
 // happened) — retrievals is the per-fact strict superset.
 func TestRecallMemory_LogsRetrievals(t *testing.T) {
+	closeCachesOnCleanup(t)
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_TREE_PATH", tmp)
 	t.Setenv("SHMEM_CALLER_USER", "alice@host")
@@ -80,6 +81,7 @@ func TestRecallMemory_LogsRetrievals(t *testing.T) {
 // retrievals table doesn't get spurious rows when a recall returned
 // nothing.
 func TestRecallMemory_NoFactsNoRetrievalsRows(t *testing.T) {
+	closeCachesOnCleanup(t)
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_TREE_PATH", tmp)
 	t.Setenv("SHMEM_CALLER_USER", "")
