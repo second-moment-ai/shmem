@@ -180,6 +180,12 @@ func TestRankBackfill_ProgressUnderConstantWrites(t *testing.T) {
 		}
 		if n := backlog(t, s); n < before {
 			batches++
+			// The rest after a batch follows the time the batch took by
+			// the backfill's clock. That clock stood still, so the rest
+			// is the least there is, however long the batch really took.
+			if d != time.Millisecond {
+				t.Errorf("step %d rests %s after a batch that took no time on the backfill's clock, want 1ms", i, d)
+			}
 		}
 	}
 	// 40 steps half a gap apart span 20 gaps (20 s): a batch every 3 s.

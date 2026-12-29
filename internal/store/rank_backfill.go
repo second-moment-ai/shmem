@@ -67,7 +67,9 @@ var (
 	RankIndexIdlePoll  = time.Minute
 )
 
-// rankClock is the backfill's clock for idle times; tests replace it.
+// rankClock is the backfill's clock, for idle times and for how long a
+// batch took; tests replace it. A step reads no other clock, so with this
+// one held still every wait it returns is the same from run to run.
 var rankClock = time.Now
 
 // storeActivity is what this process knows about the use of one store
@@ -340,7 +342,7 @@ func (b *rankBackfill) step() time.Duration {
 	if idle {
 		target, k = RankIndexIdleBatch, 1
 	}
-	start := time.Now()
+	start := rankClock()
 	n, merged := 0, 0
 	if chores {
 		size := b.mergeSize(idle, target)
@@ -349,7 +351,7 @@ func (b *rankBackfill) step() time.Duration {
 	} else {
 		n, err = b.st.indexRankBatch(high, b.batchSize(idle, target), true)
 	}
-	took := time.Since(start)
+	took := rankClock().Sub(start)
 	if err != nil {
 		if isBusy(err) {
 			return RankIndexIdleGap // another process holds the write lock
@@ -366,8 +368,8 @@ func (b *rankBackfill) step() time.Duration {
 	// Copy this batch's pages into the database now, rather than leave
 	// them to the next process that closes the store.
 	b.st.db.Exec("PRAGMA wal_checkpoint(PASSIVE)")
-	took = time.Since(start)
 	b.lastRun = rankClock()
+	took = b.lastRun.Sub(start)
 	share := RankIndexBusyShare
 	if b.detached {
 		share = RankDrainBusyShare
