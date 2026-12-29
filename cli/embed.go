@@ -112,16 +112,26 @@ func runEmbed(w io.Writer, dbPath string) error {
 		fmt.Fprintf(w, "Indexing facts for ranking failed (a running MCP server or dashboard retries it while idle): %v\n", err)
 	}
 	cfg := llm.EmbedConfigFromEnv()
+	if cfg.Off && cfg.Misconfigured {
+		return fmt.Errorf("embeddings can't be turned on: %s", cfg.Reason)
+	}
 	if cfg.Off {
 		fmt.Fprintf(w, "Embeddings are off (%s); nothing to do.\n", cfg.Reason)
 		return nil
 	}
 	e := llm.EmbedderFromEnv()
 	if e == nil {
+		if err := llm.EmbedderError(); err != nil {
+			return fmt.Errorf("embedder %s could not be created: %w", cfg.Label(), err)
+		}
 		return fmt.Errorf("embedder %s could not be created", cfg.Label())
 	}
 	if !llm.EmbedderReady(e) {
-		fmt.Fprintf(w, "Downloading the %s model (once; ~125 MB)...\n", cfg.Label())
+		size := ""
+		if llm.IsDefaultPotionModel(cfg.Model) {
+			size = "; ~125 MB"
+		}
+		fmt.Fprintf(w, "Downloading the %s model (once%s)...\n", cfg.Label(), size)
 		ctx, cancel := context.WithTimeout(context.Background(), embedFetchTimeout)
 		defer cancel()
 		if err := llm.FetchEmbedder(ctx, e); err != nil {

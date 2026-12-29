@@ -63,6 +63,30 @@ func Warnf(category, format string, args ...any) {
 	fmt.Fprintf(writer, "shmem: warning [%s]: %s\n", category, msg)
 }
 
+// Repeatf is Warnf without the dedup: it prints even when the same
+// warning printed before, and records it as printed. For callers that
+// decide on their own when a warning is new, such as the start of each
+// outage of a service. SHMEM_QUIET still silences it.
+func Repeatf(category, format string, args ...any) {
+	if os.Getenv("SHMEM_QUIET") != "" {
+		return
+	}
+	msg := fmt.Sprintf(format, args...)
+	mu.Lock()
+	seen[category+"\x00"+msg] = struct{}{}
+	mu.Unlock()
+	fmt.Fprintf(writer, "shmem: warning [%s]: %s\n", category, msg)
+}
+
+// MarkSeen records a warning as printed without printing it, for a caller
+// that reported the same message another way (a server's log line), so a
+// later Warnf with it stays quiet.
+func MarkSeen(category, format string, args ...any) {
+	mu.Lock()
+	seen[category+"\x00"+fmt.Sprintf(format, args...)] = struct{}{}
+	mu.Unlock()
+}
+
 // Reset clears the dedup cache. Test-only.
 func Reset() {
 	mu.Lock()

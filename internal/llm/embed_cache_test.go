@@ -8,14 +8,17 @@ import (
 // resetEmbedderCache isolates a test from embedders other tests built.
 func resetEmbedderCache(t *testing.T) {
 	t.Helper()
-	embedderMu.Lock()
-	embedderCache = map[string]Embedder{}
-	embedderMu.Unlock()
-	t.Cleanup(func() {
+	reset := func() {
 		embedderMu.Lock()
 		embedderCache = map[string]Embedder{}
+		embedderErrs = map[string]error{}
 		embedderMu.Unlock()
-	})
+		embedFailMu.Lock()
+		embedFails = map[string]error{}
+		embedFailMu.Unlock()
+	}
+	reset()
+	t.Cleanup(reset)
 }
 
 // The cache exists because shmem treats disk as ground truth: a long-running

@@ -283,10 +283,10 @@ func (r Record) toolFactBody() string {
 		b.WriteString(" " + args)
 	}
 	res := r.ToolResult
-	if readfact.ToolName(r.ToolName) == "ask_memory" {
-		// As in the capture hook: the notes on an answer are for the
-		// agent in that turn, and stored they would come back in later
-		// recalls.
+	if readfact.IsReadTool(r.ToolName) {
+		// As in the capture hook: the notes on a read's result are for
+		// the agent in that turn, and stored they would come back in
+		// later recalls.
 		res = agentnote.Strip(res)
 	}
 	if res = strings.TrimSpace(res); res != "" {

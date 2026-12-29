@@ -17,6 +17,14 @@ type EmbedConfig struct {
 	// Off reports that the embedding index is disabled; Reason says why.
 	Off    bool
 	Reason string
+	// Misconfigured reports that a setting the user chose can't apply:
+	// the index is off (or will fail) because of it, not by choice.
+	Misconfigured bool
+	// InferredFrom names where the provider came from when
+	// SHMEM_EMBED_PROVIDER is unset and SHMEM_EMBED_MODEL names a
+	// non-POTION model: a provider variable (SHMEM_QA_PROVIDER, ...) or
+	// "the default". Empty when the provider was set or obvious.
+	InferredFrom string
 }
 
 // DefaultEmbedProvider is the embedder used when SHMEM_EMBED_MODEL is
@@ -44,15 +52,20 @@ func EmbedConfigFromEnv() EmbedConfig {
 //     disabled, false, 0) turns the index off.
 //   - SHMEM_EMBED_MODEL set to a POTION model name, with
 //     SHMEM_EMBED_PROVIDER unset, uses the potion provider.
+//   - SHMEM_EMBED_MODEL set to an unknown potion-* name, with
+//     SHMEM_EMBED_PROVIDER unset, is a misconfiguration (a misspelled
+//     POTION model): the index is off and the caller warns.
 //   - SHMEM_EMBED_MODEL set otherwise names the model; the provider comes
 //     from EmbedProviderFromEnv, as it always has, so configured setups
-//     keep what they have.
+//     keep what they have. InferredFrom records where it came from when
+//     SHMEM_EMBED_PROVIDER is unset.
+//   - Unset, with SHMEM_EMBED_PROVIDER naming another provider, the index
+//     is off: those providers have no default model to pick. That is a
+//     misconfiguration, not a choice.
 //   - Unset, under `go test` the index is off, so no test loads or
 //     downloads a model unless it asks for one.
 //   - Unset, with SHMEM_EMBED_PROVIDER unset or potion, the default is
 //     potion with DefaultPotionModel.
-//   - Unset, with SHMEM_EMBED_PROVIDER naming another provider, the index
-//     is off: those providers have no default model to pick.
 func resolveEmbedConfig(get func(string) string, underTest bool) EmbedConfig {
 	model := strings.TrimSpace(get("SHMEM_EMBED_MODEL"))
 	provider := strings.TrimSpace(get("SHMEM_EMBED_PROVIDER"))
@@ -66,14 +79,28 @@ func resolveEmbedConfig(get func(string) string, underTest bool) EmbedConfig {
 		// falling back to the QA/LLM provider would ask Ollama or OpenAI
 		// for a model they don't have.
 		return EmbedConfig{Provider: DefaultEmbedProvider, Model: model}
+	case model != "" && provider == "" && strings.HasPrefix(strings.ToLower(model), "potion-"):
+		return EmbedConfig{Off: true, Misconfigured: true,
+			Reason: fmt.Sprintf("SHMEM_EMBED_MODEL=%s is not a POTION model shmem knows (try %s)", model, DefaultPotionModel)}
 	case model != "":
-		return EmbedConfig{Provider: embedProvider(get), Model: model}
+		cfg := EmbedConfig{Provider: embedProvider(get), Model: model}
+		if provider == "" {
+			cfg.InferredFrom = "the default"
+			for _, key := range []string{"SHMEM_QA_PROVIDER", "SHMEM_LLM_PROVIDER"} {
+				if get(key) != "" {
+					cfg.InferredFrom = key
+					break
+				}
+			}
+		}
+		return cfg
+	case provider != "" && !strings.EqualFold(provider, DefaultEmbedProvider):
+		return EmbedConfig{Off: true, Misconfigured: true,
+			Reason: fmt.Sprintf("SHMEM_EMBED_PROVIDER=%s has no default model; set SHMEM_EMBED_MODEL", provider)}
 	case underTest:
 		return EmbedConfig{Off: true, Reason: "off under go test unless SHMEM_EMBED_MODEL is set"}
-	case provider == "" || strings.EqualFold(provider, DefaultEmbedProvider):
-		return EmbedConfig{Provider: DefaultEmbedProvider, Model: DefaultPotionModel, Default: true}
 	default:
-		return EmbedConfig{Off: true, Reason: fmt.Sprintf("SHMEM_EMBED_PROVIDER=%s has no default model; set SHMEM_EMBED_MODEL", provider)}
+		return EmbedConfig{Provider: DefaultEmbedProvider, Model: DefaultPotionModel, Default: true}
 	}
 }
 

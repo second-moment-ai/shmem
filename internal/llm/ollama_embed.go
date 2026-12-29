@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 )
 
 // OllamaEmbedder calls Ollama's /api/embed endpoint to produce embeddings.
@@ -29,7 +28,7 @@ func NewOllamaEmbedder(model, baseURL string) *OllamaEmbedder {
 	return &OllamaEmbedder{
 		Model:   model,
 		BaseURL: strings.TrimRight(baseURL, "/"),
-		client:  &http.Client{Timeout: 2 * time.Minute},
+		client:  &http.Client{Timeout: EmbedHTTPTimeout},
 	}
 }
 

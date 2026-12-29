@@ -24,6 +24,24 @@ func TestRunEmbedOff(t *testing.T) {
 	}
 }
 
+// A setting that can't apply is an error naming the cause, not "off".
+func TestRunEmbedMisconfigured(t *testing.T) {
+	t.Setenv("SHMEM_EMBED_MODEL", "")
+	t.Setenv("SHMEM_EMBED_PROVIDER", "openai")
+	err := runEmbed(&bytes.Buffer{}, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "has no default model") {
+		t.Fatalf("runEmbed() = %v, want an error naming the missing model", err)
+	}
+
+	t.Setenv("SHMEM_EMBED_MODEL", "text-embedding-3-small")
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("SHMEM_OPENAI_API_KEY", "")
+	err = runEmbed(&bytes.Buffer{}, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "API key") {
+		t.Fatalf("runEmbed() = %v, want an error naming the missing key", err)
+	}
+}
+
 // `shmem admin embed` embeds every fact that has no vector and reports
 // the coverage.
 func TestRunEmbedBackfills(t *testing.T) {
