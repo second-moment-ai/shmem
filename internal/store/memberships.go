@@ -459,7 +459,11 @@ func deleteIfOrphanReplicaOn(q querier, id types.FactID) (bool, error) {
 		return false, nil
 	}
 	var via sql.NullString
-	err := q.QueryRow(`SELECT json_extract(metadata, '$.via') FROM facts WHERE id = ?`, string(id)).Scan(&via)
+	// Metadata that is empty or not JSON reads as no via, so the fact
+	// counts as locally authored and stays; json_extract on it would
+	// fail the statement, and inside a unit of work the whole unit.
+	err := q.QueryRow(`SELECT CASE WHEN metadata IS NULL OR metadata = '' OR NOT json_valid(metadata) THEN NULL
+		ELSE json_extract(metadata, '$.`+ViaKey+`') END FROM facts WHERE id = ?`, string(id)).Scan(&via)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}

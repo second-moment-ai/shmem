@@ -300,3 +300,38 @@ func TestTxRefusesCallsAfterItsUnit(t *testing.T) {
 		t.Errorf("Get after the unit = %v, want it refused", err)
 	}
 }
+
+// Removing the last membership of a fact whose metadata is empty or not
+// JSON commits: the orphan check reads such a fact as locally authored
+// and leaves it, and does not fail the unit.
+func TestUpdateRemovesLastMembershipOfUnreadableMetadata(t *testing.T) {
+	for _, meta := range []string{"", "{not json"} {
+		s := newTestStore(t)
+		f := txFact("metadata "+meta, "team")
+		if err := s.Add(f); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE facts SET metadata = ? WHERE id = ?`, meta, string(f.ID)); err != nil {
+			t.Fatal(err)
+		}
+		err := s.Update(context.Background(), func(tx *Tx) error {
+			if _, err := tx.RemoveMembership(f.ID, "team"); err != nil {
+				return err
+			}
+			deleted, err := tx.DeleteIfOrphanReplica(f.ID)
+			if deleted {
+				t.Errorf("metadata %q: a fact with no via was deleted", meta)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatalf("metadata %q: %v", meta, err)
+		}
+		if ms, _ := s.MembershipsOf(f.ID); len(ms) != 0 {
+			t.Errorf("metadata %q: memberships = %+v, want none", meta, ms)
+		}
+		if got, _ := s.Get(f.ID); got == nil {
+			t.Errorf("metadata %q: the fact is gone", meta)
+		}
+	}
+}
