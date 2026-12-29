@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/second-moment-ai/shmem/internal/accountdb"
+	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"os"
 	"path/filepath"
@@ -428,8 +429,8 @@ func WarnIfShmemProjectDeprecated() {
 		return
 	}
 	shmemProjectWarnOnce.Do(func() {
-		fmt.Fprintln(os.Stderr,
-			"shmem: warning: SHMEM_PROJECT is deprecated for the `shmem` CLI; use SHMEM_DEFAULT_PROJECT in ~/.shmem/.env instead, or place a .shmem/project marker in your project directory. (SHMEM_PROJECT is still the right config mechanism for shmem-mcp.)")
+		fmt.Fprintf(os.Stderr,
+			"shmem: warning: SHMEM_PROJECT is deprecated for the `shmem` CLI; use SHMEM_DEFAULT_PROJECT in %s instead, or place a .shmem/project marker in your project directory. (SHMEM_PROJECT is still the right config mechanism for shmem-mcp.)\n", config.EnvFileLabel())
 	})
 }
 

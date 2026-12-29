@@ -490,7 +490,7 @@ func checkQAProvider(provider string) string {
 		if os.Getenv("SHMEM_ANTHROPIC_KEY") != "" || os.Getenv("ANTHROPIC_API_KEY") != "" {
 			return "API key configured"
 		}
-		return "NO API KEY — run 'shmem install' or add ANTHROPIC_API_KEY to ~/.shmem/.env"
+		return "NO API KEY — run 'shmem install' or add ANTHROPIC_API_KEY to " + config.EnvFileLabel()
 	case "openai":
 		if os.Getenv("SHMEM_OPENAI_API_KEY") != "" || os.Getenv("OPENAI_API_KEY") != "" {
 			return "API key configured"

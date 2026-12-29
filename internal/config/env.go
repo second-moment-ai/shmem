@@ -153,6 +153,34 @@ func LoadShmemEnv() {
 	})
 }
 
+// RootLabel returns the path of elem under the shmem root as it is shown
+// to a person, with the home directory written as ~: "~/.shmem/.env"
+// under the default root, and the real path under SHMEM_ROOT. Messages
+// that name a file in the root use it, so they point at the file this
+// process reads and not at the default root's.
+func RootLabel(elem ...string) string {
+	root := filepath.Dir(EnvFilePath())
+	return TildePath(filepath.Join(append([]string{root}, elem...)...))
+}
+
+// EnvFileLabel is RootLabel for the env file.
+func EnvFileLabel() string { return RootLabel(".env") }
+
+// TildePath abbreviates the home directory in p to ~ for display.
+func TildePath(p string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	if p == home {
+		return "~"
+	}
+	if strings.HasPrefix(p, home+string(filepath.Separator)) {
+		return "~" + p[len(home):]
+	}
+	return p
+}
+
 // EnvFilePath returns the path to the global shmem env file.
 func EnvFilePath() string {
 	root := os.Getenv("SHMEM_ROOT")

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -176,7 +177,7 @@ func (s *scopingFlags) validate() error {
 		s.CallerUser = os.Getenv("SHMEM_CALLER_USER")
 	}
 	if s.Mine && s.CallerUser == "" {
-		return fmt.Errorf("--mine requires a caller identity (set SHMEM_CALLER_USER in ~/.shmem/.env or your shell)")
+		return fmt.Errorf("--mine requires a caller identity (set SHMEM_CALLER_USER in %s or your shell)", config.EnvFileLabel())
 	}
 	if s.Account == "" {
 		// Signed out, the account this machine last synced as still

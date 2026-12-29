@@ -5,6 +5,7 @@ import (
 	"io"
 	"sort"
 
+	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/projects"
 )
 
@@ -73,7 +74,7 @@ func printLegacyMigrationHint(w io.Writer, factCount int) {
 		return
 	}
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Found databases from a pre-v0.1.33 shmem under ~/.shmem/projects/.")
+	fmt.Fprintf(w, "Found databases from a pre-v0.1.33 shmem under %s/.\n", config.RootLabel("projects"))
 	fmt.Fprintln(w, "Your facts are still there, but this version cannot read that layout")
 	fmt.Fprintln(w, "and the in-place migration has been removed. Start fresh, or open an")
 	fmt.Fprintln(w, "issue and we will get your data across.")
@@ -183,12 +184,12 @@ func legacyDirsNotice(factCount int) string {
 	}
 	if factCount == 0 {
 		return "Notice: databases from a pre-v0.1.33 shmem detected under\n" +
-			"        ~/.shmem/projects/, and the unified DB is empty. Those facts\n" +
+			"        " + config.RootLabel("projects") + "/, and the unified DB is empty. Those facts\n" +
 			"        are still on disk, but this version cannot read that layout.\n" +
 			"        Start fresh, or open an issue to recover them."
 	}
 	return "Notice: databases from a pre-v0.1.33 shmem are still on disk under\n" +
-		"        ~/.shmem/projects/. This version cannot read that layout, and\n" +
+		"        " + config.RootLabel("projects") + "/. This version cannot read that layout, and\n" +
 		"        cannot tell whether their contents are also in your current\n" +
 		"        store. Check before removing them — it cannot be undone."
 }

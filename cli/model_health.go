@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/llm"
 )
 
@@ -141,13 +142,13 @@ func checkModelHealth(role llm.Role, provider, model string) modelHealth {
 func credentialHint(provider string) string {
 	switch strings.ToLower(provider) {
 	case "anthropic":
-		return "set ANTHROPIC_API_KEY (or SHMEM_ANTHROPIC_KEY) in ~/.shmem/.env"
+		return "set ANTHROPIC_API_KEY (or SHMEM_ANTHROPIC_KEY) in " + config.EnvFileLabel()
 	case "openai":
-		return "set OPENAI_API_KEY (or SHMEM_OPENAI_API_KEY) in ~/.shmem/.env"
+		return "set OPENAI_API_KEY (or SHMEM_OPENAI_API_KEY) in " + config.EnvFileLabel()
 	case "gemini":
-		return "set GEMINI_API_KEY (or SHMEM_GEMINI_API_KEY) in ~/.shmem/.env"
+		return "set GEMINI_API_KEY (or SHMEM_GEMINI_API_KEY) in " + config.EnvFileLabel()
 	case "openrouter":
-		return "set OPENROUTER_API_KEY (or SHMEM_OPENROUTER_API_KEY) in ~/.shmem/.env"
+		return "set OPENROUTER_API_KEY (or SHMEM_OPENROUTER_API_KEY) in " + config.EnvFileLabel()
 	default:
 		return "run 'shmem install'"
 	}
@@ -272,7 +273,7 @@ permissions.`,
 			switch {
 			case configuredEntry == nil:
 				fmt.Printf("\nWARNING: shmem is configured to use %q, which is NOT in this list.\n", configured)
-				fmt.Printf("         Reads will fail until you change it. Edit SHMEM_QA_MODEL in ~/.shmem/.env.\n")
+				fmt.Printf("         Reads will fail until you change it. Edit SHMEM_QA_MODEL in %s.\n", config.EnvFileLabel())
 			case configuredEntry.Retired(now):
 				fmt.Printf("\nWARNING: shmem is configured to use %q, which %s retired on %s.\n",
 					configured, provider, configuredEntry.ShutdownDate.Format("2006-01-02"))

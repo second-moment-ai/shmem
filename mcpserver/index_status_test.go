@@ -6,7 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/db"
+	"github.com/second-moment-ai/shmem/internal/projects"
 )
 
 // A bare "0" collapses three different states: disabled, enabled-but-not-yet-
@@ -101,8 +103,10 @@ func TestLegacyMigrationNotice(t *testing.T) {
 		// The in-place migration is gone, so the notice can no longer name a
 		// command. What it must still do is tell the user their facts exist
 		// and where — an empty store reported as fact reads as data loss.
-		if !strings.Contains(got, "~/.shmem/projects/") {
-			t.Errorf("notice must say where the data is, got %q", got)
+		// The test's root is not ~/.shmem: the notice names the directory
+		// the databases are really in.
+		if where := config.TildePath(projects.GetProjectsRoot()); !strings.Contains(got, where+"/") {
+			t.Errorf("notice must say where the data is (%s), got %q", where, got)
 		}
 		if strings.Contains(got, "migrate-to-unified") {
 			t.Errorf("notice names a command that no longer exists, got %q", got)

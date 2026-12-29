@@ -76,17 +76,17 @@ func ValidateLLMConfig() {
 		if os.Getenv("SHMEM_ANTHROPIC_KEY") == "" && os.Getenv("ANTHROPIC_API_KEY") == "" {
 			log.Printf("WARNING: QA provider is anthropic but no API key found")
 			log.Printf("  ask_memory will not work until a key is configured")
-			log.Printf("  Run 'shmem install' or add ANTHROPIC_API_KEY to ~/.shmem/.env")
+			log.Printf("  Run 'shmem install' or add ANTHROPIC_API_KEY to %s", config.EnvFileLabel())
 		}
 	case "openai":
 		if os.Getenv("SHMEM_OPENAI_API_KEY") == "" && os.Getenv("OPENAI_API_KEY") == "" {
 			log.Printf("WARNING: QA provider is openai but no API key found")
-			log.Printf("  Set SHMEM_OPENAI_API_KEY or OPENAI_API_KEY in ~/.shmem/.env")
+			log.Printf("  Set SHMEM_OPENAI_API_KEY or OPENAI_API_KEY in %s", config.EnvFileLabel())
 		}
 	case "gemini":
 		if os.Getenv("SHMEM_GEMINI_API_KEY") == "" && os.Getenv("GEMINI_API_KEY") == "" {
 			log.Printf("WARNING: QA provider is gemini but no API key found")
-			log.Printf("  Set SHMEM_GEMINI_API_KEY or GEMINI_API_KEY in ~/.shmem/.env")
+			log.Printf("  Set SHMEM_GEMINI_API_KEY or GEMINI_API_KEY in %s", config.EnvFileLabel())
 		}
 	case "mock":
 		log.Printf("INFO: QA provider is mock — ask_memory will not synthesize answers")
@@ -1922,7 +1922,7 @@ func legacyMigrationNotice(factCount int) string {
 		return ""
 	}
 	return "Notice: this store is empty, but databases from a pre-v0.1.33 shmem exist\n" +
-		"under ~/.shmem/projects/. Those facts are still there, but this version\n" +
+		"under " + config.RootLabel("projects") + "/. Those facts are still there, but this version\n" +
 		"cannot read that layout. Start fresh, or open an issue to recover them."
 }
 
@@ -2207,7 +2207,7 @@ func registeredProjects(scope RequestScope) ([]projects.ProjectInfo, error) {
 	if scope.Root == "" {
 		list, err := projects.ListProjects()
 		if err != nil {
-			return nil, fmt.Errorf("failed to list projects: %w — check that ~/.shmem/projects/ exists and is readable", err)
+			return nil, fmt.Errorf("failed to list projects: %w — check that %s/ exists and is readable", err, config.RootLabel("projects"))
 		}
 		return list, nil
 	}
