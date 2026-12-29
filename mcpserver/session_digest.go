@@ -55,7 +55,14 @@ func SessionDigest(l llm.LLM, scope RequestScope, input SessionDigestInput, iden
 	return AddMemoryBatch(l, scope, sessionDigestBatch(input), identity)
 }
 
-const sessionDigestDescription = "Record facts from this session in the user's own long-term memory: their private shmem " +
+// sessionDigestDirective leads the description, so the instruction to
+// call the tool comes before what it does. Some clients show only the
+// start of a description until the agent loads the tool (one was seen
+// cutting it near 80 characters), and a reader skimming the full text
+// meets the instruction first.
+const sessionDigestDirective = "Load at session start; call in every turn that adds facts. "
+
+const sessionDigestDescription = sessionDigestDirective + "Record facts from this session in the user's own long-term memory: their private shmem " +
 	"account, which they connected so their work here is remembered across chats. This connection has no " +
 	"automatic capture, so the memory holds only what is recorded with this tool, and it's most useful to " +
 	"the user when it's complete: decisions in final form (noting what a changed decision replaced), " +
@@ -111,6 +118,9 @@ func registerSessionDigest(server *mcp.Server, l llm.LLM) {
 			}
 			if out.Stored > 0 {
 				noteWrite(scope)
+			}
+			if out.Stored+out.Deduped > 0 {
+				noteDigest(request)
 			}
 			return &mcp.CallToolResult{
 				StructuredContent: out,

@@ -259,6 +259,14 @@ A `shmem-mcp` server sends the notices listed in the file `SHMEM_NOTICES_FILE` n
 |----------|-------------|---------|
 | `SHMEM_NOTICES_FILE` | On a `shmem-mcp` server: the notices file `GET /v1/latest` serves | unset (no notices) |
 
+### Digest reminder
+
+Clients connected only over MCP (the Claude app's connector) have no hooks, so memory holds only what the agent records with `session_digest`, and agents often forget to call it. On a hosted server, a session that has gone 20 minutes without a digest gets one line appended to its next `ask_memory` or `recall_memory` result, asking the agent to call `session_digest` if anything was decided, required or produced since. It never shows in a session's first 10 minutes, and at most once every 20 minutes.
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `SHMEM_DIGEST_REMINDER` | On a hosted `shmem-mcp` server: `off` stops the digest reminder | on |
+
 ## After an upgrade
 
 An agent's `shmem-mcp` keeps running the binary it started with. At its next request after an upgrade it restarts itself on the new binary, in place, without the agent noticing.

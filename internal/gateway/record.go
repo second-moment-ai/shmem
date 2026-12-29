@@ -283,7 +283,7 @@ func (r Record) toolFactBody() string {
 		b.WriteString(" " + args)
 	}
 	res := r.ToolResult
-	if readfact.ToolName(r.ToolName) == "ask_memory" {
+	if t := readfact.ToolName(r.ToolName); t == "ask_memory" || t == "recall_memory" {
 		// As in the capture hook: the notes on an answer are for the
 		// agent in that turn, and stored they would come back in later
 		// recalls.

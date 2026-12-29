@@ -46,7 +46,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			}
 			return &mcp.CallToolResult{
 				Meta:    finishMCPRead(call.read),
-				Content: []mcp.Content{&mcp.TextContent{Text: res.Result + draftNotice(call.scope, true) + operatorNotice(version, call.scope)}},
+				Content: []mcp.Content{&mcp.TextContent{Text: withDigestReminder(res.Result+draftNotice(call.scope, true)+operatorNotice(version, call.scope), request, hosted)}},
 			}, nil, nil
 		},
 	)
@@ -105,7 +105,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			}
 			return &mcp.CallToolResult{
 				Meta:              finishMCPRead(call.read),
-				Content:           []mcp.Content{&mcp.TextContent{Text: res.Text + draftNotice(call.scope, true) + operatorNotice(version, call.scope)}},
+				Content:           []mcp.Content{&mcp.TextContent{Text: withDigestReminder(res.Text+draftNotice(call.scope, true)+operatorNotice(version, call.scope), request, hosted)}},
 				StructuredContent: res.AskOutput,
 			}, nil, nil
 		},
