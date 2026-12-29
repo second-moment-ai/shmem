@@ -1,5 +1,5 @@
 {
   "mcpServers": {
-    "shmem": { "url": "https://shmem.secondmoment.ai/mcp" }
+    "shmem": { "serverUrl": "https://shmem.secondmoment.ai/mcp" }
   }
 }

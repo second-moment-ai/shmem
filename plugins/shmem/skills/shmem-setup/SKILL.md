@@ -56,6 +56,13 @@ this plugin's (in Claude Code its tools are named `mcp__shmem__…`), or if `shm
   installing shmem on the computer (https://shmem.secondmoment.ai/install) captures every turn by itself, with
   nothing left to the model. Cursor and VS Code have no such capture, so there this plugin is how their work is
   remembered.
+- **Codex without shmem installed** is like ChatGPT: it uses a plugin only in sessions where it is mentioned.
+  Offer to add this line to `~/.codex/AGENTS.md`, which Codex reads in every session, and add it once the user
+  agrees:
+
+  ```
+  In every session, use the shmem plugin: read its shmem skill first, then record each turn with session_digest before replying.
+  ```
 
 ### Any other app
 
