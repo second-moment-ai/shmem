@@ -26,6 +26,8 @@ import (
 	"os"
 	"sort"
 	"strings"
+
+	"github.com/second-moment-ai/shmem/internal/config"
 )
 
 // Role labels which of shmem's two LLM slots a client fills. It exists
@@ -274,7 +276,7 @@ func (e *ProviderError) modelOrigin() (varName string, fromDefault bool) {
 // envFileHint is where users edit config. Kept as a helper so the
 // message stays right if the location ever moves; internal/config owns
 // the real path but importing it here would be a cycle.
-func envFileHint() string { return "~/.shmem/.env" }
+func envFileHint() string { return config.EnvFileLabel() }
 
 // trimDetail bounds a provider payload so a JSON error blob can't push
 // the remediation lines out of a terminal scrollback.

@@ -56,8 +56,10 @@ func TestCaptureConfig_LogRetention(t *testing.T) {
 
 // With SHMEM_ROOT set, `config show` reads the sync cursor and the .env
 // file from that root, where sync writes the one and the loader reads the
-// other. It used to read both from ~/.shmem, and so showed another root's
-// cursor (or none) and called a value from the root's .env "shell env".
+// other, and names that root's files as the sources. It used to read both
+// from ~/.shmem, and so showed another root's cursor (or none), called a
+// value from the root's .env "shell env", and labelled every source
+// ~/.shmem/... whatever the root.
 func TestCaptureConfig_ReadsCursorAndEnvFromTheRoot(t *testing.T) {
 	envSandbox(t)
 	t.Setenv("SHMEM_NO_MODEL_PROBE", "1")
@@ -81,14 +83,31 @@ func TestCaptureConfig_ReadsCursorAndEnvFromTheRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var cursor string
-	for _, row := range captureConfig().Remote {
-		if row.Key == "cursor" {
-			cursor = row.Value
+	snap := captureConfig()
+	var cursor configValue
+	for _, row := range snap.Remote {
+		switch row.Key {
+		case "cursor":
+			cursor = row
+		case "url":
+			if want := filepath.Join(root, "remotes.json"); row.Source != want {
+				t.Errorf("remote source = %q, want %q", row.Source, want)
+			}
 		}
 	}
-	if !strings.HasPrefix(cursor, "2026-03-04T05:06:07Z") {
-		t.Errorf("cursor = %q, want the one saved under SHMEM_ROOT", cursor)
+	if !strings.HasPrefix(cursor.Value, "2026-03-04T05:06:07Z") {
+		t.Errorf("cursor = %q, want the one saved under SHMEM_ROOT", cursor.Value)
+	}
+	if want := filepath.Join(root, ".sync", "state.json"); cursor.Source != want {
+		t.Errorf("cursor source = %q, want %q", cursor.Source, want)
+	}
+	// Nothing in the snapshot points at the default root.
+	for _, section := range [][]configValue{snap.QA, snap.Routing, snap.Scan, snap.APIKeys, snap.Caller, snap.Project, snap.Remote, snap.Logs} {
+		for _, row := range section {
+			if strings.Contains(row.Source, "~/.shmem") || strings.Contains(row.Value, "~/.shmem") {
+				t.Errorf("%s = %q [%s] names the default root under SHMEM_ROOT=%s", row.Key, row.Value, row.Source, root)
+			}
+		}
 	}
 
 	// The default root's .env says one thing, the active root's another.
@@ -107,7 +126,11 @@ func TestCaptureConfig_ReadsCursorAndEnvFromTheRoot(t *testing.T) {
 		t.Errorf("readEnvFileValue = %q, want the value in the root's .env", got)
 	}
 	t.Setenv("SHMEM_DEFAULT_PROJECT", "from-root")
-	if _, source := resolveEnv("SHMEM_DEFAULT_PROJECT"); source != "~/.shmem/.env" {
-		t.Errorf("source = %q for a value set in the root's .env, want the .env file", source)
+	if _, source := resolveEnv("SHMEM_DEFAULT_PROJECT"); source != filepath.Join(root, ".env") {
+		t.Errorf("source = %q for a value set in the root's .env, want that file", source)
+	}
+	t.Setenv("SHMEM_DEFAULT_PROJECT", "from-shell")
+	if _, source := resolveEnv("SHMEM_DEFAULT_PROJECT"); !strings.Contains(source, "overrides "+filepath.Join(root, ".env")) {
+		t.Errorf("source = %q for a shell value over the root's .env, want it to name that file", source)
 	}
 }

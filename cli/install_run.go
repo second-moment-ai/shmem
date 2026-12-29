@@ -608,19 +608,7 @@ func homePath(elem ...string) string {
 }
 
 // tildePath abbreviates the home directory to ~ for display.
-func tildePath(p string) string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return p
-	}
-	if p == home {
-		return "~"
-	}
-	if strings.HasPrefix(p, home+string(filepath.Separator)) {
-		return "~" + p[len(home):]
-	}
-	return p
-}
+func tildePath(p string) string { return config.TildePath(p) }
 
 // leadingInt parses the count at the start of a probe summary ("214
 // sessions"); 0 when there isn't one.

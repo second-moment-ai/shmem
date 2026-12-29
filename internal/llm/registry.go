@@ -320,12 +320,12 @@ func announceProvider(role, envVar, provider string, source providerSource) {
 	switch source {
 	case providerSourceAutoDetect:
 		warn.Warnf("provider",
-			"no %s set; auto-detected '%s' from API keys in env — write %s=%s to ~/.shmem/.env to make this explicit",
-			envVar, provider, envVar, provider)
+			"no %s set; auto-detected '%s' from API keys in env — write %s=%s to %s to make this explicit",
+			envVar, provider, envVar, provider, envFileHint())
 	case providerSourceFallback:
 		warn.Warnf("provider",
-			"no %s LLM configured and no API keys in env; defaulting to ollama@%s — set %s or add an API key (ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY) to ~/.shmem/.env",
-			role, llmBaseURLOrDefault(), envVar)
+			"no %s LLM configured and no API keys in env; defaulting to ollama@%s — set %s or add an API key (ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY) to %s",
+			role, llmBaseURLOrDefault(), envVar, envFileHint())
 	}
 }
 

@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/second-moment-ai/shmem/internal/config"
+	"github.com/second-moment-ai/shmem/internal/projects"
 )
 
 // seedLegacyDBs creates <root>/projects/<name>/facts/shmem.db so
@@ -49,8 +52,10 @@ func TestLegacyDirsNotice_NeverClaimsDeletionIsSafe(t *testing.T) {
 func TestLegacyDirsNotice_EmptyStoreSaysWhereTheDataIs(t *testing.T) {
 	seedLegacyDBs(t, "hermes-main")
 	got := legacyDirsNotice(0)
-	if !strings.Contains(got, "~/.shmem/projects/") {
-		t.Errorf("notice must say where the data is, got:\n%s", got)
+	// The test's root is not ~/.shmem: the notice names the directory the
+	// databases are really in.
+	if where := config.TildePath(projects.GetProjectsRoot()); !strings.Contains(got, where+"/") {
+		t.Errorf("notice must say where the data is (%s), got:\n%s", where, got)
 	}
 	if strings.Contains(got, "migrate-to-unified") {
 		t.Errorf("notice names a command that no longer exists, got:\n%s", got)

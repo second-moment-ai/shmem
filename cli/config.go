@@ -239,7 +239,7 @@ func captureConfig() configSnapshot {
 		}
 	}
 	if config.LegacyCallerAgentIgnored() {
-		caSrc += "; ignoring SHMEM_CALLER_AGENT=" + caller.LegacyEnvDefault + " in ~/.shmem/.env (an old init default)"
+		caSrc += "; ignoring SHMEM_CALLER_AGENT=" + caller.LegacyEnvDefault + " in " + config.EnvFileLabel() + " (an old init default)"
 	}
 	snap.Caller = []configValue{
 		{Key: "user", Value: cu, Source: cuSrc},
@@ -258,7 +258,7 @@ func captureConfig() configSnapshot {
 		projectSrc = "shell env SHMEM_DEFAULT_PROJECT"
 	}
 	dbPath := projects.GetActiveDBPath()
-	dbSrc := "default (~/.shmem/db)"
+	dbSrc := "default (" + config.RootLabel("db") + ")"
 	if os.Getenv("SHMEM_DB_PATH") != "" {
 		dbSrc = "shell env SHMEM_DB_PATH"
 	} else if os.Getenv("SHMEM_TREE_PATH") != "" {
@@ -295,11 +295,12 @@ func captureConfig() configSnapshot {
 	} else if r, ok := rs.DefaultRemote(); !ok {
 		snap.Remote = []configValue{{Key: "default", Value: "(none configured)", Source: "—"}}
 	} else {
+		remotesSrc := config.TildePath(remotes.Path())
 		snap.Remote = []configValue{
-			{Key: "name", Value: r.Name, Source: "~/.shmem/remotes.json"},
-			{Key: "url", Value: r.URL, Source: "~/.shmem/remotes.json"},
-			{Key: "token", Value: r.RedactedToken(), Source: "~/.shmem/remotes.json"},
-			{Key: "added_at", Value: r.AddedAt.Format(time.RFC3339), Source: "~/.shmem/remotes.json"},
+			{Key: "name", Value: r.Name, Source: remotesSrc},
+			{Key: "url", Value: r.URL, Source: remotesSrc},
+			{Key: "token", Value: r.RedactedToken(), Source: remotesSrc},
+			{Key: "added_at", Value: r.AddedAt.Format(time.RFC3339), Source: remotesSrc},
 		}
 		// Sync cursor, from the root sync writes it under.
 		{
@@ -310,7 +311,7 @@ func captureConfig() configSnapshot {
 					age := time.Since(state.LastSync).Truncate(time.Second)
 					cur = fmt.Sprintf("%s (%s ago)", state.LastSync.Format(time.RFC3339), age)
 				}
-				snap.Remote = append(snap.Remote, configValue{Key: "cursor", Value: cur, Source: "~/.shmem/.sync/state.json"})
+				snap.Remote = append(snap.Remote, configValue{Key: "cursor", Value: cur, Source: config.RootLabel(".sync", "state.json")})
 			}
 			// The queue lives under the shmem root, which SHMEM_ROOT moves.
 			if queue, qErr := pending.OpenAt(projects.ActiveLocation()); qErr == nil {
@@ -429,10 +430,10 @@ func resolveEnv(key string) (string, string) {
 	// Check .env to see if the value came from there.
 	if fromFile := readEnvFileValue(key); fromFile != "" {
 		if fromFile == v {
-			return v, "~/.shmem/.env"
+			return v, config.EnvFileLabel()
 		}
 		// File and process env disagree → shell overrode the file.
-		return v, "shell env (overrides ~/.shmem/.env=" + redact(fromFile) + ")"
+		return v, "shell env (overrides " + config.EnvFileLabel() + "=" + redact(fromFile) + ")"
 	}
 	return v, "shell env"
 }
