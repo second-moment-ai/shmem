@@ -14,6 +14,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
 )
 
 // runCLI runs `shmem <args>` in a child process (the test binary, via
@@ -30,6 +31,9 @@ func runCLI(t *testing.T, args ...string) (stdout, stderr string, code int) {
 		cliArgsEnv+"="+string(raw),
 		"SHMEM_TELEMETRY=off",
 		"SHMEM_NO_UPDATE_CHECK=1",
+		// The child is this test binary too, and starts with the root
+		// this test set up: let it open the store there.
+		sqlitedrv.TestInheritEnv+"=1",
 	)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut

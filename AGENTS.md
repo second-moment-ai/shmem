@@ -193,6 +193,14 @@ is why `release.yml` builds the darwin targets on a macOS runner. It splits
 the build per OS with GoReleaser Pro (`--split`, then `continue --merge`);
 `make snapshot` and CI's cross-build use plain GoReleaser.
 
+Tests must not use the root of whoever runs them. A package whose tests
+reach a store calls `testhome.Isolate` in `TestMain`, or its tests set
+`SHMEM_ROOT` to a `t.TempDir()`. As a backstop, the SQLite driver refuses,
+under test, to open a database under the root or database path the test
+process started with, and CI fails if the suite leaves a `~/.shmem` behind.
+`SHMEM_TEST_INHERIT_ROOT=1` lifts the refusal, to run a test against a real
+store on purpose.
+
 CI rejects unformatted Go code (`gofmt -l`) and vet failures. Editors with
 gopls format on save; edits made without one (scripts, agents) must run
 `make fmt` before committing.
