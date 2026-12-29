@@ -60,7 +60,7 @@ func MaybeRestart(version string) {
 	if err != nil {
 		return
 	}
-	prev, _ := readState(path)
+	prev := lastState(path)
 	if prev.Version == version {
 		return
 	}
@@ -80,7 +80,7 @@ func MaybeRestart(version string) {
 	if !needsRestart(prev.Version) {
 		return
 	}
-	out, err := exec.Command("ps", "-axo", "pid=,ppid=,uid=,etime=,args=").Output()
+	out, err := listProcesses()
 	if err != nil {
 		return
 	}
@@ -120,8 +120,41 @@ func LastRun() (State, bool) {
 	if err != nil {
 		return State{}, false
 	}
-	st, err := readState(path)
-	return st, err == nil && st.Version != ""
+	st := lastState(path)
+	return st, st.Version != ""
+}
+
+// lastState is the record a run goes by: the one in its root at path,
+// or the one in ~/.shmem when the root is elsewhere and that one is more
+// recent.
+//
+// A run writes only to its root, but the servers a restart stops are the
+// machine's, so the record of the default root bears on them too. A root
+// that has never run the check is not an upgrade from before the fix
+// when ~/.shmem shows a fixed release has run: scanning there would stop
+// healthy servers, which keep their start time when they swap binaries.
+// And a downgrade is noted by `shmem upgrade` under the terminal's root,
+// while hooks installed for another root read theirs.
+func lastState(path string) State {
+	st, _ := readState(path)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return st
+	}
+	homePath := filepath.Join(home, ".shmem", stateFileName)
+	if filepath.Clean(homePath) == filepath.Clean(path) {
+		return st
+	}
+	if other, err := readState(homePath); err == nil && other.At.After(st.At) {
+		return other
+	}
+	return st
+}
+
+// listProcesses returns the process table the scan reads. A variable so
+// tests can count scans without running one.
+var listProcesses = func() ([]byte, error) {
+	return exec.Command("ps", "-axo", "pid=,ppid=,uid=,etime=,args=").Output()
 }
 
 // needsRestart reports whether servers the previous CLI version left
@@ -325,7 +358,16 @@ func claudeCode(args []string) bool {
 	return false
 }
 
+// statePath is the state file a run writes: the one in the shmem root,
+// SHMEM_ROOT or else ~/.shmem. It follows the root so that a CLI pointed
+// at another one, as a sandbox running a newer build is, records its
+// runs there. Written to ~/.shmem, that newer version would read as the
+// one the installed release last ran, and the upgrade that needs the
+// restart would skip it. lastState is what a run reads.
 func statePath() (string, error) {
+	if root := os.Getenv("SHMEM_ROOT"); root != "" {
+		return filepath.Join(root, stateFileName), nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
