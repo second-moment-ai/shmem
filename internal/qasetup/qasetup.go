@@ -6,16 +6,204 @@
 package qasetup
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/login"
+	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
+	"github.com/second-moment-ai/shmem/internal/remotes"
 )
+
+// Answerer is what answers a question asked on this machine.
+type Answerer int
+
+const (
+	Nobody  Answerer = iota
+	Local            // an LLM this machine reaches itself
+	Account          // the server this machine is signed in to
+)
+
+// DetectedVar records in the env file which provider Save wrote there, so a
+// provider shmem found isn't mistaken for one the person chose. One edited
+// since no longer matches it.
+const DetectedVar = "SHMEM_QA_PROVIDER_DETECTED"
+
+// Who says what answers a question asked on this machine:
+//
+//  1. an LLM the person chose (Chosen);
+//  2. the server they are signed in to, when it answers for its accounts;
+//  3. an LLM found on the machine: an API key, or a provider Save wrote;
+//  4. any other server they are signed in to.
+//
+// Nobody means callers should Adopt a provider or say how to set one up.
+func Who() Answerer {
+	if Chosen() != "" {
+		return Local
+	}
+	if _, ok := remotedb.AnsweringRemote(); ok {
+		return Account
+	}
+	if LocalReady() {
+		return Local
+	}
+	if remotedb.HasDefaultRemote() {
+		return Account
+	}
+	if llm.QAProviderAvailable() {
+		return Local // set up, but its key isn't here: MissingKey says so
+	}
+	return Nobody
+}
+
+// WhoFor is Who for a question about project, "" for none. The server
+// doesn't hold a local-only project's memory, so an LLM on this machine
+// answers about one when there is one, whoever answers the rest.
+func WhoFor(project string) Answerer {
+	who := Who()
+	if who == Account && project != "" && LocalReady() && projects.IsLocalOnly(project) {
+		return Local
+	}
+	return who
+}
+
+// LocalReady reports whether an LLM is set up on this machine and, when it
+// needs an API key, this process has it. Some agents start MCP servers
+// without the keys in their own environment.
+func LocalReady() bool { return llm.QAProviderAvailable() && missingKey() == "" }
+
+// missingKey names the API key the configured provider needs and this
+// process doesn't have, or "".
+func missingKey() string {
+	p, _ := llm.FirstEnv(llm.QAProviderChain...)
+	if v := KeyVar(p); v != "" && !llm.HasCredential(p) {
+		return v
+	}
+	return ""
+}
+
+// MissingKey explains a provider that is configured without its API key, or
+// returns nil when that isn't what is wrong.
+func MissingKey() error {
+	v := missingKey()
+	if v == "" {
+		return nil
+	}
+	p, _ := llm.FirstEnv(llm.QAProviderChain...)
+	msg := fmt.Sprintf("shmem is set to answer through %s, but %s isn't set here. Add it to %s", Label(p), v, config.EnvFilePath())
+	if remotedb.HasDefaultRemote() {
+		msg += ", or have your shmem account answer: shmem install --provider account"
+	}
+	return errors.New(msg)
+}
+
+// AccountHost names the server this machine is signed in to, as in
+// "shmem.example.com", or "" when there is none.
+func AccountHost() string {
+	store, err := remotes.Load()
+	if err != nil {
+		return ""
+	}
+	rem, ok := store.DefaultRemote()
+	if !ok || rem.URL == "" {
+		return ""
+	}
+	return login.HostOf(rem.URL)
+}
+
+// AskAccount has the server this machine is signed in to answer question.
+// ok is false when there is none.
+func AskAccount(ctx context.Context, question string, opts remotedb.AskOptions) (answer remotedb.AskResult, ok bool, err error) {
+	answer, ok, err = remotedb.AskDefaultRemote(ctx, question, opts)
+	if err == nil || !ok {
+		return answer, ok, err
+	}
+	host := AccountHost()
+	var signedOut *remotes.SignedOutError
+	switch {
+	case errors.As(err, &signedOut):
+		return answer, true, signedOut
+	case errors.Is(err, remotedb.ErrUnauthorized):
+		return answer, true, fmt.Errorf("%s no longer accepts this machine's sign-in: run `shmem login` to sign in again", host)
+	}
+	return answer, true, fmt.Errorf("%s couldn't answer: %w\nYour memory is still on this machine: `shmem query` searches it. To answer with an LLM of your own instead: shmem install --provider anthropic (or openai, gemini, ollama)", host, err)
+}
+
+// UnsearchedNote says that memory kept on this machine alone wasn't part of
+// an answer the account gave, or "" when there is nothing to say: about
+// project when it is local-only, and about any others when the answer found
+// nothing.
+func UnsearchedNote(project string, foundNothing bool) string {
+	if project != "" && projects.IsLocalOnly(project) {
+		return fmt.Sprintf("Memory in %s stays on this machine, so your account couldn't search it. `shmem query` can. To sync it: shmem admin project sync %s", projects.DisplayName(project), projects.DisplayName(project))
+	}
+	if n := len(projects.LocalOnlyProjects()); foundNothing && n > 0 {
+		return fmt.Sprintf("%s on this machine %s synced to your account, so %s searched. `shmem query` searches everything here; `shmem admin project list` shows which.", count(n, "project"), pick(n, "isn't", "aren't"), pick(n, "it wasn't", "they weren't"))
+	}
+	return ""
+}
+
+func count(n int, noun string) string { return fmt.Sprintf("%d %s", n, pick(n, noun, noun+"s")) }
+
+func pick(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// Chosen returns the provider the person set for answering questions, or ""
+// when there is none or shmem set it itself. A provider an older shmem found
+// counts as chosen: nothing recorded which it was.
+func Chosen() string {
+	p, _ := llm.FirstEnv(llm.QAProviderChain...)
+	if p == os.Getenv(DetectedVar) {
+		return ""
+	}
+	return p
+}
+
+// ErrNotSignedIn means UseAccount found no server to answer.
+var ErrNotSignedIn = errors.New("this machine isn't signed in to a shmem account")
+
+// UseAccount has the server this machine is signed in to answer its
+// questions, dropping any provider and model set in the env file. API keys
+// stay. inShell names a provider variable that still overrides it, set
+// outside the file.
+func UseAccount() (rem remotes.Remote, inShell string, err error) {
+	store, err := remotes.Load()
+	if err != nil {
+		return remotes.Remote{}, "", err
+	}
+	rem, ok := store.DefaultRemote()
+	if !ok || rem.URL == "" || rem.Token == "" {
+		return remotes.Remote{}, "", ErrNotSignedIn
+	}
+	if err := remotes.SetAnswers(rem.Name, true); err != nil {
+		return rem, "", err
+	}
+	removed, err := config.UnsetEnvFileValues(slices.Concat([]string{DetectedVar}, llm.QAProviderChain, llm.QAModelChain)...)
+	if err != nil {
+		return rem, "", err
+	}
+	for k, v := range removed {
+		if os.Getenv(k) == v { // from the file; another value is the shell's
+			_ = os.Unsetenv(k)
+		}
+	}
+	if p, name := llm.FirstEnv(llm.QAProviderChain...); p != "" {
+		inShell = name
+	}
+	return rem, inShell, nil
+}
 
 // Choice is a detected provider.
 type Choice struct {
@@ -151,6 +339,10 @@ func KeyVar(provider string) string {
 // as the routing provider too unless one is already set, so the choice is
 // explicit and user-editable.
 func WriteProvider(provider string) error {
+	if _, err := config.UnsetEnvFileValues(DetectedVar); err != nil {
+		return err
+	}
+	_ = os.Unsetenv(DetectedVar)
 	if err := config.SetEnvFileValue("SHMEM_QA_PROVIDER", provider); err != nil {
 		return err
 	}
@@ -167,7 +359,10 @@ func Save(c Choice) error {
 	if err := WriteProvider(c.Provider); err != nil {
 		return err
 	}
-	set := map[string]string{"SHMEM_QA_PROVIDER": c.Provider}
+	if err := config.SetEnvFileValue(DetectedVar, c.Provider); err != nil {
+		return err
+	}
+	set := map[string]string{"SHMEM_QA_PROVIDER": c.Provider, DetectedVar: c.Provider}
 	if routingUnset {
 		set["SHMEM_LLM_PROVIDER"] = c.Provider
 	}

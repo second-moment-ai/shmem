@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -161,6 +162,37 @@ func EnvFilePath() string {
 		root = filepath.Join(home, ".shmem")
 	}
 	return filepath.Join(root, ".env")
+}
+
+// UnsetEnvFileValues removes the named settings from the env file
+// (EnvFilePath) and returns the values they had. Comments and every other
+// setting stay.
+func UnsetEnvFileValues(names ...string) (removed map[string]string, err error) {
+	envPath := EnvFilePath()
+	data, err := os.ReadFile(envPath)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", envPath, err)
+	}
+	removed = map[string]string{}
+	var kept []string
+	for _, line := range strings.Split(string(data), "\n") {
+		key, val, ok := strings.Cut(strings.TrimPrefix(strings.TrimSpace(line), "export "), "=")
+		if key = strings.TrimSpace(key); ok && slices.Contains(names, key) {
+			removed[key] = strings.Trim(strings.TrimSpace(val), `"'`)
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if len(removed) == 0 {
+		return nil, nil
+	}
+	if err := os.WriteFile(envPath, []byte(strings.Join(kept, "\n")), 0600); err != nil {
+		return nil, fmt.Errorf("write %s: %w", envPath, err)
+	}
+	return removed, nil
 }
 
 // SetEnvFileValue saves a KEY=value pair to the env file (EnvFilePath),

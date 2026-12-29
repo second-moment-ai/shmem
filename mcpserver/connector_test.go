@@ -40,7 +40,7 @@ func TestEmptyAccountPointsToInstall(t *testing.T) {
 	isolateProjectEnv(t)
 	t.Setenv("SHMEM_INSTALL_URL", "https://shmem.example.com/install")
 	l := newTestLLM()
-	want := "This shmem account has no memory yet. Memory comes from your coding agents: install shmem on your computer (https://shmem.example.com/install) and sign in with this same email."
+	want := "This shmem account has no memory yet. It fills as your coding agents work, on any computer with shmem installed (https://shmem.example.com/install) and signed in with this same email."
 
 	alice := RequestScope{User: "alice@example.com", Root: t.TempDir()}
 	got, err := RecallMemory(l, alice, "billing retries", 0, 0, 0, "", "", "", "")

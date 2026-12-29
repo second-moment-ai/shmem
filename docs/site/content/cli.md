@@ -4,7 +4,7 @@ All commands below are invoked as `shmem <subcommand>` unless noted. Run any com
 
 ## shmem install
 
-Set up shmem on this machine in one non-interactive step: create the memory store, wire every detected agent (Claude Code, Codex, GitHub Copilot CLI, Antigravity, OpenCode), import their past sessions (Claude Code, Codex, GitHub Copilot CLI, Cursor, Cline, OpenCode), and find an LLM to answer with. Never prompts; safe to re-run. The [install script](../get-started/#install) runs it for you.
+Set up shmem on this machine in one non-interactive step: create the memory store, wire every detected agent (Claude Code, Codex, GitHub Copilot CLI, Antigravity, OpenCode), import their past sessions (Claude Code, Codex, GitHub Copilot CLI, Cursor, Cline, OpenCode), and settle what answers questions. Safe to re-run. The [install script](../get-started/#install) runs it for you.
 
 ```bash
 shmem install
@@ -13,11 +13,12 @@ shmem install
 | Flag | What it does |
 |------|--------------|
 | `--for <host>` | Wire only this agent: `claude-code`, `codex-cli`, `copilot-cli`, `antigravity`, or `opencode`. Cursor, Cowork, nanoclaw and OpenClaw need manual wiring; the error links to the steps. |
-| `--provider <name>` | Skip LLM detection and use this provider (`anthropic`, `openai`, `gemini`, `openrouter`, `ollama`, `claude-cli`, `codex-cli`, `mock`). |
+| `--login` | Also sign this machine in to your shmem account, as [`shmem login`](#shmem-login--shmem-logout) does, once past sessions are imported. `SHMEM_LOGIN=1` does the same through the install script: `curl … \| SHMEM_LOGIN=1 sh`. |
+| `--provider <name>` | Answer with this LLM from now on, signed in or not (`anthropic`, `openai`, `gemini`, `openrouter`, `ollama`, `claude-cli`, `codex-cli`, `mock`), or, with `account`, let the server you're signed in to answer. `account` removes the provider and model set in `~/.shmem/.env`; API keys stay. |
 | `--no-import` | Skip importing past sessions. |
 | `--statusline` | Show this session's memory in Claude Code's status line, with [`shmem statusline`](#shmem-statusline). Off unless you pass it. |
 
-LLM detection order: an existing `SHMEM_QA_PROVIDER`; an API key in the environment (Anthropic, OpenAI, Gemini, OpenRouter); Claude Code's Bedrock or Vertex settings (`CLAUDE_CODE_USE_BEDROCK` / `CLAUDE_CODE_USE_VERTEX`); a signed-in Claude Code or Codex CLI, used headlessly (`claude-cli` / `codex-cli`); and only when none of those exists and no hosted remote is configured, a running Ollama with a model pulled, with a warning that local answers are slower and weaker. The choice is written to `~/.shmem/.env`. With none, install prints how to add one and exits 0 — capture works without an LLM.
+What answers, in order: an existing `SHMEM_QA_PROVIDER`; the server this machine is signed in to, when it answers for its accounts, as the [hosted service](../hosted-setup/#who-answers-your-questions) does; an API key in the environment (Anthropic, OpenAI, Gemini, OpenRouter); Claude Code's Bedrock or Vertex settings (`CLAUDE_CODE_USE_BEDROCK` / `CLAUDE_CODE_USE_VERTEX`); a signed-in Claude Code or Codex CLI, used headlessly (`claude-cli` / `codex-cli`); and only when none of those exists and no hosted remote is configured, a running Ollama with a model pulled, with a warning that local answers are slower and weaker. The choice is written to `~/.shmem/.env`. An LLM install found, rather than one you named, gives way to a server that answers when you sign in to one. With none, install prints how to get answers and exits 0 — capture works without an LLM.
 
 Agent-CLI providers inherit the parent command's network restrictions. When `CODEX_SANDBOX_NETWORK_DISABLED=1`, install warns that they may not answer in that Codex command sandbox. Calls still run, because Codex also sets the marker for allowlisted sandboxes that do reach the network, and a failure that looks like a cut-off network gets this explanation. Run `shmem ask` from a regular terminal outside the session, or configure an API provider in an environment with network access; adding a key does not bypass the sandbox. Merely running inside an agent session does not imply that networking is disabled.
 
@@ -60,7 +61,7 @@ shmem logout
 | `--token <token>` | Use a token from the server's operator (its `keys.json`) instead of signing in. `--token -` reads it from stdin, which keeps it out of shell history and the process list. The server must be https (plain http only on a loopback host, or anywhere with `SHMEM_ALLOW_HTTP_REMOTE=1` on a network you trust). |
 | `--verbose` | Show the sync statistics behind the result lines. |
 
-`shmem login` opens your browser to sign in with the server's identity provider, and the browser hands the result back to shmem on a local loopback port. The machine is then signed in, saved as the default remote in `~/.shmem/remotes.json`: it presents short-lived access tokens and renews them with the provider's refresh token as it goes. The output is a few result lines: who you're signed in as, how many memories uploaded from this machine (on the first sign-in to an account), what arrived from your other machines, and where else to use the account.
+`shmem login` opens your browser to sign in with the server's identity provider, and the browser hands the result back to shmem on a local loopback port. The machine is then signed in, saved as the default remote in `~/.shmem/remotes.json`: it presents short-lived access tokens and renews them with the provider's refresh token as it goes. The output is a few result lines: who you're signed in as, how many memories uploaded from this machine (on the first sign-in to an account), what arrived from your other machines, what answers your questions from here on, and where else to use the account. The hosted service answers them itself, with no API key of yours, unless you chose an LLM with `shmem install --provider`.
 
 **Which projects sync.** The first time a machine syncs with an account, login lists the machine's projects with their memory counts and asks which sync: all of them, none, or the ones you pick. Memory saved outside a project is the `default` project, and past agent sessions `shmem install` imported count too. Enter means none.
 - A project that syncs uploads its memory and keeps syncing.
@@ -210,16 +211,16 @@ Override the auto-default with the flags below or with `SHMEM_DEFAULT_PROJECT=AL
 | `-t, --tree` | Path to MemoryDB directory | Active project |
 | `-n, --max-facts` | Max facts to retrieve | `50` |
 | `--now` | Override current time for temporal reasoning (see [Time arguments](#time-arguments)) | — |
-| `--since` | Only consider facts after this time (see [Time arguments](#time-arguments)). A window counts back from `--now` when given. Needs a local LLM: answering through your remote refuses it | — |
+| `--since` | Only consider facts after this time (see [Time arguments](#time-arguments)). A window counts back from `--now` when given. Needs an LLM on this machine, even when your account answers the rest | — |
 | `-p, --project NAME` | Restrict to a specific project tag (explicit; no auto-broaden) | — |
 | `--here` | Same as the auto-default but explicit; disables auto-broaden when empty | `false` |
 | `--global` | Search every project (opt out of the auto-default current-project scope) | `false` |
-| `--mine` | Restrict to facts the calling user authored (uses `SHMEM_CALLER_USER`) | `false` |
+| `--mine` | Restrict to facts the calling user authored (uses `SHMEM_CALLER_USER`). Needs an LLM on this machine, as do `--shared` and `--private` | `false` |
 | `--shared` / `--private` | Restrict to shared-only or private-only facts | mixed |
 | `--meta KEY=VALUE` | Only consider facts whose metadata matches, e.g. `stamp_repo=github.com/acme/billing` (see [Metadata filters](../mcp-server/#metadata-filters)) | — |
 | `--json` | Print the answer and its citations as JSON | `false` |
 
-Requires an LLM provider for answer synthesis. Set `SHMEM_PROVIDER` (covers both roles), or `SHMEM_QA_PROVIDER` for synthesis alone.
+The answer is written by the LLM you chose with `shmem install --provider`; else by the server you're signed in to, when it answers for its accounts (the hosted service does, with no API key); else by an LLM found on this machine. See [How shmem chooses a provider](../llm-providers/#how-shmem-chooses-a-provider).
 
 ## shmem query
 

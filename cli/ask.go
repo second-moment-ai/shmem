@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -67,10 +68,15 @@ written, its project and repo (or who shared it, for a teammate's fact),
 and its id prefix. --json prints the answer with a citations array
 instead.
 
-Requires an LLM: an API key, a local Ollama model, or a signed-in agent
-CLI (Claude Code or Codex), as configured by ` + "`shmem install`" + `. With
-none, ask uses the hosted server's QA when a remote is configured, and
-otherwise fails with setup instructions.`,
+The answer is written by the LLM you chose with ` + "`shmem install --provider`" + `
+or, when you chose none, by the server you are signed in to if it answers
+for its accounts, with no API key of yours. Otherwise by an LLM found on
+this machine: an API key, a signed-in agent CLI (Claude Code or Codex) or a
+local Ollama model. With none of these, ask says how to set one up.
+
+The server searches the memory in your account and what teammates shared
+with you. A project you keep off your account is answered about here, and
+--since, --mine, --shared, --private and --tree need an LLM on this machine.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			question := strings.Join(args, " ")
@@ -119,13 +125,14 @@ otherwise fails with setup instructions.`,
 				}
 			}
 
-			// Open DB with routing LLM. Without any local LLM there is
-			// nothing to route with either; skip building one so the
-			// no-LLM note isn't preceded by a routing-fallback warning.
-			qaAvailable := llm.QAProviderAvailable()
-			if !qaAvailable && !remotedb.HasDefaultRemote() {
-				qaAvailable = adoptQAProvider()
+			// Open DB with routing LLM. When the account answers, or nothing
+			// can, there is nothing to route with either; skip building one
+			// so the no-LLM note isn't preceded by a routing-fallback warning.
+			who, why := askAnswerer(&scope, sinceFlag != "", !isActiveDBPath(dbPath))
+			if who == qasetup.Nobody && adoptQAProvider() {
+				who = qasetup.Local
 			}
+			qaAvailable := who == qasetup.Local
 			var routingLLM llm.LLM = llm.NewMockLLM()
 			if qaAvailable {
 				routingLLM = getLLM()
@@ -174,7 +181,10 @@ otherwise fails with setup instructions.`,
 			// "other project" to point at. With nothing to answer with
 			// either, repeat the setup note: on a new machine this is often
 			// the first ask, and it should say how to make answers work.
-			if stats, statsErr := memDB.Stats(); statsErr == nil && stats.FactCount == 0 {
+			//
+			// An account may hold memory this machine hasn't pulled, so one
+			// that answers is asked whatever is here.
+			if stats, statsErr := memDB.Stats(); statsErr == nil && stats.FactCount == 0 && who != qasetup.Account {
 				status = "no_facts"
 				if rec != nil {
 					rec.AbstainReason = usage.AbstainNoFacts
@@ -189,18 +199,21 @@ otherwise fails with setup instructions.`,
 				}
 				fmt.Fprintln(os.Stderr, "No memories found.")
 				printLegacyMigrationHint(os.Stderr, stats.FactCount)
-				if !qaAvailable && !remotedb.HasDefaultRemote() {
+				if who == qasetup.Nobody {
 					fmt.Fprintf(os.Stderr, "\n%s\n", llm.NoQAProviderHelp(config.EnvFilePath()))
 				}
 				return nil
 			}
 
-			// With no local LLM, answer from the hosted server's QA when
-			// a remote is set up; otherwise fail with the same setup note
-			// `shmem install` shows, rather than guessing at an Ollama
-			// that isn't running.
+			// The account answers, or nothing can: fail then with the same
+			// setup note `shmem install` shows, rather than guessing at an
+			// Ollama that isn't running.
 			if !qaAvailable {
-				answer, err := askWithoutLocalLLM(cmd.Context(), question, &scope, askNow, !sinceCutoff.IsZero())
+				if why != nil {
+					status = "llm_unavailable"
+					return why
+				}
+				answer, err := askAccount(cmd.Context(), question, &scope, askNow)
 				if err != nil {
 					status = "llm_unavailable"
 					return err
@@ -223,7 +236,14 @@ otherwise fails with setup instructions.`,
 					// retrievals rows.
 					_ = memDB.Store.LogReadRetrievals("ask", nil, question, callerUser, callerAgent, rec)
 				}
-				return printRemoteAnswer(os.Stdout, answer, jsonOut, time.Now())
+				if err := printRemoteAnswer(os.Stdout, answer, jsonOut, time.Now()); err != nil {
+					return err
+				}
+				nothing := answer.FactsConsulted != nil && *answer.FactsConsulted == 0
+				if note := qasetup.UnsearchedNote(scope.effectiveProject(), nothing); note != "" {
+					fmt.Fprintf(os.Stderr, "\nnote: %s\n", note)
+				}
+				return nil
 			}
 
 			// Get QA LLM (may be different from routing LLM)
@@ -235,7 +255,7 @@ otherwise fails with setup instructions.`,
 			pipeline, err := buildAskPipeline(memDB, qaLLM)
 			if err != nil {
 				status = "llm_unavailable"
-				return err
+				return cmp.Or(qasetup.MissingKey(), err)
 			}
 
 			// Build a FactFilter combining the scoping flags and the
@@ -504,24 +524,38 @@ func buildAskPipeline(memDB *db.MemoryDB, qaLLM llm.LLM) (*qa.Pipeline, error) {
 	return qa.NewPipeline(memDB, qaLLM)
 }
 
-// askWithoutLocalLLM answers through the default remote's QA when one is
-// configured, and otherwise returns the no-LLM setup note. The remote's
-// ask_memory can narrow by project but not by ownership, sharing or
-// time, so --mine/--shared/--private and --since are refused here rather
-// than silently dropped. now, when set, is sent as the remote's now.
-func askWithoutLocalLLM(ctx context.Context, question string, scope *scopingFlags, now time.Time, hasSince bool) (remotedb.AskResult, error) {
+// askAnswerer says what answers this ask (qasetup.Who). Some questions only
+// this machine can answer: ones narrowed by who wrote or shared a fact or by
+// time, which the server's ask_memory can't do, and ones about another
+// database (otherDB). An LLM here takes those when there is one, whoever
+// answers the rest; with none, err says why the account can't.
+func askAnswerer(scope *scopingFlags, hasSince, otherDB bool) (who qasetup.Answerer, err error) {
+	who = qasetup.WhoFor(scope.effectiveProject())
+	hereOnly := otherDB || hasSince || scope.Mine || scope.Shared || scope.Private
+	if who != qasetup.Account || !hereOnly {
+		return who, nil
+	}
+	if qasetup.LocalReady() {
+		return qasetup.Local, nil
+	}
+	what := "--mine, --shared, --private and --since need"
+	if otherDB {
+		what = "asking about another database (--tree) needs"
+	}
+	return who, fmt.Errorf("%s an LLM on this machine: your shmem account answers from your synced memory, and supports --project, --meta and --now. To set one up: shmem install --provider anthropic (or openai, gemini, ollama)", what)
+}
+
+// askAccount answers through the server this machine is signed in to, or
+// returns the no-LLM setup note when there is none. now, when set, is sent
+// as the server's now.
+func askAccount(ctx context.Context, question string, scope *scopingFlags, now time.Time) (remotedb.AskResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	if scope.Mine || scope.Shared || scope.Private || hasSince {
-		if remotedb.HasDefaultRemote() {
-			return remotedb.AskResult{}, fmt.Errorf("--mine, --shared, --private and --since need a local LLM; answering through your remote supports --project and --now only")
-		}
-		return remotedb.AskResult{}, llm.NoQAProviderError(config.EnvFilePath())
-	}
-	answer, ok, err := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.resolvedProject(), Metadata: scope.Meta, Now: now})
+	answer, ok, err := qasetup.AskAccount(ctx, question, remotedb.AskOptions{
+		Project: scope.resolvedProject(), Near: scope.defaultProject(), Metadata: scope.Meta, Now: now})
 	if !ok {
 		return remotedb.AskResult{}, llm.NoQAProviderError(config.EnvFilePath())
 	}

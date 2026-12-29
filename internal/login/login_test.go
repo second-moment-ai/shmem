@@ -300,10 +300,10 @@ func TestDiscover_ServerDisplay(t *testing.T) {
 		"all set": {
 			func(b string) map[string]any {
 				return map[string]any{"name": "Acme\x1b[2J memory", "access_note": "Ask IT.\nThanks.",
-					"connector_url": b + "/mcp", "callback_page": b + "/auth/callback"}
+					"connector_url": b + "/mcp", "callback_page": b + "/auth/callback", "answers": true}
 			},
 			func(b string) Plan {
-				return Plan{Name: "Acme[2J memory", AccessNote: "Ask IT. Thanks.", ConnectorURL: b + "/mcp", CallbackPage: b + "/auth/callback"}
+				return Plan{Name: "Acme[2J memory", AccessNote: "Ask IT. Thanks.", ConnectorURL: b + "/mcp", CallbackPage: b + "/auth/callback", Answers: true}
 			},
 		},
 		"callback elsewhere": {
@@ -326,7 +326,7 @@ func TestDiscover_ServerDisplay(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		want := tc.want(base)
-		got := Plan{Name: p.Name, AccessNote: p.AccessNote, ConnectorURL: p.ConnectorURL, CallbackPage: p.CallbackPage}
+		got := Plan{Name: p.Name, AccessNote: p.AccessNote, ConnectorURL: p.ConnectorURL, CallbackPage: p.CallbackPage, Answers: p.Answers}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: display = %+v, want %+v", name, got, want)
 		}

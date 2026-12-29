@@ -18,6 +18,8 @@ export ANTHROPIC_API_KEY=sk-ant-...
 export SHMEM_PROJECT=team-backend
 ```
 
+With sign-in configured, add `SHMEM_AUTH_ANSWERS=1` to have this server answer everyone's questions, so developers need no API keys of their own. Without it, the server answers only for machines that have no LLM.
+
 ## 2. Create API keys (servers without sign-in)
 
 With an identity provider configured, skip this step. Otherwise, issue each developer a key with `shmem-mcp keys create`, run on the server as the server's user (with the same `SHMEM_ROOT`, if you set one). It prints the token once; send it to the developer and don't keep a copy:

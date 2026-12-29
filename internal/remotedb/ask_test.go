@@ -120,3 +120,60 @@ func TestAskSendsNow(t *testing.T) {
 		t.Errorf("now sent = %q, want [2026-12-01T09:30:00-08:00 \"\"]", got)
 	}
 }
+
+// The project the question came from goes as request metadata, not as a
+// filter, and never beside a project the person named.
+func TestAskSendsNear(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	var near []any
+	srv := mcp.NewServer(&mcp.Implementation{Name: "stub", Version: "test"}, nil)
+	mcp.AddTool(srv, &mcp.Tool{Name: "ask_memory"}, func(_ context.Context, r *mcp.CallToolRequest, a askArgs) (*mcp.CallToolResult, any, error) {
+		near = append(near, r.Params.GetMeta()[NearProjectMeta])
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil, nil
+	})
+	ts := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil))
+	defer ts.Close()
+	if err := remotes.Put(remotes.Remote{Name: "origin", URL: ts.URL, Token: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, opts := range []AskOptions{{Near: "billing"}, {}} {
+		if _, ok, err := AskDefaultRemote(context.Background(), "q", opts); !ok || err != nil {
+			t.Fatalf("ok=%v err=%v", ok, err)
+		}
+	}
+	if len(near) != 2 || near[0] != "billing" || near[1] != nil {
+		t.Errorf("near sent = %v, want [billing <nil>]", near)
+	}
+}
+
+// A signed-in machine's access token lasts minutes; an ask renews an
+// expired one, as syncing does.
+func TestAskRenewsAnExpiredSignIn(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	srv := mcp.NewServer(&mcp.Implementation{Name: "stub", Version: "test"}, nil)
+	mcp.AddTool(srv, &mcp.Tool{Name: "ask_memory"}, func(context.Context, *mcp.CallToolRequest, askArgs) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil, nil
+	})
+	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"fresh","refresh_token":"r2","expires_in":300,"token_type":"Bearer"}`))
+	})
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fresh" {
+			http.Error(w, "expired", http.StatusUnauthorized)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	if err := remotes.Put(remotes.Remote{Name: "origin", URL: ts.URL + "/mcp", Token: "stale", Session: &remotes.Session{
+		TokenURL: ts.URL + "/token", ClientID: "c", Resource: ts.URL + "/mcp", RefreshToken: "r1", Expiry: time.Now().Add(-time.Hour)}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := AskDefaultRemote(context.Background(), "q", AskOptions{}); !ok || err != nil || got.Text != "ok" {
+		t.Fatalf("answer = %+v, ok = %v, err = %v", got, ok, err)
+	}
+}

@@ -33,9 +33,9 @@ The Claude app has no capture hooks, so shmem doesn't see your conversations the
 Most of your memory comes from your coding agents, which a local install captures in full. An account that's new to the app and has nothing from a computer yet says so:
 
 ```
-This shmem account has no memory yet. Memory comes from your coding agents:
-install shmem on your computer (https://shmem.secondmoment.ai/install) and
-sign in with this same email.
+This shmem account has no memory yet. It fills as your coding agents work, on
+any computer with shmem installed (https://shmem.secondmoment.ai/install) and
+signed in with this same email.
 ```
 
 Memory the app saves belongs to no project, so it's **account-wide**: on your machines, it shows up in every project's answers (`shmem ask`, `shmem query`, and the MCP tools), not only under `--project default`. Choosing a project from the app isn't supported yet.

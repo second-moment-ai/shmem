@@ -48,8 +48,16 @@ func writeScope() (project string, err error) {
 
 // envScoped is SHMEM_SCOPED, how the install script asks for scoped
 // mode: `curl … | SHMEM_SCOPED=1 sh`.
-func envScoped() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("SHMEM_SCOPED"))) {
+func envScoped() bool { return envOn("SHMEM_SCOPED") }
+
+// envLogin is SHMEM_LOGIN, how the install script asks to sign in too:
+// `curl … | SHMEM_LOGIN=1 sh`.
+func envLogin() bool { return envOn("SHMEM_LOGIN") }
+
+// envOn reports whether the environment variable name asks for something:
+// set, and not to a word for no.
+func envOn(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
 	case "", "0", "false", "no", "off":
 		return false
 	}

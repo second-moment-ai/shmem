@@ -250,6 +250,8 @@ type Result struct {
 	// the account's (ReconcileOwner).
 	Moved        int
 	ConnectorURL string // the server's Claude app connector, if it names one
+	// Answers says the server offers to answer this machine's questions.
+	Answers bool
 }
 
 // Commit saves the checked credential as this machine's remote, ends
@@ -297,6 +299,7 @@ func Commit(ctx context.Context, c *Checked, warn io.Writer) (*Result, error) {
 	if c.Plan != nil {
 		res.Host = c.Plan.Host()
 		res.ConnectorURL = c.Plan.ConnectorURL
+		res.Answers = c.Plan.Answers
 	}
 	if c.SwitchingAccounts() {
 		// Another account on the same server: its history starts over
@@ -505,8 +508,9 @@ func RemoteFor(name string, plan *login.Plan, g *login.Grant) remotes.Remote {
 		Name: name,
 		// The server's own name for itself, which a URL typed without
 		// /mcp or through an alias resolves to.
-		URL:   plan.MCPURL,
-		Token: g.AccessToken,
+		URL:     plan.MCPURL,
+		Token:   g.AccessToken,
+		Answers: plan.Answers,
 		Session: &remotes.Session{
 			TokenURL:       plan.TokenURL,
 			RevokeURL:      plan.RevokeURL,

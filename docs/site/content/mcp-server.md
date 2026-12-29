@@ -60,7 +60,9 @@ The pipeline extracts time filters, retrieves via multi-index search, formats co
 
 The answer cites the facts it relies on with inline markers like `[1]`, and the text result ends with a Sources list giving each cited fact's title, date, project, repository (or the teammate it came from) and full fact id, so an agent can preview one with `share_show` (client code can fetch it with `get_facts`). The structured result carries the same as `{"answer", "citations": [{"n", "fact_id", "title", "created", "project", "repo", "from"}]}`. No Sources list is added when nothing is cited.
 
-With no LLM configured on a local server, `ask_memory` answers through the default remote's QA when one is configured, and otherwise returns an error with setup instructions — never unsynthesized facts.
+On a machine signed in to a server that answers for its accounts, as the hosted service does, the local `ask_memory` sends the question there, and no API key is needed (see [Who answers your questions](../hosted-setup/#who-answers-your-questions)). Otherwise it uses an LLM on the machine, or a server it is signed in to when there is none, and with neither returns an error with setup instructions — never unsynthesized facts.
+
+Asked by a signed-in account with no `project`, a server draws the answer from the account's own memory and from every project shared with it. A project the question names keeps the answer to it.
 
 ## Metadata filters
 
@@ -109,7 +111,7 @@ Returns the facts written after a timestamp, oldest first, as structured content
 
 The response holds `facts`, `has_more`, and `next_since`. Pass `next_since` as the next call's `since` to read the following page. Filters apply before `limit`, so each page and its cursor cover matching facts only.
 
-On an authenticated server, an account that holds no memory at all gets, from `ask_memory` and `recall_memory`: "This shmem account has no memory yet. Memory comes from your coding agents: install shmem on your computer (`<install URL>`) and sign in with this same email." The install URL is `SHMEM_INSTALL_URL`, or the published install guide.
+On an authenticated server, an account that holds no memory at all gets, from `ask_memory` and `recall_memory`: "This shmem account has no memory yet. It fills as your coding agents work, on any computer with shmem installed (`<install URL>`) and signed in with this same email." The install URL is `SHMEM_INSTALL_URL`, or the published install guide.
 
 ## add_memory
 

@@ -91,16 +91,22 @@ type Display struct {
 	// CLIClientID needs it: the client metadata document lists the
 	// page itself.
 	CallbackRegistered bool
+	// Answers says this server answers its accounts' questions with its
+	// own LLM, at its operator's cost (SHMEM_AUTH_ANSWERS=1). Machines
+	// that sign in then ask it, unless their owner chose an LLM.
+	Answers bool
 }
 
 // DisplayFromEnv reads Display from the environment.
 func DisplayFromEnv() Display {
 	reg, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv("SHMEM_AUTH_CALLBACK_REGISTERED")))
+	answers, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv("SHMEM_AUTH_ANSWERS")))
 	return Display{
 		Name:               os.Getenv("SHMEM_AUTH_DISPLAY_NAME"),
 		AccessNote:         os.Getenv("SHMEM_AUTH_ACCESS_NOTE"),
 		ConnectorURL:       os.Getenv("SHMEM_AUTH_CONNECTOR_URL"),
 		CallbackRegistered: reg,
+		Answers:            answers,
 	}
 }
 

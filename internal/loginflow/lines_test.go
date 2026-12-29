@@ -5,7 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/login"
+	"github.com/second-moment-ai/shmem/internal/qasetup"
 )
 
 func TestCountAndThousands(t *testing.T) {
@@ -66,6 +68,23 @@ func TestResultLines(t *testing.T) {
 	}
 	if c := Closing(&Result{}, false); strings.Contains(c, "Claude app") || strings.Contains(c, "now lives") {
 		t.Errorf("Closing without a connector or upload = %q", c)
+	}
+
+	// Who answers from here on, when the server offers to.
+	for _, k := range append([]string{qasetup.DetectedVar}, llm.QAProviderChain...) {
+		t.Setenv(k, "")
+	}
+	r := &Result{Host: "shmem.example.com", Answers: true}
+	if c := Closing(r, false); !strings.HasPrefix(c, "shmem.example.com answers your questions, so you don't need an API key.") {
+		t.Errorf("Closing when the server answers = %q", c)
+	}
+	t.Setenv("SHMEM_QA_PROVIDER", "openai")
+	if c := Closing(r, false); !strings.HasPrefix(c, "Questions are still answered through OpenAI") || !strings.Contains(c, "shmem install --provider account") {
+		t.Errorf("Closing with an LLM the person chose = %q", c)
+	}
+	t.Setenv(qasetup.DetectedVar, "openai")
+	if c := Closing(r, false); !strings.HasPrefix(c, "shmem.example.com answers") {
+		t.Errorf("Closing with an LLM shmem had found = %q", c)
 	}
 }
 

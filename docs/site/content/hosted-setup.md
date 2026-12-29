@@ -1,8 +1,16 @@
 # Signing in
 
-Signing in connects this machine to your shmem account. Memory stays on the machine, where it's still what answers; the account keeps a private copy, and every machine signed in to it stays in sync. With no LLM on the machine, `shmem ask` answers through the server's QA.
+Signing in connects this machine to your shmem account. Memory stays on the machine, the account keeps a private copy, and every machine signed in to it stays in sync. The hosted server also answers your questions, so you don't need an API key (see [Who answers your questions](#who-answers-your-questions)).
 
 ## Sign in
+
+On a computer without shmem, one command installs it and signs you in:
+
+```bash
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_LOGIN=1 sh
+```
+
+On one that has it:
 
 ```bash
 shmem login
@@ -37,6 +45,8 @@ Projects that sync (numbers or names, separated by commas): 1, 2
 Your memory now lives in your account as well as on this machine.
 It's private to you, and it stays in sync from here on.
 
+shmem.secondmoment.ai answers your questions, so you don't need an API key.
+
 On another machine: install shmem, then shmem login.
 In the Claude app: add the connector
   https://shmem.secondmoment.ai/mcp
@@ -53,13 +63,28 @@ Running `shmem login` again while signed in just says so; `shmem login --switch-
 
 Agents sign in the same way, through the `login` tool on shmem's local MCP server: ask yours to *"sign me in to shmem"*, and it relays the link and waits for you to finish.
 
+## Who answers your questions
+
+On the hosted service, we do: `shmem ask` and your agents' `ask_memory` send the question to your account, and the server writes the answer with its own LLM, from the memory in your account and what teammates share with you. We cover the cost for now. There is no API key to get or set, and a key that happens to be in your environment isn't used.
+
+- **To use your own LLM instead**, name it: `shmem install --provider anthropic` (or `openai`, `gemini`, `ollama`, …; see [LLM providers](../llm-providers/)). It answers on this machine from then on, signed in or not. An LLM you had already chosen before signing in is kept the same way, and `shmem login` says so.
+- **To go back to your account:** `shmem install --provider account`. A machine that was already signed in and answering with an LLM shmem had found there needs this once.
+- **Projects you keep off your account** aren't on the server, so it can't answer about them. An LLM on this machine does, if there is one; otherwise the answer says what it couldn't search, and `shmem query` searches it without an LLM.
+- **`--since`, `--mine`, `--shared`, `--private` and `--tree`** need an LLM on this machine.
+- **Offline**, `shmem query` and `recall_memory` still search this machine. Answers wait for a connection, unless you use your own LLM.
+
+`shmem status` says which it is:
+
+```
+QA LLM:  your shmem account answers (shmem.secondmoment.ai); no API key needed
+```
+
 ## A new machine
 
-Install shmem, then sign in with the same email:
+Install shmem and sign in with the same email:
 
 ```bash
-curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | sh
-shmem login
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_LOGIN=1 sh
 ```
 
 ```
@@ -101,6 +126,8 @@ A server without that page (an older or minimal self-hosted one) can't sign in a
 ```bash
 shmem login --remote https://memory.example.com
 ```
+
+A self-hosted server answers for its accounts, as the hosted one does, when its operator sets `SHMEM_AUTH_ANSWERS=1`; otherwise it answers only for machines with no LLM of their own.
 
 Moving a machine that already syncs with one server to another asks first, and then asks which projects sync there, as on a first sign-in; `--switch-server` answers yes. A server without sign-in needs a token from its operator: `shmem login --remote https://memory.example.com/mcp --token sk-...` (see [Reference](../cli/#shmem-login--shmem-logout)).
 

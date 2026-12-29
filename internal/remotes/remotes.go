@@ -59,6 +59,11 @@ type Remote struct {
 	// is then a short-lived access token, renewed from the session as
 	// it expires; present it through Bearer, never directly.
 	Session *Session `json:"session,omitempty"`
+
+	// Answers has questions asked on this machine answered by this
+	// server, with its LLM: it offered to at sign-in, or the person chose
+	// it (`shmem install --provider account`).
+	Answers bool `json:"answers,omitempty"`
 }
 
 // Store is the in-memory view of remotes.json. Mutations should go
@@ -275,6 +280,9 @@ func Swap(r Remote) (prev Remote, replaced bool, err error) {
 		} else if r.AddedAt.IsZero() {
 			r.AddedAt = time.Now().UTC()
 		}
+		if replaced && prev.URL == r.URL && prev.Answers {
+			r.Answers = true // the person's choice outlives a new sign-in
+		}
 		s.Remotes[r.Name] = r
 		if s.Default == "" {
 			s.Default = r.Name
@@ -282,6 +290,24 @@ func Swap(r Remote) (prev Remote, replaced bool, err error) {
 		return s.save()
 	})
 	return prev, replaced, err
+}
+
+// SetAnswers sets whether the named remote answers this machine's questions
+// (Remote.Answers).
+func SetAnswers(name string, on bool) error {
+	return withLock(func() error {
+		s, err := Load()
+		if err != nil {
+			return err
+		}
+		r, exists := s.Remotes[name]
+		if !exists {
+			return fmt.Errorf("%w: %q", ErrNotFound, name)
+		}
+		r.Answers = on
+		s.Remotes[name] = r
+		return s.save()
+	})
 }
 
 // SetToken replaces the bearer token of an existing remote in place,

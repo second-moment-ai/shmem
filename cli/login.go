@@ -93,6 +93,9 @@ type loginOptions struct {
 	// again signs in even when the session works, without the yes to
 	// another account that --switch-account also gives.
 	again bool
+	// installing leaves out who answers questions from here on, which
+	// `shmem install --login` says next.
+	installing bool
 }
 
 func newLoginCmd() *cobra.Command {
@@ -236,6 +239,9 @@ func runLogin(ctx context.Context, o loginOptions) error {
 	}
 	uploaded := syncAfterLogin(res, upload, kept, firstSyncOutput{verbose: o.Verbose, progress: isTerminal(os.Stdout) && !o.Verbose, print: printLines})
 	fmt.Println()
+	if o.installing {
+		res.Answers = false
+	}
 	fmt.Println(loginflow.Closing(res, uploaded))
 	return nil
 }

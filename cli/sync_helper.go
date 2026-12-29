@@ -291,9 +291,11 @@ func displayPath(local *db.MemoryDB) string {
 // as NOT active: the failure mode of skipping sync is a stale read, while
 // the failure mode of syncing the wrong database is data corruption.
 func isActiveDB(local *db.MemoryDB) bool {
-	if local == nil {
-		return false
-	}
+	return local != nil && isActiveDBPath(local.Path())
+}
+
+// isActiveDBPath is isActiveDB for a database that may not be open yet.
+func isActiveDBPath(path string) bool {
 	resolve := func(p string) string {
 		abs, err := filepath.Abs(p)
 		if err != nil {
@@ -305,6 +307,6 @@ func isActiveDB(local *db.MemoryDB) bool {
 		// Not yet on disk (first run creates it lazily) — Abs is enough.
 		return filepath.Clean(abs)
 	}
-	got, want := resolve(local.Path()), resolve(projects.GetActiveDBPath())
+	got, want := resolve(path), resolve(projects.GetActiveDBPath())
 	return got != "" && got == want
 }

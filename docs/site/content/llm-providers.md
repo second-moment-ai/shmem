@@ -7,16 +7,29 @@ shmem uses models for two jobs:
 
 Capture and keyword search need no model: shmem saves memories and finds them by keyword with no provider configured.
 
+**With a [hosted account](../hosted/), you don't need any of this.** The server you sign in to writes the answers with its own model, and we cover the cost for now. This page is for using shmem without an account, or for answering with an LLM of your own.
+
 The two jobs are configured separately. By default, the reader model comes from the provider that `shmem install` finds, and the embedder is POTION, which shmem runs itself (see [Embeddings use POTION by default](#embeddings-use-potion-by-default)).
 
 ## How shmem chooses a provider
+
+shmem answers a question with the first of these that applies:
+
+1. An LLM you chose: `shmem install --provider <name>`, or `SHMEM_QA_PROVIDER` in your shell or `~/.shmem/.env`.
+2. The server this machine is signed in to, when it answers for its accounts. The hosted service does; a self-hosted server does when its operator sets `SHMEM_AUTH_ANSWERS=1`. An API key in your environment doesn't change this. See [Who answers your questions](../hosted-setup/#who-answers-your-questions).
+3. [An LLM found on this machine](#the-llm-found-on-this-machine).
+4. Any other server this machine is signed in to.
+
+`shmem install --provider account` goes back to the server from an LLM you chose.
+
+### The LLM found on this machine
 
 There are two kinds of LLM provider:
 
 - A **model provider** runs the model on its own servers. You reach it with an API key, or through a signed-in Claude Code or Codex CLI.
 - A **local provider** runs the model on your own hardware. shmem supports [Ollama](https://ollama.com) for this.
 
-`shmem install` chooses the provider that writes answers. It checks the sources below in order, takes the first one it finds, records it in `~/.shmem/.env`, and names it on its `✓ answers via …` line:
+On a machine that isn't signed in to such a server, `shmem install` chooses the provider that writes answers. It checks the sources below in order, takes the first one it finds, records it in `~/.shmem/.env`, and names it on its `✓ answers via …` line:
 
 1. an existing `SHMEM_QA_PROVIDER` setting
 2. an API key in your environment: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` (or `SHMEM_ANTHROPIC_KEY`, `SHMEM_OPENAI_API_KEY`, `SHMEM_GEMINI_API_KEY`, `SHMEM_OPENROUTER_API_KEY`)
@@ -24,15 +37,17 @@ There are two kinds of LLM provider:
 4. a signed-in Claude Code or Codex CLI, used headlessly (see [Answer through Claude Code or Codex](#answer-through-claude-code-or-codex))
 5. only when none of the above exists and this machine doesn't sync with a hosted server: a running Ollama with a model pulled (see [Run models locally with Ollama](#run-models-locally-with-ollama))
 
-If install finds none of these and a [hosted remote](../hosted-setup/) is configured, it prints `✓ answers through your remote (no LLM on this machine)`. If it finds none and there is no hosted remote, it prints the note below in place of the `✓ answers via …` line, and `shmem ask` shows the same note until you add a provider.
+It also records that it found the provider rather than being told (`SHMEM_QA_PROVIDER_DETECTED`), so that signing in later can take over from it. If install finds none of these and the machine is signed in to a server, that server answers. If it finds none and the machine isn't signed in, it prints the note below in place of the `✓ answers via …` line, and `shmem ask` shows the same note until you add a provider.
 
-After you add one, you don't need to run install again. An API key in `~/.shmem/.env` is used on the next `ask`: shmem detects it each time and prints `warning [provider]: no SHMEM_QA_PROVIDER set; auto-detected …` (set `SHMEM_QA_PROVIDER` to make it explicit). With no key and no hosted remote, `shmem ask` (and the `ask_memory` MCP tool) checks sources 3 to 5 and saves the first one it finds to `~/.shmem/.env`.
+After you add one, you don't need to run install again. An API key in `~/.shmem/.env` is used on the next `ask`: shmem detects it each time and prints `warning [provider]: no SHMEM_QA_PROVIDER set; auto-detected …` (set `SHMEM_QA_PROVIDER` to make it explicit). With no key and no account, `shmem ask` (and the `ask_memory` MCP tool) checks sources 3 to 5 and saves the first one it finds to `~/.shmem/.env`.
 
 ```
 shmem needs an LLM to answer questions, and found none on this machine.
-Memories are saved either way; answers start working once you add one:
+Memories are saved either way; answers start working once you have one:
 
-  - an API key: add ANTHROPIC_API_KEY=... (or OPENAI_API_KEY,
+  - a shmem account: sign in with `shmem login` and it answers for you,
+    with no key of your own
+  - or an API key: add ANTHROPIC_API_KEY=... (or OPENAI_API_KEY,
     GEMINI_API_KEY, OPENROUTER_API_KEY) to ~/.shmem/.env
   - or sign in to Claude Code or Codex, and shmem will answer through it
   - or, to keep everything on this machine, a local model: install Ollama
@@ -41,8 +56,6 @@ Memories are saved either way; answers start working once you add one:
 
 shmem picks it up the next time you ask.
 ```
-
-With no API key or agent sign-in but a [hosted remote](../hosted-setup/) configured, `shmem ask` (and the `ask_memory` MCP tool) answers through the hosted server's QA instead of a local Ollama.
 
 To choose the answer provider yourself, run `shmem install --provider <name>`, or set `SHMEM_QA_PROVIDER` in `~/.shmem/.env`.
 
@@ -67,7 +80,7 @@ SHMEM_QA_PROVIDER=openai SHMEM_OPENAI_BASE_URL=https://api.together.xyz/v1 \
 
 **gemini** uses the Google Gemini API. It needs an API key from [aistudio.google.com](https://aistudio.google.com).
 
-**openrouter**, **bedrock**, and **vertex** are also supported. `shmem install` tries API keys in the order Anthropic, OpenAI, Gemini, OpenRouter, so it selects `openrouter` only when it finds `OPENROUTER_API_KEY` and no Anthropic, OpenAI, or Gemini key, and `bedrock` or `vertex` from Claude Code's cloud settings (items 2 and 3 in [How shmem chooses a provider](#how-shmem-chooses-a-provider)). [Environment variables](../environment/) lists the settings each one needs.
+**openrouter**, **bedrock**, and **vertex** are also supported. `shmem install` tries API keys in the order Anthropic, OpenAI, Gemini, OpenRouter, so it selects `openrouter` only when it finds `OPENROUTER_API_KEY` and no Anthropic, OpenAI, or Gemini key, and `bedrock` or `vertex` from Claude Code's cloud settings (items 2 and 3 in [The LLM found on this machine](#the-llm-found-on-this-machine)). [Environment variables](../environment/) lists the settings each one needs.
 
 ### Answer through Claude Code or Codex
 
@@ -149,7 +162,7 @@ Answer quality and speed depend on your hardware and on the model you choose wit
    ```
 
    `qwen2.5:1.5b` is the model the install note suggests, because it is small enough for most machines. If your hardware can run a larger model, pull that instead.
-3. With the Ollama daemon running, run `shmem install --provider ollama`. Plain `shmem install` also selects Ollama, but only when it finds no API key, Claude Code cloud setting, CLI sign-in, or hosted remote (item 5 in [How shmem chooses a provider](#how-shmem-chooses-a-provider)). Plain install then sets the reader model to `qwen2.5:1.5b` if it is pulled, otherwise to the first pulled model whose name does not contain `embed`.
+3. With the Ollama daemon running, run `shmem install --provider ollama`. Plain `shmem install` also selects Ollama, but only when it finds no API key, Claude Code cloud setting, CLI sign-in, or server to answer through (item 5 in [The LLM found on this machine](#the-llm-found-on-this-machine)). Plain install then sets the reader model to `qwen2.5:1.5b` if it is pulled, otherwise to the first pulled model whose name does not contain `embed`.
 4. If you pulled a model other than `qwen2.5:1.5b`, set `SHMEM_QA_MODEL` in `~/.shmem/.env` to its name. With `--provider ollama` and no `SHMEM_QA_MODEL`, shmem answers with `qwen2.5:1.5b`.
 5. Optional: set `SHMEM_OLLAMA_URL` if the daemon is not at `http://localhost:11434`.
 

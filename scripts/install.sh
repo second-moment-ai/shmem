@@ -22,6 +22,10 @@
 #   SHMEM_SCOPED=1          Set up in scoped mode: import nothing, and capture
 #                           only the projects added with `shmem init` (read
 #                           by `shmem install`, which this script runs)
+#   SHMEM_LOGIN=1           Also sign this machine in to your shmem account,
+#                           in the browser; the hosted service then answers
+#                           your questions, with no API key (read by
+#                           `shmem install`, too)
 #   SHMEM_DOWNLOAD_BASE=URL Fetch shmem_<version>_<os>_<arch>.tar.gz from this
 #                           directory instead of GitHub releases (with
 #                           SHMEM_VERSION; used to test unreleased builds)

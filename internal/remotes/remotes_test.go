@@ -412,3 +412,37 @@ func TestHTTPRemoteOptIn(t *testing.T) {
 		t.Errorf("ftp remote: got %v, want ErrInvalidURL", err)
 	}
 }
+
+// Whether the server answers questions outlives a new sign-in to it, and
+// not a move to another server.
+func TestSwap_KeepsAnswers(t *testing.T) {
+	withRoot(t)
+	swap := func(url string) Remote {
+		t.Helper()
+		if _, _, err := Swap(Remote{Name: "origin", URL: url, Token: "tok"}); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, _ := s.Get("origin")
+		return r
+	}
+	const a, b = "https://a.example.com/mcp", "https://b.example.com/mcp"
+	if swap(a).Answers {
+		t.Fatal("a server answers without offering to")
+	}
+	if err := SetAnswers("origin", true); err != nil {
+		t.Fatal(err)
+	}
+	if !swap(a).Answers {
+		t.Error("signing in to the same server again dropped the choice")
+	}
+	if swap(b).Answers {
+		t.Error("the choice followed to another server")
+	}
+	if err := SetAnswers("nope", true); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown remote: err = %v", err)
+	}
+}

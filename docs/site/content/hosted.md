@@ -7,6 +7,7 @@ Sign in when local isn't enough, specifically when you want to:
 1. **Use one memory across machines.** Laptop, desktop, a cloud dev box: sign each one in, and they all stay in sync with your account.
 2. **Use it in the Claude app.** The [shmem connector](../claude-app/) answers from the same account on claude.ai, Claude Desktop and mobile.
 3. **Share memory with your team.** Share a project, and teammates' agents draw on the context your sessions captured, and vice versa.
+4. **Skip the API key.** The server answers your questions with its own LLM, and we cover the cost for now.
 
 If none of those apply yet, stay local: there's no benefit to an account until you hit one of them.
 
@@ -14,13 +15,19 @@ If none of those apply yet, stay local: there's no benefit to an account until y
 
 ## Sign in
 
+On a machine without shmem, this installs it and signs you in:
+
+```bash
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_LOGIN=1 sh
+```
+
 On a machine with shmem installed:
 
 ```bash
 shmem login
 ```
 
-It opens your browser to sign in, then asks which of this machine's projects sync with your account: all, none, or the ones you pick. The others stay on this machine only. On another machine, install shmem and run `shmem login` with the same email, and it catches up on what your other machines saved. Your agent can do it for you: tell it *"set up shmem, I already use it on my laptop"*. [Signing in](../hosted-setup/) has the details: new machines, signing in over SSH, other servers, and signing out.
+It opens your browser to sign in, then asks which of this machine's projects sync with your account: all, none, or the ones you pick. The others stay on this machine only. On another machine, do the same with the same email, and it catches up on what your other machines saved. Your agent can do it for you: tell it *"set up shmem, I already use it on my laptop"*. [Signing in](../hosted-setup/) has the details: new machines, signing in over SSH, other servers, and signing out.
 
 In the Claude app, add the connector `https://shmem.secondmoment.ai/mcp` and sign in with the same email. See [The Claude app](../claude-app/).
 
@@ -31,7 +38,7 @@ In the Claude app, add the connector `https://shmem.secondmoment.ai/mcp` and sig
 | Setup | One-line install (runs `shmem install`) | `shmem login` on each machine; the connector in the Claude app |
 | Where memory lives | Your machine (`~/.shmem`) | Your machine, plus your account on our server, isolated per user |
 | Other machines | — | Stay in sync with the account, full history included |
-| LLM for answers | Yours | Yours, or ours when the machine has none: we cover the synthesis cost |
+| LLM for answers | Yours: an API key, a signed-in Claude Code or Codex, or a local model | Ours, and we cover the cost for now. No API key needed; [your own](../hosted-setup/#who-answers-your-questions) if you prefer |
 | Capture | Local hooks on your machine | The same hooks; what they save syncs |
 | Team sharing | — | Yes, per project ([Sharing](../sharing/)) |
 
@@ -45,7 +52,7 @@ There are no hooks here, so the agent records your session itself with `session_
 
 - **What:** the memories your machines upload and what the Claude app saves through the connector, plus the retrieval structures shmem builds over them.
 - **Where:** on our server, in a database **isolated per account**. Your memories are not visible to other users unless you share a project with them.
-- **LLM synthesis:** when an answer runs on our server (the connector's `ask_memory`, or a machine with no LLM of its own), we run the synthesis on our own key and cover the cost. Your stored memories are sent to the model to generate the answer and used for nothing else.
+- **LLM synthesis:** answers run on our server, on our own key, and we cover the cost: for the connector's `ask_memory`, and for `shmem ask` and your agents on a signed-in machine, unless you chose an LLM of your own there. Your stored memories are sent to the model to generate the answer and used for nothing else.
 
 To keep something out of memory, set `SHMEM_INCOGNITO=1` for that session, or exclude it with a [`.shmemignore`](../reference/) rule.
 
@@ -61,7 +68,7 @@ Sharing is per project and revocable: create a group, invite teammates by email,
 
 ## Pricing
 
-While the service is in its early period, access is approved manually and we cover the LLM synthesis cost — there's no per-user usage limit today. As it matures we'll introduce clearer plans; existing users will hear about any change well ahead of time.
+While the service is in its early period, access is approved manually and we cover the LLM cost of answering your questions: you don't need an API key, and there's no per-user usage limit today. As it matures we'll introduce clearer plans; existing users will hear about any change well ahead of time.
 
 ## Running it yourself
 

@@ -1,6 +1,6 @@
 # Get Started
 
-shmem runs on your machine and stores memories locally — there is no account. Installing locally is the fastest way to feel what it does: one command wires in automatic capture *and* imports your existing agent history, so you can ask "what did I work on yesterday?" right away. Later, `shmem login` signs you in to an account, which puts the same memory on your other machines and in the Claude app, and lets you share it with teammates. (Already have an account? Jump to [signing in](../hosted-setup/).)
+shmem runs on your machine and stores memories locally — there is no account. Installing locally is the fastest way to feel what it does: one command wires in automatic capture *and* imports your existing agent history, so you can ask "what did I work on yesterday?" right away. Later, `shmem login` signs you in to an account, which puts the same memory on your other machines and in the Claude app, and lets you share it with teammates. (Already have an account? This installs shmem and signs you in, with no API key needed: `curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_LOGIN=1 sh`. See [signing in](../hosted-setup/).)
 
 ## Install
 
@@ -48,9 +48,9 @@ What `shmem install` does, in order:
 1. **Creates the memory store** at `~/.shmem` (or `$SHMEM_ROOT`).
 2. **Wires every agent it detects** — Claude Code, Codex, GitHub Copilot CLI, Antigravity, OpenCode — with capture hooks (OpenCode: a capture plugin), shmem's memory tools as a user-level MCP server, and a short note telling the agent how to recall. Config locations honor each agent's own override: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, and `XDG_CONFIG_HOME` (OpenCode).
 3. **Imports past sessions** from Claude Code, Codex, GitHub Copilot CLI, Cursor, Cline, and OpenCode. No LLM calls — it's parse-and-insert. A ChatGPT export or GitHub history it finds is pointed at, not imported (`shmem import --from chatgpt`, `shmem import --from github`).
-4. **Finds an LLM to answer questions** — see [LLM provider options](../llm-providers/).
+4. **Settles what answers questions**: an LLM it finds on this machine or, once you're signed in to the hosted service, your account, with no API key. See [LLM provider options](../llm-providers/).
 
-You don't need to run it again after installing another agent. Claude Code, Codex, GitHub Copilot CLI, Antigravity or OpenCode installed afterwards is connected, and its past sessions imported where shmem can read them (unless install ran with `--no-import`), the next time shmem runs: any `shmem` command, or within a day through another connected agent's hooks. An agent that was already present and left unwired (for example by `--for`) stays as you left it. If install found no LLM, one you set up later is picked up the next time you ask; to switch from one it did find, edit `SHMEM_QA_PROVIDER` in `~/.shmem/.env` or run `shmem install --provider <name>`. History from Cursor or Cline installed later isn't imported automatically: `shmem import --from cursor` (or `cline`). Re-running `shmem install` is safe; it's idempotent. Flags: `--for <host>` wires one agent only (`claude-code`, `codex-cli`, `copilot-cli`, `antigravity`, `opencode`), `--provider <name>` skips LLM detection, `--no-import` skips importing, `--scoped` installs in [scoped mode](../environment/#scoped-mode) (nothing imported, and only the projects you add with `shmem init` are captured). To install the binaries without running setup, set `SHMEM_NO_SETUP=1`.
+You don't need to run it again after installing another agent. Claude Code, Codex, GitHub Copilot CLI, Antigravity or OpenCode installed afterwards is connected, and its past sessions imported where shmem can read them (unless install ran with `--no-import`), the next time shmem runs: any `shmem` command, or within a day through another connected agent's hooks. An agent that was already present and left unwired (for example by `--for`) stays as you left it. If install found no LLM, one you set up later is picked up the next time you ask; to switch from one it did find, edit `SHMEM_QA_PROVIDER` in `~/.shmem/.env` or run `shmem install --provider <name>`. History from Cursor or Cline installed later isn't imported automatically: `shmem import --from cursor` (or `cline`). Re-running `shmem install` is safe; it's idempotent. Flags: `--for <host>` wires one agent only (`claude-code`, `codex-cli`, `copilot-cli`, `antigravity`, `opencode`), `--provider <name>` skips LLM detection, `--login` also signs in to your shmem account, `--no-import` skips importing, `--scoped` installs in [scoped mode](../environment/#scoped-mode) (nothing imported, and only the projects you add with `shmem init` are captured). To install the binaries without running setup, set `SHMEM_NO_SETUP=1`.
 
 **Manual tarball** (for version pinning or air-gapped installs). Tarballs are published to GitHub releases:
 
@@ -142,6 +142,8 @@ You've got shmem working locally. Sign in to a [hosted](../hosted/) account when
 2. **Use it in the Claude app** — the [shmem connector](../claude-app/) answers from the same account.
 3. **Share memory with your team** — teammates' agents draw on the same context.
 
+The hosted service also answers your questions with its own LLM, so you no longer need an API key.
+
 ```bash
 shmem login
 ```
@@ -174,7 +176,7 @@ shmem ask "What have I been working on recently?"
 
 If you're not using Claude Code, or prefer to configure by hand:
 
-1. `~/.shmem/.env` — API key for your LLM provider
+1. `~/.shmem/.env` — API key for your LLM provider (not needed with a [hosted](../hosted/) account)
 2. Hooks or MCP config, depending on your client — call `shmem hook user-message` / `shmem hook response` from `UserPromptSubmit` / `Stop` events, or register `shmem-mcp` as an MCP server
 3. `CLAUDE.md` (or equivalent) — instructions teaching your agent when to use `ask_memory` and `recall_memory`
 
