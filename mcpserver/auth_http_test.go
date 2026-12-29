@@ -47,8 +47,32 @@ func authHTTPServer(t *testing.T, iss *oidctest.Issuer, keys map[string]keysfile
 	t.Cleanup(cancel)
 	h := NewHTTPHandler(ctx, NewServer(llm.NewMockLLM(), "test", true), "streamable-http", "", keysPath, "test")
 	srv := httptest.NewServer(h)
+	// Runs after the server has closed, when no request can start another
+	// scan, and before the roots above are removed: cleanups run
+	// last-registered first.
+	t.Cleanup(waitScanJobs)
 	t.Cleanup(srv.Close)
 	return srv, root
+}
+
+// waitScanJobs waits for the scans still running to finish. A scan
+// (scans.create) runs on after its request is answered, and opens the
+// account's store as it goes, which creates the store's directory. Left
+// running past the test, it does that while t.TempDir's cleanup removes
+// the directory, which then fails with "directory not empty", or
+// afterwards, which leaves the directory behind.
+func waitScanJobs() {
+	scanJobs.Lock()
+	var running []*scanJob
+	for _, j := range scanJobs.m {
+		if j.job.Finished.IsZero() {
+			running = append(running, j)
+		}
+	}
+	scanJobs.Unlock()
+	for _, j := range running {
+		<-j.done
+	}
 }
 
 // initialize sends an MCP initialize request with token and returns the
