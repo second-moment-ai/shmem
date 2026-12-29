@@ -74,8 +74,18 @@ func TestOpenRefusesTheStoreTheRunStartedWith(t *testing.T) {
 		}
 	}
 
-	t.Setenv(TestInheritEnv, "1")
-	if err := ping(filepath.Join(dbPath, "allowed.db")); err != nil {
-		t.Errorf("open with %s set: %v", TestInheritEnv, err)
+	// Only a true value lifts the refusal: 0 or false must not turn the
+	// guard off for someone who set it to keep it on.
+	for _, off := range []string{"0", "false", "no"} {
+		t.Setenv(TestInheritEnv, off)
+		if err := ping(filepath.Join(dbPath, "refused.db")); err == nil {
+			t.Errorf("open with %s=%s succeeded, want a refusal", TestInheritEnv, off)
+		}
+	}
+	for _, on := range []string{"1", "true"} {
+		t.Setenv(TestInheritEnv, on)
+		if err := ping(filepath.Join(dbPath, "allowed.db")); err != nil {
+			t.Errorf("open with %s=%s: %v", TestInheritEnv, on, err)
+		}
 	}
 }

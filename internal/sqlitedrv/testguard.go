@@ -4,15 +4,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 )
 
-// TestInheritEnv, when set, lets a test open a store under the root its
-// process started with. It is for a child process a test starts with an
-// environment it prepared, and for running a test against a real store on
-// purpose.
+// TestInheritEnv, set to 1 (or another value strconv.ParseBool reads as
+// true), lets a test open a store under the root its process started
+// with. It is for a child process a test starts with an environment it
+// prepared, and for running a test against a real store on purpose. Any
+// other value, 0 and false included, leaves the refusal on.
 const TestInheritEnv = "SHMEM_TEST_INHERIT_ROOT"
 
 // What the process started with, read before any test changes it.
@@ -28,7 +30,10 @@ var (
 // opening it migrates it to the schema of the code under test. Outside
 // tests it returns nil.
 func checkTestOpen(dsn string) error {
-	if !testing.Testing() || os.Getenv(TestInheritEnv) != "" {
+	if !testing.Testing() {
+		return nil
+	}
+	if allowed, _ := strconv.ParseBool(os.Getenv(TestInheritEnv)); allowed {
 		return nil
 	}
 	path := dsnPath(dsn)
