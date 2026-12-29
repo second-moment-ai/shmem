@@ -230,16 +230,18 @@ type copilotEvent struct {
 	} `json:"data"`
 }
 
-// copilotEventTypes are the events shmem reads.
-var copilotEventTypes = [][]byte{
-	[]byte(`"user.message"`), []byte(`"assistant.message"`), []byte(`"hook.start"`),
-	[]byte(`"tool.execution_start"`), []byte(`"tool.execution_complete"`),
-}
+// The events that make up a turn, and those the importer also reads. Tool
+// events hold whole outputs and are most of a session's file, so the Stop
+// hook, which reads it on every turn, passes over them without decoding.
+var (
+	copilotTurnEvents   = [][]byte{[]byte(`"user.message"`), []byte(`"assistant.message"`), []byte(`"hook.start"`)}
+	copilotImportEvents = append(slices.Clone(copilotTurnEvents), []byte(`"tool.execution_start"`), []byte(`"tool.execution_complete"`))
+)
 
 // decodeCopilotEvent reads a line of events.jsonl. ok is false for an event
-// shmem has no use for, a replayed copy, and a line it can't read.
-func decodeCopilotEvent(line []byte) (ev copilotEvent, ok bool) {
-	if !slices.ContainsFunc(copilotEventTypes, func(t []byte) bool { return bytes.Contains(line, t) }) {
+// not among types, a replayed copy, and a line it can't read.
+func decodeCopilotEvent(line []byte, types [][]byte) (ev copilotEvent, ok bool) {
+	if !slices.ContainsFunc(types, func(t []byte) bool { return bytes.Contains(line, t) }) {
 		return ev, false
 	}
 	if json.Unmarshal(line, &ev) != nil || ev.Checkpoint {
@@ -263,7 +265,7 @@ func (t *copilotTurn) feed(line []byte) {
 	if t.done {
 		return
 	}
-	ev, ok := decodeCopilotEvent(line)
+	ev, ok := decodeCopilotEvent(line, copilotTurnEvents)
 	if !ok || ev.subagent() {
 		return
 	}

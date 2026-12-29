@@ -295,7 +295,7 @@ func parseCopilotSession(path string, since time.Time, matcher *ignore.Matcher) 
 
 	hooked := false // hooks ran in this session, so Stop marks where turns end
 	err := eachCopilotLine(path, func(line []byte) bool {
-		ev, ok := decodeCopilotEvent(line)
+		ev, ok := decodeCopilotEvent(line, copilotImportEvents)
 		if !ok {
 			return true
 		}
