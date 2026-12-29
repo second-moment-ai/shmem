@@ -58,6 +58,17 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// shellPath writes the path p as an argument on a shell command line: with
+// the home directory as ~ when the rest needs no quoting, as paths under
+// the default root read, and otherwise quoted whole, since the shell
+// doesn't expand a quoted ~.
+func shellPath(p string) string {
+	if t := tildePath(p); t != p && shellQuote(t[1:]) == t[1:] {
+		return t
+	}
+	return shellQuote(p)
+}
+
 // mcpRootArgs are the args install gives shmem-mcp: --root when the root is
 // custom, else none. Not SHMEM_ROOT in the entry's env, which agents apply
 // over the session's own and would split it from the hooks.

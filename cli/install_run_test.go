@@ -377,6 +377,43 @@ func TestInstall_ForMuseWritesConnectorAndPrintsSetup(t *testing.T) {
 	}
 }
 
+// Muse runs the capture command in a fresh shell, in a directory of its
+// own. So the pending file is named as that shell will find it, when the
+// root was given as a relative path or has a space in it, and as
+// ~/.shmem/muse/pending.json under the default root.
+func TestMuseFill_PendingFileIsAShellArgument(t *testing.T) {
+	envSandbox(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Chdir(t.TempDir())
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each template's capture command, up to the pending file.
+	commands := map[string]string{
+		museConnectorDoc: "shmem import --from muse --project <project> ",
+		museSetupBlock:   "shmem import --from muse --project muse-<chat name> ",
+	}
+	check := func(pending string) {
+		t.Helper()
+		for tmpl, cmd := range commands {
+			// One line, as the shell reads it.
+			got := strings.Join(strings.Fields(strings.ReplaceAll(museFill(tmpl, "shmem", "shmem-mcp"), "\\\n", " ")), " ")
+			if !strings.Contains(got, cmd+pending+" ") {
+				t.Errorf("capture command should read %s%s; got:\n%s", cmd, pending, got)
+			}
+		}
+	}
+
+	t.Setenv("SHMEM_ROOT", "my root")
+	check(shellQuote(filepath.Join(wd, "my root", "muse", "pending.json")))
+
+	t.Setenv("SHMEM_ROOT", "")
+	check("~/.shmem/muse/pending.json")
+}
+
 // A plain install, as a Muse agent runs it, detects the Muse runtime by
 // any of its markers.
 func TestInstall_DetectsMuse(t *testing.T) {

@@ -36,7 +36,7 @@ Already done by `shmem install --for muse`:
       drops items it already has.
    c. Run:
         {{SHMEM}} import --from muse --project muse-<chat name> \
-          {{STATE}}/pending.json
+          {{PENDING}}
       Each item is keyed by chat_id and seq and dated from
       occurred_at_ms, so overlapping pages, or a sync that runs twice,
       add nothing. Once the messages are saved, the import advances the

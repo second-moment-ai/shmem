@@ -69,7 +69,7 @@ you to in this conversation.
 The capture job pages this chat's history and imports new messages:
 
 ```bash
-{{SHMEM}} import --from muse --project <project> {{STATE}}/pending.json
+{{SHMEM}} import --from muse --project <project> {{PENDING}}
 ```
 
 It reads Muse's history pages as they come back from the API. Each message is
