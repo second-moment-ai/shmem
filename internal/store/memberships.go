@@ -74,12 +74,19 @@ func (s *FactStore) AddMembership(id types.FactID, project, actor string, ts tim
 	if projectname.IsDefault(project) {
 		return false, nil // absence means default; nothing to record
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return addMembershipOn(s.db, id, project, actor, ts)
+}
+
+func addMembershipOn(q querier, id types.FactID, project, actor string, ts time.Time) (bool, error) {
+	if projectname.IsDefault(project) {
+		return false, nil
+	}
 	if ts.IsZero() {
 		ts = time.Now()
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	res, err := s.db.Exec(
+	res, err := q.Exec(
 		`INSERT OR IGNORE INTO memberships (fact_id, project, actor, ts) VALUES (?, ?, ?, ?)`,
 		string(id), project, actor, ts.UTC().Format(time.RFC3339Nano),
 	)
@@ -95,7 +102,11 @@ func (s *FactStore) AddMembership(id types.FactID, project, actor string, ts tim
 func (s *FactStore) RemoveMembership(id types.FactID, project string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.db.Exec(
+	return removeMembershipOn(s.db, id, project)
+}
+
+func removeMembershipOn(q querier, id types.FactID, project string) (bool, error) {
+	res, err := q.Exec(
 		`DELETE FROM memberships WHERE fact_id = ? AND project = ?`,
 		string(id), project,
 	)
@@ -110,7 +121,11 @@ func (s *FactStore) RemoveMembership(id types.FactID, project string) (bool, err
 func (s *FactStore) MembershipsOf(id types.FactID) ([]Membership, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.db.Query(
+	return membershipsOfOn(s.db, id)
+}
+
+func membershipsOfOn(q querier, id types.FactID) ([]Membership, error) {
+	rows, err := q.Query(
 		`SELECT fact_id, project, actor, ts FROM memberships WHERE fact_id = ? ORDER BY julianday(ts), project`,
 		string(id),
 	)
@@ -327,12 +342,16 @@ func (s *FactStore) FactIDsWithoutMembership() ([]types.FactID, error) {
 // FactIDsInProjects returns the set of fact ids holding a membership in
 // any of the given projects. Used by the shared/private scoping filters.
 func (s *FactStore) FactIDsInProjects(projects []string) (map[types.FactID]bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return factIDsInProjectsOn(s.db, projects)
+}
+
+func factIDsInProjectsOn(q querier, projects []string) (map[types.FactID]bool, error) {
 	out := map[types.FactID]bool{}
 	if len(projects) == 0 {
 		return out, nil
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	placeholders := ""
 	args := make([]any, len(projects))
 	for i, p := range projects {
@@ -342,7 +361,7 @@ func (s *FactStore) FactIDsInProjects(projects []string) (map[types.FactID]bool,
 		placeholders += "?"
 		args[i] = p
 	}
-	rows, err := s.db.Query(`SELECT DISTINCT fact_id FROM memberships WHERE project IN (`+placeholders+`)`, args...)
+	rows, err := q.Query(`SELECT DISTINCT fact_id FROM memberships WHERE project IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("fact ids in projects: %w", err)
 	}
@@ -428,15 +447,19 @@ const AuthorStampKey = types.AuthorStampKey
 func (s *FactStore) DeleteIfOrphanReplica(id types.FactID) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return deleteIfOrphanReplicaOn(s.db, id)
+}
+
+func deleteIfOrphanReplicaOn(q querier, id types.FactID) (bool, error) {
 	var memberships int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM memberships WHERE fact_id = ?`, string(id)).Scan(&memberships); err != nil {
+	if err := q.QueryRow(`SELECT COUNT(*) FROM memberships WHERE fact_id = ?`, string(id)).Scan(&memberships); err != nil {
 		return false, err
 	}
 	if memberships > 0 {
 		return false, nil
 	}
 	var via sql.NullString
-	err := s.db.QueryRow(`SELECT json_extract(metadata, '$.via') FROM facts WHERE id = ?`, string(id)).Scan(&via)
+	err := q.QueryRow(`SELECT json_extract(metadata, '$.via') FROM facts WHERE id = ?`, string(id)).Scan(&via)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -448,7 +471,7 @@ func (s *FactStore) DeleteIfOrphanReplica(id types.FactID) (bool, error) {
 	default:
 		return false, nil // locally authored (or unknown): never delete
 	}
-	res, err := s.db.Exec(`DELETE FROM facts WHERE id = ?`, string(id))
+	res, err := q.Exec(`DELETE FROM facts WHERE id = ?`, string(id))
 	if err != nil {
 		return false, err
 	}
