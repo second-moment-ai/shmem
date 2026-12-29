@@ -9,6 +9,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/caller"
 	"github.com/second-moment-ai/shmem/internal/indexjob"
+	"github.com/second-moment-ai/shmem/internal/testhome"
 )
 
 // cliArgsEnv, when set in a test binary's environment, makes the binary
@@ -36,9 +37,11 @@ func TestMain(m *testing.M) {
 	}
 	spawnBackgroundPull = func() error { return nil }
 	spawnHistoryDownload = func(string) error { return nil }
-	// A developer's own SHMEM_ROOT would change what install writes (a
-	// --root on hooks) and where tests read; tests that need a root set one.
-	os.Unsetenv("SHMEM_ROOT")
+	// Keep the suite off the developer's real ~/.shmem, and off a
+	// SHMEM_ROOT of their own, which would also change what install
+	// writes (a --root on hooks). Tests that need a home or root set one.
+	// The CLI-subprocess branch above inherits this environment.
+	removeHome := testhome.Isolate()
 	// The same for the session running the tests. An agent's config-dir
 	// override (as Claude Code's CLAUDE_CONFIG_DIR) would point tests that
 	// fake a home at the developer's real config, transcripts included,
@@ -55,6 +58,7 @@ func TestMain(m *testing.M) {
 	cleanup := stubIndexBuildJobs()
 	code := m.Run()
 	cleanup()
+	removeHome()
 	os.Exit(code)
 }
 
