@@ -56,7 +56,9 @@ LoCoMo.
   (Claude Desktop, Cursor) and to remote and team deployments.
 - **Your choice of model.** Anthropic, OpenAI, Gemini, Bedrock, Vertex,
   OpenRouter, any OpenAI-compatible endpoint, a local Ollama model, or a
-  signed-in Claude Code or Codex with no API key at all.
+  signed-in Claude Code or Codex with no API key at all. With a
+  [hosted account](https://shmem.secondmoment.ai/docs/hosted/), the server
+  answers and you need none of them.
 
 ## Install
 
@@ -83,6 +85,13 @@ curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_SCOPED=1 sh
 Nothing is imported or captured until you run `shmem init` in a project, which
 starts capture there. To add that project's past sessions, run
 `shmem import` there. Only projects you have added can sync.
+
+**Have a hosted account?** This installs shmem and signs you in. The server
+answers your questions, so no API key is needed:
+
+```bash
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_LOGIN=1 sh
+```
 
 Already installed? `shmem upgrade` updates in place.
 

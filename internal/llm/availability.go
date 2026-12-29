@@ -22,9 +22,11 @@ var ErrNoQAProvider = errors.New("no LLM configured to answer questions")
 // ask-time failure tell the user the same thing.
 func NoQAProviderHelp(envFile string) string {
 	return fmt.Sprintf(`shmem needs an LLM to answer questions, and found none on this machine.
-Memories are saved either way; answers start working once you add one:
+Memories are saved either way; answers start working once you have one:
 
-  - an API key: add ANTHROPIC_API_KEY=... (or OPENAI_API_KEY,
+  - a shmem account: sign in with `+"`shmem login`"+` and it answers for you,
+    with no key of your own
+  - or an API key: add ANTHROPIC_API_KEY=... (or OPENAI_API_KEY,
     GEMINI_API_KEY, OPENROUTER_API_KEY) to %s
   - or sign in to Claude Code or Codex, and shmem will answer through it
   - or, to keep everything on this machine, a local model: install Ollama

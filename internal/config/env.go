@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -70,7 +71,13 @@ func loadEnvFile(path string, skip func(key, val string) bool) error {
 var (
 	loadOnce                 sync.Once
 	legacyCallerAgentIgnored bool
+	setBeforeEnvFile         map[string]bool
 )
+
+// SetBeforeEnvFile reports whether name was in the environment when
+// LoadShmemEnv read the env file, so its value is the shell's (or whatever
+// started this process), not the file's.
+func SetBeforeEnvFile(name string) bool { return setBeforeEnvFile[name] }
 
 // LegacyCallerAgentIgnored reports whether the global env file carries the
 // caller-agent default that `shmem init` used to write, which loading skips.
@@ -131,6 +138,12 @@ func RootFlag(args []string) (string, bool) {
 // Safe to call multiple times; only loads once. No-op if file is missing.
 func LoadShmemEnv() {
 	loadOnce.Do(func() {
+		setBeforeEnvFile = map[string]bool{}
+		for _, kv := range os.Environ() {
+			if name, val, _ := strings.Cut(kv, "="); val != "" && strings.HasPrefix(name, "SHMEM_") {
+				setBeforeEnvFile[name] = true
+			}
+		}
 		root := os.Getenv("SHMEM_ROOT")
 		if root == "" {
 			home, err := os.UserHomeDir()
@@ -189,6 +202,37 @@ func EnvFilePath() string {
 		root = filepath.Join(home, ".shmem")
 	}
 	return filepath.Join(root, ".env")
+}
+
+// UnsetEnvFileValues removes the named settings from the env file
+// (EnvFilePath) and returns the values they had. Comments and every other
+// setting stay.
+func UnsetEnvFileValues(names ...string) (removed map[string]string, err error) {
+	envPath := EnvFilePath()
+	data, err := os.ReadFile(envPath)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", envPath, err)
+	}
+	removed = map[string]string{}
+	var kept []string
+	for _, line := range strings.Split(string(data), "\n") {
+		key, val, ok := strings.Cut(strings.TrimPrefix(strings.TrimSpace(line), "export "), "=")
+		if key = strings.TrimSpace(key); ok && slices.Contains(names, key) {
+			removed[key] = strings.Trim(strings.TrimSpace(val), `"'`)
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if len(removed) == 0 {
+		return nil, nil
+	}
+	if err := os.WriteFile(envPath, []byte(strings.Join(kept, "\n")), 0600); err != nil {
+		return nil, fmt.Errorf("write %s: %w", envPath, err)
+	}
+	return removed, nil
 }
 
 // SetEnvFileValue saves a KEY=value pair to the env file (EnvFilePath),

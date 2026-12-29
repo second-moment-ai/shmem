@@ -17,6 +17,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/pending"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/qasetup"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/sync"
@@ -130,23 +131,29 @@ func captureConfig() configSnapshot {
 		qaModel = defaultModelFor(qaProvider, llm.RoleQA)
 		qaModelSrc = "default for " + qaProvider
 	}
-	snap.QA = []configValue{
-		{Key: "provider", Value: qaProvider, Source: qaProvSrc},
-		{Key: "model", Value: qaModel, Source: qaModelSrc},
-	}
-	// Verify the model actually exists. Provenance answers "where did
-	// this value come from"; it can't answer "is this value still
-	// valid", and a model string that was correct when written is
-	// exactly what goes stale on the provider's schedule. Same
-	// best-effort contract as the remote reachability probe below.
-	qaHealth := checkModelHealth(llm.RoleQA, qaProvider, qaModel)
-	snap.QA = append(snap.QA, configValue{
-		Key: "model_check", Value: qaHealth.Summary, Source: "live provider model list",
-	})
-	if llm.QAIsLocal() {
+	accountAnswers := qasetup.Who() == qasetup.Account
+	var qaHealth modelHealth
+	if accountAnswers {
+		snap.QA = []configValue{{Key: "provider", Value: "account", Source: "answered by " + qasetup.AccountHost()}}
+	} else {
+		snap.QA = []configValue{
+			{Key: "provider", Value: qaProvider, Source: qaProvSrc},
+			{Key: "model", Value: qaModel, Source: qaModelSrc},
+		}
+		// Verify the model actually exists. Provenance answers "where did
+		// this value come from"; it can't answer "is this value still
+		// valid", and a model string that was correct when written is
+		// exactly what goes stale on the provider's schedule. Same
+		// best-effort contract as the remote reachability probe below.
+		qaHealth = checkModelHealth(llm.RoleQA, qaProvider, qaModel)
 		snap.QA = append(snap.QA, configValue{
-			Key: "quality", Value: llm.LocalQANote, Source: "add an API key for better answers",
+			Key: "model_check", Value: qaHealth.Summary, Source: "live provider model list",
 		})
+		if llm.QAIsLocal() {
+			snap.QA = append(snap.QA, configValue{
+				Key: "quality", Value: llm.LocalQANote, Source: "add an API key for better answers",
+			})
+		}
 	}
 
 	// --- Scan provider/model: share scans and distillation. Inherits
@@ -156,6 +163,12 @@ func captureConfig() configSnapshot {
 		scanProv, scanProvSrc = qaProvider, "inherits QA"
 	}
 	scanModel, scanModelSrc := qaModel, "inherits QA"
+	if accountAnswers { // QA above shows the account, not these
+		if scanProvSrc == "inherits QA" {
+			scanProvSrc = qaProvSrc
+		}
+		scanModelSrc = qaModelSrc
+	}
 	if m, from := llm.ScanModel(); from == "SHMEM_SCAN_MODEL" {
 		if m == "" {
 			m = defaultModelFor(scanProv, llm.RoleQA)
@@ -197,7 +210,7 @@ func captureConfig() configSnapshot {
 	// Routing is usually the same pair as QA; reuse the verdict rather
 	// than paying for a second identical probe.
 	routHealth := qaHealth
-	if routProv != qaProvider || routModel != qaModel {
+	if accountAnswers || routProv != qaProvider || routModel != qaModel {
 		routHealth = checkModelHealth(llm.RoleRouting, routProv, routModel)
 	}
 	snap.Routing = append(snap.Routing, configValue{

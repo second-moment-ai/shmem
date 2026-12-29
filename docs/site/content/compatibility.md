@@ -58,7 +58,7 @@ honour.
 |---|---|
 | **CLI human-readable output** | Parse `--json`. Scraping the pretty output will break, and we will not treat that as a regression. |
 | **The SQLite schema** | Use the CLI or the MCP tools. We migrate the database as needed. |
-| **Internal state in `~/.shmem/`** — `pending/`, `.sync`, `.last_heartbeat`, `.update-check.json`, `remotes.json` | Deleting any of these should cost you at worst a re-sync. |
+| **Internal state in `~/.shmem/`** — `pending/`, `.sync`, `.last_heartbeat`, `.update-check.json`, `remotes.json`, `answers.json` | Deleting any of these should cost you at worst signing in again and a re-sync. |
 | **Go packages under `internal/`** | The compiler already enforces this; it is listed because publishing the repo invites vendoring. |
 | **`SHMEM_TEST_*` environment variables** | These gate benchmarks and point tests at fixture trees. They are named so you can tell at a glance that they are not configuration. Nothing outside the test suite should set one. |
 

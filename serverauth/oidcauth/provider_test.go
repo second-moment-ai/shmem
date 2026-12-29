@@ -270,6 +270,15 @@ func TestCLIConfig_Display(t *testing.T) {
 		t.Errorf("account_service = %q with none configured", got.AccountService)
 	}
 
+	// Only an operator who says so answers for the accounts.
+	if got.Answers {
+		t.Error("answers published with nothing configured")
+	}
+	t.Setenv("SHMEM_AUTH_ANSWERS", "1")
+	if got := get(nil, DisplayFromEnv()); !got.Answers {
+		t.Error("SHMEM_AUTH_ANSWERS=1 wasn't published")
+	}
+
 	// A client registered at the provider takes the page only once the
 	// operator says it is registered there.
 	if got := get(&quirky{}, Display{}); got.CallbackPage != "" {

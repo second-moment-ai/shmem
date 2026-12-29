@@ -222,10 +222,10 @@ func TestInstall_OffersSignInForClaudeAppUser(t *testing.T) {
 		useClaudeApp(t, claudeDir)
 		installConfirmSignIn = func(context.Context) bool { return yes }
 		loggedIn := false
-		installLogin = func(context.Context) error { loggedIn = true; return nil }
+		installLogin = func(context.Context, loginOptions) error { loggedIn = true; return nil }
 		t.Cleanup(func() {
 			installConfirmSignIn = confirmSignInOnTerminal
-			installLogin = func(ctx context.Context) error { return runLogin(ctx, loginOptions{}) }
+			installLogin = runLogin
 		})
 
 		out := runInstallCaptured(t, installOpts{noImport: true, provider: "mock"})

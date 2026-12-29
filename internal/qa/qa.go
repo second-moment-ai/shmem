@@ -344,6 +344,11 @@ type AskOptions struct {
 	// removed.
 	ForeignMetadata func(map[string]string) map[string]string
 
+	// Also are further stores the answer draws on beside the pipeline's,
+	// such as projects other accounts shared with the asker. The Ask
+	// filter doesn't apply to their facts; Source.Keep does.
+	Also []Source
+
 	// SkipTrimWarning leaves out the stderr warning when facts are trimmed
 	// to fit the context budget. For callers that print the answer to the
 	// same terminal: the answer already ends with Result.TrimNote.
@@ -379,7 +384,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	skipTrimWarning := false
 	trustOwner := false
 	var foreignMetadata func(map[string]string) map[string]string
+	var also []Source
 	if len(opts) > 0 {
+		also = opts[0].Also
 		trustOwner = opts[0].TrustOwner
 		foreignMetadata = opts[0].ForeignMetadata
 		names = opts[0].Names
@@ -471,11 +478,11 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// The reranker and the links read the store's ranking index as it
 	// is: an ask never indexes (writes index their own facts, and the
 	// idle backfill of a long-running process the rest; store/ranking.go).
-	var recallResult types.RecallResult
+	var recallResult pooledRecall
 
 	usedWindow := false
 	if !timeFilter.Since.IsZero() || !timeFilter.Before.IsZero() {
-		filtered, err := p.recallExpanded(expansion, rewrites, question, recallDepth, timeFilter)
+		filtered, err := p.recallAll(also, expansion, rewrites, question, recallDepth, timeFilter)
 		if err == nil && len(filtered.Facts) > 0 {
 			recallResult = filtered
 			usedWindow = true
@@ -484,7 +491,7 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 
 	if len(recallResult.Facts) == 0 {
 		var err2 error
-		recallResult, err2 = p.recallExpanded(expansion, rewrites, question, recallDepth, db.RecallOptions{
+		recallResult, err2 = p.recallAll(also, expansion, rewrites, question, recallDepth, db.RecallOptions{
 			Downweight:      timeFilter.Downweight,
 			Meta:            meta,
 			RecencyHalfLife: timeFilter.RecencyHalfLife,
@@ -511,6 +518,9 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	normPrompt := normalizeForPromptMatch(question)
 	excluded := readfact.Excluded(meta)
 	keep := func(f types.Fact) bool {
+		if recallResult.fromSource[f.ID] {
+			return normPrompt == "" || normalizeForPromptMatch(f.Content) != normPrompt
+		}
 		if filter != nil && !filter(f) {
 			return false
 		}

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -54,5 +55,27 @@ func TestLoadEnvFileKeepsCallerAgent(t *testing.T) {
 	}
 	if got := os.Getenv("SHMEM_CALLER_AGENT"); got != "claude-code" {
 		t.Errorf("SHMEM_CALLER_AGENT = %q, want claude-code", got)
+	}
+}
+
+// SetBeforeEnvFile tells a value from the shell from one the file set.
+func TestSetBeforeEnvFile(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("SHMEM_QA_PROVIDER=openai\nSHMEM_QA_MODEL=m\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHMEM_ROOT", root)
+	t.Setenv("SHMEM_QA_PROVIDER", "openai")
+	t.Setenv("SHMEM_QA_MODEL", "")
+	reset := func() { loadOnce, setBeforeEnvFile = sync.Once{}, nil }
+	reset()
+	t.Cleanup(reset)
+
+	LoadShmemEnv()
+	if !SetBeforeEnvFile("SHMEM_QA_PROVIDER") {
+		t.Error("a provider set in the shell counts as the file's")
+	}
+	if os.Getenv("SHMEM_QA_MODEL") != "m" || SetBeforeEnvFile("SHMEM_QA_MODEL") {
+		t.Error("a model only the file sets counts as the shell's")
 	}
 }

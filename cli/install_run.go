@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/account"
 	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/login"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qasetup"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
@@ -31,6 +33,9 @@ type installOpts struct {
 	// scoped is --scoped or SHMEM_SCOPED: put the machine in scoped
 	// mode (internal/scope).
 	scoped bool
+
+	// login is --login or SHMEM_LOGIN: sign the machine in too.
+	login bool
 
 	// allowMemory is --allow-memory-tools: "yes" allows Claude Code's
 	// memory tools, "no" removes the rules shmem wrote, "" asks once.
@@ -251,11 +256,6 @@ func runInstall(opts installOpts) error {
 		if h.name == "codex-cli" {
 			fmt.Println(dim("    Codex asks once to trust shmem's hooks; choose Trust."))
 		}
-		if h.name == "copilot-cli" {
-			if note := copilotKeyNote(); note != "" {
-				fmt.Println(dim("    " + note))
-			}
-		}
 		if h.next != nil {
 			h.next(shmemCmd, shmemMCP)
 		}
@@ -291,7 +291,7 @@ func runInstall(opts installOpts) error {
 	if scoped {
 		fmt.Printf("  %s scoped mode: nothing imported. To add a project: %s, in its folder\n", markNote(), cyan("shmem init"))
 	}
-	if !opts.noImport && imported == 0 && factsAfter == 0 {
+	if !opts.noImport && imported == 0 && factsAfter == 0 && !opts.login {
 		fmt.Printf("  %s no past sessions here. Used shmem elsewhere? %s\n", markNote(), cyan("shmem login"))
 	}
 	// The one-time index build a store from an older version has left,
@@ -301,8 +301,21 @@ func runInstall(opts installOpts) error {
 		fmt.Printf("  %s index build: %v\n", markFail(), err)
 	}
 
-	// 4. An LLM to answer with.
+	// 4. The account, when asked for. After the imports, so sign-in can ask
+	// which projects sync, and before the LLM, which the account may make
+	// unneeded.
+	if opts.login {
+		installSignIn()
+		factsAfter, _ = cheapFactCount()
+	}
+
+	// 5. What answers questions.
 	haveLLM := installProvider(opts.provider)
+	if wiredNames["copilot-cli"] && qasetup.Who() == qasetup.Local {
+		if note := copilotKeyNote(); note != "" {
+			fmt.Printf("  %s %s\n", markWarn(), note)
+		}
+	}
 
 	telemetry.Activation(telemetry.MilestoneConfigured)
 
@@ -319,7 +332,7 @@ func runInstall(opts installOpts) error {
 	default:
 		askNote = "after your next agent session"
 	}
-	// 5. The account. A signed-in machine keeps Claude Code's claude.ai
+	// 6. The account. A signed-in machine keeps Claude Code's claude.ai
 	// shmem connector off, since local shmem covers the same account.
 	_ = connectorsSync()
 	acct := account.Load()
@@ -362,7 +375,7 @@ var installConfirmSignIn = confirmSignInOnTerminal
 
 // installLogin signs this machine in, as `shmem login` does; a var so
 // tests don't open a browser.
-var installLogin = func(ctx context.Context) error { return runLogin(ctx, loginOptions{}) }
+var installLogin = runLogin
 
 // offerClaudeAppSignIn ends install for someone who already uses shmem
 // in the Claude app: this machine's memory belongs in that account, so
@@ -376,7 +389,7 @@ func offerClaudeAppSignIn(noPrompt bool) {
 		fmt.Println("  " + cyan("shmem login"))
 		return
 	}
-	if err := installLogin(ctx); err != nil {
+	if err := installLogin(ctx, loginOptions{}); err != nil {
 		fmt.Fprintf(os.Stderr, "Sign-in didn't finish: %v\nMemory stays on this machine for now. To try again: shmem login\n", err)
 	}
 }
@@ -478,6 +491,9 @@ func runInstallImports() int {
 // env file, and prints one line saying so. It reports whether one was found.
 func installProvider(explicit string) bool {
 	envFile := config.EnvFilePath()
+	if explicit == providerAccount {
+		return installAccountProvider()
+	}
 	if explicit != "" && explicit != "auto" {
 		if explicit != "mock" {
 			if err := writeProviderEnv(explicit); err != nil {
@@ -496,8 +512,17 @@ func installProvider(explicit string) bool {
 		return true
 	}
 
+	rem, accountAnswers := remotedb.AnsweringRemote()
+	if accountAnswers && qasetup.Chosen() == "" {
+		printAccountAnswers(rem.URL)
+		return true
+	}
 	if p := os.Getenv("SHMEM_QA_PROVIDER"); p != "" {
 		fmt.Printf("  %s answers via %s (already configured)\n", markOK(), qasetup.Label(p))
+		if accountAnswers {
+			fmt.Println(dim("    Your shmem account can answer instead, with no API key:"))
+			fmt.Println("    " + cyan("shmem install --provider account"))
+		}
 		printAgentCLISandboxNote(os.Stdout, p, envFile)
 		printLocalModelNote(os.Stdout, p, envFile)
 		return true
@@ -536,6 +561,47 @@ func installProvider(explicit string) bool {
 	}
 	printLocalModelNote(os.Stdout, choice.Provider, envFile)
 	return true
+}
+
+// providerAccount is --provider's name for the signed-in server.
+const providerAccount = "account"
+
+// installAccountProvider has the server this machine is signed in to answer
+// its questions, whatever was set before.
+func installAccountProvider() bool {
+	rem, inShell, err := qasetup.UseAccount()
+	switch {
+	case errors.Is(err, qasetup.ErrNotSignedIn):
+		fmt.Printf("  %s your account can't answer yet: this machine isn't signed in. Run %s\n", markFail(), cyan("shmem install --login --provider account"))
+		return qasetup.Who() != qasetup.Nobody
+	case err != nil:
+		fmt.Printf("  %s could not switch to your account: %v\n", markFail(), err)
+		return false
+	case inShell != "":
+		fmt.Printf("  %s %s=%s is set in your shell, so that LLM still answers. Unset it, and %s will\n",
+			markWarn(), inShell, os.Getenv(inShell), login.HostOf(rem.URL))
+		return true
+	}
+	printAccountAnswers(rem.URL)
+	return true
+}
+
+func printAccountAnswers(url string) {
+	fmt.Printf("  %s %s answers your questions; no API key needed\n", markOK(), login.HostOf(url))
+}
+
+// installSignIn signs the machine in to the person's shmem account, unless
+// it already is. A sign-in that fails leaves a working local install.
+func installSignIn() {
+	if account.Load().Kind == account.SignedIn {
+		return
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := installLogin(ctx, loginOptions{installing: true}); err != nil {
+		fmt.Fprintf(os.Stderr, "Sign-in didn't finish: %v\nMemory stays on this machine for now. To try again: shmem login\n", err)
+	}
+	fmt.Println()
 }
 
 // printAgentCLISandboxNote warns, under the "answers via" line, that an

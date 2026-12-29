@@ -12,6 +12,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/ops"
 	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -61,6 +62,8 @@ type mcpCall struct {
 	// ask or recall it made records (nil when the usage log is off).
 	mcp  bool
 	read *usage.Read
+	// near is the project an ask came from (remotedb.NearProjectMeta).
+	near string
 	// replicated marks a write that replicates a fact already stored
 	// (addReplicateTools), whose metadata may carry shmem's stamped and
 	// reserved keys (types/metakeys.go).
@@ -73,6 +76,11 @@ type mcpCallKey struct{}
 // back after the operation ran.
 func withMCPCall(ctx context.Context, request *mcp.CallToolRequest) (context.Context, *mcpCall) {
 	call := &mcpCall{client: clientOf(request), beforeRead: syncBeforeRead, mcp: true}
+	if request != nil && request.Params != nil {
+		if near, _ := request.Params.GetMeta()[remotedb.NearProjectMeta].(string); isProjectTag(near) {
+			call.near = near
+		}
+	}
 	return context.WithValue(ctx, mcpCallKey{}, call), call
 }
 
@@ -230,6 +238,7 @@ var opMemoriesAsk = &ops.Op[AskInput, AskResult]{
 		if err != nil {
 			return AskResult{}, err
 		}
+		scope.Near = mcpCallOf(ctx).near
 		text, out, err := askMemory(mcpCallOf(ctx).startRead(scope, usage.KindAsk, "ask_memory"), memLLM(), scope, in.Question, in.Now, in.CallerUser, in.CallerAgent)
 		if err != nil {
 			return AskResult{}, classifyMemory(err)

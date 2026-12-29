@@ -787,6 +787,9 @@ type TimeWindow struct {
 	// Searches apply it before their cuts; set it from PreCut, and apply
 	// the exclusion exactly to what is kept.
 	Exclude types.MetaFilter
+	// Projects, when not empty, keeps only facts that are members of one
+	// of these named projects. Like Meta it is independent of the bounds.
+	Projects []string
 }
 
 // IsZero reports whether the window has no time bounds. It ignores Meta
@@ -799,8 +802,8 @@ func (w TimeWindow) Keeps(meta map[string]string) bool {
 }
 
 // metaRowFilter returns a condition on col, a fact rowid, that holds when
-// the fact passes w.Meta and w.Exclude, with its arguments, or "" when
-// there is neither. Each is a subquery over facts: the excluded rowids
+// the fact passes w.Meta, w.Exclude and w.Projects, with its arguments, or
+// "" when there is none. Each is a subquery over facts: the excluded rowids
 // are found by their own lookup (readIndex serves the default exclusion),
 // so a fact row is read only if it is excluded.
 func (w TimeWindow) metaRowFilter(col string) (string, []any) {
@@ -815,6 +818,13 @@ func (w TimeWindow) metaRowFilter(col string) (string, []any) {
 		cond, a := w.Exclude.SQL("metadata")
 		parts = append(parts, col+" NOT IN (SELECT rowid FROM facts WHERE "+cond+")")
 		args = append(args, a...)
+	}
+	if len(w.Projects) > 0 {
+		marks := strings.TrimSuffix(strings.Repeat("?, ", len(w.Projects)), ", ")
+		parts = append(parts, col+" IN (SELECT rowid FROM facts WHERE id IN (SELECT fact_id FROM memberships WHERE project IN ("+marks+")))")
+		for _, p := range w.Projects {
+			args = append(args, p)
+		}
 	}
 	return strings.Join(parts, " AND "), args
 }

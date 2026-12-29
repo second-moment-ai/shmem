@@ -77,6 +77,10 @@ type Plan struct {
 	// each account lives on (CheckSent passed); empty when it names
 	// none, and sign-in is to this server.
 	AccountService string
+
+	// Answers says the server answers its accounts' questions with its
+	// own LLM (oidcauth.CLIConfig.Answers).
+	Answers bool
 }
 
 // Host is how output names the server: its display name, else its host.
@@ -300,6 +304,7 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 		display.Name = oidcauth.CleanText(cli.Name, oidcauth.MaxNameLen)
 		display.AccessNote = oidcauth.CleanText(cli.AccessNote, oidcauth.MaxAccessNoteLen)
 		display.ConnectorURL = oidcauth.CleanURL(cli.ConnectorURL)
+		display.Answers = cli.Answers
 		// The callback page receives the authorization code, so only
 		// the server's own page will do.
 		if cb := oidcauth.CleanURL(cli.CallbackPage); cb != "" {
@@ -343,6 +348,7 @@ func Discover(ctx context.Context, hc *http.Client, mcpURL string) (*Plan, error
 		CallbackPage: display.CallbackPage,
 
 		AccountService: display.AccountService,
+		Answers:        display.Answers,
 	}, nil
 }
 

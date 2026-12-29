@@ -528,6 +528,11 @@ type RecallOptions struct {
 	// before its top-N cut, and again exactly on the final list.
 	Meta types.MetaFilter
 
+	// Projects restricts recall to facts that are members of one of these
+	// named projects (none = no restriction), applied as Meta is, so the
+	// rest of a large store can't take a small project's candidate slots.
+	Projects []string
+
 	// Downweight, when non-nil, is a read-time relevance multiplier applied to
 	// each candidate fact's combined score before ranking/truncation. It
 	// returns a factor (1.0 = neutral, <1 = demote). This is where query-aware
@@ -640,8 +645,8 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// without the label's index gets (see store.FactStore.PreCut).
 	exclude := readfact.Excluded(recallOpts.Meta)
 	window := store.TimeWindow{Since: recallOpts.Since, Before: recallOpts.Before, Meta: recallOpts.Meta,
-		Exclude: db.Store.PreCut(exclude)}
-	filtered := !window.IsZero() || !window.Meta.IsZero()
+		Exclude: db.Store.PreCut(exclude), Projects: recallOpts.Projects}
+	filtered := !window.IsZero() || !window.Meta.IsZero() || len(window.Projects) > 0
 
 	indexLimit := maxFacts * 2
 	// A read-time down-weighter needs a wider candidate pool than the final
@@ -968,6 +973,21 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		kept := rankedList[:0]
 		for _, r := range rankedList {
 			if match[r.factID] {
+				kept = append(kept, r)
+			}
+		}
+		rankedList = kept
+	}
+
+	// Exact project filter, likewise; the vector search doesn't apply it.
+	if len(window.Projects) > 0 {
+		members, err := db.Store.FactIDsInProjects(window.Projects)
+		if err != nil {
+			return types.RecallResult{Query: query}, err
+		}
+		kept := rankedList[:0]
+		for _, r := range rankedList {
+			if members[r.factID] {
 				kept = append(kept, r)
 			}
 		}

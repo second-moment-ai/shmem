@@ -3,7 +3,9 @@ package remotes
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -410,5 +412,67 @@ func TestHTTPRemoteOptIn(t *testing.T) {
 	}
 	if err := Add("ftp", "ftp://shmem.example.com/mcp", "tok"); !errors.Is(err, ErrInvalidURL) {
 		t.Errorf("ftp remote: got %v, want ErrInvalidURL", err)
+	}
+}
+
+// Each sign-in records whether the server offers to answer then; the
+// person's own choice of it outlives them, and doesn't follow to another
+// server.
+func TestAnswers(t *testing.T) {
+	root := withRoot(t)
+	const a, b = "https://a.example.com/mcp", "https://b.example.com/mcp"
+	load := func() Remote {
+		t.Helper()
+		s, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, _ := s.Get("origin")
+		return r
+	}
+	signIn := func(url string, offers bool) bool {
+		t.Helper()
+		if _, _, err := Swap(Remote{Name: "origin", URL: url, Token: "tok", Answers: offers}); err != nil {
+			t.Fatal(err)
+		}
+		return load().Answers
+	}
+	if signIn(a, false) {
+		t.Fatal("a server answers without offering to")
+	}
+	if !signIn(a, true) {
+		t.Error("the server's offer wasn't recorded")
+	}
+	if signIn(a, false) {
+		t.Error("the server stopped offering, and still answers after a new sign-in")
+	}
+	if err := ChooseAnswers("origin"); err != nil {
+		t.Fatal(err)
+	}
+	if !load().Answers || !signIn(a, true) || !signIn(a, false) {
+		t.Error("the person's choice didn't outlive a new sign-in")
+	}
+	if signIn(b, false) {
+		t.Error("the choice followed to another server")
+	}
+	if err := ChooseAnswers("nope"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown remote: err = %v", err)
+	}
+
+	// A shmem from before the setting rewrites remotes.json with the
+	// fields it knows, so none may be needed there.
+	signIn(b, true)
+	data, err := os.ReadFile(filepath.Join(root, "remotes.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "answers") {
+		t.Errorf("remotes.json records who answers:\n%s", data)
+	}
+	if _, err := SetToken("origin", "renewed"); err != nil {
+		t.Fatal(err)
+	}
+	if !load().Answers {
+		t.Error("a renewed token dropped the server's offer")
 	}
 }

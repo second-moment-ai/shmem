@@ -5,6 +5,7 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,6 +58,11 @@ import (
 // GetLLM creates an LLM based on environment variables.
 // Uses the centralized registry in internal/llm.
 func GetLLM() llm.LLM {
+	// A machine whose account answers calls no model of its own, so there
+	// is no provider to look for, or to warn about.
+	if qasetup.Who() == qasetup.Account {
+		return llm.NewMockLLM()
+	}
 	l, err := llm.NewLLMFromEnv()
 	if err != nil {
 		log.Printf("shmem: LLM unavailable (%v), falling back to MockLLM", err)
@@ -154,6 +160,10 @@ type RequestScope struct {
 	// Meta is the per-request metadata filter (from the tool's metadata
 	// param): reads see only facts whose metadata matches it.
 	Meta types.MetaFilter
+	// Near is the project the caller asked from, when Project is empty: an
+	// ask looks there first, as it does in a directory with a project
+	// marker (see remotedb.NearProjectMeta).
+	Near string
 	// Reader is who made the request (callerFromRequest), recorded in
 	// the read logs. It is distinct from the caller_user / caller_agent
 	// tool arguments, which only filter which facts a read sees.
@@ -1588,21 +1598,33 @@ func askMemory(rec *usage.Read, l llm.LLM, scope RequestScope, question string, 
 		}
 	}()
 
-	// No local LLM: a local server answers through the default remote's
-	// QA when one is set up, and otherwise returns the setup note, so the
-	// calling agent always gets an answer or a reason, never raw facts.
+	// A local server answers with this machine's LLM or through the
+	// account it is signed in to (qasetup.Who), and otherwise returns the
+	// setup note, so the calling agent always gets an answer or a reason,
+	// never raw facts.
 	// Authenticated (hosted) callers never take this path: the hosted
 	// server's own provider is the answer for them.
-	if testQALLMHook == nil && scope.User == "" && !llm.QAProviderAvailable() && !remotedb.HasDefaultRemote() {
-		// An LLM set up since install (a key, Ollama, a Claude Code or
-		// Codex sign-in) is found and saved here, so it works without
-		// rerunning install.
-		qasetup.Adopt()
+	local := testQALLMHook == nil && scope.User == ""
+	near, _ := resolveEffectiveProject(scope.Project)
+	who := qasetup.Local
+	if local {
+		if who = qasetup.WhoFor(near); who == qasetup.Nobody {
+			// An LLM set up since install (a key, Ollama, a Claude Code or
+			// Codex sign-in) is found and saved here, so it works without
+			// rerunning install.
+			if _, ok := qasetup.Adopt(); ok {
+				who = qasetup.Local
+			}
+		}
 	}
-	if testQALLMHook == nil && scope.User == "" && !llm.QAProviderAvailable() {
+	if who != qasetup.Local {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		answer, ok, rerr := remotedb.AskDefaultRemote(ctx, question, remotedb.AskOptions{Project: scope.Project, CallerUser: callerUser, Metadata: scope.Meta, Now: nowOverride})
+		opts := remotedb.AskOptions{Project: scope.Project, CallerUser: callerUser, CallerAgent: callerAgent, Metadata: scope.Meta, Now: nowOverride}
+		if scope.Project == "" {
+			opts.Near = near
+		}
+		answer, ok, rerr := qasetup.AskAccount(ctx, question, opts)
 		if !ok {
 			status = "llm_unavailable"
 			return "", AskOutput{}, llm.NoQAProviderError(config.EnvFilePath())
@@ -1629,17 +1651,29 @@ func askMemory(rec *usage.Read, l llm.LLM, scope RequestScope, question string, 
 		case answer.Structured && len(answer.Citations) == 0:
 			rec.AbstainReason = usage.AbstainUncited
 		}
+		// The two notes a local answer ends with that still apply.
+		body := answer.Text
+		nothing := answer.FactsConsulted != nil && *answer.FactsConsulted == 0
+		if note := qasetup.UnsearchedNote(near, nothing); note != "" {
+			body += "\n\n(" + note + ")"
+		}
+		if stdioTransport.Load() && !nothing && telemetry.ClaimAgentOffer() {
+			body = agentnote.Append(body, agentnote.TelemetryOffer)
+		}
 		if !answer.Structured {
-			return answer.Text, AskOutput{Answer: answer.Text, Citations: []qa.Citation{}}, nil
+			return body, AskOutput{Answer: answer.Text, Citations: []qa.Citation{}}, nil
 		}
 		cites := answer.Citations
 		if cites == nil {
 			cites = []qa.Citation{}
 		}
-		return answer.Text, AskOutput{Answer: answer.Answer, Citations: cites, QuestionType: answer.QuestionType, FactsConsulted: answer.FactsConsulted}, nil
+		return body, AskOutput{Answer: answer.Answer, Citations: cites, QuestionType: answer.QuestionType, FactsConsulted: answer.FactsConsulted}, nil
 	}
 
-	if accountIsEmpty(scope, memDB) {
+	shared, releaseShared := sharedSources(l, scope, callerUser, callerAgent)
+	defer releaseShared()
+
+	if len(shared) == 0 && accountIsEmpty(scope, memDB) {
 		status = "no_facts"
 		rec.AbstainReason = usage.AbstainNoFacts
 		msg := emptyAccountAnswer()
@@ -1651,6 +1685,9 @@ func askMemory(rec *usage.Read, l llm.LLM, scope RequestScope, question string, 
 	pipeline, err := qa.NewPipeline(memDB, qaLLM)
 	if err != nil {
 		status = "llm_unavailable"
+		if local {
+			err = cmp.Or(qasetup.MissingKey(), err)
+		}
 		return "", AskOutput{}, err
 	}
 
@@ -1659,6 +1696,9 @@ func askMemory(rec *usage.Read, l llm.LLM, scope RequestScope, question string, 
 	// nothing). Project filter precedence and auto-broaden semantics
 	// mirror RecallMemory and the CLI's `shmem ask`.
 	wantProject, autoScoped := resolveEffectiveProject(scope.Project)
+	if scope.Project == "" && scope.Near != "" {
+		wantProject, autoScoped = scope.Near, true
+	}
 	sets := loadProjectSets(memDB.Store, wantProject, autoScoped)
 	inScope := inProjectScope(scope, sets)
 	buildFilter := func(project string) qa.FactFilter {
@@ -1676,7 +1716,7 @@ func askMemory(rec *usage.Read, l llm.LLM, scope RequestScope, question string, 
 	// On a server (an authenticated caller), owner_user comes from each
 	// writer's credentials, so it says whose fact is a teammate's.
 	askOpts := []qa.AskOptions{{Asker: askerIdentities(scope), Names: namesFor(scope), Meta: scope.Meta,
-		TrustOwner: scope.User != ""}}
+		TrustOwner: scope.User != "", Also: shared}}
 	if scope.CrossUser {
 		// Reading another account's project: its facts reach the model
 		// with only their audience metadata (store.AudienceMetadata, the
@@ -2398,12 +2438,13 @@ func installURL() string {
 }
 
 // emptyAccountAnswer is what ask_memory and recall_memory return to an
-// authenticated caller whose account holds no memory at all: a
-// connector signed in before any machine was. Memory comes from coding
-// agents on a computer, so it says where to get shmem.
+// authenticated caller whose account holds no memory at all: a connector
+// signed in before any machine was, or a machine signed in before its
+// agents did any work. Memory comes from coding agents on a computer, so
+// it says so, and where to get shmem.
 func emptyAccountAnswer() string {
-	return "This shmem account has no memory yet. Memory comes from your coding agents: install shmem on your computer (" +
-		installURL() + ") and sign in with this same email."
+	return "This shmem account has no memory yet. It fills as your coding agents work, on any computer with shmem installed (" +
+		installURL() + ") and signed in with this same email."
 }
 
 // accountIsEmpty reports whether an authenticated caller is reading

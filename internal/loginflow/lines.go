@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/second-moment-ai/shmem/internal/account"
+	"github.com/second-moment-ai/shmem/internal/qasetup"
 	shsync "github.com/second-moment-ai/shmem/internal/sync"
 )
 
@@ -136,13 +137,22 @@ const NothingNewLine = "  · nothing new to download"
 // EmptyAccountLine is for a sign-in with nothing to upload or download.
 const EmptyAccountLine = "  · nothing to sync yet: memory saved here from now on goes to your account"
 
-// Closing is what a login ends with: where the memory lives now, and
-// how to reach it from another machine and the Claude app.
+// Closing is what a login ends with: where the memory lives now, who
+// answers questions about it, and how to reach it from another machine and
+// the Claude app.
 func Closing(r *Result, uploaded bool) string {
 	var b strings.Builder
 	if uploaded {
 		b.WriteString("Your memory now lives in your account as well as on this machine.\n" +
 			"It's private to you, and it stays in sync from here on.\n\n")
+	}
+	if r.Answers {
+		if p := qasetup.Chosen(); p == "" {
+			fmt.Fprintf(&b, "%s answers your questions, so you don't need an API key.\n\n", r.Host)
+		} else {
+			fmt.Fprintf(&b, "Questions are still answered through %s, which you set up on this machine.\n"+
+				"To have %s answer them, with no API key of yours:\n  shmem install --provider account\n\n", qasetup.Label(p), r.Host)
+		}
 	}
 	b.WriteString("On another machine: install shmem, then shmem login.")
 	if r.ConnectorURL != "" {

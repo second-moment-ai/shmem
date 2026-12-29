@@ -12,10 +12,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/qasetup"
-	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/scope"
 )
 
@@ -270,7 +268,7 @@ func connectNewAgents(out io.Writer) {
 		}
 		if !qaChecked {
 			qaChecked = true
-			if !llm.QAProviderAvailable() && !remotedb.HasDefaultRemote() {
+			if qasetup.Who() == qasetup.Nobody {
 				if c, ok := qasetup.Adopt(); ok {
 					msg += "; answering through " + c.Via
 				}

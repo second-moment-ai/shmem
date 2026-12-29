@@ -30,11 +30,10 @@ func TestAskRejectsBadTimeFlags(t *testing.T) {
 	}
 }
 
-// With no local LLM the answer comes from the remote, which takes now
-// but has no since: --now is sent as RFC3339 with its offset, and --since is refused
-// rather than dropped (#446).
-func TestAskWithoutLocalLLMTimeFlags(t *testing.T) {
-	t.Setenv("SHMEM_ROOT", t.TempDir())
+// When the account answers, it takes now but has no since: --now is sent as
+// RFC3339 with its offset, and --since is refused rather than dropped (#446).
+func TestAskAccountTimeFlags(t *testing.T) {
+	envSandbox(t)
 	var sentNow []string
 	srv := mcp.NewServer(&mcp.Implementation{Name: "stub", Version: "test"}, nil)
 	mcp.AddTool(srv, &mcp.Tool{Name: "ask_memory"}, func(_ context.Context, _ *mcp.CallToolRequest, a struct {
@@ -54,14 +53,14 @@ func TestAskWithoutLocalLLMTimeFlags(t *testing.T) {
 	}
 
 	now := time.Date(2026, 12, 1, 20, 0, 0, 0, time.FixedZone("UTC-8", -8*3600))
-	if _, err := askWithoutLocalLLM(context.Background(), "q", &scopingFlags{}, now, false); err != nil {
+	if _, err := askAccount(context.Background(), "q", &scopingFlags{}, now); err != nil {
 		t.Fatal(err)
 	}
 	if len(sentNow) != 1 || sentNow[0] != "2026-12-01T20:00:00-08:00" {
 		t.Errorf("now sent = %q, want 2026-12-01T20:00:00-08:00", sentNow)
 	}
 
-	_, err := askWithoutLocalLLM(context.Background(), "q", &scopingFlags{}, time.Time{}, true)
+	_, err := askAnswerer(&scopingFlags{}, true, false)
 	if err == nil || !strings.Contains(err.Error(), "--since") {
 		t.Errorf("--since through the remote: err = %v, want a refusal naming --since", err)
 	}

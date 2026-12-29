@@ -25,7 +25,15 @@ curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_SCOPED=1 sh
 
 Nothing is imported or captured until `shmem init` is run in a project, which starts capture there; `shmem import` there adds that project's past sessions. Only projects added this way can sync. Don't choose scoped mode for the user unasked: the default is the one-liner above.
 
-**Don't ask the user for an API key in chat.** `shmem install` finds keys already in the environment; if it finds no LLM, it prints a note saying how to add one, and you relay that.
+**If the user already has a shmem account** (they said so, or asked you to sign them in), install and sign in with one command. The hosted service then answers their questions, so no API key is involved:
+
+```bash
+curl -fsSL https://shmem.secondmoment.ai/docs/install.sh | SHMEM_LOGIN=1 sh
+```
+
+It waits up to 10 minutes for the user to finish in the browser. Run it in the background or with your longest timeout, and relay the link it prints. With no terminal to ask on, it leaves one question for the user: which of the machine's projects sync ([Signing in](#signing-in-only-when-the-user-asks), step 5).
+
+**Don't ask the user for an API key in chat.** `shmem install` finds keys already in the environment; if it finds no LLM, it prints a note saying how to add one or sign in, and you relay that. A user signed in to the hosted service doesn't need one.
 
 ## What shmem is, in two sentences
 
@@ -40,21 +48,24 @@ Each step is idempotent; re-running picks up a newly installed agent or a newly 
 1. **Creates the memory store** at `~/.shmem` (or `$SHMEM_ROOT`), records the user's author stamp, and writes default credential filters.
 2. **Wires every agent it detects** — see [Per-agent wiring](#per-agent-wiring). New agent sessions capture automatically; running sessions pick it up when restarted.
 3. **Imports past agent sessions** from Claude Code, Codex, GitHub Copilot CLI, Cursor, Cline, and OpenCode, with a progress line per source. Imports are local parse-and-insert: no network, no LLM calls. A ChatGPT export or GitHub history it finds is only pointed at (`shmem import --from chatgpt` / `--from github`), since importing those is the user's choice.
-4. **Finds an LLM for answering questions**, in this order:
-   1. an existing `SHMEM_QA_PROVIDER` setting
-   2. an API key in the environment: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`
-   3. Claude Code's own Bedrock or Vertex settings (`CLAUDE_CODE_USE_BEDROCK` / `CLAUDE_CODE_USE_VERTEX`)
-   4. a signed-in Claude Code or Codex CLI, used headlessly (`claude -p` / `codex exec`). Install says so: each answer uses the user's plan and takes a few seconds, and an API key is faster.
-   5. only when none of those exists and the machine doesn't sync with a hosted server: a running Ollama with a model pulled. Install warns that local answers are slower and noticeably worse; relay that line.
+4. **Settles what answers questions**, in this order:
+   1. an LLM the user chose: an existing `SHMEM_QA_PROVIDER` setting
+   2. the server the machine is signed in to, when it answers for its accounts, as the hosted service does. Install then prints `✓ shmem.secondmoment.ai answers your questions; no API key needed`.
+   3. an API key in the environment: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`
+   4. Claude Code's own Bedrock or Vertex settings (`CLAUDE_CODE_USE_BEDROCK` / `CLAUDE_CODE_USE_VERTEX`)
+   5. a signed-in Claude Code or Codex CLI, used headlessly (`claude -p` / `codex exec`). Install says so: each answer uses the user's plan and takes a few seconds, and an API key is faster.
+   6. only when none of those exists and the machine isn't signed in to a server: a running Ollama with a model pulled. Install warns that local answers are slower and noticeably worse; relay that line.
 
-   With none of these, install prints a note saying how to add a key, an agent sign-in, or a local model, and still exits 0: capture works without an LLM, only answers wait.
+   With none of these, install prints a note saying how to get answers (a shmem account, a key, an agent sign-in, or a local model), and still exits 0: capture works without an LLM, only answers wait.
 5. **Starts the one-time index build** a store from an older version needs (`shmem admin index-build`) in the background, and prints one line saying so: relay it. Nothing waits on it, and `ask` ranks with what is indexed until it is done, about 2 to 3 minutes per million facts.
 
 Flags, for when you need them:
 
 ```bash
 shmem install --for codex-cli        # wire one agent only: claude-code | codex-cli | copilot-cli | antigravity | opencode
+shmem install --login                # sign in to the user's shmem account too
 shmem install --provider anthropic   # skip LLM detection
+shmem install --provider account     # let the signed-in account answer instead
 shmem install --no-import            # skip importing past sessions
 shmem install --allow-memory-tools   # Claude Code: let auto mode run the memory tools (=no removes the rules)
 ```
@@ -63,11 +74,11 @@ Install honors `SHMEM_ROOT` for its data, `CLAUDE_CONFIG_DIR` for Claude Code's 
 
 ### Already installed?
 
-Run the one-liner anyway, or just `shmem install` — it re-wires idempotently and only imports sessions it hasn't seen. To check state without changing anything: `shmem status --json` reports `installed`, `configured_hosts`, `qa_provider`, and `fact_count`.
+Run the one-liner anyway, or just `shmem install` — it re-wires idempotently and only imports sessions it hasn't seen. To check state without changing anything: `shmem status --json` reports `installed`, `configured_hosts`, `answered_by` (`account`, `local`, or absent when nothing can answer yet), `qa_provider`, and `fact_count`.
 
 ## Answering without an LLM
 
-`shmem ask` (and the `ask_memory` MCP tool) always returns a synthesized answer or a reason, never raw facts. With no local LLM, ask uses the hosted server's QA when a remote is configured; otherwise it fails with the same note install printed. Relay that note to the user rather than working around it.
+`shmem ask` (and the `ask_memory` MCP tool) always returns a synthesized answer or a reason, never raw facts. On a machine signed in to the hosted service, the server writes the answer, with no API key. With no account and no local LLM, ask fails with the same note install printed. Relay that note to the user rather than working around it.
 
 ## Per-agent wiring
 
@@ -87,7 +98,7 @@ Writes the same three hooks to `~/.codex/hooks.json` (or `$CODEX_HOME/hooks.json
 
 Writes `~/.copilot/hooks/shmem.json` (or under `$COPILOT_HOME`), a hooks file of shmem's own, registers `shmem-mcp` under `mcpServers` in `mcp-config.json`, and appends the memory section to `copilot-instructions.md`. Prompts and tool calls are saved from the hooks. Copilot CLI's `Stop` hook doesn't carry the reply, so shmem reads it from the session's `events.jsonl` once the turn is written there. Share updates reach the agent at session start and after its tool calls, because Copilot CLI documents that it ignores what a prompt hook prints. `--for copilot` works as an alias.
 
-Copilot CLI starts MCP servers without the shell's `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`. If shmem answers with one of them, put the key in `~/.shmem/.env`; install says so when it applies.
+Copilot CLI starts MCP servers without the shell's `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`. That doesn't matter on a machine signed in to the hosted service, which needs no key. If shmem answers with one of those keys, put it in `~/.shmem/.env`; install says so when it applies.
 
 AWS Copilot CLI, which also installs a `copilot` command, isn't taken for it.
 
@@ -195,7 +206,7 @@ The upload and catch-up keep running in the background after the tool returns, s
 
 **Shell fallback.** If the MCP tools aren't available yet (an install that just registered the server may need the agent session restarted before they appear), run `shmem login` in the background, or with the longest timeout your shell tool allows: it waits up to 10 minutes for the browser. Relay the link it prints right away, then relay its result lines when it finishes. With no terminal to ask on, a first sign-in syncs none of the machine's projects and lists them. Ask the user which should sync, then run `shmem login --sync-project <name>` (repeatable), or `shmem login --sync all`; the signed-in machine takes the answer without signing in again. Over SSH, `shmem login` reads the code from the terminal, which a backgrounded command can't do; ask the user to run `shmem login` in their own terminal, or restart the session so the `login` tool is available.
 
-**The new-machine recipe.** When the user says something like *"set up shmem, I already use it on my laptop"*: run the install one-liner, relay its output, then sign in with the `login` tool (or the fallback) as above. The user already asked, so don't ask again. Sign-in downloads the last 30 days right away and older memories in the background. Then verify with `ask_memory` (or `shmem ask "what was I working on last week?"`) and relay the answer: it should know what they did on the other machine.
+**The new-machine recipe.** When the user says something like *"set up shmem, I already use it on my laptop"*: run the install one-liner with `SHMEM_LOGIN=1` ([TL;DR](#tldr)), relaying the link and then the output; or run it without and sign in with the `login` tool (or the fallback) as above. The user already asked, so don't ask again. Sign-in downloads the last 30 days right away and older memories in the background. Then verify with `ask_memory` (or `shmem ask "what was I working on last week?"`) and relay the answer: it should know what they did on the other machine.
 
 Other servers: the `login` tool signs in only to this machine's own server. For a self-hosted or company server, ask the user to run `shmem login --remote <url>` in their own terminal. If the server has no sign-in, its operator issues a token: `shmem login --remote <url> --token <token>`, which the user runs themselves. Don't ask for tokens in chat.
 

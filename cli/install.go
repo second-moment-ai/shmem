@@ -15,6 +15,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/qasetup"
 )
 
 // newInstallCmd is the one setup command, for humans and agents alike:
@@ -35,6 +36,7 @@ func newInstallCmd() *cobra.Command {
 		allowMem string
 		status   bool
 		scoped   bool
+		signIn   bool
 	)
 	cmd := &cobra.Command{
 		Use:   "install",
@@ -49,8 +51,9 @@ func newInstallCmd() *cobra.Command {
     capture job
   - imports those agents' past sessions (Claude Code, Codex, GitHub
     Copilot CLI, Cursor, Cline, OpenCode), printing progress as it goes
-  - finds an LLM for answering questions, in this order: an existing
-    SHMEM_QA_PROVIDER setting; an API key in the environment
+  - settles what answers questions, in this order: an LLM you chose
+    before; the server you're signed in to, when it answers for its
+    accounts, as the hosted service does; an API key in the environment
     (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY,
     OPENROUTER_API_KEY); Claude Code's Bedrock or Vertex settings; a
     signed-in Claude Code or Codex CLI, used headlessly (and said so);
@@ -70,6 +73,14 @@ without --yes (otherwise it says how):
   - when you already use shmem in the Claude app and this machine isn't
     signed in, whether to sign it in to the same account.
 
+--login (or SHMEM_LOGIN=1) also signs the machine in to your shmem account,
+as shmem login does, once past sessions are imported. The hosted service
+then answers your questions, so no LLM or API key is looked for here.
+
+--provider picks what answers questions. An LLM you name is used from then
+on, signed in or not; "account" goes back to the server you're signed in
+to, and removes the provider and model set in shmem's .env.
+
 --statusline sets Claude Code's status line to "shmem statusline" (this
 session's saves and asks) when no other status line is configured; with
 one, it prints the setting to add instead. It is off unless you ask, and
@@ -82,7 +93,9 @@ Codex's CODEX_HOME, and OpenCode's XDG_CONFIG_HOME.
   shmem install                       # everything detected
   shmem install --for codex-cli       # wire one agent only
   shmem install --for muse            # from a Muse agent: connector + capture setup
+  shmem install --login               # and sign in to your shmem account
   shmem install --provider anthropic  # skip LLM detection
+  shmem install --provider account    # let your shmem account answer
   shmem install --allow-memory-tools  # let Claude Code's auto mode run them
   shmem install --statusline          # show memory in Claude Code's status line
   shmem install --scoped              # capture nothing until shmem init
@@ -93,8 +106,8 @@ A machine already in scoped mode stays in it on a later install.
 shmem admin scope shows and changes the mode.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_ = auto
-			if provider != "auto" && !slices.Contains(llm.KnownProviders(), provider) {
-				return fmt.Errorf("unknown provider %q. Choose one of: auto, %s", provider, strings.Join(llm.KnownProviders(), ", "))
+			if provider != "auto" && provider != providerAccount && !slices.Contains(llm.KnownProviders(), provider) {
+				return fmt.Errorf("unknown provider %q. Choose one of: auto, account, %s", provider, strings.Join(llm.KnownProviders(), ", "))
 			}
 			switch allowMem {
 			case "", "yes", "no":
@@ -105,7 +118,7 @@ shmem admin scope shows and changes the mode.`,
 			if status {
 				statusline = "on"
 			}
-			return runInstall(installOpts{host: hostFlag, provider: provider, noImport: noImport, noPrompt: yes, allowMemory: allowMem, statusline: statusline, scoped: scoped || envScoped()})
+			return runInstall(installOpts{host: hostFlag, provider: provider, noImport: noImport, noPrompt: yes, allowMemory: allowMem, statusline: statusline, scoped: scoped || envScoped(), login: signIn || envLogin()})
 		},
 	}
 
@@ -115,7 +128,8 @@ shmem admin scope shows and changes the mode.`,
 		"Wire only this agent: "+strings.Join(autoInstallableHosts, " | ")+
 			" (cursor, cowork, nanoclaw and openclaw need manual wiring — see the install docs)")
 	cmd.Flags().BoolVar(&yes, "yes", false, "Never ask; print the sign-in suggestion instead")
-	cmd.Flags().StringVar(&provider, "provider", "auto", "LLM provider: auto | anthropic | openai | gemini | openrouter | ollama | claude-cli | codex-cli | mock")
+	cmd.Flags().StringVar(&provider, "provider", "auto", "What answers questions: auto | account (the server you're signed in to) | anthropic | openai | gemini | openrouter | ollama | claude-cli | codex-cli | mock")
+	cmd.Flags().BoolVar(&signIn, "login", false, "Sign this machine in to your shmem account too (or SHMEM_LOGIN=1)")
 	cmd.Flags().BoolVar(&noImport, "no-import", false, "Skip importing past agent sessions")
 	cmd.Flags().StringVar(&allowMem, "allow-memory-tools", "",
 		"Claude Code: allow shmem's memory tools in permissions.allow (yes), or remove the rules shmem wrote (no)")
@@ -205,8 +219,11 @@ type StatusJSON struct {
 	DefaultProject  string   `json:"default_project"`
 	FactCount       int      `json:"fact_count"`
 	ConfiguredHosts []string `json:"configured_hosts"`
-	QAProvider      string   `json:"qa_provider,omitempty"`
-	EnvFile         string   `json:"env_file,omitempty"`
+	// AnsweredBy says what answers questions: "local" (QAProvider),
+	// "account" (the signed-in server), or "" when nothing can yet.
+	AnsweredBy string `json:"answered_by,omitempty"`
+	QAProvider string `json:"qa_provider,omitempty"`
+	EnvFile    string `json:"env_file,omitempty"`
 
 	// QAModel and QAModelStatus report whether shmem can actually
 	// answer, not just whether it's configured. An agent reading this
@@ -243,9 +260,16 @@ func emitStatusJSON(version string, probe bool) error {
 		EnvFile:        config.EnvFilePath(),
 	}
 
-	st.QAProvider = os.Getenv("SHMEM_QA_PROVIDER")
-	if st.QAProvider == "" {
-		st.QAProvider = detectProviderFromEnv()
+	switch qasetup.Who() {
+	case qasetup.Account:
+		st.AnsweredBy = "account"
+	default:
+		if st.QAProvider = os.Getenv("SHMEM_QA_PROVIDER"); st.QAProvider == "" {
+			st.QAProvider = detectProviderFromEnv()
+		}
+		if st.QAProvider != "" {
+			st.AnsweredBy = "local"
+		}
 	}
 	if st.QAProvider != "" {
 		st.QAModel = os.Getenv("SHMEM_QA_MODEL")

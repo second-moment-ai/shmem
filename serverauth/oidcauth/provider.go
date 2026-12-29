@@ -112,6 +112,9 @@ type CLIConfig struct {
 	// each account lives on, when the operator runs one
 	// (Config.AccountService).
 	AccountService string `json:"account_service,omitempty"`
+	// Answers says the server answers its accounts' questions with its
+	// own LLM (Display.Answers).
+	Answers bool `json:"answers,omitempty"`
 }
 
 // Length caps for the server-supplied lines in CLIConfig.
@@ -185,6 +188,7 @@ func (v *Verifier) CLIConfig() CLIConfig {
 		ConnectorURL: CleanURL(v.cfg.Display.ConnectorURL),
 		// Validated in New.
 		AccountService: v.cfg.AccountService,
+		Answers:        v.cfg.Display.Answers,
 	}
 	// The callback page is a redirect URI. The client metadata document
 	// lists it, so a client that is that document may use it; a client

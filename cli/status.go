@@ -19,7 +19,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/projects"
-	"github.com/second-moment-ai/shmem/internal/remotedb"
+	"github.com/second-moment-ai/shmem/internal/qasetup"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	"github.com/second-moment-ai/shmem/internal/scope"
 	"github.com/second-moment-ai/shmem/internal/staleservers"
@@ -167,8 +167,8 @@ func runStatus(version string, probe bool) error {
 	// default that ask no longer falls back to.
 	var health modelHealth
 	noLLM := false
-	switch {
-	case llm.QAProviderAvailable():
+	switch qasetup.Who() {
+	case qasetup.Local:
 		qaProvider, qaModel := resolveQAProviderModel()
 		providerLabel := qaProvider
 		if qaModel != "" {
@@ -186,8 +186,8 @@ func runStatus(version string, probe bool) error {
 			fmt.Printf("         ! %s.\n", llm.LocalQANote)
 			fmt.Printf("         %s\n", llm.LocalQAAdvice(tildePath(config.EnvFilePath())))
 		}
-	case remotedb.HasDefaultRemote():
-		fmt.Println("QA LLM:  none on this machine; ask answers through your remote")
+	case qasetup.Account:
+		fmt.Printf("QA LLM:  %s\n", accountAnswers())
 	default:
 		noLLM = true
 		fmt.Println("QA LLM:  none found")
@@ -287,8 +287,8 @@ func runPlainStatus(version string, probe bool) error {
 	var health modelHealth
 	var qaLine []string
 	noLLM := false
-	switch {
-	case llm.QAProviderAvailable():
+	switch qasetup.Who() {
+	case qasetup.Local:
 		qaProvider, qaModel := resolveQAProviderModel()
 		label := qaProvider
 		if qaModel != "" {
@@ -306,8 +306,8 @@ func runPlainStatus(version string, probe bool) error {
 		if llm.QAIsLocal() {
 			qaLine = append(qaLine, "! "+llm.LocalQANote+".", llm.LocalQAAdvice(tildePath(config.EnvFilePath())))
 		}
-	case remotedb.HasDefaultRemote():
-		qaLine = append(qaLine, "none on this machine; your shmem account answers")
+	case qasetup.Account:
+		qaLine = append(qaLine, accountAnswers())
 	default:
 		noLLM = true
 		qaLine = append(qaLine, "none found")
@@ -420,6 +420,11 @@ func sinceDate(t, now time.Time) string {
 		return " · since " + t.Format("Jan 2")
 	}
 	return " · since " + t.Format("Jan 2, 2006")
+}
+
+// accountAnswers is status's line for questions the account answers.
+func accountAnswers() string {
+	return "your shmem account answers (" + qasetup.AccountHost() + "); no API key needed"
 }
 
 // earliestFactTime is when the oldest memory was made, zero if none.
