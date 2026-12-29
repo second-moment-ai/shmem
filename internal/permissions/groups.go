@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -137,9 +138,36 @@ func CreateGroup(shmemRoot, callerUser, localName string) error {
 
 // DeleteGroup deletes a group. Only the owner can delete; a bare name
 // is the caller's own group (OwnGroup).
-func DeleteGroup(shmemRoot, callerUser, fullName string) error {
+//
+// The grants to the group in the projects under accountRoots go first:
+// a grant left behind would open its project to whoever joins a later
+// group of the same name. A failure there leaves the group in place,
+// so the delete can be retried.
+func DeleteGroup(shmemRoot, callerUser, fullName string, accountRoots []string) error {
 	given := fullName
 	fullName = OwnGroup(callerUser, fullName)
+	gf, err := loadGroups(groupsPath(shmemRoot))
+	if err != nil {
+		return err
+	}
+	g, exists := gf.Groups[fullName]
+	if !exists {
+		return groupNotFound(given, fullName)
+	}
+	if g.Owner != callerUser {
+		return ErrNotGroupOwner
+	}
+	for _, root := range accountRoots {
+		grants, err := GrantsTo(root, []string{fullName})
+		if err != nil {
+			return fmt.Errorf("read grants to %q: %w", fullName, err)
+		}
+		for project := range grants {
+			if _, err := DropGrants(filepath.Join(root, "projects", project), []string{fullName}); err != nil {
+				return fmt.Errorf("remove the grant to %q from project %q: %w", fullName, project, err)
+			}
+		}
+	}
 	return withGroupsLock(shmemRoot, func(path string) error {
 		gf, err := loadGroups(path)
 		if err != nil {

@@ -127,13 +127,20 @@ var opGroupsCreate = &ops.Op[groupsCreateIn, Group]{
 // --- groups.delete ---
 
 var opGroupsDelete = &ops.Op[groupIn, Group]{
-	Info: ops.Info{Name: "groups.delete", Summary: "Delete a group the caller owns.",
+	Info: ops.Info{Name: "groups.delete", Summary: "Delete a group the caller owns, and every grant to it.",
 		Kind: ops.Write, HTTP: ops.Route{Method: "DELETE", Path: "/v1/groups/{owner}/{name}"}},
 	Run: func(_ context.Context, c ops.Caller, in groupIn) (Group, error) {
 		if err := needCaller(c, "groups require authenticated access"); err != nil {
 			return Group{}, err
 		}
-		if err := permissions.DeleteGroup(serverRoot, c.User, in.group()); err != nil {
+		// Any account may hold a grant to the group: a member can share
+		// a project of their own with it.
+		var roots []string
+		reg := userRegistry.Load()
+		for _, u := range reg.AllUsers() {
+			roots = append(roots, reg.LookupRoot(u))
+		}
+		if err := permissions.DeleteGroup(serverRoot, c.User, in.group(), roots); err != nil {
 			return Group{}, classifyGroups(err)
 		}
 		return Group{Group: permissions.OwnGroup(c.User, in.group())}, nil

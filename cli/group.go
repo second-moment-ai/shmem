@@ -100,7 +100,7 @@ func newGroupDeleteCmd() *cobra.Command {
 				return fmt.Errorf("SHMEM_CALLER_USER must be set")
 			}
 			root := getShmemRoot()
-			if err := permissions.DeleteGroup(root, user, args[0]); err != nil {
+			if err := permissions.DeleteGroup(root, user, args[0], []string{root}); err != nil {
 				return err
 			}
 			fmt.Printf("Deleted group %s\n", permissions.OwnGroup(user, args[0]))

@@ -197,7 +197,7 @@ Manage groups for project sharing. Groups use `owner/name` namespacing (e.g. `al
 | Subcommand | Description |
 |------------|-------------|
 | `create <name>` | Create a new group (created as `<your-user>/name`) |
-| `delete <[owner/]name>` | Delete a group you own |
+| `delete <[owner/]name>` | Delete a group you own, and every grant to it |
 | `invite <[owner/]name> <user>` | Invite a user |
 | `accept <owner/name>` | Accept a pending invitation |
 | `list` | List groups you own, belong to, and pending invitations |

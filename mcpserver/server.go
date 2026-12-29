@@ -968,7 +968,7 @@ func relabelReplay(st *store.FactStore, existing *types.Fact, agent, user string
 // per-call latency on the single-add path; on a 14k-fact corpus this
 // turns a ~30-min migration into ~30 seconds.
 type BatchAddInput struct {
-	Facts []BatchAddFact `json:"facts" jsonschema:"Facts to insert in a single transaction"`
+	Facts []BatchAddFact `json:"facts" jsonschema:"Facts to insert; each is stored on its own, so one failing does not undo the others"`
 }
 
 // BatchAddFact mirrors the relevant subset of AddInput. Caller
@@ -991,7 +991,7 @@ type BatchAddFact struct {
 type BatchAddOutput struct {
 	Stored  int `json:"stored"`  // newly written
 	Deduped int `json:"deduped"` // dedup_key matched an existing row
-	Skipped int `json:"skipped"` // empty / oversized / shmemignore-filtered
+	Skipped int `json:"skipped"` // empty / oversized / shmemignore-filtered / not the writer's to store
 	Failed  int `json:"failed"`  // server-side error mid-batch
 }
 
@@ -1110,6 +1110,12 @@ func AddMemoryBatch(l llm.LLM, scope RequestScope, inputs []BatchAddFact, identi
 					continue
 				}
 				if existing, qErr := memDB.Store.Get(types.FactID(in.ID)); qErr == nil && existing != nil {
+					// As in AddMemoryFull: another account's write is a
+					// replay only of its own fact.
+					if scope.CrossUser && existing.OwnerUser != scope.User {
+						out.Skipped++
+						continue
+					}
 					relabelReplay(memDB.Store, existing, in.Metadata[types.AuthorAgentKey], identity.User)
 					out.Deduped++
 					continue

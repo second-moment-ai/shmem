@@ -70,7 +70,7 @@ func TestDeleteGroup(t *testing.T) {
 	root := tmpRoot(t)
 	_ = CreateGroup(root, "alice", "team-a")
 
-	if err := DeleteGroup(root, "alice", "alice/team-a"); err != nil {
+	if err := DeleteGroup(root, "alice", "alice/team-a", nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -84,7 +84,7 @@ func TestDeleteGroupNotOwner(t *testing.T) {
 	root := tmpRoot(t)
 	_ = CreateGroup(root, "alice", "team-a")
 
-	err := DeleteGroup(root, "bob", "alice/team-a")
+	err := DeleteGroup(root, "bob", "alice/team-a", nil)
 	if err == nil {
 		t.Fatal("non-owner should not be able to delete")
 	}
@@ -722,7 +722,7 @@ func TestGroupBareNameIsTheCallersOwn(t *testing.T) {
 	if err := AcceptInvitation(root, "bob", "alice/rteam"); err != nil {
 		t.Fatal(err)
 	}
-	if err := DeleteGroup(root, "alice", "rteam"); err != nil {
+	if err := DeleteGroup(root, "alice", "rteam", nil); err != nil {
 		t.Fatalf("delete by bare name: %v", err)
 	}
 }
@@ -740,7 +740,7 @@ func TestGroupBareNameMissSaysOwnerName(t *testing.T) {
 		"owner, no such group": func() error { _, _, err := GetGroupMembers(root, "alice", "nosuch"); return err }(),
 		"member, bare name":    func() error { _, _, err := GetGroupMembers(root, "bob", "rteam"); return err }(),
 		"invite, no such":      InviteToGroup(root, "alice", "nosuch", "carol"),
-		"delete, no such":      DeleteGroup(root, "alice", "nosuch"),
+		"delete, no such":      DeleteGroup(root, "alice", "nosuch", nil),
 	} {
 		if !errors.Is(err, ErrGroupNotFound) || !strings.Contains(err.Error(), "owner/name") {
 			t.Errorf("%s: %v; want group not found, naming owner/name", name, err)
