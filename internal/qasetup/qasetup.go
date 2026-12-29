@@ -37,6 +37,9 @@ const (
 // since no longer matches it.
 const DetectedVar = "SHMEM_QA_PROVIDER_DETECTED"
 
+// setBeforeEnvFile is a variable so tests can stand in for the shell.
+var setBeforeEnvFile = config.SetBeforeEnvFile
+
 // Who says what answers a question asked on this machine:
 //
 //  1. an LLM the person chose (Chosen);
@@ -122,6 +125,9 @@ func AccountHost() string {
 // AskAccount has the server this machine is signed in to answer question.
 // ok is false when there is none.
 func AskAccount(ctx context.Context, question string, opts remotedb.AskOptions) (answer remotedb.AskResult, ok bool, err error) {
+	if opts.Near != "" && projects.IsLocalOnly(opts.Near) {
+		opts.Near = "" // the server holds nothing of it, and needn't learn its name
+	}
 	answer, ok, err = remotedb.AskDefaultRemote(ctx, question, opts)
 	if err == nil || !ok {
 		return answer, ok, err
@@ -163,9 +169,12 @@ func pick(n int, one, many string) string {
 // Chosen returns the provider the person set for answering questions, or ""
 // when there is none or shmem set it itself. A provider an older shmem found
 // counts as chosen: nothing recorded which it was.
+//
+// The mark is about the env file's provider. The same one set in the shell,
+// or in an agent's MCP config, is the person's choice.
 func Chosen() string {
-	p, _ := llm.FirstEnv(llm.QAProviderChain...)
-	if p == os.Getenv(DetectedVar) {
+	p, name := llm.FirstEnv(llm.QAProviderChain...)
+	if p == os.Getenv(DetectedVar) && (setBeforeEnvFile(DetectedVar) || !setBeforeEnvFile(name)) {
 		return ""
 	}
 	return p
@@ -187,7 +196,7 @@ func UseAccount() (rem remotes.Remote, inShell string, err error) {
 	if !ok || rem.URL == "" || rem.Token == "" {
 		return remotes.Remote{}, "", ErrNotSignedIn
 	}
-	if err := remotes.SetAnswers(rem.Name, true); err != nil {
+	if err := remotes.ChooseAnswers(rem.Name); err != nil {
 		return rem, "", err
 	}
 	removed, err := config.UnsetEnvFileValues(slices.Concat([]string{DetectedVar}, llm.QAProviderChain, llm.QAModelChain)...)
@@ -195,7 +204,7 @@ func UseAccount() (rem remotes.Remote, inShell string, err error) {
 		return rem, "", err
 	}
 	for k, v := range removed {
-		if os.Getenv(k) == v { // from the file; another value is the shell's
+		if os.Getenv(k) == v && !setBeforeEnvFile(k) { // the file's, not the shell's
 			_ = os.Unsetenv(k)
 		}
 	}

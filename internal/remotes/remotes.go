@@ -61,9 +61,10 @@ type Remote struct {
 	Session *Session `json:"session,omitempty"`
 
 	// Answers has questions asked on this machine answered by this
-	// server, with its LLM: it offered to at sign-in, or the person chose
-	// it (`shmem install --provider account`).
-	Answers bool `json:"answers,omitempty"`
+	// server, with its LLM. Load fills it from answers.json: the server
+	// offered to at the last sign-in, or the person chose it. Swap takes it
+	// as the server's current offer.
+	Answers bool `json:"-"`
 }
 
 // Store is the in-memory view of remotes.json. Mutations should go
@@ -109,8 +110,10 @@ func Load() (*Store, error) {
 		s.Remotes = map[string]Remote{}
 	}
 	// Populate Name field from map keys so callers don't have to.
+	answers := loadAnswerers()
 	for k, r := range s.Remotes {
 		r.Name = k
+		r.Answers = answers.Servers[r.URL] != ""
 		s.Remotes[k] = r
 	}
 	return &s, nil
@@ -119,18 +122,23 @@ func Load() (*Store, error) {
 // save writes the store to disk atomically. Always called with the
 // file lock held by the package-level mutators.
 func (s *Store) save() error {
-	path := Path()
+	s.Version = fileVersion
+	return writeJSON(Path(), s)
+}
+
+// writeJSON writes v to path atomically (temp file + rename), readable by
+// this user only.
+func writeJSON(path string, v any) error {
+	name := filepath.Base(path)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return fmt.Errorf("create remotes dir: %w", err)
 	}
-	s.Version = fileVersion
-	data, err := json.MarshalIndent(s, "", "  ")
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
-		return fmt.Errorf("marshal remotes.json: %w", err)
+		return fmt.Errorf("marshal %s: %w", name, err)
 	}
-	// Atomic write: temp file + rename. Permissions baked at create time
-	// via O_CREATE | 0600.
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".remotes.json.tmp.*")
+	// os.CreateTemp creates the file with mode 0600.
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+name+".tmp.*")
 	if err != nil {
 		return fmt.Errorf("create temp file: %w", err)
 	}
@@ -151,7 +159,7 @@ func (s *Store) save() error {
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		os.Remove(tmpPath)
-		return fmt.Errorf("rename remotes.json: %w", err)
+		return fmt.Errorf("rename %s: %w", name, err)
 	}
 	return nil
 }
@@ -280,8 +288,8 @@ func Swap(r Remote) (prev Remote, replaced bool, err error) {
 		} else if r.AddedAt.IsZero() {
 			r.AddedAt = time.Now().UTC()
 		}
-		if replaced && prev.URL == r.URL && prev.Answers {
-			r.Answers = true // the person's choice outlives a new sign-in
+		if err := recordOffer(r.URL, r.Answers); err != nil {
+			return err
 		}
 		s.Remotes[r.Name] = r
 		if s.Default == "" {
@@ -290,24 +298,6 @@ func Swap(r Remote) (prev Remote, replaced bool, err error) {
 		return s.save()
 	})
 	return prev, replaced, err
-}
-
-// SetAnswers sets whether the named remote answers this machine's questions
-// (Remote.Answers).
-func SetAnswers(name string, on bool) error {
-	return withLock(func() error {
-		s, err := Load()
-		if err != nil {
-			return err
-		}
-		r, exists := s.Remotes[name]
-		if !exists {
-			return fmt.Errorf("%w: %q", ErrNotFound, name)
-		}
-		r.Answers = on
-		s.Remotes[name] = r
-		return s.save()
-	})
 }
 
 // SetToken replaces the bearer token of an existing remote in place,

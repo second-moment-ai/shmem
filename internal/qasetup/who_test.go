@@ -1,13 +1,19 @@
 package qasetup
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
+	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 )
 
@@ -101,6 +107,39 @@ func TestWriteProviderIsAChoice(t *testing.T) {
 	}
 }
 
+// The mark is about the env file's provider: the same one set in the shell,
+// or in an agent's MCP config, is a choice, and stays one.
+func TestShellProviderIsAChoice(t *testing.T) {
+	envFile := sandbox(t)
+	t.Setenv("ANTHROPIC_API_KEY", "k")
+	if err := Save(Choice{Provider: "anthropic"}); err != nil {
+		t.Fatal(err)
+	}
+	signIn(t, true)
+	if Who() != Account {
+		t.Fatal("the account should answer over a provider shmem found")
+	}
+	inShell := map[string]bool{"SHMEM_QA_PROVIDER": true}
+	was := setBeforeEnvFile
+	setBeforeEnvFile = func(name string) bool { return inShell[name] }
+	t.Cleanup(func() { setBeforeEnvFile = was })
+	if Who() != Local || Chosen() != "anthropic" {
+		t.Error("a provider set in the shell should answer")
+	}
+	if _, name, err := UseAccount(); err != nil || name != "SHMEM_QA_PROVIDER" {
+		t.Errorf("UseAccount in that shell: inShell = %q, err = %v", name, err)
+	}
+	if data, _ := os.ReadFile(envFile); strings.Contains(string(data), "SHMEM_QA_PROVIDER") {
+		t.Errorf("env file still names a provider:\n%s", data)
+	}
+	// Started by a shmem that had loaded the env file: both came from there.
+	t.Setenv(DetectedVar, "anthropic")
+	inShell[DetectedVar] = true
+	if Chosen() != "" {
+		t.Error("a provider passed on by another shmem counts as chosen")
+	}
+}
+
 func TestUseAccount(t *testing.T) {
 	envFile := sandbox(t)
 	if _, _, err := UseAccount(); err != ErrNotSignedIn {
@@ -166,6 +205,36 @@ func TestLocalOnlyProjects(t *testing.T) {
 	}
 	if WhoFor("work") != Account || WhoFor("") != Account {
 		t.Error("the account should still answer the rest")
+	}
+}
+
+// The server is told which project a question was asked in, but not the name
+// of one kept off the account.
+func TestAskAccountNear(t *testing.T) {
+	sandbox(t)
+	var near any
+	srv := mcp.NewServer(&mcp.Implementation{Name: "stub", Version: "test"}, nil)
+	mcp.AddTool(srv, &mcp.Tool{Name: "ask_memory"}, func(_ context.Context, r *mcp.CallToolRequest, _ struct {
+		Question string `json:"question"`
+	}) (*mcp.CallToolResult, any, error) {
+		near = r.Params.GetMeta()[remotedb.NearProjectMeta]
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "yes"}}}, nil, nil
+	})
+	ts := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil))
+	defer ts.Close()
+	if err := remotes.Put(remotes.Remote{Name: "acct", URL: ts.URL, Token: "t", Answers: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := projects.SetLocalOnly("diary", true); err != nil {
+		t.Fatal(err)
+	}
+	for project, want := range map[string]any{"work": "work", "diary": nil} {
+		if _, _, err := AskAccount(context.Background(), "q", remotedb.AskOptions{Near: project}); err != nil {
+			t.Fatal(err)
+		}
+		if near != want {
+			t.Errorf("asked in %s: the server was told %v, want %v", project, near, want)
+		}
 	}
 }
 

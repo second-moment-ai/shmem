@@ -71,7 +71,13 @@ func loadEnvFile(path string, skip func(key, val string) bool) error {
 var (
 	loadOnce                 sync.Once
 	legacyCallerAgentIgnored bool
+	setBeforeEnvFile         map[string]bool
 )
+
+// SetBeforeEnvFile reports whether name was in the environment when
+// LoadShmemEnv read the env file, so its value is the shell's (or whatever
+// started this process), not the file's.
+func SetBeforeEnvFile(name string) bool { return setBeforeEnvFile[name] }
 
 // LegacyCallerAgentIgnored reports whether the global env file carries the
 // caller-agent default that `shmem init` used to write, which loading skips.
@@ -132,6 +138,12 @@ func RootFlag(args []string) (string, bool) {
 // Safe to call multiple times; only loads once. No-op if file is missing.
 func LoadShmemEnv() {
 	loadOnce.Do(func() {
+		setBeforeEnvFile = map[string]bool{}
+		for _, kv := range os.Environ() {
+			if name, val, _ := strings.Cut(kv, "="); val != "" && strings.HasPrefix(name, "SHMEM_") {
+				setBeforeEnvFile[name] = true
+			}
+		}
 		root := os.Getenv("SHMEM_ROOT")
 		if root == "" {
 			home, err := os.UserHomeDir()
