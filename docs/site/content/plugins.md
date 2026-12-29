@@ -31,7 +31,7 @@ Capture here depends on the model doing it, so it is good but not guaranteed. Th
 
 - **Let it record without asking each time.** An app that confirms tool calls asks you to approve the first `session_digest`. Choose the option that allows it for the conversation, or always.
 - **Keep the skill enabled.** Assistants follow a skill you installed more readily than instructions that arrive from a server.
-- **In ChatGPT, bring shmem into the chat.** ChatGPT opens a plugin only in chats where it is mentioned. Type `@shmem` in your first message, or add a line to your custom instructions (**Settings → Personalization**) so every chat uses it: "In every chat, use the shmem plugin: read its shmem skill first, then record each turn with session_digest before you reply." The setup skill offers you this line after you install.
+- **In ChatGPT, bring shmem into the chat.** ChatGPT opens a plugin only in chats where it is mentioned. Type `@shmem` in your first message, or make it standing: add a line to your custom instructions (**Settings → Personalization**), or to a project's instructions, so every chat uses it: "In every chat, use the shmem plugin: read its shmem skill first, then record each turn with session_digest before you reply." The setup skill offers to save this to ChatGPT's memory for you; a remembered preference is skipped more often than an instruction, so paste the line if chats go unrecorded. ChatGPT may ask you to approve a write, most often when the turn has a name, an address or a figure in it; choose **Allow for this conversation**.
 
 Ask it not to record something and it won't.
 
