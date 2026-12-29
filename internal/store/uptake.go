@@ -275,7 +275,7 @@ func (s *FactStore) readAskTexts(a pendingAsk, now time.Time) (askTexts, error) 
 	}
 
 	err = s.db.QueryRow(`SELECT f.content FROM fact_session s JOIN facts f ON f.rowid = s.rid
-		WHERE s.session = ? AND (s.ts_ms, s.rid) <= (?, ?) AND f.source = ?
+		WHERE s.session = ? AND (s.ts_ms, s.rid) <= (?, ?) AND f.source = ? AND `+capturedTurnSQL+`
 		ORDER BY s.ts_ms DESC, s.rid DESC LIMIT 1`, session, factTs, rid, string(types.SourceUser)).Scan(&t.in.Prompt)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return askTexts{}, fmt.Errorf("uptake: prompt: %w", err)
@@ -348,6 +348,12 @@ const inOwnResponseSQL = `(? <> '' AND json_extract(CASE WHEN json_valid(f.metad
 
 func (o ownResponse) args() []any { return []any{o.response, o.response, o.msg, o.msg} }
 
+// capturedTurnSQL is false for a fact sharing wrote from a session's turns
+// (a redacted or edited copy, narration, a distillation): it carries the
+// session's id but is nothing the user or agent did in it.
+const capturedTurnSQL = `json_extract(CASE WHEN json_valid(f.metadata) THEN f.metadata END, '$.redacted_by') IS NULL
+	AND json_extract(CASE WHEN json_valid(f.metadata) THEN f.metadata END, '$.distilled_from') IS NULL`
+
 // nextActions returns the content of the agent's next actions after the
 // ask's fact: up to uptake.NextActions replies and tool calls in its
 // session within the window, leaving out the facts agentActions does
@@ -376,7 +382,7 @@ func (s *FactStore) priorActions(session string, own ownResponse, factTs, rid, w
 
 // agentActions returns up to max replies and tool calls of session that
 // match cond (with its args), in order, leaving out the ask's own fact
-// rid and every capture of a shmem memory tool: reads, labelled or
+// rid, what sharing wrote (capturedTurnSQL) and every capture of a shmem memory tool: reads, labelled or
 // (captured before the label) recognised by their content, and other
 // shmem tools and commands, whose output repeats stored facts verbatim.
 // cond may use m, the fact's fact_message row (absent: NULLs).
@@ -384,7 +390,7 @@ func (s *FactStore) agentActions(cond, order string, max int, session string, ri
 	q := `SELECT f.content FROM fact_session s JOIN facts f ON f.rowid = s.rid
 		LEFT JOIN fact_message m ON m.rid = s.rid
 		WHERE s.session = ? AND ` + cond + ` AND f.rowid <> ?
-		AND f.source IN (?, ?) AND COALESCE(` + fmt.Sprintf(readKindSQL, "f") + `, 0) = 0
+		AND f.source IN (?, ?) AND COALESCE(` + fmt.Sprintf(readKindSQL, "f") + `, 0) = 0 AND ` + capturedTurnSQL + `
 		ORDER BY ` + order + ` LIMIT ?`
 	all := append([]any{session}, args...)
 	all = append(all, rid, string(types.SourceLLM), string(types.SourceTool), uptakeScanNext)

@@ -1,7 +1,9 @@
 package sharing
 
 import (
+	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/store"
@@ -115,6 +117,28 @@ func SessionAround(s *store.FactStore, f types.Fact, at SessionPlace, q SessionQ
 		}
 	}
 	return v, nil
+}
+
+// Fit cuts the longest facts of v down until their text totals at most
+// chars, marking each one cut Truncated. Short facts stay whole.
+func (v *SessionView) Fit(chars int) {
+	facts := []*SessionFact{&v.Fact}
+	for _, side := range [][]SessionFact{v.Before, v.After} {
+		for i := range side {
+			facts = append(facts, &side[i])
+		}
+	}
+	slices.SortStableFunc(facts, func(a, b *SessionFact) int {
+		return utf8.RuneCountInString(a.Content) - utf8.RuneCountInString(b.Content)
+	})
+	for i, f := range facts { // shortest first: what one leaves over goes to the rest
+		r, share := []rune(f.Content), chars/(len(facts)-i)
+		if len(r) > share {
+			r, f.Truncated = r[:share], true
+			f.Content = string(r)
+		}
+		chars -= len(r)
+	}
 }
 
 func sessionFact(f types.Fact) SessionFact {

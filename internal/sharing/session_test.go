@@ -1,6 +1,7 @@
 package sharing
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +32,20 @@ func TestCommonSession(t *testing.T) {
 		}
 		if got := LastInSession(c.facts).ID; string(got) != c.last {
 			t.Errorf("%s: last %q, want %q", name, got, c.last)
+		}
+	}
+}
+
+func TestSessionViewFit(t *testing.T) {
+	long := strings.Repeat("é", 500)
+	v := SessionView{Fact: SessionFact{Content: "short"}, Before: []SessionFact{{Content: long}}, After: []SessionFact{{Content: long}, {Content: "brief"}}}
+	v.Fit(110)
+	if v.Fact.Content != "short" || v.After[1].Content != "brief" || v.Fact.Truncated || v.After[1].Truncated {
+		t.Errorf("short facts were cut: %+v", v)
+	}
+	for _, f := range []SessionFact{v.Before[0], v.After[0]} {
+		if f.Content != strings.Repeat("é", 50) || !f.Truncated {
+			t.Errorf("a long fact = %q, truncated %v; want 50 characters, cut", f.Content, f.Truncated)
 		}
 	}
 }
