@@ -188,6 +188,97 @@ func TestStateFollowsTheRoot(t *testing.T) {
 	}
 }
 
+// countScans replaces the process listing with an empty one and returns
+// how many times it was read.
+func countScans(t *testing.T) *int {
+	t.Helper()
+	n := new(int)
+	prev := listProcesses
+	listProcesses = func() ([]byte, error) { *n++; return nil, nil }
+	t.Cleanup(func() { listProcesses = prev })
+	return n
+}
+
+// A root's first run is not an upgrade from before the fix when ~/.shmem
+// shows a fixed release has already run. A scan there would stop servers
+// that have nothing wrong with them.
+func TestFirstRunInARootGoesByTheDefaultRootsRecord(t *testing.T) {
+	home := defaultRoot(t)
+	t.Setenv(OptOutEnv, "")
+	stubInstall(t, time.Now().Add(-time.Minute), time.Now())
+	scans := countScans(t)
+	homePath := filepath.Join(home, ".shmem", stateFileName)
+	recorded := State{Version: "0.3.60", At: time.Now().Add(-time.Hour).UTC().Truncate(time.Second)}
+	if err := writeState(homePath, recorded); err != nil {
+		t.Fatal(err)
+	}
+
+	// The same version: nothing to do, nothing to record.
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	MaybeRestart("0.3.60")
+	if _, err := os.Stat(filepath.Join(root, stateFileName)); err == nil || *scans != 0 {
+		t.Fatalf("a run of the recorded version wrote state or scanned (scans=%d)", *scans)
+	}
+
+	// A newer one, from a fixed release: recorded in the root, no scan.
+	MaybeRestart("0.3.61")
+	if *scans != 0 {
+		t.Fatalf("scanned %d times in a root whose machine already ran a fixed release", *scans)
+	}
+	if st, _ := readState(filepath.Join(root, stateFileName)); st.Version != "0.3.61" {
+		t.Fatalf("state in the root = %+v, want version 0.3.61", st)
+	}
+	if st, _ := readState(homePath); st != recorded {
+		t.Fatalf("the default root's record changed: %+v", st)
+	}
+
+	// With no record anywhere, the first run still scans: the previous
+	// release may predate the check.
+	t.Setenv("SHMEM_ROOT", t.TempDir())
+	if err := os.Remove(homePath); err != nil {
+		t.Fatal(err)
+	}
+	MaybeRestart("0.3.61")
+	if *scans != 1 {
+		t.Fatalf("scans = %d with no record in either root, want 1", *scans)
+	}
+}
+
+// `shmem upgrade --version` notes a downgrade under the terminal's root,
+// often the default one. Hooks installed for another root must see it, or
+// the next upgrade skips the servers the old release left running.
+func TestDowngradeNotedInTheDefaultRootReachesAnotherRoot(t *testing.T) {
+	defaultRoot(t)
+	t.Setenv(OptOutEnv, "")
+	stubInstall(t, time.Now().Add(-time.Minute), time.Now())
+	scans := countScans(t)
+
+	root := t.TempDir()
+	inRoot := filepath.Join(root, stateFileName)
+	if err := writeState(inRoot, State{Version: "0.3.62", At: time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	NoteInstalled("0.3.55") // from a terminal with no SHMEM_ROOT
+
+	t.Setenv("SHMEM_ROOT", root)
+	if st, ok := LastRun(); !ok || st.Version != "0.3.55" {
+		t.Fatalf("LastRun = %+v, %v; want the downgrade to 0.3.55", st, ok)
+	}
+	MaybeRestart("0.3.63")
+	if *scans != 1 {
+		t.Fatalf("scans = %d after an upgrade from a noted downgrade, want 1", *scans)
+	}
+	if st, _ := readState(inRoot); st.Version != "0.3.63" {
+		t.Fatalf("state in the root = %+v, want version 0.3.63", st)
+	}
+	// The root's record is now the newer one.
+	MaybeRestart("0.3.63")
+	if *scans != 1 {
+		t.Fatalf("scanned again for the same version (scans=%d)", *scans)
+	}
+}
+
 func TestMaybeRestartWaitsForShmemMCPMidUpgrade(t *testing.T) {
 	home := defaultRoot(t)
 	t.Setenv(OptOutEnv, "")
