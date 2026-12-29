@@ -12,6 +12,7 @@ import (
 // On a scoped machine the memory tools write only from a folder on the
 // list, or into a project on it.
 func TestScopedMode_LocalWrites(t *testing.T) {
+	closeCachesOnCleanup(t)
 	home := t.TempDir()
 	if real, err := filepath.EvalSymlinks(home); err == nil {
 		home = real

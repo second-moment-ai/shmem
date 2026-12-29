@@ -32,6 +32,7 @@ func TestSessionDigestBatchMapping(t *testing.T) {
 }
 
 func TestSessionDigestWrites(t *testing.T) {
+	closeCachesOnCleanup(t)
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_TREE_PATH", tmp)
 	t.Setenv("SHMEM_CALLER_USER", "")

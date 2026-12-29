@@ -8,6 +8,7 @@ import (
 )
 
 func TestSecurity_FactSizeLimitRejection(t *testing.T) {
+	closeCachesOnCleanup(t)
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_TREE_PATH", tmp)
 	t.Setenv("SHMEM_CALLER_USER", "")
@@ -55,6 +56,7 @@ func TestSecurity_EmptyContentRejection(t *testing.T) {
 }
 
 func TestSecurity_CallerIdentityStamping(t *testing.T) {
+	closeCachesOnCleanup(t)
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_TREE_PATH", tmp)
 	t.Setenv("SHMEM_CALLER_USER", "")

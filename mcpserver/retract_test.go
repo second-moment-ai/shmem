@@ -26,6 +26,7 @@ type retractWorld struct {
 
 func newRetractWorld(t *testing.T, projects ...string) retractWorld {
 	t.Helper()
+	closeCachesOnCleanup(t)
 	t.Setenv("SHMEM_CALLER_USER", "")
 	root := t.TempDir()
 	w := retractWorld{owner: RequestScope{Root: root, User: "dan", Owner: "dan"}}

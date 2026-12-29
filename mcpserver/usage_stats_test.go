@@ -62,6 +62,7 @@ func TestSessionUsageLine(t *testing.T) {
 // The stats operation itself adds the session line, so every transport
 // that knows the caller's session gets it, not only the MCP tool.
 func TestStatsOperation_SessionLine(t *testing.T) {
+	closeCachesOnCleanup(t)
 	t.Setenv("SHMEM_USAGE", "on")
 	tmp := t.TempDir()
 	t.Setenv("SHMEM_TREE_PATH", tmp)

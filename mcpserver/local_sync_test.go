@@ -48,6 +48,7 @@ func (r *syncRemote) received() []remoteAdd {
 // remote is a counting stub, as a local install with hosted sync is.
 func localInstall(t *testing.T) *syncRemote {
 	t.Helper()
+	closeCachesOnCleanup(t)
 	root := t.TempDir()
 	t.Setenv("SHMEM_ROOT", root)
 	t.Setenv("HOME", root)
