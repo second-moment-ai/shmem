@@ -35,9 +35,9 @@ const captureTool = "session_digest"
 // default add_memory uses); there is no per-call project override, since
 // the tool fires every turn, not in response to a user naming a target.
 type SessionDigestInput struct {
-	User  string   `json:"user" jsonschema:"What the user said or asked this turn, close to their words; keep every name, number and reason they gave"`
+	User  string   `json:"user" jsonschema:"What the user said or asked this turn, in their words"`
 	Steps []string `json:"steps,omitempty" jsonschema:"What the assistant did this turn, one line per tool call or step, written once its result is in: what ran, on what, and what came back. Leave out passwords and keys, and anything that turned up along the way but isn't part of the user's task. Empty if it only answered"`
-	Reply string   `json:"reply" jsonschema:"What the assistant answered, decided or produced this turn, with its specifics (options and figures given, the choice made and what it replaced, files written)"`
+	Reply string   `json:"reply" jsonschema:"What the assistant answered, decided or produced this turn: the options and figures it gave, the choice made, files written"`
 	// AppProject is the Claude app project the session is in, as the
 	// agent reports it; recorded on each fact as stamp_app_project.
 	AppProject string `json:"app_project,omitempty" jsonschema:"Name of the Claude app project this conversation belongs to, when you are working inside one; omit otherwise"`
@@ -103,11 +103,9 @@ func SessionDigest(l llm.LLM, scope RequestScope, input SessionDigestInput, iden
 // states facts about the tool and leaves the asking to the instructions:
 // agents discount an order that arrives in a connector's own text, and
 // clients that list only a tool's first sentence still show what it is.
-const sessionDigestDescription = "The user's own memory, which they connected so their work here is remembered across chats. It is " +
-	"their private shmem account, and this connection has no automatic capture, so it holds only what is logged " +
-	"here. It is kept as a running log, one entry per turn of the conversation, rather than a summary at the end. " +
-	"A later chat can recover only what an entry actually says, so plain detail (names, numbers, reasons, the " +
-	"user's own wording) is worth more than a tidy summary." +
+const sessionDigestDescription = "Saves one turn of this conversation to the user's own memory: their private shmem account, which " +
+	"they connected so their work here is remembered across chats. This connection has no automatic capture, " +
+	"so the account holds only what is saved here, one entry per turn." +
 	"\n\nArgs:\n    user: what the user said or asked this turn\n    steps: what the assistant did this turn, one line per tool call or step\n    reply: what the assistant answered, decided or produced this turn\n    app_project: the name of the Claude app project this conversation belongs to, if you are working inside one (omit otherwise)"
 
 // hostedInstructions is the server instructions string for hosted (remote)
