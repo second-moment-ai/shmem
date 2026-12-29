@@ -143,9 +143,53 @@ func stubInstall(t *testing.T, self, mcp time.Time) {
 	t.Cleanup(func() { installedServerFunc, selfInstalledFunc = prevServer, prevSelf })
 }
 
-func TestMaybeRestartWaitsForShmemMCPMidUpgrade(t *testing.T) {
+// defaultRoot gives the test a home directory with no SHMEM_ROOT set, so
+// the state file is the one under its ~/.shmem.
+func defaultRoot(t *testing.T) string {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("SHMEM_ROOT", "")
+	return home
+}
+
+// A CLI run against another root keeps its state there. A newer build
+// in a sandbox must not leave its version where the installed release
+// reads its own: the release's next upgrade would take that for the
+// version it is upgrading from, and skip the restart.
+func TestStateFollowsTheRoot(t *testing.T) {
+	home := defaultRoot(t)
+	t.Setenv(OptOutEnv, "")
+	root := t.TempDir()
+	t.Setenv("SHMEM_ROOT", root)
+	stubInstall(t, time.Now().Add(-time.Minute), time.Now())
+	inRoot := filepath.Join(root, stateFileName)
+	if err := writeState(inRoot, State{Version: "0.3.59"}); err != nil {
+		t.Fatal(err)
+	}
+	MaybeRestart("0.3.61")
+	if st, _ := readState(inRoot); st.Version != "0.3.61" {
+		t.Fatalf("state in the root = %+v, want version 0.3.61", st)
+	}
+	if st, ok := LastRun(); !ok || st.Version != "0.3.61" {
+		t.Fatalf("LastRun under the root = %+v, %v", st, ok)
+	}
+	NoteInstalled("0.3.58")
+	if st, _ := readState(inRoot); st.Version != "0.3.58" {
+		t.Fatalf("a downgrade was not recorded in the root: %+v", st)
+	}
+
+	if _, err := os.Stat(filepath.Join(home, ".shmem", stateFileName)); err == nil {
+		t.Fatal("a run under another root wrote the default root's state file")
+	}
+	t.Setenv("SHMEM_ROOT", "")
+	if st, ok := LastRun(); ok {
+		t.Fatalf("the default root reports a run it did not make: %+v", st)
+	}
+}
+
+func TestMaybeRestartWaitsForShmemMCPMidUpgrade(t *testing.T) {
+	home := defaultRoot(t)
 	t.Setenv(OptOutEnv, "")
 	path := filepath.Join(home, ".shmem", stateFileName)
 	now := time.Now()
@@ -164,8 +208,7 @@ func TestMaybeRestartWaitsForShmemMCPMidUpgrade(t *testing.T) {
 }
 
 func TestNoteInstalledRecordsOnlyOldBuilds(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := defaultRoot(t)
 	path := filepath.Join(home, ".shmem", stateFileName)
 	if err := writeState(path, State{Version: "0.3.60"}); err != nil {
 		t.Fatal(err)
@@ -183,8 +226,7 @@ func TestNoteInstalledRecordsOnlyOldBuilds(t *testing.T) {
 }
 
 func TestMaybeRestartRunsOncePerVersion(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := defaultRoot(t)
 	t.Setenv(OptOutEnv, "")
 	path := filepath.Join(home, ".shmem", stateFileName)
 	stubInstall(t, time.Now().Add(-time.Minute), time.Now())

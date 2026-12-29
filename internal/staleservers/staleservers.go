@@ -325,7 +325,15 @@ func claudeCode(args []string) bool {
 	return false
 }
 
+// statePath is the state file in the shmem root: SHMEM_ROOT, else
+// ~/.shmem. It follows the root so that a CLI pointed at another one, as
+// a sandbox running a newer build is, records its runs there. Written to
+// ~/.shmem, that newer version would read as the one the installed
+// release last ran, and the upgrade that needs the restart would skip it.
 func statePath() (string, error) {
+	if root := os.Getenv("SHMEM_ROOT"); root != "" {
+		return filepath.Join(root, stateFileName), nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
