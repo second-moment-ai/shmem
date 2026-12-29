@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/second-moment-ai/shmem/mcpserver"
 )
 
 // callEnv points the server at an empty scratch store with the mock LLM
@@ -12,6 +14,11 @@ func callEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("SHMEM_ROOT", t.TempDir())
+	// A call leaves its store cached, and the cache's idle ranking
+	// backfill opens the store again when it next wakes, which creates
+	// the store's directory. Close the cache before the directories above
+	// are removed: cleanups run last-registered first.
+	t.Cleanup(mcpserver.ResetCacheForTests)
 	t.Setenv("SHMEM_LLM_PROVIDER", "mock")
 	t.Setenv("SHMEM_QA_PROVIDER", "mock")
 	t.Setenv("SHMEM_PROJECT", "")
