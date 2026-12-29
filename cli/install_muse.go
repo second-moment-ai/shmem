@@ -89,17 +89,25 @@ func musePresent() bool {
 // the capture job's included, in a fresh shell without the install's
 // environment, so a custom root is pinned on every command, as hooks and
 // MCP entries pin it for other hosts. A prefix rather than --root, which
-// shmem-mcp call and most shmem commands don't take.
+// shmem-mcp call and most shmem commands don't take. For the same reason
+// the state directory is absolute, and the pending file is written as a
+// command's argument: a root given as a relative path, or one with a
+// space in it, still names the file that shell will find.
 func museFill(s, shmemCmd, shmemMCP string) string {
 	if root := customRoot(); root != "" {
 		prefix := "SHMEM_ROOT=" + shellQuote(root) + " "
 		shmemCmd, shmemMCP = prefix+shmemCmd, prefix+shmemMCP
 	}
+	state := museStateDir()
+	if abs, err := filepath.Abs(state); err == nil {
+		state = abs
+	}
 	return strings.NewReplacer(
 		"{{SHMEM}}", shmemCmd,
 		"{{SHMEM_MCP}}", shmemMCP,
-		"{{ROOT}}", tildePath(projects.GetShmemRoot()),
-		"{{STATE}}", tildePath(museStateDir()),
+		"{{ROOT}}", tildePath(filepath.Dir(state)),
+		"{{STATE}}", tildePath(state),
+		"{{PENDING}}", shellPath(filepath.Join(state, "pending.json")),
 		"{{CONNECTOR_DIR}}", tildePath(museConnectorDir()),
 	).Replace(s)
 }

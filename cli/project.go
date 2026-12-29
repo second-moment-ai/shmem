@@ -166,11 +166,11 @@ func newProjectCreateCmd() *cobra.Command {
 		Use:   "create <name>",
 		Short: "Register a project tag (creates a config dir for per-tag .shmemignore)",
 		Long: `Registers a project tag in the projects.json registry and creates
-~/.shmem/projects/<name>/ as the canonical config directory for that tag
+` + rootDirLabel("projects", "<name>") + ` as the canonical config directory for that tag
 (home of any per-tag .shmemignore rules).
 
 In the unified-memory model the actual fact storage is shared at
-~/.shmem/db/, so creating a project doesn't allocate a database — it
+` + rootDirLabel("db") + `, so creating a project doesn't allocate a database — it
 just declares the tag and prepares the config location. The tag becomes
 "real" the first time a fact is written to it (via shmem add, hooks,
 or import).`,
@@ -213,7 +213,7 @@ func newProjectDeleteCmd() *cobra.Command {
 		Use:   "delete <name>",
 		Short: "Permanently delete every fact tagged with this project from the unified DB",
 		Long: `Deletes facts WHERE project = <name> from the unified DB and removes
-the project's config dir under ~/.shmem/projects/<name>/. Irreversible.
+the project's config dir under ` + rootDirLabel("projects", "<name>") + `. Irreversible.
 
 Each fact is deleted as 'shmem delete' would: a fact in a shared space is
 first retracted from every space you can write to, so its readers drop
@@ -330,8 +330,8 @@ func newProjectRenameCmd() *cobra.Command {
 Useful for consolidating loose tags ('default' → 'work') or fixing
 typos that crept in via import routing.
 
-If a legacy directory exists at ~/.shmem/projects/OLD/, it's renamed to
-~/.shmem/projects/NEW/ to keep per-tag .shmemignore rules in sync.`,
+If a legacy directory exists at ` + rootDirLabel("projects", "OLD") + `, it's renamed to
+` + rootDirLabel("projects", "NEW") + ` to keep per-tag .shmemignore rules in sync.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if fromTag == "" || toTag == "" {
 				return fmt.Errorf("--from and --to are required")

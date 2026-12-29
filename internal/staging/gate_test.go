@@ -1,6 +1,8 @@
 package staging
 
 import (
+	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -81,5 +83,33 @@ func TestShouldScanRespectsSwitches(t *testing.T) {
 	}
 	if SharingDisabled() {
 		t.Fatal("SHMEM_SCAN=off is not the kill switch")
+	}
+}
+
+// The kill switch's error names the env file of the active root, where
+// SHMEM_SHARING is read from, and stays the value callers compare with.
+func TestErrSharingDisabledNamesActiveRoot(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	t.Setenv("SHMEM_ROOT", "")
+	want := "sharing is off on this machine (set SHMEM_SHARING=on in " + filepath.Join("~", ".shmem", ".env") + " to enable it)"
+	if got := ErrSharingDisabled.Error(); got != want {
+		t.Errorf("default root: %q, want %q", got, want)
+	}
+
+	root := filepath.Join(t.TempDir(), "sandbox")
+	t.Setenv("SHMEM_ROOT", root)
+	want = "sharing is off on this machine (set SHMEM_SHARING=on in " + filepath.Join(root, ".env") + " to enable it)"
+	if got := ErrSharingDisabled.Error(); got != want {
+		t.Errorf("another root: %q, want %q", got, want)
+	}
+
+	if err := fmt.Errorf("scan: %w", ErrSharingDisabled); !errors.Is(err, ErrSharingDisabled) {
+		t.Errorf("errors.Is(%v, ErrSharingDisabled) = false", err)
+	}
+	if errors.Is(ErrNoServer, ErrSharingDisabled) {
+		t.Error("ErrNoServer matches ErrSharingDisabled")
 	}
 }

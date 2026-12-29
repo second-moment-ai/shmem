@@ -284,7 +284,7 @@ func CreateProject(name, description string) (string, error) {
 	marker := map[string]any{
 		"version":     "2.0",
 		"config_only": true,
-		"note":        "Per-project config dir for the unified-memory model. Fact storage lives at ~/.shmem/db/. This dir is the home for per-tag .shmemignore rules.",
+		"note":        "Per-project config dir for the unified-memory model. Fact storage lives at " + config.RootLabel("db") + string(filepath.Separator) + ". This dir is the home for per-tag .shmemignore rules.",
 		"created_at":  time.Now().Format(time.RFC3339Nano),
 	}
 	data, _ := json.MarshalIndent(marker, "", "  ")

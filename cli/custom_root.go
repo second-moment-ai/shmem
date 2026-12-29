@@ -31,6 +31,12 @@ func customRoot() string {
 	return root
 }
 
+// rootDirLabel is config.RootLabel for a directory: the label ends in a
+// separator, as help text writes a directory.
+func rootDirLabel(elem ...string) string {
+	return config.RootLabel(elem...) + string(filepath.Separator)
+}
+
 // hookFlags returns the flags install appends to every shmem hook command.
 func hookFlags(callerAgent string) string {
 	var s string
@@ -50,6 +56,17 @@ func shellQuote(s string) string {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// shellPath writes the path p as an argument on a shell command line: with
+// the home directory as ~ when the rest needs no quoting, as paths under
+// the default root read, and otherwise quoted whole, since the shell
+// doesn't expand a quoted ~.
+func shellPath(p string) string {
+	if t := tildePath(p); t != p && shellQuote(t[1:]) == t[1:] {
+		return t
+	}
+	return shellQuote(p)
 }
 
 // mcpRootArgs are the args install gives shmem-mcp: --root when the root is

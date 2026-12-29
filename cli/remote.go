@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
@@ -27,7 +28,7 @@ func newRemoteCmd() *cobra.Command {
 		Use:   "remote",
 		Short: "Manage remote shmem servers",
 		Long: `Register, list, and remove remote shmem servers. Configuration
-lives at ~/.shmem/remotes.json (file mode 0600). The first remote
+lives at ` + config.RootLabel("remotes.json") + ` (file mode 0600). The first remote
 added becomes the default; subsequent reads/writes route to it
 unless an explicit --remote flag overrides.`,
 	}
