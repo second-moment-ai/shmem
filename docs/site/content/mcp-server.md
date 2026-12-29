@@ -181,7 +181,7 @@ These tools are available on multi-user HTTP servers (authenticated via bearer t
 | Tool | Purpose |
 |------|---------|
 | `create_group` | Create a new group (you become the owner; created as `<your-user>/name`) |
-| `delete_group` | Delete a group you own |
+| `delete_group` | Delete a group you own, and every grant to it |
 | `invite_to_group` | Invite a user to a group you own |
 | `accept_invitation` | Accept a pending invitation |
 | `list_groups` | List groups you own, belong to, and pending invitations |

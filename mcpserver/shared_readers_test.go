@@ -7,8 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
+	"github.com/second-moment-ai/shmem/internal/types"
 )
 
 // sharedTeam sets up alice's project "team", shared with bob through
@@ -175,5 +177,66 @@ func TestLegacyDefaultGrantIsNotListed(t *testing.T) {
 	out := call(t, bob, "list_shared_projects", nil)
 	if strings.Contains(out, "alice/default") || !strings.Contains(out, "alice/team") {
 		t.Fatalf("list_shared_projects = %q, want alice/team and not alice/default", out)
+	}
+}
+
+// Deleting a group ends its grants: a later group of the same name
+// starts with none, so its members don't inherit the old one's projects.
+func TestDeletedGroupLeavesNoGrants(t *testing.T) {
+	alice, bob, _ := sharedTeam(t, "rw")
+	ctx := context.Background()
+	call(t, alice, "add_memory", map[string]any{"content": "team fact: launch is on friday", "project": "team"})
+	// A member's project, shared with the owner's group.
+	call(t, bob, "create_project", map[string]any{"name": "notes"})
+	call(t, bob, "share_project", map[string]any{"project": "notes", "group": "alice/crew", "permission": "r"})
+	read := func(conn *remotedb.RemoteMemoryDB, project string) error {
+		_, err := conn.CallTool(ctx, "recall_memory", map[string]any{"query": "launch friday", "project": project})
+		return err
+	}
+	if err := read(bob, "alice/team"); err != nil {
+		t.Fatalf("bob reads the shared project: %v", err)
+	}
+	if err := read(alice, "bob/notes"); err != nil {
+		t.Fatalf("alice reads bob's shared project: %v", err)
+	}
+
+	call(t, alice, "delete_group", map[string]any{"group": "alice/crew"})
+	call(t, alice, "create_group", map[string]any{"name": "crew"})
+	call(t, alice, "invite_to_group", map[string]any{"group": "alice/crew", "user": "bob"})
+	call(t, bob, "accept_invitation", map[string]any{"group": "alice/crew"})
+
+	if err := read(bob, "alice/team"); err == nil {
+		t.Error("bob reads alice/team through a new group of the old name; the project was never shared with it")
+	}
+	if err := read(alice, "bob/notes"); err == nil {
+		t.Error("alice reads bob/notes through a new group of the old name; the project was never shared with it")
+	}
+}
+
+// The batch write holds the same line as add_memory when it runs in
+// another account's root: the owner's fact id isn't the writer's to
+// confirm, while the writer's own fact is a replay.
+func TestBatchWriteLeavesOwnersFactIDs(t *testing.T) {
+	alice, _, aliceRoot := accountClients(t)
+	privateID := factIDIn(t, call(t, alice, "add_memory", map[string]any{"content": "alice private: the price is 42 million"}))
+	scope := RequestScope{Root: aliceRoot, User: "bob", Project: "team", CrossUser: true}
+	bob := types.CallerIdentity{User: "bob"}
+	batch := func(id string) BatchAddOutput {
+		t.Helper()
+		out, err := AddMemoryBatch(llm.NewMockLLM(), scope, []BatchAddFact{{ID: id, Content: "x"}}, bob)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if out := batch(privateID); out.Skipped != 1 {
+		t.Errorf("under the owner's fact id: %+v, want it skipped", out)
+	}
+	const bobsID = "00000000-0000-4000-8000-0000000000b0"
+	if out := batch(bobsID); out.Stored != 1 {
+		t.Fatalf("under a new id: %+v, want it stored", out)
+	}
+	if out := batch(bobsID); out.Deduped != 1 {
+		t.Errorf("bob's retry: %+v, want it deduped", out)
 	}
 }

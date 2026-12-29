@@ -126,14 +126,44 @@ var opGroupsCreate = &ops.Op[groupsCreateIn, Group]{
 
 // --- groups.delete ---
 
+// grantRoots lists the data roots whose projects may hold a grant to a
+// group. Any account may: a member can share a project of their own
+// with it. Beside the registered accounts' roots it takes the server
+// root (a key with no root of its own) and every directory under
+// users/, which reaches an account whose keys are all revoked. An
+// account whose root is elsewhere and whose keys are all revoked is not
+// reached.
+func grantRoots() []string {
+	seen := map[string]bool{}
+	var roots []string
+	add := func(root string) {
+		if root != "" && !seen[root] {
+			seen[root] = true
+			roots = append(roots, root)
+		}
+	}
+	reg := userRegistry.Load()
+	for _, u := range reg.AllUsers() {
+		add(reg.LookupRoot(u))
+	}
+	add(serverRoot)
+	entries, _ := os.ReadDir(filepath.Join(serverRoot, "users"))
+	for _, e := range entries {
+		if e.IsDir() {
+			add(filepath.Join(serverRoot, "users", e.Name()))
+		}
+	}
+	return roots
+}
+
 var opGroupsDelete = &ops.Op[groupIn, Group]{
-	Info: ops.Info{Name: "groups.delete", Summary: "Delete a group the caller owns.",
+	Info: ops.Info{Name: "groups.delete", Summary: "Delete a group the caller owns, and every grant to it.",
 		Kind: ops.Write, HTTP: ops.Route{Method: "DELETE", Path: "/v1/groups/{owner}/{name}"}},
 	Run: func(_ context.Context, c ops.Caller, in groupIn) (Group, error) {
 		if err := needCaller(c, "groups require authenticated access"); err != nil {
 			return Group{}, err
 		}
-		if err := permissions.DeleteGroup(serverRoot, c.User, in.group()); err != nil {
+		if err := permissions.DeleteGroup(serverRoot, c.User, in.group(), grantRoots()); err != nil {
 			return Group{}, classifyGroups(err)
 		}
 		return Group{Group: permissions.OwnGroup(c.User, in.group())}, nil

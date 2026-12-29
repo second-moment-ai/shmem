@@ -89,7 +89,7 @@ func addReplicateTools(server *mcp.Server, l llm.LLM) {
 		&mcp.Tool{
 			Name:        replicateBatchTool,
 			Annotations: annAdditive,
-			Description: "Sync endpoint for shmem clients: stores facts that a machine of this account already stores, under one transaction, keeping their ids, timestamps, dedup_keys and metadata. Not for agent use; use add_memory to remember something.",
+			Description: "Sync endpoint for shmem clients: stores facts that a machine of this account already stores, each on its own, keeping their ids, timestamps, dedup_keys and metadata. Not for agent use; use add_memory to remember something.",
 		},
 		batchAdd(l, func(*mcp.CallToolRequest, BatchAddFact) bool { return true }),
 	)

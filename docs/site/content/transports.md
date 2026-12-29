@@ -203,7 +203,7 @@ settings of the machine itself.
 | `GET /v1/shared-projects` | Projects shared with the caller through their groups (`list_shared_projects`) |
 | `GET /v1/groups` | Groups you own, belong to, and are invited to (`list_groups`) |
 | `POST /v1/groups` | Create a group you own: `{"name"}` (`create_group`) |
-| `DELETE /v1/groups/{owner}/{name}` | Delete a group you own (`delete_group`) |
+| `DELETE /v1/groups/{owner}/{name}` | Delete a group you own, and every grant to it (`delete_group`) |
 | `POST /v1/groups/{owner}/{name}/invitations` | Invite an account: `{"user"}` (`invite_to_group`) |
 | `POST /v1/groups/{owner}/{name}/accept` | Accept an invitation (`accept_invitation`) |
 | `GET /v1/groups/{owner}/{name}/members` | A group's roster, with display names (`members_of_group`) |

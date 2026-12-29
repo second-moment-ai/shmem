@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -137,9 +138,44 @@ func CreateGroup(shmemRoot, callerUser, localName string) error {
 
 // DeleteGroup deletes a group. Only the owner can delete; a bare name
 // is the caller's own group (OwnGroup).
-func DeleteGroup(shmemRoot, callerUser, fullName string) error {
+//
+// The grants to the group in the projects under accountRoots go first:
+// a grant left behind would open its project to whoever joins a later
+// group of the same name. A failure there leaves the group in place,
+// so the delete can be retried.
+func DeleteGroup(shmemRoot, callerUser, fullName string, accountRoots []string) error {
 	given := fullName
 	fullName = OwnGroup(callerUser, fullName)
+	gf, err := loadGroups(groupsPath(shmemRoot))
+	if err != nil {
+		return err
+	}
+	g, exists := gf.Groups[fullName]
+	if !exists {
+		return groupNotFound(given, fullName)
+	}
+	if g.Owner != callerUser {
+		return ErrNotGroupOwner
+	}
+	for _, root := range accountRoots {
+		entries, _ := os.ReadDir(filepath.Join(root, "projects"))
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			projectPath := filepath.Join(root, "projects", e.Name())
+			// A project whose permissions can't be read is skipped:
+			// one account's damaged record mustn't stop every owner
+			// on the server from deleting a group.
+			pp, err := LoadProjectPermissions(projectPath)
+			if err != nil || pp == nil || !grantsGroup(pp, fullName) {
+				continue
+			}
+			if _, err := DropGrants(projectPath, []string{fullName}); err != nil {
+				return fmt.Errorf("remove the grant to %q from project %q: %w", fullName, e.Name(), err)
+			}
+		}
+	}
 	return withGroupsLock(shmemRoot, func(path string) error {
 		gf, err := loadGroups(path)
 		if err != nil {
@@ -155,6 +191,16 @@ func DeleteGroup(shmemRoot, callerUser, fullName string) error {
 		delete(gf.Groups, fullName)
 		return saveGroups(path, gf)
 	})
+}
+
+// grantsGroup reports whether pp holds a grant to group.
+func grantsGroup(pp *ProjectPermissions, group string) bool {
+	for _, g := range pp.Grants {
+		if g.Group == group {
+			return true
+		}
+	}
+	return false
 }
 
 // InviteToGroup adds a user to the pending list. Only the owner can
