@@ -1,6 +1,7 @@
 package projects
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,6 +57,44 @@ func TestGetShmemRootDefault(t *testing.T) {
 	want := filepath.Join(home, ".shmem")
 	if root != want {
 		t.Errorf("GetShmemRoot() = %q, want %q", root, want)
+	}
+}
+
+// The note in a new project's db.json says where its facts are stored:
+// in the root the project was created in, not always ~/.shmem.
+func TestCreateProjectNoteNamesActiveRoot(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	sep := string(filepath.Separator)
+	note := func(t *testing.T) string {
+		t.Helper()
+		path, err := CreateProject("noted", "")
+		if err != nil {
+			t.Fatalf("CreateProject: %v", err)
+		}
+		data, err := os.ReadFile(filepath.Join(path, "db.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var marker struct {
+			Note string `json:"note"`
+		}
+		if err := json.Unmarshal(data, &marker); err != nil {
+			t.Fatalf("db.json: %v\n%s", err, data)
+		}
+		return marker.Note
+	}
+
+	t.Setenv("SHMEM_ROOT", "")
+	if got, want := note(t), "Fact storage lives at "+filepath.Join("~", ".shmem", "db")+sep+"."; !strings.Contains(got, want) {
+		t.Errorf("default root: note = %q, want it to say %q", got, want)
+	}
+
+	root := filepath.Join(t.TempDir(), "sandbox")
+	t.Setenv("SHMEM_ROOT", root)
+	if got, want := note(t), "Fact storage lives at "+filepath.Join(root, "db")+sep+"."; !strings.Contains(got, want) {
+		t.Errorf("another root: note = %q, want it to say %q", got, want)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/ignoresync"
 	"github.com/second-moment-ai/shmem/internal/projects"
@@ -27,8 +28,8 @@ func newIgnoreCmd() *cobra.Command {
 		Use:   "ignore",
 		Short: "Show and manage .shmemignore filter rules",
 		Long: `shmem filters what it saves and what you share through .shmemignore
-rules: your own, in ~/.shmem/.shmemignore and per project in
-~/.shmem/projects/<tag>/.shmemignore, then shmem's built-in credential
+rules: your own, in ` + config.RootLabel(".shmemignore") + ` and per project in
+` + config.RootLabel("projects", "<tag>", ".shmemignore") + `, then shmem's built-in credential
 filters, which always apply.
 
 Signed in, your rule files belong to your account: they sync on every
@@ -136,8 +137,8 @@ func newIgnoreInstallCmd() *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "install",
-		Short: "Write a fresh ~/.shmem/.shmemignore",
-		Long: `Writes ~/.shmem/.shmemignore with no rules of your own, ready to edit.
+		Short: "Write a fresh " + config.RootLabel(".shmemignore"),
+		Long: `Writes ` + config.RootLabel(".shmemignore") + ` with no rules of your own, ready to edit.
 The built-in credential rules apply either way.
 
 Refuses to overwrite a file with rules of your own unless you pass

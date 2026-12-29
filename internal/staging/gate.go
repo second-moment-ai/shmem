@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/second-moment-ai/shmem/internal/config"
 )
 
 // Sharing gates. Sharing is OFF BY DEFAULT (opt-in): every sharing
@@ -66,8 +68,16 @@ func mark(is error, format string, args ...any) error {
 var ErrNoServer = errors.New("sharing needs a shmem server, which is how what you share reaches anyone else; sign in to one with: shmem login")
 
 // ErrSharingDisabled is returned by sharing surfaces when sharing has
-// not been enabled (or was explicitly switched off).
-var ErrSharingDisabled = errors.New("sharing is off on this machine (set SHMEM_SHARING=on in ~/.shmem/.env to enable it)")
+// not been enabled (or was explicitly switched off). Its message names
+// the env file of the active root, read when the message is asked for:
+// a package-level value is built before the root is settled.
+var ErrSharingDisabled error = sharingDisabledError{}
+
+type sharingDisabledError struct{}
+
+func (sharingDisabledError) Error() string {
+	return "sharing is off on this machine (set SHMEM_SHARING=on in " + config.EnvFileLabel() + " to enable it)"
+}
 
 // SharingDisabled reports whether sharing is off. Off is the default;
 // only an explicit SHMEM_SHARING=on (or 1/true) enables it.

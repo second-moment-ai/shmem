@@ -470,4 +470,9 @@ func TestInstall_ForMusePinsCustomRoot(t *testing.T) {
 	if !strings.Contains(out, want+" shmem import --from muse") {
 		t.Errorf("setup block's import isn't pinned to %s:\n%s", want, out)
 	}
+	// The capture command reads the pending file where the setup block
+	// has the agent write it: that root's state directory.
+	if pending := tildePath(filepath.Join(root, "muse", "pending.json")); !strings.Contains(string(doc), "--project <project> "+pending) {
+		t.Errorf("CONNECTOR.md: capture command should read %s:\n%s", pending, doc)
+	}
 }

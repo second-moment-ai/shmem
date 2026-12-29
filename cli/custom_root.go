@@ -31,6 +31,12 @@ func customRoot() string {
 	return root
 }
 
+// rootDirLabel is config.RootLabel for a directory: the label ends in a
+// separator, as help text writes a directory.
+func rootDirLabel(elem ...string) string {
+	return config.RootLabel(elem...) + string(filepath.Separator)
+}
+
 // hookFlags returns the flags install appends to every shmem hook command.
 func hookFlags(callerAgent string) string {
 	var s string

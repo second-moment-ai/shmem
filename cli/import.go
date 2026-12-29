@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/second-moment-ai/shmem/internal/config"
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/ignore"
 	"github.com/second-moment-ai/shmem/internal/injected"
@@ -118,7 +119,7 @@ Examples:
   shmem import --from chatgpt ~/Downloads/chat-data-2026-06.zip --project mywork
 
   # Muse chat items written by the Muse capture job
-  shmem import --from muse --project muse-main ~/.shmem/muse/pending.json
+  shmem import --from muse --project muse-main ` + config.RootLabel("muse", "pending.json") + `
 
   # Files / dirs into the current project
   shmem import --from files ~/notes ~/docs
@@ -347,7 +348,7 @@ Examples:
 	cmd.Flags().IntVar(&agwLimit, "limit", 0, "Stop after this many request-log rows, 0 for all (--from agentgateway)")
 	cmd.Flags().BoolVar(&agwIncludeSystem, "include-system", false, "Import system-role messages too: agentgateway system prompts, which repeat on every call, or Muse developer items (job deliveries, handoffs, runtime notices). Off by default (--from agentgateway, muse)")
 	cmd.Flags().StringVar(&museChat, "muse-chat", "", "Chat id for Muse items that carry no chat_id (--from muse)")
-	cmd.Flags().StringVar(&museWatermarkPath, "muse-watermark", "", "Watermark file the import advances per chat; empty for none (--from muse; default ~/.shmem/muse/watermark.json)")
+	cmd.Flags().StringVar(&museWatermarkPath, "muse-watermark", "", "Watermark file the import advances per chat; empty for none (--from muse; default "+config.RootLabel("muse", "watermark.json")+")")
 
 	cmd.Flags().StringArrayVar(&ghRepos, "repo", nil, "Restrict import to repo(s) in OWNER/REPO form; can be repeated (--from github)")
 	cmd.Flags().StringVar(&ghOrg, "org", "", "Restrict import to all repos in this organization (--from github)")
