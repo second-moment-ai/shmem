@@ -42,6 +42,24 @@ func MirrorGrant(projectName, group, perm, owner string) {
 	_ = permissions.SaveProjectPermissions(projectPath, pp)
 }
 
+// RemoveGroupGrantMirrors drops the mirrored grants to a group from
+// every local project, after the server deleted the group and its
+// grants. Each name is matched as written: a bare name may be mirrored
+// resolved or as given. Best-effort, like the mirror itself.
+func RemoveGroupGrantMirrors(groups ...string) {
+	infos, err := ListProjects()
+	if err != nil {
+		return
+	}
+	for _, info := range infos {
+		for _, g := range groups {
+			if g != "" {
+				RemoveGrantMirror(info.Name, g)
+			}
+		}
+	}
+}
+
 // RemoveGrantMirror drops a server grant from the local mirror (group
 // "" = all grants). Best-effort, like MirrorGrant.
 func RemoveGrantMirror(projectName, group string) {

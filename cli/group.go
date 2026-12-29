@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/second-moment-ai/shmem/internal/permissions"
+	"github.com/second-moment-ai/shmem/internal/projects"
 )
 
 // Routing across these commands: when a default remote is configured
@@ -93,6 +94,9 @@ func newGroupDeleteCmd() *cobra.Command {
 					return err
 				}
 				printIfNonEmpty(out)
+				// The server dropped the group's grants with it; the
+				// local mirror follows, as on project unshare.
+				projects.RemoveGroupGrantMirrors(args[0], permissions.OwnGroup(cachedAccountIdentity(), args[0]))
 				return nil
 			}
 			user := getCallerUser()

@@ -158,13 +158,21 @@ func DeleteGroup(shmemRoot, callerUser, fullName string, accountRoots []string) 
 		return ErrNotGroupOwner
 	}
 	for _, root := range accountRoots {
-		grants, err := GrantsTo(root, []string{fullName})
-		if err != nil {
-			return fmt.Errorf("read grants to %q: %w", fullName, err)
-		}
-		for project := range grants {
-			if _, err := DropGrants(filepath.Join(root, "projects", project), []string{fullName}); err != nil {
-				return fmt.Errorf("remove the grant to %q from project %q: %w", fullName, project, err)
+		entries, _ := os.ReadDir(filepath.Join(root, "projects"))
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			projectPath := filepath.Join(root, "projects", e.Name())
+			// A project whose permissions can't be read is skipped:
+			// one account's damaged record mustn't stop every owner
+			// on the server from deleting a group.
+			pp, err := LoadProjectPermissions(projectPath)
+			if err != nil || pp == nil || !grantsGroup(pp, fullName) {
+				continue
+			}
+			if _, err := DropGrants(projectPath, []string{fullName}); err != nil {
+				return fmt.Errorf("remove the grant to %q from project %q: %w", fullName, e.Name(), err)
 			}
 		}
 	}
@@ -183,6 +191,16 @@ func DeleteGroup(shmemRoot, callerUser, fullName string, accountRoots []string) 
 		delete(gf.Groups, fullName)
 		return saveGroups(path, gf)
 	})
+}
+
+// grantsGroup reports whether pp holds a grant to group.
+func grantsGroup(pp *ProjectPermissions, group string) bool {
+	for _, g := range pp.Grants {
+		if g.Group == group {
+			return true
+		}
+	}
+	return false
 }
 
 // InviteToGroup adds a user to the pending list. Only the owner can

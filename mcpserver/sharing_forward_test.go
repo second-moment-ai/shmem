@@ -142,6 +142,29 @@ func TestLocalGroupToolsRelayToTheRemote(t *testing.T) {
 	if g := localGrants(t, "plans"); len(g) != 0 {
 		t.Errorf("local grants after a relayed unshare = %+v; want none", g)
 	}
+
+	// A relayed group delete takes the group's mirrored grants with it,
+	// as the server takes the grants themselves.
+	for _, c := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"create_group", map[string]any{"name": "mine"}},
+		{"share_project", map[string]any{"project": "plans", "group": "alice/mine", "permission": "r"}},
+	} {
+		if out, isErr := localCall(t, cs, c.tool, c.args); isErr {
+			t.Fatalf("%s: %s", c.tool, out)
+		}
+	}
+	if g := localGrants(t, "plans"); len(g) != 1 {
+		t.Fatalf("local grants after sharing with alice/mine = %+v; want the one", g)
+	}
+	if out, isErr := localCall(t, cs, "delete_group", map[string]any{"group": "alice/mine"}); isErr {
+		t.Fatalf("delete_group: %s", out)
+	}
+	if g := localGrants(t, "plans"); len(g) != 0 {
+		t.Errorf("local grants after a relayed group delete = %+v; want none", g)
+	}
 }
 
 // An agent on a local store creates a project, writes to it, and shares

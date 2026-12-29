@@ -12,6 +12,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/ignoresync"
 	"github.com/second-moment-ai/shmem/internal/login"
+	"github.com/second-moment-ai/shmem/internal/permissions"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	scopemode "github.com/second-moment-ai/shmem/internal/scope"
@@ -194,6 +195,10 @@ func mirrorLocally(tool string, args map[string]any) {
 		projects.MirrorGrant(project, str("group"), str("permission"), os.Getenv("SHMEM_CALLER_USER"))
 	case "unshare_project":
 		projects.RemoveGrantMirror(project, str("group"))
+	case "delete_group":
+		// the server dropped the group's grants with it
+		group := str("group")
+		projects.RemoveGroupGrantMirrors(group, permissions.OwnGroup(os.Getenv("SHMEM_CALLER_USER"), group))
 	}
 }
 
