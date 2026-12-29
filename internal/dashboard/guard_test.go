@@ -22,7 +22,7 @@ func local(srv *Server, req *http.Request) *http.Request {
 func guardServer(t *testing.T) *Server {
 	t.Helper()
 	t.Setenv("SHMEM_ROOT", t.TempDir())
-	return NewServer(llm.NewMockLLM(), llm.NewMockLLM(), "")
+	return newTestServer(t, llm.NewMockLLM(), llm.NewMockLLM())
 }
 
 // A DNS-rebinding page's requests carry the attacker's hostname; the

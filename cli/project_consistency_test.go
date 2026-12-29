@@ -18,6 +18,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/projects"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
+	"github.com/second-moment-ai/shmem/internal/testcleanup"
 	"github.com/second-moment-ai/shmem/internal/types"
 	"github.com/second-moment-ai/shmem/mcpserver"
 	"github.com/second-moment-ai/shmem/serverauth/keysfile"
@@ -95,6 +96,7 @@ func TestProjectCountsAgreeEverywhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	mcpserver.SetServerRoot(t.TempDir())
+	testcleanup.BeforeTempDirs(t, mcpserver.ResetCacheForTests)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	srv := httptest.NewServer(mcpserver.NewHTTPHandler(ctx, mcpserver.NewServer(llm.NewMockLLM(), "test", true), "streamable-http", "", keysPath, "test"))
@@ -152,6 +154,11 @@ func TestProjectCountsAgreeEverywhere(t *testing.T) {
 
 	// The dashboard's project list.
 	dash := dashboard.NewServer(llm.NewMockLLM(), llm.NewMockLLM(), "")
+	testcleanup.BeforeTempDirs(t, func() {
+		if c := dash.DBCache(); c != nil {
+			_ = c.Close()
+		}
+	})
 	dash.SetToken("consistency-test-token-0123456789abcdef")
 	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/projects", nil)
 	req.Header.Set("Authorization", "Bearer consistency-test-token-0123456789abcdef")
