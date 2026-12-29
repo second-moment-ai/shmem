@@ -8,7 +8,7 @@ yourself.
 
 **Otherwise nothing is saved unless you record it.** Record every turn with `session_digest`, before you reply: `user` (what
 they said, close to their words, with names, numbers and reasons), `steps` (one line per tool call or step: what
-ran and what came back), `reply` (what you answered, decided or produced, with its specifics). Stay close to the
+ran and what came back, without passwords or keys or anything that isn't part of the user's task), `reply` (what you answered, decided or produced, with its specifics). Stay close to the
 raw facts and don't wait for the end of the session. Don't ask first or narrate it; it is what shmem was installed
 for.
 

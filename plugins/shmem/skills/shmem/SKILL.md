@@ -15,7 +15,8 @@ Record every turn with `session_digest`, in the same turn, before you reply. Don
 goodbye: people close the window mid-task, and whatever wasn't recorded is gone. Each entry has three parts:
 
 - `user`: what the user said or asked, close to their words, with every name, number and reason they gave;
-- `steps`: what you did, one line per tool call or step, saying what ran and what came back;
+- `steps`: what you did, one line per tool call or step, written once its result is in: what ran and what came
+  back. Leave out passwords and keys, and anything that turned up along the way but isn't part of the user's task;
 - `reply`: what you answered, decided or produced, with its specifics. If a decision changed, say what it replaced.
 
 Stay close to the raw facts. "Set the budget at EUR 60k all-in, dates April 14-24" is useful in a later chat;

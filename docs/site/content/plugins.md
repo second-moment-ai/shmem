@@ -27,10 +27,11 @@ An assistant with no plugin support can still [add the server by its URL](../hos
 
 A hosted assistant has no capture hooks, so the assistant keeps the record itself with the `session_digest` tool: one entry each turn, holding what you said, what it did (a line per tool call or step), and what it answered. Entries go to your own account and are private unless you share them.
 
-Capture here depends on the model doing it, so it is good but not guaranteed. Two things help:
+Capture here depends on the model doing it, so it is good but not guaranteed. Three things help:
 
 - **Let it record without asking each time.** An app that confirms tool calls asks you to approve the first `session_digest`. Choose the option that allows it for the conversation, or always.
 - **Keep the skill enabled.** Assistants follow a skill you installed more readily than instructions that arrive from a server.
+- **In ChatGPT, bring shmem into the chat.** ChatGPT opens a plugin only in chats where it is mentioned. Type `@shmem` in your first message, or add a line to your custom instructions (**Settings → Personalization**) so every chat uses it: "In every chat, use the shmem plugin: read its shmem skill first, then record each turn with session_digest before you reply." The setup skill offers you this line after you install.
 
 Ask it not to record something and it won't.
 
