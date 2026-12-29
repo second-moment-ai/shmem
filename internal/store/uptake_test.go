@@ -36,6 +36,13 @@ func uptakeStore(t *testing.T) (*FactStore, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+	// A write indexes its facts for ranking only within
+	// RankIndexWriteBudget of wall-clock time, and no backfill runs here
+	// to index the rest. Lift the bound, so the word statistics count
+	// every fact however slow the machine.
+	budget := RankIndexWriteBudget
+	t.Cleanup(func() { RankIndexWriteBudget = budget })
+	RankIndexWriteBudget = 0
 	var filler []types.Fact
 	for i := 0; i < 1500; i++ {
 		filler = append(filler, types.Fact{ID: types.FactID(fmt.Sprintf("filler-%d", i)),
@@ -336,6 +343,17 @@ func TestUptake_CatchUpOnOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
+
+	// One open settles both due asks only while its budget lasts: the
+	// budget is wall-clock time from the open's first paced step, and the
+	// yield before the second verdict has to fit in it. What the pass
+	// leaves when the budget runs out is TestUptake_CatchUpSharesOpenPace's
+	// subject, so this open gets a budget no stall spends, and its yield
+	// does not sleep.
+	budget := openBudget
+	t.Cleanup(func() { openBudget = budget })
+	openBudget = time.Hour
+	countPaceSleeps(t)
 
 	setUptakeNow(t, 30*time.Minute)
 	s2, err := Open(dir)
