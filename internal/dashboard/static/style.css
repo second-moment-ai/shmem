@@ -561,9 +561,12 @@ main {
   padding: 12px 14px;
 }
 /* The linked fact among its session's: the neighbours sit back, folded;
-   the linked one keeps the raised card and an accent edge. */
+   the linked one is tinted and outlined, and tagged as such. */
 #fact-page { overflow-anchor: none; }
-#fact-page.in-session .fact-detail { margin: 12px 0; border-left: 3px solid var(--accent); }
+#fact-page.in-session .fact-detail { margin: 16px 0; border-color: var(--accent); border-top-width: 3px; box-shadow: 0 0 0 1px var(--accent);
+  background: color-mix(in oklab, var(--accent) 12%, var(--bg-raised)); }
+#fact-page.in-session .fact-detail-head::before { content: "Linked fact"; flex-shrink: 0; padding: 2px 8px; font: 600 12px var(--mono); color: var(--ink); background: var(--accent); }
+#fact-page .fact-detail .fact-content { font-size: 16px; }
 .session-fact { border-bottom: 1px solid var(--line); padding: 10px 12px; font-size: 14px; overflow-anchor: none; }
 .session-fact summary { display: block; cursor: pointer; }
 .session-fact summary::-webkit-details-marker { display: none; }
