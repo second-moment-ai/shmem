@@ -47,8 +47,8 @@ func newInstallCmd() *cobra.Command {
     recalling memory; for Muse, which has no hooks, it writes shmem's
     connector and prints a setup block for the Muse agent to create its
     capture job
-  - imports those agents' past sessions (Claude Code, Codex, Cursor,
-    Cline, OpenCode), printing progress as it goes
+  - imports those agents' past sessions (Claude Code, Codex, GitHub
+    Copilot CLI, Cursor, Cline, OpenCode), printing progress as it goes
   - finds an LLM for answering questions, in this order: an existing
     SHMEM_QA_PROVIDER setting; an API key in the environment
     (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY,

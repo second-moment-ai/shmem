@@ -49,6 +49,9 @@ func probeImportSources() []importProbe {
 	if p := probeCodex(home); p != nil {
 		out = append(out, *p)
 	}
+	if p := probeCopilot(); p != nil {
+		out = append(out, *p)
+	}
 	if p := probeCline(home); p != nil {
 		out = append(out, *p)
 	}
@@ -120,6 +123,19 @@ func probeCodex(home string) *importProbe {
 		label:   "Codex CLI rollouts",
 		summary: fmtCount(len(matches), "rollout"),
 		hint:    "shmem import --from codex-cli",
+	}
+}
+
+// probeCopilot counts Copilot CLI's saved sessions.
+func probeCopilot() *importProbe {
+	n := len(copilotSessionFiles())
+	if n == 0 {
+		return nil
+	}
+	return &importProbe{
+		label:   "Copilot CLI sessions",
+		summary: fmtCount(n, "session"),
+		hint:    "shmem import --from copilot-cli",
 	}
 }
 
@@ -313,6 +329,9 @@ var importersByHint = map[string]importerFn{
 	"shmem import --from codex-cli": func() error {
 		return runImportCodex(autoImport.since, autoImport.dryRun, autoImport.project)
 	},
+	"shmem import --from copilot-cli": func() error {
+		return runImportCopilot(autoImport.since, autoImport.dryRun, autoImport.project)
+	},
 	"shmem import --from cline": func() error {
 		return runImportCline(autoImport.since, autoImport.dryRun, autoImport.project)
 	},
@@ -339,6 +358,7 @@ var autoImport struct {
 //   - claude-code: one shmem project per Claude project
 //   - cursor: one shmem project per workspace
 //   - codex-cli: one shmem project per cwd
+//   - copilot-cli: one shmem project per cwd
 //   - cline: one shmem project per detected workspace
 //
 // Errors from one source are surfaced but do not abort the others —

@@ -39,7 +39,7 @@ Each step is idempotent; re-running picks up a newly installed agent or a newly 
 
 1. **Creates the memory store** at `~/.shmem` (or `$SHMEM_ROOT`), records the user's author stamp, and writes default credential filters.
 2. **Wires every agent it detects** — see [Per-agent wiring](#per-agent-wiring). New agent sessions capture automatically; running sessions pick it up when restarted.
-3. **Imports past agent sessions** from Claude Code, Codex, Cursor, Cline, and OpenCode, with a progress line per source. Imports are local parse-and-insert: no network, no LLM calls. A ChatGPT export or GitHub history it finds is only pointed at (`shmem import --from chatgpt` / `--from github`), since importing those is the user's choice.
+3. **Imports past agent sessions** from Claude Code, Codex, GitHub Copilot CLI, Cursor, Cline, and OpenCode, with a progress line per source. Imports are local parse-and-insert: no network, no LLM calls. A ChatGPT export or GitHub history it finds is only pointed at (`shmem import --from chatgpt` / `--from github`), since importing those is the user's choice.
 4. **Finds an LLM for answering questions**, in this order:
    1. an existing `SHMEM_QA_PROVIDER` setting
    2. an API key in the environment: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`
@@ -89,7 +89,7 @@ Writes `~/.copilot/hooks/shmem.json` (or under `$COPILOT_HOME`), a hooks file of
 
 Copilot CLI starts MCP servers without the shell's `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`. If shmem answers with one of them, put the key in `~/.shmem/.env`; install says so when it applies.
 
-Copilot CLI's past sessions aren't imported. AWS Copilot CLI, which also installs a `copilot` command, isn't taken for it.
+AWS Copilot CLI, which also installs a `copilot` command, isn't taken for it.
 
 An organization can limit which MCP servers and hooks Copilot CLI runs. If Copilot CLI refuses the `shmem` server, tell the user that their Copilot administrator has to allow it.
 
