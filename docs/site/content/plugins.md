@@ -17,7 +17,7 @@ On a computer with shmem installed you don't need a plugin. `shmem install` alre
 | Claude Code without shmem installed | `claude plugin marketplace add second-moment-ai/shmem`, then `claude plugin install shmem@shmem` |
 | ChatGPT | Download the `plugins/shmem` folder as a zip and upload it under **Plugins**, or have a workspace admin add it for everyone |
 | Codex without shmem installed | `codex plugin marketplace add second-moment-ai/shmem` |
-| Antigravity, Gemini CLI | Copy the `plugins/shmem` folder and install it from disk: `agy plugin install <folder>` or `gemini extensions install <folder>` |
+| Antigravity | Copy the `plugins/shmem` folder and install it from disk: `agy plugin install <folder>` |
 
 The first time the assistant uses shmem it asks you to connect: sign in with the email of your shmem account. Hosted shmem is invite-only for now; if you can't sign in, [request access](../signup/). A self-hosted server needs its own URL in the plugin's connection files.
 

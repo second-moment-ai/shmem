@@ -42,7 +42,7 @@ Do the one section below that matches the app you are running in, and skip the o
 - ChatGPT may ask them to approve an entry, most often when the turn has a name, an address or a figure in it.
   Tell them to choose **Allow for this conversation**. ChatGPT offers nothing longer.
 
-### A coding tool (Claude Code, Codex, Antigravity, Gemini CLI, Cursor, VS Code)
+### A coding tool (Claude Code, Codex, Antigravity, Cursor, VS Code)
 
 First find out whether shmem is installed on this computer. It is if a second shmem server is connected besides
 this plugin's (in Claude Code its tools are named `mcp__shmem__…`), or if `shmem --version` runs in the terminal.
@@ -52,7 +52,7 @@ this plugin's (in Claude Code its tools are named `mcp__shmem__…`), or if `shm
   again sets this tool up if it was added after shmem was.
 - **shmem is not installed** (this includes a coding session that runs in the cloud). Nothing is saved here
   unless you record it, so record each turn as the `shmem` skill says. When the tool asks the user to approve the
-  first entry, tell them to allow it always. In Claude Code, Codex, Antigravity and Gemini CLI, mention once that
+  first entry, tell them to allow it always. In Claude Code, Codex and Antigravity, mention once that
   installing shmem on the computer (https://shmem.secondmoment.ai/install) captures every turn by itself, with
   nothing left to the model. Cursor and VS Code have no such capture, so there this plugin is how their work is
   remembered.
