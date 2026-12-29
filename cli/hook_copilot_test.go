@@ -50,6 +50,7 @@ func TestReadCopilotReply(t *testing.T) {
 		{"a later turn, without the sub-agent's words", copilotTurnOne + copilotTurnTwo, copilotStopTwo, copilotReplyTwo},
 		{"events after the Stop are not its reply", copilotTurnOne + copilotTurnTwo, copilotStopOne, copilotReplyOne},
 		{"a line that isn't JSON", "not json\n" + copilotTurnOne, copilotStopOne, copilotReplyOne},
+		{"a sub-agent marked only by the call that started it", strings.ReplaceAll(copilotTurnTwo, `"agentId":"sub","data":{`, `"data":{"parentToolCallId":"c1",`), copilotStopTwo, copilotReplyTwo},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "events.jsonl")
@@ -204,6 +205,7 @@ func TestHookCopilot_SubagentTurnsAreNotTheUsers(t *testing.T) {
 func TestHookCopilot_ToolCalls(t *testing.T) {
 	for _, c := range []struct{ name, tool, input, output, want string }{
 		{"a file is named by path", "Edit", `{"path":"/w/a.txt","old_str":"x","new_str":"y"}`, "File /w/a.txt updated with changes.", "[Edit] /w/a.txt\nFile /w/a.txt updated with changes."},
+		{"a patch names its files", "Edit", `"*** Begin Patch\n*** Update File: a.txt\n+x\n*** Add File: docs/b.txt\n+y\n*** End Patch\n"`, "Updated 1 file(s), added 1", "[Edit] a.txt, docs/b.txt\nUpdated 1 file(s), added 1"},
 		{"a new file", "Write", `{"path":"/w/b.txt","file_text":"hi"}`, "Created file /w/b.txt", "[Write] /w/b.txt\nCreated file /w/b.txt"},
 		{"no output", "Bash", `{"command":"mkdir -p /w/results"}`, "\n<shellId: 3 completed with exit code 0>", "[Bash] mkdir -p /w/results\n[no output]"},
 		{"a failure keeps its exit code", "Bash", `{"command":"ls /none"}`, "ls: /none: No such file\n<shellId: 1 completed with exit code 1>", "[Bash] ls /none\nls: /none: No such file\n<shellId: 1 completed with exit code 1>"},

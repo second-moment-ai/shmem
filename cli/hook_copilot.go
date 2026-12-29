@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -104,15 +105,7 @@ func (p hookCopilotInput) toolUse() hookToolUseInput {
 		SessionID: p.SessionID,
 		Cwd:       p.Cwd,
 	}
-	switch p.ToolName {
-	case "Read", "Edit", "Write":
-		// Copilot CLI calls the file "path".
-		var in map[string]any
-		if json.Unmarshal(p.ToolInput, &in) == nil && in["file_path"] == nil && in["path"] != nil {
-			in["file_path"] = in["path"]
-			out.ToolInput, _ = json.Marshal(in)
-		}
-	}
+	out.ToolInput = copilotToolInput(p.ToolName, p.ToolInput)
 	text := p.ToolResult.Text
 	if p.ToolName == "Bash" {
 		text = strings.TrimSpace(copilotShellOK.ReplaceAllString(text, ""))
@@ -123,6 +116,35 @@ func (p hookCopilotInput) toolUse() hookToolUseInput {
 	out.ToolResponse, _ = json.Marshal(text)
 	return out
 }
+
+// copilotToolInput gives a file tool's input the field Claude Code names the
+// file by. Copilot CLI calls it "path", except in apply_patch, which GPT
+// models edit with: its input is the patch itself, as a string.
+func copilotToolInput(tool string, input json.RawMessage) json.RawMessage {
+	switch tool {
+	case "Read", "Edit", "Write":
+	default:
+		return input
+	}
+	var patch string
+	if json.Unmarshal(input, &patch) == nil {
+		var files []string
+		for _, m := range copilotPatchFile.FindAllStringSubmatch(patch, -1) {
+			files = append(files, strings.TrimSpace(m[1]))
+		}
+		out, _ := json.Marshal(map[string]string{"file_path": strings.Join(files, ", ")})
+		return out
+	}
+	var in map[string]any
+	if json.Unmarshal(input, &in) != nil || in["file_path"] != nil || in["path"] == nil {
+		return input
+	}
+	in["file_path"] = in["path"]
+	out, _ := json.Marshal(in)
+	return out
+}
+
+var copilotPatchFile = regexp.MustCompile(`(?m)^\*\*\* (?:Add|Update|Delete) File: (.+)$`)
 
 // copilotToolName gives shmem's own tools the name Claude Code would, which is
 // how a memory read is recognized. Copilot CLI names an MCP tool
@@ -170,9 +192,69 @@ func captureCopilotReply(cmd *cobra.Command, run *hookRun, input []byte, p hookC
 // normally arrives within a fraction of a second.
 const copilotTranscriptWait = 5 * time.Second
 
+// copilotEvent is one line of a Copilot CLI session's events.jsonl. The
+// package's schemas/session-events.schema.json describes the events.
+type copilotEvent struct {
+	Type       string `json:"type"`
+	Timestamp  string `json:"timestamp"`
+	AgentID    string `json:"agentId"`    // set on a sub-agent's event
+	Checkpoint bool   `json:"checkpoint"` // a replayed copy, not history
+
+	Data struct {
+		// ParentToolCallID marks a sub-agent's event where AgentID doesn't:
+		// Copilot CLI 1.0.24 wrote only this one.
+		ParentToolCallID string `json:"parentToolCallId"`
+
+		// user.message and assistant.message
+		Content string `json:"content"`
+
+		// user.message. Source is empty for what the person typed.
+		Delivery       string `json:"delivery"`
+		Source         string `json:"source"`
+		AgentAuthored  bool   `json:"agentAuthored"`
+		IsContinuation bool   `json:"isAutopilotContinuation"`
+
+		// hook.start
+		HookType string `json:"hookType"`
+		Input    struct {
+			Timestamp int64 `json:"timestamp"`
+		} `json:"input"`
+
+		// tool.execution_start and tool.execution_complete
+		ToolCallID string          `json:"toolCallId"`
+		ToolName   string          `json:"toolName"`
+		Arguments  json.RawMessage `json:"arguments"`
+		Result     struct {
+			Content string `json:"content"`
+		} `json:"result"`
+	} `json:"data"`
+}
+
+// The events that make up a turn, and those the importer also reads. Tool
+// events hold whole outputs and are most of a session's file, so the Stop
+// hook, which reads it on every turn, passes over them without decoding.
+var (
+	copilotTurnEvents   = [][]byte{[]byte(`"user.message"`), []byte(`"assistant.message"`), []byte(`"hook.start"`)}
+	copilotImportEvents = append(slices.Clone(copilotTurnEvents), []byte(`"tool.execution_start"`), []byte(`"tool.execution_complete"`))
+)
+
+// decodeCopilotEvent reads a line of events.jsonl. ok is false for an event
+// not among types, a replayed copy, and a line it can't read.
+func decodeCopilotEvent(line []byte, types [][]byte) (ev copilotEvent, ok bool) {
+	if !slices.ContainsFunc(types, func(t []byte) bool { return bytes.Contains(line, t) }) {
+		return ev, false
+	}
+	if json.Unmarshal(line, &ev) != nil || ev.Checkpoint {
+		return ev, false
+	}
+	return ev, true
+}
+
+// subagent reports whether a sub-agent, not the main agent, produced ev.
+func (ev copilotEvent) subagent() bool { return ev.AgentID != "" || ev.Data.ParentToolCallID != "" }
+
 // copilotTurn collects the main agent's prose for the latest turn of a
-// Copilot CLI session, fed its events.jsonl line by line. The package's
-// schemas/session-events.schema.json describes the events.
+// Copilot CLI session, fed its events.jsonl line by line.
 type copilotTurn struct {
 	stopMillis int64 // when the Stop being handled fired
 	prose      []string
@@ -180,44 +262,28 @@ type copilotTurn struct {
 }
 
 func (t *copilotTurn) feed(line []byte) {
-	if t.done || !bytes.Contains(line, []byte(`.message"`)) && !bytes.Contains(line, []byte(`"hook.start"`)) {
+	if t.done {
 		return
 	}
-	var ev struct {
-		Type       string          `json:"type"`
-		AgentID    string          `json:"agentId"`    // a sub-agent's event
-		Checkpoint bool            `json:"checkpoint"` // a replayed copy, not history
-		Data       json.RawMessage `json:"data"`
-	}
-	if json.Unmarshal(line, &ev) != nil || ev.AgentID != "" || ev.Checkpoint {
-		return
-	}
-	var data struct {
-		Content  string `json:"content"`
-		Delivery string `json:"delivery"`
-		HookType string `json:"hookType"`
-		Input    struct {
-			Timestamp int64 `json:"timestamp"`
-		} `json:"input"`
-	}
-	if json.Unmarshal(ev.Data, &data) != nil {
+	ev, ok := decodeCopilotEvent(line, copilotTurnEvents)
+	if !ok || ev.subagent() {
 		return
 	}
 	switch ev.Type {
 	case "user.message":
 		// One sent while the agent was working joins the turn under way.
-		if data.Delivery != "steering" && data.Delivery != "queued" {
+		if ev.Data.Delivery != "steering" && ev.Data.Delivery != "queued" {
 			t.prose = nil
 		}
 	case "assistant.message":
-		if s := strings.TrimSpace(data.Content); s != "" {
+		if s := strings.TrimSpace(ev.Data.Content); s != "" {
 			t.prose = append(t.prose, s)
 		}
 	case "hook.start":
-		if data.HookType != "agentStop" {
+		if ev.Data.HookType != "agentStop" {
 			return
 		}
-		if data.Input.Timestamp == t.stopMillis {
+		if ev.Data.Input.Timestamp == t.stopMillis {
 			t.done = true
 		} else {
 			t.prose = nil // an earlier turn's Stop

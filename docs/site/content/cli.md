@@ -4,7 +4,7 @@ All commands below are invoked as `shmem <subcommand>` unless noted. Run any com
 
 ## shmem install
 
-Set up shmem on this machine in one non-interactive step: create the memory store, wire every detected agent (Claude Code, Codex, GitHub Copilot CLI, Antigravity, OpenCode), import their past sessions (Claude Code, Codex, Cursor, Cline, OpenCode), and find an LLM to answer with. Never prompts; safe to re-run. The [install script](../get-started/#install) runs it for you.
+Set up shmem on this machine in one non-interactive step: create the memory store, wire every detected agent (Claude Code, Codex, GitHub Copilot CLI, Antigravity, OpenCode), import their past sessions (Claude Code, Codex, GitHub Copilot CLI, Cursor, Cline, OpenCode), and find an LLM to answer with. Never prompts; safe to re-run. The [install script](../get-started/#install) runs it for you.
 
 ```bash
 shmem install

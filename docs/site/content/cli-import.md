@@ -7,6 +7,7 @@ Import conversation history or local files into shmem from these sources:
 | `claude-code` | JSONL transcripts from `~/.claude/projects/` |
 | `cursor` | Cursor IDE chat history from `~/Library/Application Support/Cursor/User/` |
 | `codex-cli` | OpenAI Codex CLI rollouts from `~/.codex/sessions/` (or `$CODEX_HOME`) |
+| `copilot-cli` | GitHub Copilot CLI sessions from `~/.copilot/session-state/` (or `$COPILOT_HOME`) |
 | `cline` | Cline VS Code extension + Cline CLI conversation history |
 | `chatgpt` | One-shot import from a ChatGPT export `.zip` (auto-detected under `~/Downloads/`) |
 | `github` | The auth'd user's PRs, issues, and review comments via the `gh` CLI |
@@ -21,8 +22,8 @@ Common flags:
 |------|-------------|---------|------------|
 | `-p, --project` | Target shmem project (creates if missing) | Current project (via `.shmem/project` walk-up), then `default` | all |
 | `--dry-run` | Show what would be imported without writing | — | all |
-| `--dir FOLDER` | Only sessions that ran in this folder, its subfolders or its git worktrees. Without `--from`, imports from every agent that has history there | — | `claude-code`, `cursor`, `codex-cli`, `cline`, `opencode` |
-| `--since TIME` | Only import items after this time: a date such as `2026-01-01` (local midnight), an RFC3339 time, or a window such as `30d` (see [Time arguments](../cli/#time-arguments)) | — | `claude-code`, `cursor`, `codex-cli`, `cline`, `opencode`, `chatgpt`, `github`, `agentgateway` |
+| `--dir FOLDER` | Only sessions that ran in this folder, its subfolders or its git worktrees. Without `--from`, imports from every agent that has history there | — | `claude-code`, `cursor`, `codex-cli`, `copilot-cli`, `cline`, `opencode` |
+| `--since TIME` | Only import items after this time: a date such as `2026-01-01` (local midnight), an RFC3339 time, or a window such as `30d` (see [Time arguments](../cli/#time-arguments)) | — | `claude-code`, `cursor`, `codex-cli`, `copilot-cli`, `cline`, `opencode`, `chatgpt`, `github`, `agentgateway` |
 
 ## One folder's history
 
@@ -120,6 +121,19 @@ shmem import --from codex-cli --dry-run             # preview
 ```
 
 Walks `~/.codex/sessions/` (or `$CODEX_HOME/sessions/`) for rollout JSONL files. Without `--project`, each session is routed into a shmem project derived from the session's recorded `cwd`. With `--project`, all sessions land in one project.
+
+## `--from copilot-cli`
+
+```bash
+shmem import --from copilot-cli                       # all sessions, routed per-cwd into shmem projects (default)
+shmem import --from copilot-cli --project mywork      # all sessions into one shmem project
+shmem import --from copilot-cli --since 2026-04-21    # only turns after this date
+shmem import --from copilot-cli --dry-run             # preview
+```
+
+Reads the `events.jsonl` GitHub Copilot CLI keeps for each session under `~/.copilot/session-state/` (or `$COPILOT_HOME/session-state/`). Without `--project`, each session is routed into a shmem project derived from the folder it started in. It imports your prompts, the agent's replies (one memory per turn), and its tool calls, one line each. A sub-agent's report is kept with the call that started it. Sessions that shmem's hooks already saved are skipped. Tested with sessions written by Copilot CLI 1.0.24 (April 2026) and later.
+
+Copilot CLI keeps sessions until you delete them (`/session prune`, `/session delete`), so import before you prune.
 
 ## `--from chatgpt`
 

@@ -50,6 +50,7 @@ Sources:
   claude-code    Import from Claude Code transcripts (~/.claude/projects/)
   cursor         Import from Cursor IDE chat history (~/Library/Application Support/Cursor/User/)
   codex-cli      Import from OpenAI Codex CLI rollouts (~/.codex/sessions/, or $CODEX_HOME)
+  copilot-cli    Import from GitHub Copilot CLI sessions (~/.copilot/session-state/, or $COPILOT_HOME)
   cline          Import from Cline (VS Code extension; saoudrizwan.claude-dev globalStorage)
   opencode       Import from OpenCode chat history (~/.local/share/opencode/opencode.db, or $XDG_DATA_HOME)
   chatgpt        Import from a ChatGPT export zip (one-shot; ~/Downloads/chat-data*.zip auto-detected)
@@ -91,6 +92,9 @@ Examples:
 
   # Codex rollouts from the last week into a single project
   shmem import --from codex-cli --since 2026-04-21 --project mywork
+
+  # All GitHub Copilot CLI sessions, routed per-cwd into shmem projects
+  shmem import --from copilot-cli
 
   # OpenCode sessions (all route to default project; use --project to override)
   shmem import --from opencode
@@ -199,10 +203,12 @@ Examples:
 				source = "gemini-cli"
 			case "open-code", "open_code":
 				source = "opencode"
+			case "copilot", "github-copilot", "github-copilot-cli":
+				source = "copilot-cli"
 			}
 			if !folderImportHints["shmem import --from "+source] {
 				if importDir != "" {
-					return fmt.Errorf("--dir applies to agent history (claude-code, cursor, codex-cli, cline, opencode), not %q", from)
+					return fmt.Errorf("--dir applies to agent history (claude-code, cursor, codex-cli, copilot-cli, cline, opencode), not %q", from)
 				}
 				// No session folder to check: in scoped mode the
 				// import has to land in a project on the list.
@@ -246,6 +252,16 @@ Examples:
 					}
 				}
 				return runImportCodex(since, dryRun, targetProject)
+			case "copilot-cli":
+				var since time.Time
+				if sinceStr != "" {
+					var err error
+					since, err = parseTimeArg(sinceStr)
+					if err != nil {
+						return fmt.Errorf("invalid --since: %w", err)
+					}
+				}
+				return runImportCopilot(since, dryRun, targetProject)
 			case "cline":
 				var since time.Time
 				if sinceStr != "" {
@@ -306,22 +322,22 @@ Examples:
 			case "github":
 				return runImportGithub(ghRepos, ghOrg, sinceStr, dryRun, targetProject, ghPerRepo)
 			case "":
-				return fmt.Errorf("--from is required (supported: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, snapshot, github, agentgateway, muse)")
+				return fmt.Errorf("--from is required (supported: claude-code, cursor, codex-cli, copilot-cli, cline, opencode, chatgpt, files, snapshot, github, agentgateway, muse)")
 			default:
-				return fmt.Errorf("unsupported source %q (supported: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, snapshot, github, agentgateway, muse)", from)
+				return fmt.Errorf("unsupported source %q (supported: claude-code, cursor, codex-cli, copilot-cli, cline, opencode, chatgpt, files, snapshot, github, agentgateway, muse)", from)
 			}
 		},
 	}
 
-	cmd.Flags().StringVar(&from, "from", "", "Source to import from (default: every agent's history for this folder: claude-code, cursor, codex-cli, cline, opencode, chatgpt, files, github, or agentgateway)")
-	cmd.Flags().BoolVar(&autoMode, "auto", false, "Run every detected importer (claude-code, cursor, codex-cli, cline, opencode, chatgpt) with per-source defaults. Skips sources that need extra config (github needs --repo/--org; files needs paths).")
+	cmd.Flags().StringVar(&from, "from", "", "Source to import from (default: every agent's history for this folder: claude-code, cursor, codex-cli, copilot-cli, cline, opencode, chatgpt, files, github, or agentgateway)")
+	cmd.Flags().BoolVar(&autoMode, "auto", false, "Run every detected importer (claude-code, cursor, codex-cli, copilot-cli, cline, opencode, chatgpt) with per-source defaults. Skips sources that need extra config (github needs --repo/--org; files needs paths).")
 	cmd.Flags().StringVarP(&targetProject, "project", "p", "", "Target shmem project (default: current project via .shmem/project walk-up)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be imported without writing")
 
 	// --from claude flags
-	cmd.Flags().StringVar(&importDir, "dir", "", "Only sessions that ran in this folder, its subfolders or its git worktrees (--from claude-code, cursor, codex-cli, cline, opencode, or --auto)")
+	cmd.Flags().StringVar(&importDir, "dir", "", "Only sessions that ran in this folder, its subfolders or its git worktrees (--from claude-code, cursor, codex-cli, copilot-cli, cline, opencode, or --auto)")
 	cmd.Flags().StringVar(&claudeProject, "claude-project", "", "Filter to a specific Claude project directory name (--from claude-code); --dir does this for every agent")
-	cmd.Flags().StringVar(&sinceStr, "since", "", "Only import items after this time (--from claude-code, cursor, codex-cli, cline, opencode, chatgpt, agentgateway, or github): "+timeArgHelp)
+	cmd.Flags().StringVar(&sinceStr, "since", "", "Only import items after this time (--from claude-code, cursor, codex-cli, copilot-cli, cline, opencode, chatgpt, agentgateway, or github): "+timeArgHelp)
 
 	// --from files flags
 	cmd.Flags().StringVar(&includeExts, "include", ".md,.txt", "Comma-separated file extensions to include when walking directories (--from files)")
