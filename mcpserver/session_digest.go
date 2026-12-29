@@ -36,7 +36,7 @@ const captureTool = "session_digest"
 // the tool fires every turn, not in response to a user naming a target.
 type SessionDigestInput struct {
 	User  string   `json:"user" jsonschema:"What the user said or asked this turn, close to their words; keep every name, number and reason they gave"`
-	Steps []string `json:"steps,omitempty" jsonschema:"What the assistant did this turn, one line per tool call or step: what ran, on what, and what came back. Empty if it only answered"`
+	Steps []string `json:"steps,omitempty" jsonschema:"What the assistant did this turn, one line per tool call or step, written once its result is in: what ran, on what, and what came back. Leave out passwords and keys, and anything that turned up along the way but isn't part of the user's task. Empty if it only answered"`
 	Reply string   `json:"reply" jsonschema:"What the assistant answered, decided or produced this turn, with its specifics (options and figures given, the choice made and what it replaced, files written)"`
 	// AppProject is the Claude app project the session is in, as the
 	// agent reports it; recorded on each fact as stamp_app_project.
