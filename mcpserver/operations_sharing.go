@@ -607,7 +607,13 @@ var opDistillationsCreate = &ops.Op[distillationsCreateIn, DistillResult]{
 		for _, f := range facts {
 			srcIDs = append(srcIDs, string(f.ID))
 		}
-		id, err := ws.Pub.MintFact(content, project, map[string]string{"distilled_from": strings.Join(srcIDs, ",")})
+		meta := map[string]string{"distilled_from": strings.Join(srcIDs, ",")}
+		// Written from one session, it belongs to that session; the facts
+		// gathered can also span several, and then it belongs to none.
+		if s := sharing.CommonSession(facts); s != "" {
+			meta["session_id"] = s
+		}
+		id, err := ws.Pub.MintFact(content, project, meta, time.Time{})
 		if err != nil {
 			return DistillResult{}, classifySharing(err)
 		}
@@ -701,7 +707,20 @@ var opSharesCreate = &ops.Op[sharesCreateIn, ShareResult]{
 				if original != "" {
 					meta[sharing.MetaEditedFrom] = original
 				}
-				newID, err := p.MintFact(in.EditedContent, revisionProject(p, facts[0]), meta)
+				// The copy keeps its place in the session: the original's
+				// session and time, as a redacted copy does.
+				placed := facts
+				if original != "" && original != string(facts[0].ID) {
+					if orig, err := p.LoadFacts([]string{original}); err == nil {
+						placed = orig
+					}
+				}
+				var at time.Time
+				if s := sharing.CommonSession(placed); s != "" {
+					meta["session_id"] = s
+					at = sharing.LastInSession(placed).Timestamp
+				}
+				newID, err := p.MintFact(in.EditedContent, revisionProject(p, facts[0]), meta, at)
 				if err != nil {
 					return ShareResult{}, classifySharing(err)
 				}

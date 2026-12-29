@@ -196,6 +196,64 @@ func viewFact(scope RequestScope, agent, id string) (FactView, error) {
 	return v, nil
 }
 
+// viewSession is the session around fact id, for the same callers viewFact
+// answers. The caller's own fact is read in their own root, private facts
+// and all. A teammate's is read in the sharer's root, where its session is
+// recorded, through the caller's grant: only the facts of the session that
+// the same project holds, so a fact its sharer kept back is neither shown
+// nor counted. That those facts share a session is all it adds to what
+// the caller could already read; the session's id is never reported.
+func viewSession(scope RequestScope, agent, id string, in factsSessionIn) (sharing.SessionView, error) {
+	if scope.User == "" {
+		return sharing.SessionView{}, errFactNotVisible
+	}
+	ws, err := ownWorkspace(scope, agent)
+	if err != nil {
+		return sharing.SessionView{}, err
+	}
+	q := sharing.SessionQuery{Side: in.Side, Limit: in.Limit}
+	own, _, release, err := cachedDB(viewLLM(), scope)
+	if err != nil {
+		return sharing.SessionView{}, err
+	}
+	defer release()
+	mine, err := own.Store.Get(types.FactID(id))
+	if err != nil {
+		return sharing.SessionView{}, err
+	}
+	if mine != nil && sharedBy(*mine, scope.User) == "" {
+		return sharing.SessionAround(own.Store, *mine, ws.Pub.SessionPlaceOf(own.Store, *mine), q)
+	}
+	shared, ref, theirs, ok := sharedToCallerIn(viewLLM(), scope, id, in.Project)
+	if !ok {
+		if mine == nil {
+			return sharing.SessionView{}, errFactNotVisible
+		}
+		// A teammate's fact the caller holds but reads through no grant
+		// (written into the caller's own project): its session stayed
+		// with its author.
+		return sharing.SessionAround(own.Store, *mine, sharing.SessionPlace{At: mine.ID}, q)
+	}
+	memDB, _, releaseTheirs, err := cachedDB(viewLLM(), theirs)
+	if err != nil {
+		return sharing.SessionView{}, err
+	}
+	defer releaseTheirs()
+	// Unfenced, for its place in the session only; what is returned of the
+	// fact itself is the fenced copy.
+	raw, err := memDB.Store.Get(shared.ID)
+	if err != nil {
+		return sharing.SessionView{}, err
+	}
+	if raw == nil {
+		return sharing.SessionView{}, errFactNotVisible // unshared or deleted just now
+	}
+	q.SharedProject = theirs.Project
+	v, err := sharing.SessionAround(memDB.Store, shared, sharing.SharedSessionPlaceOf(memDB.Store, *raw), q)
+	v.Project = ref
+	return v, err
+}
+
 // factViewLLM is the LLM the server's stores open with, for reading a
 // fact shared to the caller from its sharer's root; set when the
 // sharing tools register. Reads never call it.

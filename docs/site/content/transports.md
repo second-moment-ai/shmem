@@ -183,6 +183,7 @@ settings of the machine itself.
 |---|---|
 | `GET /v1/account` | The account the caller is signed in as |
 | `GET /v1/facts/{id}` | One fact, as the caller may see it (what `share_show` shows for a fact id) |
+| `GET /v1/facts/{id}/session?side=&limit=&project=` | The session around a fact: the facts `before` and `after` it, oldest first, `limit` a side (default 10, max 50). For a teammate's fact, only what they shared to the same project: `scope` is `shared`, and `project` names it. To read further, ask for the outermost fact with `side=before` or `side=after`, passing `project` back (`share_show` with `context`) |
 | `GET /v1/nominations/{id}?to=<target>` | What sharing a nomination would publish (`share_show` with a nomination id) |
 | `POST /v1/nominations/{id}/discard` | Discard a staged nomination (`discard_nomination`) |
 | `GET /v1/shares/log?project=&since=&include_private=` | Share and unshare history (`share_log`) |
@@ -235,7 +236,8 @@ and marks every answer, errors included, readable by it; it never allows
 credentials, since there are none to send. Fact links can point at such
 an app: with `SHMEM_PERMALINK_BASE` set, `share_show` builds them on that
 origin (`<base>/f/<id>`), and the server stops answering `/f/<id>` itself.
-The app opens a link by calling `GET /v1/facts/{id}`.
+The app opens a link by calling `GET /v1/facts/{id}`, and
+`GET /v1/facts/{id}/session` for what surrounds it.
 
 **Errors** are JSON, `{"error": {"code": "…", "message": "…"}}`, with
 the status the code implies: `invalid` 400, `unauthenticated` 401,

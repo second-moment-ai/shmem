@@ -1228,13 +1228,17 @@ func (p Publisher) stampEventOwner(f types.Fact) types.Fact {
 // MintFact writes one new fact into the local store (through hosted
 // sync when configured, so the mint reaches the user's own server
 // root). project is the fact's initial membership ("" = default);
-// metadata carries markers like distilled_from. Returns the new id.
-func (p Publisher) MintFact(content, project string, metadata map[string]string) (types.FactID, error) {
+// metadata carries markers like distilled_from. at is the fact's time,
+// now when zero. Returns the new id.
+func (p Publisher) MintFact(content, project string, metadata map[string]string, at time.Time) (types.FactID, error) {
+	if at.IsZero() {
+		at = time.Now()
+	}
 	f := types.Fact{
 		ID:         types.NewFactID(),
 		Content:    content,
 		Source:     types.SourceLLM,
-		Timestamp:  time.Now(),
+		Timestamp:  at,
 		CallerUser: p.ActorUser,
 		OwnerUser:  p.Account,
 		Project:    project,

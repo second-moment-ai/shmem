@@ -259,3 +259,30 @@ func TestImportDedup_PrefersExactMatch(t *testing.T) {
 		t.Fatalf("matched the wrong capture: exact.used=%v prefix.used=%v", exact.used, prefix.used)
 	}
 }
+
+// What sharing wrote from a session's turns carries the session id, but
+// is not one of the turns: it must not keep a real one from importing.
+func TestImportDedup_WrittenFactsAreNotTurns(t *testing.T) {
+	memDB, err := db.Open(filepath.Join(t.TempDir(), "memory.db"), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	t0 := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	for content, by := range map[string]string{"captured": "", "redacted copy": "redacted_by", "edited copy": "distilled_from"} {
+		meta := map[string]string{"session_id": "s"}
+		if by != "" {
+			meta[by] = "x"
+		}
+		if err := memDB.Store.Add(types.Fact{ID: types.NewFactID(), Content: content, Source: types.SourceLLM, Timestamp: t0, Metadata: meta}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := loadImportDedup(memDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turns := d.sessions["s"]; len(turns) != 1 || turns[0].content != "captured" {
+		t.Errorf("turns of the session = %d, want only the captured one", len(turns))
+	}
+}

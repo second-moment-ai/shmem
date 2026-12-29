@@ -3535,9 +3535,10 @@ func joinStrings(strs []string, sep string) string {
 
 // LatestTurnInSession returns the most recently inserted user or llm fact
 // in project whose metadata carries session_id = sessionID, or nil if there
-// is none. Rows made by the sharing pipeline (stand-ins and narration, which
-// copy session_id and carry redacted_by) are not turns of the session and
-// are skipped. Only the last lookback inserted rows are searched, newest
+// is none. Rows made by the sharing pipeline (stand-ins, narration, edited
+// copies and distillations, which take their sources' session_id and carry
+// redacted_by or distilled_from) are not turns of the session and are
+// skipped. Only the last lookback inserted rows are searched, newest
 // first, so the cost stays flat as the store grows: the caller wants a fact
 // written moments ago.
 func (s *FactStore) LatestTurnInSession(sessionID, project string, lookback int) (*types.Fact, error) {
@@ -3551,6 +3552,7 @@ func (s *FactStore) LatestTurnInSession(sessionID, project string, lookback int)
 		  AND source IN (?, ?)
 		  AND json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.session_id') = ?
 		  AND json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.redacted_by') IS NULL
+		  AND json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.distilled_from') IS NULL
 		  AND `+projCond+`
 		ORDER BY rowid DESC LIMIT 1`, args...)
 	if err != nil {

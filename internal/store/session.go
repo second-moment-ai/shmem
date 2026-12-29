@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -679,4 +680,76 @@ func sessionSpanQuery(anchors []sessionAnchor, span int) (string, []any) {
 	}
 	b.WriteString(") t JOIN facts f ON f.rowid = t.rid ORDER BY t.k, t.ts_ms, t.rid")
 	return b.String(), args
+}
+
+// SessionPage reads up to limit facts on one side of the fact at anchor
+// in its session's capture order (see migrateFactSession), nearest first
+// on the way out of the store but returned oldest first: those before it,
+// or with after set, those after it. The anchor itself is left out, unless
+// with is set. more reports whether that side holds further facts.
+//
+// project, when set, limits the page to that project's members, and keep,
+// when set, to the facts it accepts; neither the page nor more says
+// anything of a fact they leave out. ok is false when the anchor has no
+// place in a session, or the session index is still being built (see
+// factSessionReady).
+//
+// The read walks idx_fact_session_order outward from the anchor and stops
+// one kept fact past limit, so its cost grows with the page and with what
+// is skipped on the way, not with the store.
+func (s *FactStore) SessionPage(anchor types.FactID, after, with bool, limit int, project string, keep func(types.Fact) bool) (facts []types.Fact, more, ok bool, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if ready, err := s.factSessionReady(); err != nil || !ready {
+		return nil, false, false, err
+	}
+	at, err := s.sessionAnchors([]types.FactID{anchor})
+	if err != nil || len(at) == 0 {
+		return nil, false, false, err
+	}
+	cmp, dir := "<", "DESC"
+	if after {
+		cmp, dir = ">", "ASC"
+	}
+	if with {
+		cmp += "="
+	}
+	args := []any{at[0].session, at[0].ts, at[0].rid}
+	member := ""
+	if project != "" {
+		cond, projArgs := projectCondition(project)
+		member = " AND " + cond
+		args = append(args, projArgs...)
+	}
+	// CROSS JOIN keeps fact_session the outer loop, so rows arrive in
+	// index order and the loop below can stop early.
+	rows, err := s.db.Query(`SELECT `+factColumns+`
+		FROM fact_session x CROSS JOIN facts ON facts.rowid = x.rid
+		WHERE x.session = ? AND (x.ts_ms, x.rid) `+cmp+` (?, ?)`+member+`
+		ORDER BY x.ts_ms `+dir+`, x.rid `+dir, args...)
+	if err != nil {
+		return nil, false, false, fmt.Errorf("session page: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		f, err := scanFact(rows)
+		if err != nil {
+			return nil, false, false, fmt.Errorf("session page: %w", err)
+		}
+		if f == nil || (keep != nil && !keep(*f)) {
+			continue
+		}
+		if len(facts) == limit {
+			more = true
+			break
+		}
+		facts = append(facts, *f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, false, fmt.Errorf("session page: %w", err)
+	}
+	if !after {
+		slices.Reverse(facts)
+	}
+	return facts, more, true, nil
 }

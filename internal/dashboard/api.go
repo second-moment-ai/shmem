@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -586,6 +587,10 @@ func (s *Server) handleFactByID(w http.ResponseWriter, r *http.Request) {
 	_ = r.URL.Query().Get("project")
 
 	if r.Method == http.MethodGet {
+		if fact, ok := strings.CutSuffix(id, "/session"); ok {
+			s.handleFactSession(w, r, fact)
+			return
+		}
 		s.handleFactGet(w, id)
 		return
 	}
@@ -665,6 +670,46 @@ func (s *Server) handleFactGet(w http.ResponseWriter, id string) {
 		OwnerUser:   f.OwnerUser,
 		Metadata:    meta,
 	})
+}
+
+// handleFactSession serves GET /api/facts/:id/session?side=&limit=, the
+// session around a fact as this machine's store holds it. A teammate's
+// fact arrives without its session, so it has none here.
+func (s *Server) handleFactSession(w http.ResponseWriter, r *http.Request, id string) {
+	q := sharing.SessionQuery{Side: r.URL.Query().Get("side")}
+	if q.Side != "" && q.Side != sharing.SessionBefore && q.Side != sharing.SessionAfter {
+		writeError(w, 400, "side is before or after")
+		return
+	}
+	if l := r.URL.Query().Get("limit"); l != "" {
+		n, err := strconv.Atoi(l)
+		if err != nil {
+			writeError(w, 400, "limit is a number")
+			return
+		}
+		q.Limit = n
+	}
+	memDB, closeMemDB, err := s.openMemDB()
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	defer closeMemDB()
+	f, err := memDB.Store.Get(types.FactID(id))
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	if f == nil {
+		writeError(w, 404, "fact not found")
+		return
+	}
+	v, err := sharing.SessionAround(memDB.Store, *f, sharing.NewPublisher().SessionPlaceOf(memDB.Store, *f), q)
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, v)
 }
 
 // handleFactsBulkDelete handles DELETE /api/facts?before=YYYY-MM-DD[&project=name]
