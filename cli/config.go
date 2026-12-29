@@ -301,9 +301,9 @@ func captureConfig() configSnapshot {
 			{Key: "token", Value: r.RedactedToken(), Source: "~/.shmem/remotes.json"},
 			{Key: "added_at", Value: r.AddedAt.Format(time.RFC3339), Source: "~/.shmem/remotes.json"},
 		}
-		// Sync cursor
-		if home, hErr := os.UserHomeDir(); hErr == nil {
-			syncDir := filepath.Join(home, ".shmem", ".sync")
+		// Sync cursor, from the root sync writes it under.
+		{
+			syncDir := filepath.Join(projects.GetShmemRoot(), ".sync")
 			if state, sErr := sync.LoadState(syncDir, r.URL); sErr == nil {
 				cur := "(never synced — first pull uses 30d catch-up)"
 				if !state.LastSync.IsZero() {
@@ -437,15 +437,11 @@ func resolveEnv(key string) (string, string) {
 	return v, "shell env"
 }
 
-// readEnvFileValue reads ~/.shmem/.env directly (not via the
+// readEnvFileValue reads the root's .env directly (not via the
 // LoadShmemEnv setup-time loader, which already merged into the
 // process env). Returns "" if the file or key is missing.
 func readEnvFileValue(key string) string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	data, err := os.ReadFile(filepath.Join(home, ".shmem", ".env"))
+	data, err := os.ReadFile(config.EnvFilePath())
 	if err != nil {
 		return ""
 	}
