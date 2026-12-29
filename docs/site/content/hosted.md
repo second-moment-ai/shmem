@@ -52,7 +52,8 @@ There are no hooks here, so the agent records your session itself with `session_
 
 - **What:** the memories your machines upload and what the Claude app saves through the connector, plus the retrieval structures shmem builds over them.
 - **Where:** on our server, in a database **isolated per account**. Your memories are not visible to other users unless you share a project with them.
-- **LLM synthesis:** answers run on our server, on our own key, and we cover the cost: for the connector's `ask_memory`, and for `shmem ask` and your agents on a signed-in machine, unless you chose an LLM of your own there. Your stored memories are sent to the model to generate the answer and used for nothing else.
+- **LLM synthesis:** answers run on our server, on our own key, and we cover the cost: for the connector's `ask_memory`, and for `shmem ask` and your agents on a signed-in machine, unless you chose an LLM of your own there. The memories a question needs are sent to the model to write the answer.
+- **Training our models:** the [Hosted Terms](../hosted-terms/#ai-training-opt-out), which you agree to on the [signup form](https://shmem.secondmoment.ai/signup/), let us use the memory in your account to train and improve our own models. This is on unless you opt out, which you can do at any time by emailing [hello@secondmoment.ai](mailto:hello@secondmoment.ai). An opt-out applies from then on.
 
 To keep something out of memory, set `SHMEM_INCOGNITO=1` for that session, or exclude it with a [`.shmemignore`](../reference/) rule.
 

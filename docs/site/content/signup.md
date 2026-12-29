@@ -4,6 +4,8 @@
 
 Hosted shmem gives your memory an account: sign in from each machine with `shmem login`, and from the Claude app with the shmem connector, and they all share the same memory. We run the server, and it answers your questions: you don't need an API key, and we cover the LLM cost for now. Access is invite-only while the service is in its early period, so requests go through a short form.
 
+The form links the [Hosted Terms](../hosted-terms/), which you agree to when you submit it. They let us use the memory in your account to train and improve our models [unless you opt out](../hosted-terms/#ai-training-opt-out), which you can do by emailing [hello@secondmoment.ai](mailto:hello@secondmoment.ai).
+
 [**Open the access request form →**](https://tally.so/r/1AgOvb)
 
 ## What happens next

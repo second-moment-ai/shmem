@@ -20,7 +20,7 @@ shmem login
 Opening your browser to sign in to shmem.secondmoment.ai.
 If it didn't open: https://shmem.secondmoment.ai/auth/…
 No account yet? shmem.secondmoment.ai is invite-only
-for now. Request access: https://secondmoment.ai/shmem
+for now. Request access: https://shmem.secondmoment.ai/signup/
 
 Waiting for you to finish in the browser…
 
