@@ -18,6 +18,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/loginflow"
 	"github.com/second-moment-ai/shmem/internal/remotes"
 	shsync "github.com/second-moment-ai/shmem/internal/sync"
+	"github.com/second-moment-ai/shmem/internal/testcleanup"
 	"github.com/second-moment-ai/shmem/mcpserver"
 	"github.com/second-moment-ai/shmem/serverauth/keysfile"
 	"github.com/second-moment-ai/shmem/serverauth/oidcauth"
@@ -67,11 +68,9 @@ func loginServer(t *testing.T, iss *oidctest.Issuer, keys map[string]keysfile.En
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		(*handler.Load()).ServeHTTP(w, r)
 	}))
-	// Each store the server opened keeps an idle ranking backfill running,
-	// which reopens (and so recreates) its directory when it next wakes.
-	// Close the stores once the server has stopped, which is before the
-	// roots above are removed: cleanups run last-registered first.
-	t.Cleanup(mcpserver.ResetCacheForTests)
+	// Close the server's stores once it has stopped, and before the roots
+	// above are removed.
+	testcleanup.BeforeTempDirs(t, mcpserver.ResetCacheForTests)
 	t.Cleanup(srv.Close)
 	if iss != nil {
 		t.Setenv("SHMEM_OAUTH_ISSUER", iss.URL)

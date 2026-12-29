@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/second-moment-ai/shmem/internal/testcleanup"
 	"github.com/second-moment-ai/shmem/internal/testhome"
 )
 
@@ -31,16 +32,11 @@ func TestMain(m *testing.M) {
 var cacheClosers int
 
 // closeCachesOnCleanup closes the process's cached stores when the test
-// ends, before its temp directories are removed. Every test that reaches
-// a store through the cache calls it, directly or through its setup
-// helper, before it starts a server or opens a store.
-//
-// A cached store outlives the request that opened it, and with it the
-// store's idle ranking backfill, which opens the store again when it next
-// wakes and so creates the store's directory. Left running past the
-// test, it does that while t.TempDir's cleanup removes the directory,
-// which then fails with "directory not empty", or afterwards, which
-// leaves the directory behind.
+// ends, before its temp directories are removed: a cached store outlives
+// the request that opened it, and what it leaves running recreates the
+// store's directory (see testcleanup.BeforeTempDirs). Every test that
+// reaches a store through the cache calls it, directly or through its
+// setup helper, before it starts a server or opens a store.
 //
 // A test that leaves a cache open fails the next test to call this, or
 // the run.
@@ -50,11 +46,8 @@ func closeCachesOnCleanup(t testing.TB) {
 		ResetCacheForTests()
 		t.Error(cachesLeftOpen(left))
 	}
-	// Cleanups run last-registered first, and the first TempDir call
-	// registers the removal: make sure it comes before the close below.
-	t.TempDir()
 	cacheClosers++
-	t.Cleanup(func() {
+	testcleanup.BeforeTempDirs(t, func() {
 		cacheClosers--
 		ResetCacheForTests()
 	})

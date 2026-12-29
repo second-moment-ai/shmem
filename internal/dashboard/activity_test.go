@@ -53,7 +53,7 @@ func setupDashboardTest(t *testing.T) (*Server, string) {
 	}
 	memDB.Close()
 
-	srv := NewServer(mock, mock, "")
+	srv := newTestServer(t, mock, mock)
 	return srv, dbPath
 }
 

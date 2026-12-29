@@ -57,7 +57,7 @@ func TestHandleFactsBulkDelete_RetractsSharedFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv := NewServer(mock, mock, "")
+	srv := newTestServer(t, mock, mock)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, local(srv, httptest.NewRequest(http.MethodDelete, "/api/facts?before=2021-01-01", nil)))
 	if rec.Code != http.StatusOK {

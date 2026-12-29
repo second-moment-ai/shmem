@@ -23,7 +23,7 @@ func (citingLLM) Generate(string) (string, error) {
 
 func TestAskReturnsCitations(t *testing.T) {
 	setupDashboardTest(t)
-	srv := NewServer(llm.NewMockLLM(), citingLLM{llm.NewMockLLM()}, "")
+	srv := newTestServer(t, llm.NewMockLLM(), citingLLM{llm.NewMockLLM()})
 
 	req := httptest.NewRequest(http.MethodPost, "/api/ask", strings.NewReader(`{"question":"what about the seed fact keyword?"}`))
 	rec := httptest.NewRecorder()

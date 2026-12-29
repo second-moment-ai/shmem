@@ -19,6 +19,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/llm"
 	"github.com/second-moment-ai/shmem/internal/remotedb"
 	"github.com/second-moment-ai/shmem/internal/remotes"
+	"github.com/second-moment-ai/shmem/internal/testcleanup"
 	"github.com/second-moment-ai/shmem/mcpserver"
 	"github.com/second-moment-ai/shmem/serverauth/keysfile"
 )
@@ -49,6 +50,7 @@ func TestShareSendsIgnoreEditsFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	mcpserver.SetServerRoot(t.TempDir())
+	testcleanup.BeforeTempDirs(t, mcpserver.ResetCacheForTests)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	h := mcpserver.NewHTTPHandler(ctx, mcpserver.NewServer(llm.NewMockLLM(), "test", true), "streamable-http", "", keysPath, "test")
