@@ -15,14 +15,17 @@ import (
 // and SHMEM_TEST_VALIDATE_Q to the question. Prints the top facts with and without
 // down-weighting and asserts the down-weighted top is a substantive fact.
 //
-//	SHMEM_TEST_VALIDATE_DB=$HOME/.shmem/db \
+// A store under your own root also needs SHMEM_TEST_INHERIT_ROOT=1: tests
+// are otherwise refused the root they were started with.
+//
+//	SHMEM_TEST_INHERIT_ROOT=1 SHMEM_TEST_VALIDATE_DB=$HOME/.shmem/db \
 //	SHMEM_TEST_VALIDATE_Q="what do you know about my engineering principles" \
 //	  go test ./internal/qa/ -run TestLiveDemoDownweight -v
 func TestLiveDemoDownweight(t *testing.T) {
 	dbPath := os.Getenv("SHMEM_TEST_VALIDATE_DB")
 	q := os.Getenv("SHMEM_TEST_VALIDATE_Q")
 	if dbPath == "" || q == "" {
-		t.Skip("set SHMEM_TEST_VALIDATE_DB and SHMEM_TEST_VALIDATE_Q to run the live validation")
+		t.Skip("set SHMEM_TEST_VALIDATE_DB and SHMEM_TEST_VALIDATE_Q (and SHMEM_TEST_INHERIT_ROOT=1 for a store under your own root) to run the live validation")
 	}
 
 	mdb, err := db.NewMemoryDB(dbPath, llm.NewMockLLM(), db.DefaultMemoryConfig())

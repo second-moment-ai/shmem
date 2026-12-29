@@ -69,6 +69,11 @@ jobs:
       - name: Test
         run: go test ./...
 
+      # No test may use the default shmem root: it is the real store of
+      # whoever runs the suite. The runner starts with no ~/.shmem.
+      - name: Check the tests left ~/.shmem alone
+        run: scripts/check-tests-left-root-alone.sh
+
       # The dashboard's Markdown renderer escapes untrusted fact text;
       # these tests hold it to that. The runner's own Node runs them.
       - name: Test the dashboard renderer
@@ -118,6 +123,10 @@ jobs:
 
       - name: Test
         run: go test ./...
+
+      # Darwin-only code paths get the same check as the Linux job.
+      - name: Check the tests left ~/.shmem alone
+        run: scripts/check-tests-left-root-alone.sh
 
       - name: Save the Go caches
         if: github.event_name == 'push' && steps.go-cache.outputs.cache-hit != 'true'

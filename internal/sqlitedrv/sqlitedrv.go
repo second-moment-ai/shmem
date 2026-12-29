@@ -48,6 +48,9 @@ func (d *pragmaDriver) Open(dsn string) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkTestOpen(base); err != nil {
+		return nil, err
+	}
 	conn, err := d.inner.Open(withSync(base))
 	if err != nil {
 		return nil, err
