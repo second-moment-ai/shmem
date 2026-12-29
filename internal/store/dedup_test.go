@@ -82,9 +82,8 @@ func TestFindByDedupKey_Miss(t *testing.T) {
 }
 
 // Insert with a duplicate dedup_key must fail at the unique index, with
-// ErrDuplicateDedupKey in the error. Writers that check FindByDedupKey
-// first can still reach it when two of them race, as concurrent capture
-// hooks do, and they tell this case apart from a real failure.
+// ErrDuplicateDedupKey in the error, so a writer can tell the conflict
+// apart from a real failure.
 func TestAdd_DuplicateDedupKeyErrors(t *testing.T) {
 	s := newTestStore(t)
 	f1 := types.Fact{ID: types.NewFactID(), Content: "one", Source: types.SourceUser, Timestamp: time.Now(), DedupKey: "same"}

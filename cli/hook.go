@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
@@ -1268,31 +1269,25 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 	// The hook's own hook_runs row is written in the fact's transaction
 	// (savedLog), so the two commit together.
 	logFn := savedLog(string(fact.ID))
+	where := "write fact to memory"
+	insert := func(f types.Fact) (bool, error) {
+		_, logged, err := memDB.InsertFactWithLog(f, logFn)
+		return logged, err
+	}
 	if synced, closer := openHostedSync(memDB); synced != nil {
 		defer closer()
-		_, logged, err := synced.InsertFactWithLog(fact, logFn)
-		if errors.Is(err, store.ErrDuplicateDedupKey) {
-			hookSkip(skipDuplicateKey)
-			return nil
+		where = "write fact to memory (hosted sync)"
+		insert = func(f types.Fact) (bool, error) {
+			_, logged, err := synced.InsertFactWithLog(f, logFn)
+			return logged, err
 		}
-		if err != nil {
-			return hookFailure("write fact to memory (hosted sync): %v", err)
-		}
-		if logged {
-			hookLogged()
-		}
-	} else {
-		_, logged, err := memDB.InsertFactWithLog(fact, logFn)
-		if errors.Is(err, store.ErrDuplicateDedupKey) {
-			hookSkip(skipDuplicateKey)
-			return nil
-		}
-		if err != nil {
-			return hookFailure("write fact to memory: %v", err)
-		}
-		if logged {
-			hookLogged()
-		}
+	}
+	logged, err := insertRetryingDedup(insert, fact, time.Now)
+	if err != nil {
+		return hookFailure("%s: %v", where, err)
+	}
+	if logged {
+		hookLogged()
 	}
 
 	if err := memDB.Save(); err != nil {
@@ -1303,6 +1298,28 @@ func saveToMemoryMeta(content string, source types.Source, cwd string, callerAge
 		hookUptake(memDB.Store, sessionID)
 	}
 	return nil
+}
+
+// maxDedupAttempts bounds the inserts insertRetryingDedup tries.
+const maxDedupAttempts = 3
+
+// insertRetryingDedup inserts fact, and when a concurrent capture already
+// took its dedup_key, tries again with a fresh timestamp from now.
+//
+// Hosted sync keys a fact by its content, caller and timestamp, and not by
+// its project or session. Parallel agents that run the same command can
+// capture identical content in the same clock tick, from one session or
+// several; the second insert then hits the unique index on dedup_key. Each
+// capture is its own fact, so it is stored as if it had landed a tick
+// later, with a new timestamp and so a new key.
+func insertRetryingDedup(insert func(types.Fact) (bool, error), fact types.Fact, now func() time.Time) (bool, error) {
+	for attempt := 1; ; attempt++ {
+		logged, err := insert(fact)
+		if !errors.Is(err, store.ErrDuplicateDedupKey) || attempt == maxDedupAttempts {
+			return logged, err
+		}
+		fact.Timestamp = now()
+	}
 }
 
 // hookFailure reports a capture failure on stderr and returns an error so

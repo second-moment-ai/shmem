@@ -1738,11 +1738,11 @@ func insertFactTx(db *sql.DB, fact types.Fact) error {
 	return err
 }
 
-// ErrDuplicateDedupKey is wrapped into an insert's error when the store
-// already holds a fact with the same dedup_key. The key is derived from the
-// content, the caller and the timestamp, so the fact is already stored: two
-// writers raced, both found no row with the key, and the second insert hit
-// the unique index.
+// ErrDuplicateDedupKey is wrapped into the error of Add and AddWithLog
+// when the store already holds a fact with the same dedup_key. The key
+// says nothing about the rest of the fact: hosted sync derives it from the
+// content, caller and timestamp alone, and a caller may choose its own, so
+// the existing row can belong to another project or session.
 var ErrDuplicateDedupKey = errors.New("a fact with this dedup_key is already stored")
 
 // isDedupKeyConflict reports whether err is the unique index on
