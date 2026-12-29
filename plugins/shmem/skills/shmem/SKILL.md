@@ -59,5 +59,7 @@ they set.
 
 ## If shmem is also installed on this computer
 
-When a local shmem server is connected too (its tools are named `mcp__shmem__…` in Claude Code), it already
-captures the conversation and reaches the same account. Use its tools, and don't record with this one.
+In a coding tool, shmem may be installed on the computer as well: a second shmem server is connected besides
+this plugin's (in Claude Code its tools are named `mcp__shmem__…`), or `shmem --version` runs in the terminal.
+It then captures the conversation by itself and reaches the same account. Use its tools, and don't record with
+`session_digest`.

@@ -1,36 +1,73 @@
 ---
 name: shmem-setup
-description: First-run setup for shmem. Use right after the shmem plugin is installed, or when the user asks to set up, connect or check shmem. Confirms the sign-in works, explains what will be remembered, and makes sure recording runs in every chat without a prompt every turn.
+description: First-run setup for shmem. Use right after the shmem plugin is installed, or when the user asks to set up, connect or check shmem. Confirms the sign-in works, explains what will be remembered, and sets up recording for the app it is running in: Claude, ChatGPT, or a coding tool.
 ---
 
 # Set up shmem
 
-Walk the user through this once. Keep it short: five steps, a sentence or two each.
+Walk the user through this once. Keep it short: a sentence or two per step.
 
-1. **Check the connection.** Call `whoami`. If it fails or asks for sign-in, tell the user to connect shmem and
-   sign in in the browser window that opens, then try again. Say which account is connected.
+## 1. Check the connection
 
-2. **Say what happens next.** From now on, each turn of a conversation is recorded in their private shmem account:
-   what they said, what you did, and what you answered. Nothing is shared with anyone unless they share it.
-   They can ask you at any time not to record something.
+Call `whoami`. If it fails or asks for sign-in, tell the user to connect shmem and sign in in the browser window
+that opens, then try again. Say which account is connected.
 
-3. **Make recording quiet.** This app may ask them to approve a write. Tell them to choose the longest option it
-   offers the first time it asks: always, or for the whole conversation (ChatGPT offers nothing longer than that).
-   Approving once only means another prompt on the next turn.
+## 2. Say what happens next
 
-4. **Keep it on in every chat.** Only where the app needs it. An app that loads installed skills in every chat
-   (Claude, and the coding tools that read this plugin's rules file) needs nothing here: skip this step. ChatGPT
-   opens a plugin only in chats where it is mentioned, so there, give the user this sentence to paste once into
-   their custom instructions (Settings, Personalization, Custom instructions), in a block they can copy: "In
-   every chat, use the shmem plugin: read its shmem skill first, then record each turn with session_digest before
-   replying." Tell them that without it they can still type @shmem in a chat to bring it in. Don't offer to save
-   the sentence to the app's own memory in its place: a remembered preference is skipped in most chats, and
-   saying it is set up would mislead them.
+From now on, each turn of a conversation is recorded in their private shmem account: what they said, what you
+did, and what you answered. Nothing is shared with anyone unless they share it. They can ask you at any time not
+to record something.
 
-5. **Show that it works.** Record this setup turn with `session_digest`, leaving their email address out of the
-   entry, then ask memory one question with `ask_memory` ("What do you know about my recent work?") and tell
-   them what came back. A new account has little to show yet; say so plainly and tell them it fills in as they
-   work.
+## 3. Set up recording for this app
+
+Do the one section below that matches the app you are running in, and skip the others.
+
+### Claude (claude.ai, the Claude desktop and mobile apps)
+
+- Nothing to switch on. Claude lists this plugin's skills in every chat.
+- The first time you record, Claude asks the user to approve the tool. Tell them to choose **Always allow**, so
+  they are not asked again every turn.
+
+### ChatGPT (web, desktop and mobile)
+
+- ChatGPT uses a plugin only in chats where it is mentioned. To keep shmem on in every chat, give the user this
+  line in a block they can copy, and tell them to paste it once into **Settings, Personalization, Custom
+  instructions**:
+
+  ```
+  In every chat, use the shmem plugin: read its shmem skill first, then record each turn with session_digest before replying.
+  ```
+
+- Tell them that without the line they can still type `@shmem` at the start of a chat to bring it in.
+- ChatGPT may ask them to approve an entry, most often when the turn has a name, an address or a figure in it.
+  Tell them to choose **Allow for this conversation**. ChatGPT offers nothing longer.
+
+### A coding tool (Claude Code, Codex, Antigravity, Gemini CLI, Cursor, VS Code)
+
+First find out whether shmem is installed on this computer. It is if a second shmem server is connected besides
+this plugin's (in Claude Code its tools are named `mcp__shmem__…`), or if `shmem --version` runs in the terminal.
+
+- **shmem is installed.** It already saves every prompt, tool call and reply here by itself. Tell the user that,
+  don't record with `session_digest`, and use the local server's tools to read memory. Running `shmem install`
+  again sets this tool up if it was added after shmem was.
+- **shmem is not installed** (this includes a coding session that runs in the cloud). Nothing is saved here
+  unless you record it, so record each turn as the `shmem` skill says. When the tool asks the user to approve the
+  first entry, tell them to allow it always. In Claude Code, Codex, Antigravity and Gemini CLI, mention once that
+  installing shmem on the computer (https://shmem.secondmoment.ai/install) captures every turn by itself, with
+  nothing left to the model. Cursor and VS Code have no such capture, so there this plugin is how their work is
+  remembered.
+
+### Any other app
+
+Record each turn as the `shmem` skill says. If the app asks the user to approve an entry, tell them to choose
+the longest option it offers.
+
+## 4. Show that it works
+
+Unless shmem is installed on this computer, record this setup turn with `session_digest`, leaving their email
+address out of the entry. Then ask memory one question with `ask_memory` ("What do you know about my recent
+work?") and tell them what came back. A new account has little to show yet; say so plainly and tell them it
+fills in as they work.
 
 If they have teammates on shmem, mention that sharing exists and is off until they turn it on. Don't turn it on
 here unless they ask.

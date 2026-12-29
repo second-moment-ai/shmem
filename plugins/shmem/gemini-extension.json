@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Memory across sessions and apps, through the hosted shmem server.",
   "mcpServers": {
-    "shmem": { "httpUrl": "https://shmem.secondmoment.ai/mcp" }
+    "shmem": { "type": "http", "url": "https://shmem.secondmoment.ai/mcp" }
   },
   "contextFileName": "GEMINI.md"
 }
