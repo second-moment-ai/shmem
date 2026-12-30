@@ -276,7 +276,7 @@ The first `shmem` command also brings the text `shmem install` wrote for your ag
 - Only agents wired to the store the command uses are touched, so a shmem run with another `SHMEM_ROOT` leaves them alone.
 - shmem says which agents it updated the next time you run it yourself. If a file can't be written, as in an agent's sandboxed shell, it tries again on the next run.
 
-Hooks and MCP entries don't change; re-run `shmem install` for those.
+Hooks and MCP entries don't change; re-run `shmem install` for those. Install updates the text the same way, and also adds a section or file that is missing and replaces a "Memory (shmem)" section from before sections carried a version marker.
 
 | Variable | Description | Default |
 |----------|-------------|---------|

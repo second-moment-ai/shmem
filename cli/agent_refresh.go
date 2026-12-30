@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,17 +18,18 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 )
 
-// Install gives each agent text to read: a recall note in its instructions
-// file, or a file of shmem's own. A new version may change that text, so
-// the first run of a build whose text differs brings what is installed up
-// to date. That run is usually a capture hook, or, right after `shmem
-// upgrade`, the migration the new binary is started for; it doesn't matter
-// how the new binary got there.
+// Each agent has text to read: a recall note in its instructions file, or a
+// file of shmem's own. Install writes it. A new version may change that
+// text, so the first run of a build whose text differs brings what is
+// installed up to date. That run is usually a capture hook, or, right after
+// `shmem upgrade`, the migration the new binary is started for; it doesn't
+// matter how the new binary got there.
 //
-// Only text that is already there is refreshed. An agent that was never
-// wired, or a note the user removed, stays as the user left it, and hooks
-// and MCP entries are install's alone. A dev build refreshes like a
-// release: when two builds share a root, the last one to run wins.
+// Both write through agentText.write. Install adds text that is missing. A
+// refresh only updates what is there: an agent that was never wired, or a
+// note the user removed, stays as the user left it, and hooks and MCP
+// entries are install's alone. A dev build refreshes like a release: when
+// two builds share a root, the last one to run wins.
 
 // agentText is one piece of text install writes for an agent.
 type agentText struct {
@@ -135,18 +137,12 @@ func refreshAgentText(out io.Writer) {
 		if !ok || !r.wired() {
 			continue
 		}
-		changed := false
-		for _, t := range r.texts(shmemCmd, shmemMCP) {
-			backup, err := t.refresh(h.name)
-			if backup != "" {
-				changed = true
-				kept = append(kept, tildePath(backup))
-			}
-			failed = failed || err != nil
-		}
-		if changed {
+		replaced, err := writeAgentTexts(h.name, shmemCmd, shmemMCP, false)
+		if len(replaced) > 0 {
 			updated = append(updated, h.label)
+			kept = append(kept, replaced...)
 		}
+		failed = failed || err != nil
 	}
 	if !failed {
 		f.TextVersion = version
@@ -161,8 +157,28 @@ func refreshAgentText(out io.Writer) {
 	}
 }
 
-// replacedTextPath is where a refresh keeps the version of a file it
-// replaces: it runs unasked, so anything the user had added to shmem's text
+// writeAgentTexts writes host's texts (see agentText.write) and returns the
+// paths of the versions kept of those it replaced, for display. One that
+// fails doesn't stop the rest.
+func writeAgentTexts(host, shmemCmd, shmemMCP string, install bool) ([]string, error) {
+	r, ok := agentRefreshes()[host]
+	if !ok {
+		return nil, nil
+	}
+	var kept []string
+	var errs []error
+	for _, t := range r.texts(shmemCmd, shmemMCP) {
+		backup, err := t.write(host, install)
+		if backup != "" {
+			kept = append(kept, tildePath(backup))
+		}
+		errs = append(errs, err)
+	}
+	return kept, errors.Join(errs...)
+}
+
+// replacedTextPath is where the version of a file that write replaces is
+// kept: a refresh runs unasked, so anything the user had added to shmem's text
 // must be recoverable. The name carries a hash of the content, so a later
 // refresh never overwrites an earlier version, and two builds taking turns
 // on one root don't pile up copies.
@@ -173,22 +189,29 @@ func replacedTextPath(host, path string, old []byte) string {
 	return filepath.Join(projects.GetShmemRoot(), "replaced", host, name)
 }
 
-// refresh rewrites t if it is installed and out of date, and returns where
-// it kept the version it replaced, or "" if it changed nothing.
-func (t agentText) refresh(host string) (string, error) {
+// write brings t up to date, and returns where it kept the version it
+// replaced, or "" if it replaced nothing. Text that isn't there is added
+// only by an install.
+func (t agentText) write(host string, install bool) (string, error) {
 	old, err := os.ReadFile(t.path)
 	if os.IsNotExist(err) {
-		return "", nil
+		if !install {
+			return "", nil
+		}
+		return "", os.WriteFile(t.path, []byte(t.body), 0o644)
 	}
 	if err != nil {
 		return "", err
 	}
-	body := t.body
+	body, replaced := t.body, true
 	if t.section {
-		body = replaceNote(string(old), t.body)
+		body, replaced = setNote(string(old), t.body, install)
 	}
 	if body == string(old) {
 		return "", nil
+	}
+	if !replaced {
+		return "", replaceFile(t.path, []byte(body))
 	}
 	backup := replacedTextPath(host, t.path, old)
 	if err := os.MkdirAll(filepath.Dir(backup), 0o700); err != nil {
@@ -210,13 +233,14 @@ var noteClosings = []string{
 	"pulls it back.",
 }
 
-// replaceNote returns doc with shmem's memory section replaced by note, in
-// place, when the section carries a marker from another version of it. A
-// section without a marker isn't one install wrote, and is left alone. The
-// section ends with the last line install wrote, so what the user added
-// below it stays. If that line is gone, it ends at the next first- or
-// second-level heading.
-func replaceNote(doc, note string) string {
+// setNote returns doc with shmem's memory section brought up to date with
+// note, in place, and whether that replaced a section. An install also adds
+// a missing section, at the end, and replaces one without a marker, which
+// may predate markers; a refresh leaves both alone. The section ends with
+// the last line shmem wrote, so what the user added below it stays. If that
+// line is gone, it ends at the next first- or second-level heading.
+func setNote(doc, note string, install bool) (string, bool) {
+	crlf := strings.Contains(doc, "\r\n")
 	start, end := -1, len(doc)
 	fenced, closed := false, false
 	for pos := 0; pos < len(doc); {
@@ -241,19 +265,31 @@ func replaceNote(doc, note string) string {
 		pos = next
 	}
 	if start < 0 {
-		return doc
+		if !install {
+			return doc, false
+		}
+		if doc != "" {
+			note = "\n" + note
+			if !strings.HasSuffix(doc, "\n") {
+				note = "\n" + note
+			}
+		}
+	} else {
+		marker := snippetMarkerRe.FindString(doc[start:end])
+		if marker == snippetMarkerRe.FindString(note) || (marker == "" && !install) {
+			return doc, false
+		}
+		if end < len(doc) && !closed {
+			note += "\n"
+		}
 	}
-	marker := snippetMarkerRe.FindString(doc[start:end])
-	if marker == "" || marker == snippetMarkerRe.FindString(note) {
-		return doc
-	}
-	if end < len(doc) && !closed {
-		note += "\n"
-	}
-	if strings.Contains(doc, "\r\n") {
+	if crlf {
 		note = strings.ReplaceAll(note, "\n", "\r\n")
 	}
-	return doc[:start] + note + doc[end:]
+	if start < 0 {
+		return doc + note, false
+	}
+	return doc[:start] + note + doc[end:], true
 }
 
 // replaceFile writes data to an existing file through a temp file and a

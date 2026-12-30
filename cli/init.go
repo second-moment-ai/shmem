@@ -203,89 +203,14 @@ func writeEnvFile(envVarName, value string) error {
 	return config.SetEnvFileValue(envVarName, value)
 }
 
-func appendClaudeMDSnippet(path string) error {
-	return appendAgentDocSnippet(path, claudeMDSnippet, "CLAUDE.md")
-}
-
-func appendClaudeMDSnippetStr(path string, snippet string) error {
-	return appendAgentDocSnippet(path, snippet, "CLAUDE.md")
-}
-
-// snippetMarkerRe pulls the version+mode marker out of a snippet.
-// Markers look like `<!-- shmem-memory-snippet: v3-cli -->` and double
-// as both version stamp and mode discriminator. appendAgentDocSnippet
-// uses presence/absence of the *exact* marker from the new snippet:
-//
-//	exact marker in existing file → skip (same version AND same mode)
-//	any other marker, or no marker → replace (version bump or mode swap)
+// snippetMarkerRe pulls the version+mode marker out of a snippet, such as
+// `<!-- shmem-memory-snippet: v3-cli -->`. A section carrying the marker of
+// the current snippet is up to date; any other marker is from another
+// version, and setNote replaces the section.
 //
 // To bump version: change the literal in claudeMDSnippet. Older -cli
 // markers still match, so notes written by earlier releases are replaced.
 var snippetMarkerRe = regexp.MustCompile(`<!-- shmem-memory-snippet: v\d+-(cli|mcp) -->`)
-
-// appendAgentDocSnippet adds shmem's "## Memory (shmem)" section to a
-// host-agent's project doc — CLAUDE.md for Claude Code, AGENTS.md for
-// OpenAI Codex, GEMINI.md for Gemini CLI. The section is what primes the
-// agent to *use* memory (read loop) at session start; hooks alone only
-// close the write loop. fileLabel is only used for user-facing log lines.
-func appendAgentDocSnippet(path string, snippet string, fileLabel string) error {
-	existing := ""
-	if data, err := os.ReadFile(path); err == nil {
-		existing = string(data)
-	}
-
-	if strings.Contains(existing, "## Memory (shmem)") {
-		// Same exact marker already on disk — version and mode
-		// both match what we'd write, so the file is current.
-		newMarker := snippetMarkerRe.FindString(snippet)
-		if newMarker != "" && strings.Contains(existing, newMarker) {
-			fmt.Printf("  %s already has memory rules at current version — skipped\n", fileLabel)
-			return nil
-		}
-		// Old version (or hand-written) — strip the existing
-		// section and re-append the current one. We always
-		// remove the whole `## Memory (shmem)` block up to the
-		// next `## ` heading (or EOF), so user customizations
-		// inside the section are NOT preserved. That's
-		// deliberate: keeping a divergent snippet on disk is
-		// exactly what creates the "stale primer" problem this
-		// PR was meant to fix.
-		start := strings.Index(existing, "## Memory (shmem)")
-		rest := existing[start+len("## Memory (shmem)"):]
-		end := strings.Index(rest, "\n## ")
-		if end >= 0 {
-			existing = existing[:start] + existing[start+len("## Memory (shmem)")+end+1:]
-		} else {
-			existing = strings.TrimRight(existing[:start], "\n")
-		}
-		if err := os.WriteFile(path, []byte(existing), 0644); err != nil {
-			return fmt.Errorf("rewrite %s: %w", fileLabel, err)
-		}
-		fmt.Printf("  upgraded memory rules in %s\n", fileLabel)
-	}
-
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-	if err != nil {
-		return fmt.Errorf("open %s: %w", fileLabel, err)
-	}
-	defer f.Close()
-
-	prefix := "\n"
-	if existing == "" {
-		prefix = ""
-	}
-
-	if _, err := f.WriteString(prefix + snippet); err != nil {
-		return fmt.Errorf("append to %s: %w", fileLabel, err)
-	}
-
-	if existing == "" {
-		fmt.Printf("  created %s with memory rules\n", fileLabel)
-	} else {
-		fmt.Printf("  appended memory rules to %s\n", fileLabel)
-	}
-	return nil
-}
 
 // --- Settings merge ---
 

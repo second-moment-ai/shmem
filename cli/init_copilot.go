@@ -101,10 +101,7 @@ func wireCopilot(shmemCmd, shmemMCP string) error {
 	if err := writeJSONObject(copilotHooksPath(), copilotHooks(shmemCmd)); err != nil {
 		return err
 	}
-	if err := wireCopilotMCP(shmemMCP); err != nil {
-		return err
-	}
-	return appendAgentDocSnippet(filepath.Join(dir, "copilot-instructions.md"), claudeMDSnippet, "copilot-instructions.md")
+	return wireCopilotMCP(shmemMCP)
 }
 
 // copilotHooks is shmem's hooks file. The event names are the PascalCase

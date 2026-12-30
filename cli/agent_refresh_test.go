@@ -271,7 +271,7 @@ func TestLookAfterAgents_NotWhenAskedForHelp(t *testing.T) {
 	}
 }
 
-func TestReplaceNote(t *testing.T) {
+func TestSetNote_Refresh(t *testing.T) {
 	note := "## Memory (shmem)\n<!-- shmem-memory-snippet: v9-mcp -->\n\nNew rules.\n"
 	for name, tc := range map[string]struct{ doc, want string }{
 		"in place":                       {"# Me\n\n" + oldNote + "\n## Style\n\nTabs.\n", "# Me\n\n" + note + "\n## Style\n\nTabs.\n"},
@@ -290,7 +290,7 @@ func TestReplaceNote(t *testing.T) {
 		"windows line endings": {
 			strings.ReplaceAll("# Me\n\n"+oldNote, "\n", "\r\n"), strings.ReplaceAll("# Me\n\n"+note, "\n", "\r\n")},
 	} {
-		if got := replaceNote(tc.doc, note); got != tc.want {
+		if got, _ := setNote(tc.doc, note, false); got != tc.want {
 			t.Errorf("%s:\n got %q\nwant %q", name, got, tc.want)
 		}
 	}
@@ -301,5 +301,47 @@ func TestReplaceNote(t *testing.T) {
 	// The marker the refresh compares must be in the note install writes.
 	if !regexp.MustCompile(`v\d+-mcp`).MatchString(snippetMarkerRe.FindString(claudeMDSnippet)) {
 		t.Error("claudeMDSnippet has no version marker")
+	}
+}
+
+// Install's side of the same code: it also adds what is missing.
+func TestSetNote_Install(t *testing.T) {
+	note := "## Memory (shmem)\n<!-- shmem-memory-snippet: v9-mcp -->\n\nNew rules.\n"
+	for name, tc := range map[string]struct {
+		doc, want string
+		replaced  bool
+	}{
+		"empty file":                 {"", note, false},
+		"no section":                 {"# Me\n", "# Me\n\n" + note, false},
+		"no newline at the end":      {"# Me", "# Me\n\n" + note, false},
+		"windows line endings":       {"# Me\r\n", "# Me\r\n\r\n" + strings.ReplaceAll(note, "\n", "\r\n"), false},
+		"in place":                   {oldNote + "\n## Style\n", note + "\n## Style\n", true},
+		"no marker":                  {"## Memory (shmem)\n\nFirst release.\n", note, true},
+		"same version, with an edit": {note + "Mine too.\n", note + "Mine too.\n", false},
+	} {
+		got, replaced := setNote(tc.doc, note, true)
+		if got != tc.want || replaced != tc.replaced {
+			t.Errorf("%s:\n got %q, %v\nwant %q, %v", name, got, replaced, tc.want, tc.replaced)
+		}
+	}
+}
+
+// An install that runs before any refresh keeps what the refresh would.
+func TestInstall_KeepsWhatItReplaces(t *testing.T) {
+	_, claudeDir, _ := installSandbox(t)
+	runInstallCaptured(t, installOpts{noImport: true})
+	note := filepath.Join(claudeDir, "CLAUDE.md")
+	edited := strings.Replace(claudeMDSnippet, "v9-mcp", "v7-mcp", 1) + "Mine.\n"
+	writeString(t, note, edited)
+	out := runInstallCaptured(t, installOpts{noImport: true})
+	if got := readString(t, note); got != claudeMDSnippet+"Mine.\n" {
+		t.Errorf("CLAUDE.md = %q", got)
+	}
+	kept := replacedTextPath("claude-code", "CLAUDE.md", []byte(edited))
+	if got := readString(t, kept); got != edited {
+		t.Errorf("kept %q", got)
+	}
+	if !strings.Contains(out, tildePath(kept)) {
+		t.Errorf("install didn't say where the previous version is:\n%s", out)
 	}
 }

@@ -259,11 +259,15 @@ func connectNewAgents(out io.Writer) {
 			fmt.Fprintf(out, "shmem: found %s. To save its sessions to memory, have its agent run: shmem install --for %s\n", h.label, h.name)
 			continue
 		}
-		if err := quietly(func() error { return h.wire(shmemCmd, shmemMCP) }); err != nil {
+		kept, err := h.connect(shmemCmd, shmemMCP)
+		if err != nil {
 			fmt.Fprintf(out, "shmem: found %s, but couldn't connect it: %v\nRun `shmem install` to retry.\n", h.label, err)
 			continue
 		}
 		msg := fmt.Sprintf("shmem: connected %s, installed since setup", h.label)
+		if len(kept) > 0 {
+			msg += "; replaced its older instructions, kept in " + strings.Join(kept, ", ")
+		}
 		if hint, ok := agentConnectImports[h.name]; ok && !f.NoImport && !scope.Load().Scoped {
 			before, _ := cheapFactCount()
 			if quietly(importersByHint[hint]) == nil {
