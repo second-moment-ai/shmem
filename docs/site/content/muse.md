@@ -14,21 +14,21 @@ The installer puts `shmem` and `shmem-mcp` on the machine Muse runs commands on.
 - creates `~/.shmem/muse/`, where the capture job keeps its state
 - prints a setup block for the agent, with the steps install can't do itself: creating the capture job and the [share-notification hook](#share-notifications)
 
-Re-run it after upgrading shmem, and have the agent follow the setup block again: install rewrites both connector files, so edits made to them by hand are lost, and the agent updates an older capture job to follow them.
+After an upgrade, shmem updates both connector files itself the first time it runs, and keeps the old versions in `~/.shmem/replaced/` ([After an upgrade](../environment/#after-an-upgrade)). It can't change the capture job or the hook, which belong to Muse. When their setup changes, shmem says so: ask your Muse agent to run `shmem install --for muse` again and follow the setup block.
 
 ## Capture
 
 Muse has no hook that runs when you send a message, and keeps no transcript on disk. Its chat history lives on Muse's side, behind an API only the agent can page, and only the agent can create scheduled jobs. So the agent does the capturing, by running a sync at two times:
 
-- **In the conversation**, after each meaningful exchange. `CONNECTOR.md` tells it to.
-- **On a schedule**, from a job it creates during setup, every hour by default. This catches anything the in-conversation syncs missed.
+- **After each meaningful exchange**, as `CONNECTOR.md` tells it to. The agent starts a background worker, which waits until the reply is in the chat's history and then syncs. Syncing before the reply would miss it, and an agent has nothing to remind it afterwards.
+- **On a schedule**, from a job it creates during setup, every hour by default. This catches anything the workers missed.
 
 The job is hourly because Muse's daily budget counts scheduled runs, not the work done in them, and nothing outside an agent run can tell whether there are new messages. Every 5 minutes would be 288 runs a day, most finding nothing; hourly is 24. To change it, ask your Muse agent to reschedule the job. The job's own instruction only points to `CONNECTOR.md`, so when shmem updates the steps there, the job follows them.
 
 Each sync does the following:
 
 1. Page the chat's history, newest first, back to the last sequence number shmem recorded for it in `~/.shmem/muse/watermark.json`. If nothing is new, stop.
-2. Find each page's JSON file. Muse saves a large result to disk, and the agent asks for enough messages at a time to get one. Only for a chat too short for that does the agent write the messages out itself, [one item per line](../cli-import/#from-muse), to `~/.shmem/muse/pending.json` (`pending-turn.json` for a sync in the conversation).
+2. Find each page's JSON file. Muse saves a large result to disk, and the agent asks for enough messages at a time to get one. Only for a chat too short for that does the agent write the messages out itself, [one item per line](../cli-import/#from-muse), to `~/.shmem/muse/pending.json` (`pending-turn.json` for a worker), with the chat and time added to the name.
 3. Run `shmem import --from muse --project muse-<chat name> <files>`, which saves the messages and then advances the watermark.
 
 The importer ([`--from muse`](../cli-import/#from-muse)) reads Muse's history pages directly. It keys each message by chat and sequence number and dates it from the message itself, so overlapping pages or a sync that runs twice add nothing, and the memory shows when things were said, not when the sync ran. It skips Muse's `developer` items (scheduled-job deliveries, background handoffs, runtime notices), which share the history stream but aren't the conversation. On a signed-in machine, imported messages queue for push to your account, as a hook's capture does.

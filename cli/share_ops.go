@@ -327,7 +327,14 @@ func newShareFetchUpdatesCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
+			defer cancel()
 			if take {
+				// Fetch first, or an update still on the server would be
+				// told again at the next poll.
+				if os.Getenv("SHMEM_SCAN") != "off" && hostedEnabled() {
+					_ = fetchShareUpdates(ctx)
+				}
 				if text := scanDelta(); text != "" {
 					fmt.Fprintln(cmd.OutOrStdout(), text)
 				}
@@ -336,17 +343,21 @@ func newShareFetchUpdatesCmd() *cobra.Command {
 			if check && (os.Getenv("SHMEM_SCAN") == "off" || !hostedEnabled()) {
 				return nil
 			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
-			defer cancel()
-			_ = fetchShareUpdates(ctx) // detached: never noisy, never fatal
-			if check && !shareclient.LoadInbox().Empty() {
-				fmt.Fprintln(cmd.OutOrStdout(), "shmem share updates are waiting")
+			err := fetchShareUpdates(ctx)
+			if !check {
+				return nil // detached: never noisy, never fatal
 			}
-			return nil
+			if !shareclient.LoadInbox().Empty() {
+				fmt.Fprintln(cmd.OutOrStdout(), "shmem share updates are waiting")
+				return nil
+			}
+			// The hook ignores this, except in a dry run, where it shows
+			// that no update would ever arrive.
+			return err
 		},
 	}
 	cmd.Flags().BoolVar(&check, "check", false, "Fetch, then print a line if updates are waiting, leaving them there")
-	cmd.Flags().BoolVar(&take, "take", false, "Print the waiting updates, for an agent to tell its user, and clear them")
+	cmd.Flags().BoolVar(&take, "take", false, "Fetch, then print the waiting updates, for an agent to tell its user, and clear them")
 	cmd.MarkFlagsMutuallyExclusive("check", "take")
 	return cmd
 }

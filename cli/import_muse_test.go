@@ -147,8 +147,7 @@ func TestImportMuse_RejectsUnkeyableInput(t *testing.T) {
 func TestImportMuse_SkipsUnusableItems(t *testing.T) {
 	_ = scratchRoot(t)
 	p := writeMuseItems(t, "odd.jsonl",
-		`{"chat_id":"c","seq":1,"role":"system","occurred_at_ms":1767225600000,"content":"a role shmem doesn't know"}`,
-		`{"chat_id":"c","turns":[{"id":"t","items":[{"seq":2,"role":"user","content":"no date"}]}]}`,
+		`{"chat_id":"c","turns":[{"id":"t","items":[{"seq":1,"role":"system","occurred_at_ms":1767225600000,"content":"a role shmem doesn't know"},{"seq":2,"role":"user","content":"no date"}]}]}`,
 		`{"chat_id":"c","seq":3,"role":"user","occurred_at_ms":1767225600000,"content":"a normal message"}`)
 	withSilencedStderr(t, func() {
 		if err := runImportMuse(museImportOpts{paths: []string{p}, targetProject: "muse-odd"}); err != nil {
@@ -298,14 +297,15 @@ func TestImportMuse_ReadsConnectorDocExample(t *testing.T) {
 	}
 }
 
-// A time the agent rebuilt wrongly, or left out, fails the import, leaving the watermark
+// A time or role the agent wrote wrongly, or left out, fails the import, leaving the watermark
 // for a corrected retry, rather than skipping the message for good.
-func TestImportMuse_RejectsBadOccurredAt(t *testing.T) {
+func TestImportMuse_RejectsWhatTheAgentWroteWrong(t *testing.T) {
 	_ = scratchRoot(t)
 	wm := filepath.Join(t.TempDir(), "watermark.json")
 	for name, line := range map[string]string{
 		"no offset": `{"chat_id":"c","seq":1,"role":"user","occurred_at":"2026-12-01 12:00:00","content":"x"}`,
 		"no time":   `{"chat_id":"c","seq":1,"role":"user","content":"x"}`,
+		"bad role":  `{"chat_id":"c","seq":1,"role":"agent","occurred_at":"2026-12-01T12:00:00Z","content":"x"}`,
 	} {
 		p := writeMuseItems(t, "bad.jsonl", line)
 		if err := runImportMuse(museImportOpts{paths: []string{p}, targetProject: "muse-time", watermark: wm}); err == nil {

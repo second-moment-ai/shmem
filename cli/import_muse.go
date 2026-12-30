@@ -189,7 +189,7 @@ func loadMuseWatermark(path string) (museWatermark, error) {
 	var w museWatermark
 	if data, err := os.ReadFile(path); err == nil {
 		if err := json.Unmarshal(data, &w); err != nil {
-			return w, fmt.Errorf("read watermark %s: %w", path, err)
+			return w, fmt.Errorf("read watermark %s: %w\nIf the file is damaged, move it aside and sync again with the chat's usual --project; messages already saved aren't added twice", path, err)
 		}
 	} else if !os.IsNotExist(err) {
 		return w, fmt.Errorf("read watermark %s: %w", path, err)
@@ -419,11 +419,10 @@ type museSkips struct {
 // museFacts turns items into facts. defaultChat is the chat for items
 // without a chat_id. An item with no chat or no seq is an error: without
 // both it can't be keyed, so it can't be told apart from the next one.
-// So is one the agent wrote without a usable time. An item that can be keyed
-// but not stored (a role shmem doesn't know, a page's item with no date) is
-// skipped and counted instead, so one odd item in the history
-// doesn't stop every later capture: the job re-pages from its watermark
-// until an import succeeds.
+// So is one the agent wrote without a usable time or role. A page's item
+// that can be keyed but not stored for want of either is skipped and
+// counted instead, so one odd item in the history doesn't stop every later
+// capture: the job re-pages from its watermark until an import succeeds.
 func museFacts(items []museItem, defaultChat string, includeDeveloper bool, callerUser string, matcher *ignore.Matcher) (facts []types.Fact, skips museSkips, err error) {
 	for i, it := range items {
 		chat := it.chat(defaultChat)
@@ -447,6 +446,10 @@ func museFacts(items []museItem, defaultChat string, includeDeveloper bool, call
 			}
 			src = types.SourceTool
 		default:
+			if !it.paged {
+				// The agent wrote this item: see the missing time below.
+				return nil, skips, fmt.Errorf("item %d (seq %s): role %q isn't user, assistant or developer", i+1, seq, it.Role)
+			}
 			skips.unusable++
 			continue
 		}

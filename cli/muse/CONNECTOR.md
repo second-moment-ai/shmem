@@ -67,30 +67,50 @@ you to in this conversation.
 
 ## Sync after meaningful exchanges
 
-After every meaningful back-and-forth with the user (a decision, a result, a
-plan, a preference, new facts about their work), run one sync yourself, in
-the same turn. Skip it for small talk and one-line acknowledgements. Don't
-ask first or report it; mention a sync only when it fails.
+After a meaningful exchange with the user (a decision, a result, a plan, a
+preference, new facts about their work, anything another agent may be
+waiting for), start a background worker that syncs it. Start it in the same
+turn, before you reply. Don't plan to sync once you've replied: your reply
+isn't in the history until your turn ends, and nothing reminds you in the
+next one. Skip it for small talk and one-line acknowledgements. Don't ask
+first or mention it.
 
-A scheduled job also syncs every hour, to catch what you missed. It isn't
+Give the worker this task, filled in:
+
+```text
+Wait 20 seconds, so that the reply being written now is in the history.
+Then read {{CONNECTOR_DIR}}/CONNECTOR.md
+and do one sync of chat <this chat's id>, following its "One sync" section.
+Don't message the user. Finish with one line: how many messages were
+imported, or the error.
+```
+
+When the worker finishes, stay silent, unless syncs keep failing: then tell
+the user. Workers from quick exchanges may overlap. That's harmless: imports
+take turns, and a message is stored once. If you can't start a worker, run
+one sync yourself before replying. It saves everything up to the user's
+message, and a later sync picks up your reply.
+
+A scheduled job also syncs every hour, to catch what was missed. It isn't
 more frequent because Muse's daily budget counts scheduled runs, not the
 work in them: a run that finds nothing new costs as much as one that
 imports fifty messages, and only an agent run can see whether there are new
-messages. A sync inside a conversation uses no scheduled run.
+messages.
 
 ### One sync
 
-The same steps serve a sync in a conversation and the scheduled job.
+The same steps serve a worker, a sync in a conversation and the scheduled job.
 
 1. Read this chat's entry, `chats.<this chat's id>`, from
    `{{STATE}}/watermark.json`: `last_seq`, and the `project` it goes to.
    If this chat isn't there, capture isn't set up for it: don't sync, and
    offer once to set it up with `{{SHMEM}} install --for muse`.
 2. Page this chat's history with `chat.read_messages`, newest first, back to
-   that seq. One page may not reach it: pass the cursor a page gives you to
-   get the next older one, and go on until a page holds `last_seq` or the
-   history ends. If nothing is newer, stop. Import from the files Muse saves
-   rather than writing messages out yourself:
+   that seq. One page may not reach it: pass the page's `next_cursor`
+   (such as `c123`) as the cursor to get the next older one, and go on until
+   a page holds `last_seq` or the history ends. If nothing is newer, stop.
+   Import from the files Muse saves rather than writing messages out
+   yourself:
    - Muse saves a large result (over about 40 KB) to a file and ends what you
      see with a footer naming its `.markdown-….txt` copy. The page as JSON is
      beside it, with the same call id and the extension `.json`.
@@ -110,8 +130,7 @@ The same steps serve a sync in a conversation and the scheduled job.
 the one in the scheduled job's instructions. Never guess it or leave it
 out: a message is stored once, in the project it was first imported to. The
 import refuses a project other than the chat's own.
-Your reply to the current message isn't in the history yet; the next sync
-picks it up. The import advances the watermark; never edit it yourself.
+The import advances the watermark; never edit it yourself.
 
 ### When there is no file
 
@@ -136,13 +155,11 @@ Never make up a `seq` or a time: `seq` is how a message is told apart from
 the next, and the time becomes its date. If the page doesn't show them,
 don't import it; tell the user capture needs attention.
 
-Import the file, then delete it. The scheduled job and a sync in a
-conversation use different files, so the two can't overwrite each other. If
-capture is set up for more than one chat, add this chat's id to the file's
-name, so that two chats can't either:
+Import the file, then delete it. Syncs can overlap, so give the file a name
+no other sync uses: add this chat's id and the time to the name below.
 
 ```bash
-# in a conversation
+# a worker, or in a conversation
 {{SHMEM}} import --from muse --project <project> {{PENDING_TURN}}
 # in the scheduled job
 {{SHMEM}} import --from muse --project <project> {{PENDING}}

@@ -423,6 +423,7 @@ func TestFetchUpdates_CheckAndTake(t *testing.T) {
 	}
 	t.Setenv("SHMEM_NO_UPDATE_CHECK", "1")
 	hostedRoot(t, &fakeShareServer{})
+	shareTool = func(context.Context, string, map[string]any, any) (string, error) { return "{}", nil }
 	if got := run("--check") + run("--take"); got != "" {
 		t.Errorf("with nothing waiting, printed %q", got)
 	}
@@ -508,5 +509,37 @@ func TestFetchUpdates_CheckKeepsNoticesForAReader(t *testing.T) {
 	os.Stderr = stderr
 	if got, _ := os.ReadFile(seen.Name()); !strings.Contains(string(got), "v99.0.0 available") {
 		t.Errorf("the notice was used up by a run nobody read; the next printed %q", got)
+	}
+}
+
+// A poll that can't reach the account fails, so that a dry run of Muse's
+// hook shows it; one with an update already waiting still delivers it.
+func TestFetchUpdates_CheckReportsAFailedFetch(t *testing.T) {
+	t.Setenv("SHMEM_NO_UPDATE_CHECK", "1")
+	hostedRoot(t, &fakeShareServer{})
+	shareTool = func(context.Context, string, map[string]any, any) (string, error) {
+		return "", errors.New("signed out")
+	}
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		cmd := NewRootCmd("test")
+		cmd.SetOut(&out)
+		cmd.SetArgs(append([]string{"share", "fetch-updates"}, args...))
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	if _, err := run("--check"); err == nil {
+		t.Error("--check hid a failed fetch")
+	}
+	shareclient.SaveInbox(shareclient.Inbox{})
+	if _, err := run(); err != nil {
+		t.Errorf("the Stop hook's detached fetch must stay quiet: %v", err)
+	}
+	shareclient.SaveInbox(shareclient.Inbox{AutoShared: []shareclient.Update{{ID: "n-1", Title: "Billing"}}})
+	if got, err := run("--check"); err != nil || got == "" {
+		t.Errorf("--check = %q, %v; want the update that is waiting", got, err)
+	}
+	if got, err := run("--take"); err != nil || !strings.Contains(got, "Billing") {
+		t.Errorf("--take = %q, %v", got, err)
 	}
 }

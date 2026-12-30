@@ -42,8 +42,8 @@ Already done by `shmem install --for muse`:
    already exists, replace its instruction and schedule with these;
    don't create a second one. Don't schedule it more often unless your
    user asks: your daily budget counts scheduled runs, even ones that
-   find nothing. In between, you sync in the conversation itself, after
-   each meaningful exchange (CONNECTOR.md, "Sync after meaningful
+   find nothing. In between, you start a background worker to sync
+   after each meaningful exchange (CONNECTOR.md, "Sync after meaningful
    exchanges").
    If you can't create recurring jobs, tell your user capture runs on
    request instead ("sync my chat to shmem").
@@ -74,9 +74,11 @@ Already done by `shmem install --for muse`:
      and follow its "Share notifications" section.
 
    Dry-run it, then enable it: new hooks start disabled. A dry run
-   doesn't use up any update, and fails if the script can't run shmem;
-   fix that first. If the hook already exists, update its script
-   and instruction to these; don't create a second one. Create it even
+   doesn't use up any update, and fails if the script can't run shmem or
+   shmem can't reach the user's account. Fix that first, and wait a
+   minute before the next dry run: shmem fetches at most once a minute.
+   If the hook already exists, update its script and instruction to
+   these; don't create a second one. Create it even
    if your user isn't signed in or doesn't share anything yet: until
    then it stays quiet. A poll uses no scheduled run. If you can't
    create hooks, run "{{SHMEM}} share fetch-updates --check" after each
