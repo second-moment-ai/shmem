@@ -51,21 +51,36 @@ Already done by `shmem install --for muse`:
 4. SHARE NOTIFICATIONS. shmem can share memories with teammates by rules
    your user sets, and they must hear when it does. With your own hook
    capability, create a hook named shmem-share-notifications that polls
-   every 5 minutes. Its script runs this, and wakes an agent only if it
-   prints something:
-     {{SHMEM}} share fetch-updates --check 2>/dev/null
+   every 300 seconds and reports to your user's main chat. Its script,
+   word for word:
+
+     #!/usr/bin/env bash
+     set -euo pipefail
+     source "$HATCH_HOOK_RUNTIME"
+     export PATH="$HOME/.local/bin:$PATH"
+
+     # A failed poll is quiet, except in a dry run.
+     waiting=$({{SHMEM}} share fetch-updates --check 2>/dev/null) ||
+       [ "${HATCH_HOOK_DRY_RUN:-0}" != "1" ]
+     if [ -n "$waiting" ]; then
+       wake "shmem share updates are waiting" '{}'
+     else
+       silent "no shmem share updates" '{}'
+     fi
+
    The woken agent's instruction:
 
      Read {{CONNECTOR_DIR}}/CONNECTOR.md
      and follow its "Share notifications" section.
 
-   Dry-run it: it should finish without an error, and print nothing
-   unless an update is waiting. Then enable it. If the hook already
-   exists, update it to this; don't create a second one. Create it even
+   Dry-run it, then enable it: new hooks start disabled. A dry run
+   doesn't use up any update, and fails if the script can't run shmem;
+   fix that first. If the hook already exists, update its script
+   and instruction to these; don't create a second one. Create it even
    if your user isn't signed in or doesn't share anything yet: until
    then it stays quiet. A poll uses no scheduled run. If you can't
    create hooks, run "{{SHMEM}} share fetch-updates --check" after each
-   scheduled sync, then follow that same section.
+   scheduled sync, and follow that same section if it prints something.
 
 5. VERIFY. Run one sync now, then:
      {{SHMEM}} query "<a phrase from the most recent message>" \
