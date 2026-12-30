@@ -3037,6 +3037,49 @@ func (s *FactStore) RecentFacts(limit int, project string) ([]types.Fact, error)
 	return scanFacts(rows)
 }
 
+// LatestWindow narrows LatestFacts. The zero value is the whole store.
+type LatestWindow struct {
+	// Since and Before bound the fact's time: at or after Since, before
+	// Before. Zero is no bound.
+	Since, Before time.Time
+	// Projects keeps the facts in any of these projects ("default" is
+	// the membership-less ones). None is every project.
+	Projects []string
+}
+
+// LatestFacts returns the newest limit facts in w, newest first.
+func (s *FactStore) LatestFacts(limit int, w LatestWindow) ([]types.Fact, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	q := `SELECT ` + factColumns + ` FROM facts WHERE ` + notShareEvent
+	args := []any{}
+	// datetime() on both sides, as in AllBefore: the column holds mixed
+	// offsets.
+	if !w.Since.IsZero() {
+		q += ` AND datetime(timestamp) >= datetime(?)`
+		args = append(args, w.Since.UTC().Format(time.RFC3339Nano))
+	}
+	if !w.Before.IsZero() {
+		q += ` AND datetime(timestamp) < datetime(?)`
+		args = append(args, w.Before.UTC().Format(time.RFC3339Nano))
+	}
+	if len(w.Projects) > 0 {
+		cond, condArgs := projectsCondition(w.Projects)
+		q += ` AND ` + cond
+		args = append(args, condArgs...)
+	}
+	q += ` ORDER BY timestamp DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanFacts(rows)
+}
+
 // HourCount holds an hour-of-day, day-of-week, and fact count.
 type HourCount struct {
 	Hour      int `json:"hour"`

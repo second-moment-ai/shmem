@@ -316,8 +316,16 @@ var opMemoriesRecall = &ops.Op[RecallInput, RecallResult]{
 		}
 		out := RecallResult{Result: text, Facts: make([]RecalledFact, 0, len(facts)), ElapsedMs: time.Since(start).Milliseconds()}
 		for _, f := range facts {
+			// A fact's own project is its oldest membership in the owner's
+			// store. Read through a grant, that could name a project the
+			// reader was never given, so it is the granted project instead
+			// (as fenceForAudience does for get_facts).
+			project := f.Project
+			if scope.CrossUser {
+				project = scope.Project
+			}
 			out.Facts = append(out.Facts, RecalledFact{ID: string(f.ID), Content: f.Content, Source: string(f.Source),
-				Timestamp: f.Timestamp, Project: f.Project, CallerUser: f.CallerUser, CallerAgent: f.CallerAgent})
+				Timestamp: f.Timestamp, Project: project, CallerUser: f.CallerUser, CallerAgent: f.CallerAgent})
 		}
 		if rec != nil {
 			out.ReadID = rec.ID
@@ -392,13 +400,13 @@ func factsToDelete(scope RequestScope, in memoriesDeleteIn) ([]string, error) {
 	defer release()
 	var facts []types.Fact
 	if in.All {
-		facts, err = memDB.Store.AllByFilter(store.FactFilter{Project: in.Project})
+		facts, err = memDB.Store.AllByFilter(store.FactFilter{Project: scope.Project})
 	} else {
 		var before time.Time
 		if before, err = parseTimeRef(in.Before); err != nil {
 			return nil, fmt.Errorf("before: %w", err)
 		}
-		facts, err = memDB.Store.AllBefore(before, in.Project)
+		facts, err = memDB.Store.AllBefore(before, scope.Project)
 	}
 	if err != nil {
 		return nil, err
@@ -458,19 +466,19 @@ var opMemoriesStats = &ops.Op[memoriesStatsIn, StatsResult]{
 			days = 90
 		}
 		out := StatsResult{Result: text, Authors: []store.UserStat{}, Activity: []store.DayCount{}}
-		bySource, err := memDB.Store.Stats(in.Project)
+		bySource, err := memDB.Store.Stats(scope.Project)
 		if err != nil {
 			return StatsResult{}, classifyMemory(err)
 		}
 		for _, n := range bySource {
 			out.Facts += n
 		}
-		if authors, err := memDB.Store.UserStats(in.Project); err != nil {
+		if authors, err := memDB.Store.UserStats(scope.Project); err != nil {
 			return StatsResult{}, classifyMemory(err)
 		} else if authors != nil {
 			out.Authors = authors
 		}
-		if activity, err := memDB.Store.FactsByDay(days, in.Project); err != nil {
+		if activity, err := memDB.Store.FactsByDay(days, scope.Project); err != nil {
 			return StatsResult{}, classifyMemory(err)
 		} else if activity != nil {
 			out.Activity = activity
@@ -505,7 +513,7 @@ var opMemoriesSources = &ops.Op[memoryProjectIn, SourcesResult]{
 			return SourcesResult{}, classifyMemory(err)
 		}
 		defer release()
-		bySource, err := memDB.Store.Stats(in.Project)
+		bySource, err := memDB.Store.Stats(scope.Project)
 		if err != nil {
 			return SourcesResult{}, classifyMemory(err)
 		}

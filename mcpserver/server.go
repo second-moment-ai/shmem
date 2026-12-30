@@ -627,22 +627,45 @@ func recallFacts(rec *usage.Read, l llm.LLM, scope RequestScope, query string, m
 		recallOpts = append(recallOpts, db.RecallOptions{Since: sinceTime, Before: beforeTime, Meta: scope.Meta})
 	}
 
+	// Post-retrieval filters. Project filter precedence (mirrors the CLI
+	// in cli/scoping.go): explicit scope.Project → cwd .shmem/project
+	// marker → SHMEM_DEFAULT_PROJECT env → "" (no project filter).
+	// SHMEM_DEFAULT_PROJECT=ALL disables the cwd/env auto-default.
+	wantProject, autoScoped := effectiveProject(scope)
+
+	if maxFacts > maxRecallFacts {
+		maxFacts = maxRecallFacts
+	}
 	retrievalStart := time.Now()
 	result := types.RecallResult{Query: query}
+	// limit caps what is returned once the filters below have run; 0
+	// leaves the count to Recall's own default.
+	limit := 0
 	if !browse {
-		result, err = memDB.Recall(query, maxFacts, tokenBudget, recallOpts...)
+		// Recall ranks the whole store. With a project or caller filter
+		// still to come, it is asked for more than will be returned, so a
+		// match ranked below the cut store-wide is still there to keep.
+		fetch := maxFacts
+		if wantProject != "" || callerUser != "" || callerAgent != "" {
+			if limit = maxFacts; limit <= 0 {
+				limit = memDB.DefaultMaxFacts()
+			}
+			fetch = limit * recallOverfetch
+		}
+		result, err = memDB.Recall(query, fetch, tokenBudget, recallOpts...)
 		rec.RetrievalMs = usage.Ms(time.Since(retrievalStart).Milliseconds())
 		if err != nil {
 			status = "failed"
 			return "", nil, fmt.Errorf("recall failed: %w", err)
 		}
 	}
+	capped := func(in []types.Fact) []types.Fact {
+		if limit > 0 && len(in) > limit {
+			return in[:limit]
+		}
+		return in
+	}
 
-	// Post-retrieval filters. Project filter precedence (mirrors the CLI
-	// in cli/scoping.go): explicit scope.Project → cwd .shmem/project
-	// marker → SHMEM_DEFAULT_PROJECT env → "" (no project filter).
-	// SHMEM_DEFAULT_PROJECT=ALL disables the cwd/env auto-default.
-	wantProject, autoScoped := effectiveProject(scope)
 	sets := loadProjectSets(memDB.Store, wantProject, autoScoped)
 	inScope := inProjectScope(scope, sets)
 	applyFilters := func(in []types.Fact, project string) []types.Fact {
@@ -663,12 +686,18 @@ func recallFacts(rec *usage.Read, l llm.LLM, scope RequestScope, query string, m
 	}
 	var filtered []types.Fact
 	if browse {
-		filtered, err = latestFacts(memDB.Store, maxFacts, func(in []types.Fact) []types.Fact {
+		// The store cuts by time and, for a project asked for by name, by
+		// membership: the project's own facts and the membership-less ones
+		// account-wide memory is among. A project taken from the directory
+		// also covers its joined spaces, which the store can't name, so
+		// that read is cut here alone.
+		window := store.LatestWindow{Since: sinceTime, Before: beforeTime}
+		if wantProject != "" && !autoScoped {
+			window.Projects = []string{wantProject, projects.DefaultProject}
+		}
+		filtered, err = latestFacts(memDB.Store, maxFacts, window, func(in []types.Fact) []types.Fact {
 			kept := make([]types.Fact, 0, len(in))
 			for _, f := range in {
-				if (!sinceTime.IsZero() && f.Timestamp.Before(sinceTime)) || (!beforeTime.IsZero() && !f.Timestamp.Before(beforeTime)) {
-					continue
-				}
 				if !scope.Meta.IsZero() && !scope.Meta.Matches(f.Metadata) {
 					continue
 				}
@@ -681,7 +710,7 @@ func recallFacts(rec *usage.Read, l llm.LLM, scope RequestScope, query string, m
 			return "", nil, fmt.Errorf("recall failed: %w", err)
 		}
 	} else {
-		filtered = applyFilters(result.Facts, wantProject)
+		filtered = capped(applyFilters(result.Facts, wantProject))
 	}
 
 	// Auto-broaden: if the cwd-driven auto-scope kept nothing from the
@@ -690,7 +719,7 @@ func recallFacts(rec *usage.Read, l llm.LLM, scope RequestScope, query string, m
 	broadenedFrom := ""
 	if !browse && autoScoped && noProjectHits(filtered, sets, wantProject) {
 		broadenedFrom = wantProject
-		filtered = applyFilters(result.Facts, "")
+		filtered = capped(applyFilters(result.Facts, ""))
 	}
 	result.Facts = filtered
 	rec.Project = wantProject
@@ -763,15 +792,34 @@ func recallFacts(rec *usage.Read, l llm.LLM, scope RequestScope, query string, m
 	return strings.Join(lines, "\n"), result.Facts, nil
 }
 
-// latestFacts returns the newest max facts that keep lets through,
-// newest first. The store can only cut by time, so it reads a widening
-// window of the newest facts until enough survive or the store runs out.
-func latestFacts(st *store.FactStore, max int, keep func([]types.Fact) []types.Fact) ([]types.Fact, error) {
+// maxRecallFacts is the most facts one recall returns, whatever the
+// caller asks for.
+const maxRecallFacts = 10000
+
+// recallOverfetch is how many times the asked-for count a filtered
+// recall takes from the ranking before its filters run.
+const recallOverfetch = 10
+
+// latestScanLimit is the most facts latestFacts reads from the store
+// looking for ones its filter keeps.
+const latestScanLimit = 50000
+
+// latestFacts returns the newest max facts in window that keep lets
+// through, newest first. keep covers what the store can't cut by, so it
+// reads a widening run of the newest facts until enough survive, the
+// window runs out, or it has read latestScanLimit.
+func latestFacts(st *store.FactStore, max int, window store.LatestWindow, keep func([]types.Fact) []types.Fact) ([]types.Fact, error) {
 	if max <= 0 {
 		max = 20
 	}
+	if max > maxRecallFacts {
+		max = maxRecallFacts
+	}
 	for n := max * 4; ; n *= 8 {
-		pool, err := st.RecentFacts(n, "")
+		if n > latestScanLimit {
+			n = latestScanLimit
+		}
+		pool, err := st.LatestFacts(n, window)
 		if err != nil {
 			return nil, err
 		}
@@ -779,7 +827,7 @@ func latestFacts(st *store.FactStore, max int, keep func([]types.Fact) []types.F
 		if len(kept) >= max {
 			return kept[:max], nil
 		}
-		if len(pool) < n || n >= 1<<20 {
+		if len(pool) < n || n >= latestScanLimit {
 			return kept, nil
 		}
 	}
@@ -1718,7 +1766,8 @@ func askMemory(rec *usage.Read, l llm.LLM, scope RequestScope, question string, 
 	// Authenticated (hosted) callers never take this path: the hosted
 	// server's own provider is the answer for them.
 	local := testQALLMHook == nil && scope.User == ""
-	near, _ := resolveEffectiveProject(scope.Project)
+	// Asked across every project, there is no project to lean toward.
+	near, _ := effectiveProject(scope)
 	who := qasetup.Local
 	if local {
 		if who = qasetup.WhoFor(near); who == qasetup.Nobody {

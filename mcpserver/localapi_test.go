@@ -56,6 +56,13 @@ func TestHTTPMemoryStructuredResults(t *testing.T) {
 	if code != 200 || out["facts"] != float64(1) {
 		t.Errorf("stats of team: %d %v; want its 1 fact", code, out)
 	}
+	code, out = apiCall(t, "GET", w.srv+"/v1/stats?project=alice/team", alice, "")
+	if code != 200 || out["facts"] != float64(1) || len(list(out, "activity")) != 1 {
+		t.Errorf("stats of alice/team, asked by alice: %d %v; want its 1 fact", code, out)
+	}
+	if code, out := apiCall(t, "GET", w.srv+"/v1/sources?project=alice/team", alice, ""); code != 200 || out["total"] != float64(1) {
+		t.Errorf("sources of alice/team, asked by alice: %d %v; want its 1 fact", code, out)
+	}
 	code, out = apiCall(t, "GET", w.srv+"/v1/sources", alice, "")
 	if src, _ := out["sources"].(map[string]any); code != 200 || out["total"] != float64(2) || src["user"] != float64(2) {
 		t.Errorf("sources: %d %v", code, out)
@@ -88,7 +95,8 @@ func TestHTTPMemoryStructuredResults(t *testing.T) {
 	if code != 200 || out["deleted"] != float64(0) || out["requested"] != float64(0) {
 		t.Errorf("delete before any fact: %d %v", code, out)
 	}
-	code, out = apiCall(t, "POST", w.srv+"/v1/memories/delete", alice, `{"all":true,"project":"team"}`)
+	// The account's own project named owner/name is the same project.
+	code, out = apiCall(t, "POST", w.srv+"/v1/memories/delete", alice, `{"all":true,"project":"alice/team"}`)
 	// The project's record of the share goes with its fact.
 	if code != 200 || out["deleted"] != float64(2) || out["requested"] != float64(2) || len(list(out, "retracted_from")) != 1 {
 		t.Errorf("delete all of team: %d %v; want the fact and its share record deleted, retracted from team", code, out)
@@ -105,6 +113,77 @@ func TestHTTPMemoryStructuredResults(t *testing.T) {
 	}
 	if code, out := apiCall(t, "GET", w.srv+"/v1/stats", alice, ""); code != 200 || out["facts"] != float64(0) {
 		t.Errorf("stats after the deletes: %d %v", code, out)
+	}
+}
+
+// Recall with a project: what it reaches for, and what a reader through
+// a grant is told.
+func TestHTTPRecallInProject(t *testing.T) {
+	w := newFactAPIWorld(t)
+	alice := map[string]string{"Authorization": "Bearer alice-token", "Content-Type": "application/json"}
+	bob := map[string]string{"Authorization": "Bearer bob-token", "Content-Type": "application/json"}
+	recalled := func(headers map[string]string, body string) []map[string]any {
+		t.Helper()
+		code, out := apiCall(t, "POST", w.srv+"/v1/recall", headers, body)
+		if code != 200 {
+			t.Fatalf("recall %s: %d %v", body, code, out)
+		}
+		l, _ := out["facts"].([]any)
+		facts := make([]map[string]any, len(l))
+		for i := range l {
+			facts[i] = l[i].(map[string]any)
+		}
+		return facts
+	}
+	has := func(facts []map[string]any, id string) bool {
+		for _, f := range facts {
+			if f["id"] == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	// A fact first kept in a project of alice's own, then shared to team,
+	// and a dozen better matches for "canary" in another project.
+	call(t, w.alice, "create_project", map[string]any{"name": "acq"})
+	call(t, w.alice, "create_project", map[string]any{"name": "noise"})
+	first := factIDIn(t, call(t, w.alice, "add_memory", map[string]any{
+		"content": "the staging cluster rebuilds every tuesday night, and the canary build goes out the morning after", "project": "acq"}))
+	call(t, w.alice, "share_facts", map[string]any{"fact_ids": []string{first}, "to": "team"})
+	for i := 0; i < 12; i++ {
+		call(t, w.alice, "add_memory", map[string]any{"content": "canary canary canary " + strings.Repeat("x", i+1), "project": "noise"})
+	}
+
+	// A match ranked below the cut in the whole store is still found in
+	// its project.
+	if facts := recalled(alice, `{"query":"canary","max_facts":3,"project":"team"}`); !has(facts, first) || len(facts) > 3 {
+		t.Errorf("recall of canary in team = %v; want its one match, and no more than 3 facts", facts)
+	}
+	// The latest facts of a project, with newer ones elsewhere.
+	if facts := recalled(alice, `{"query":"","max_facts":1,"project":"acq"}`); len(facts) != 1 || facts[0]["id"] != first {
+		t.Errorf("latest in acq = %v; want its one fact", facts)
+	}
+	if facts := recalled(alice, `{"query":"","project":"team"}`); !has(facts, first) || !has(facts, w.shared) || len(facts) > 3 {
+		t.Errorf("latest in team = %v; want its facts and none of noise's", facts)
+	}
+	// A count past any store is cut down, not looped on.
+	if facts := recalled(alice, `{"query":"","max_facts":4611686018427387904}`); len(facts) < 14 {
+		t.Errorf("latest with a huge count = %d facts", len(facts))
+	}
+
+	// bob reads team through his grant, and isn't told the fact is also
+	// in a project he was never given.
+	for _, body := range []string{`{"query":"canary","project":"alice/team"}`, `{"query":"","project":"alice/team"}`} {
+		facts := recalled(bob, body)
+		if !has(facts, first) {
+			t.Errorf("bob's recall %s = %v; want the shared fact", body, facts)
+		}
+		for _, f := range facts {
+			if f["project"] != "team" {
+				t.Errorf("bob's recall %s names project %v on %v", body, f["project"], f["id"])
+			}
+		}
 	}
 }
 

@@ -593,6 +593,14 @@ const defaultDownweightPool = 400
 // are cheap, so this takes the deep end.
 const windowCandidatePool = 1000
 
+// DefaultMaxFacts is how many facts Recall returns when asked for none
+// in particular.
+func (db *MemoryDB) DefaultMaxFacts() int {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	return db.config.DefaultMaxFacts
+}
+
 // Recall queries all indexes and merges results.
 func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...RecallOptions) (types.RecallResult, error) {
 	// Hydrate the in-process indexes from SQLite on first use. Done
