@@ -225,7 +225,8 @@ written outside a captured session, it has nothing around it.
 Programs read `GET /v1/facts/<id>/session`, and an agent passes `context`
 to `share_show`. The dashboard's fact page shows the session around facts
 you captured; a teammate's session isn't synced to your machine, so for
-theirs, open the link.
+theirs, open the link. A run of tool calls there is
+folded into one line, which opens onto the calls.
 
 ## Reading back what you shared
 

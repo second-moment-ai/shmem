@@ -574,6 +574,19 @@ main {
 .session-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
 .session-tool .session-text { -webkit-line-clamp: 2; font-family: var(--mono); font-size: 12px; color: var(--muted); }
 .session-fact[open] .session-text { display: block; }
+/* A run of tool calls, folded into one line. Open, the line sticks under
+   the header and its calls are set in. */
+.session-block { border-bottom: 1px solid var(--line); overflow-anchor: none; }
+.session-block > summary { position: sticky; top: calc(var(--nav-h) + 1px); z-index: 1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; padding: 10px 12px; cursor: pointer; font: 12px var(--mono); color: var(--muted); background: var(--bg); }
+.session-block > summary::-webkit-details-marker { display: none; }
+.session-block > summary::before { content: "▸"; width: 1ch; margin-right: -6px; }
+.session-block[open] > summary::before { content: "▾"; }
+.session-block > summary:hover { color: var(--fg); }
+.session-block > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.session-block[open] > summary { border-bottom: 1px solid var(--line); }
+.session-block-count { font-weight: 600; color: var(--fg); }
+.session-block > .session-fact { margin-left: 12px; border-left: 2px solid var(--line); }
+.session-block > .session-fact:last-child { border-bottom: 0; }
 .session-more { margin: 10px 0; padding: 6px 14px; font-size: 13px; color: var(--fg); background: transparent; border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
 .session-more:hover { border-color: var(--muted); }
 .fact-detail-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
