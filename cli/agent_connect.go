@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,7 +48,9 @@ type agentsSeenFile struct {
 
 // notify queues a line for the user. deliverNotices prints the queue.
 func (f *agentsSeenFile) notify(line string) {
-	f.Notices = append(f.Notices, line)
+	if !slices.Contains(f.Notices, line) {
+		f.Notices = append(f.Notices, line)
+	}
 }
 
 // deliverNotices prints queued notices to out and clears them, unless out
@@ -351,8 +354,11 @@ func maybeConnectNewAgents(cmd *cobra.Command) {
 	}
 	if known && len(freshAgents(f)) == 0 {
 		if unlock := lockAgentsSeen(); unlock != nil {
-			f.CheckedAt = time.Now().UTC()
-			saveAgentsSeen(f)
+			// Read again under the lock: another hook may have saved since.
+			if f, known := loadAgentsSeen(); known {
+				f.CheckedAt = time.Now().UTC()
+				saveAgentsSeen(f)
+			}
 			unlock()
 		}
 		return
@@ -375,6 +381,33 @@ func agentUpkeepAllowed(cmd *cobra.Command) bool {
 		return false
 	}
 	return true
+}
+
+// lookAfterAgents does the upkeep due before the command args name: it
+// connects agents installed since setup, and brings the text install wrote
+// for them up to date with this build. A request for help skips it, as an
+// upgrade asks the new binary for help and drops what it prints, notices
+// included.
+func lookAfterAgents(root *cobra.Command, args []string) {
+	target, _, err := root.Find(args)
+	if err != nil || asksForHelp(args) {
+		return
+	}
+	maybeConnectNewAgents(target)
+	maybeRefreshAgentText(target)
+}
+
+// asksForHelp reports whether args hold a help flag.
+func asksForHelp(args []string) bool {
+	for _, a := range args {
+		switch a {
+		case "--":
+			return false
+		case "--help", "-h":
+			return true
+		}
+	}
+	return false
 }
 
 // inHookCmd reports whether cmd is a capture hook.

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -86,15 +87,19 @@ func TestRefreshAgentText_EveryAgent(t *testing.T) {
 			t.Errorf("%s not brought up to date:\n%s", path, got)
 		}
 	}
-	if got := readString(t, filepath.Join(root, "replaced", "claude-code", "CLAUDE.md")); got != oldNote {
+	kept := replacedTextPath("claude-code", "CLAUDE.md", []byte(oldNote))
+	if !strings.HasPrefix(kept, root) {
+		t.Errorf("replaced text kept outside the root: %s", kept)
+	}
+	if got := readString(t, kept); got != oldNote {
 		t.Errorf("the replaced CLAUDE.md wasn't kept: %q", got)
 	}
 
 	// The hook's run had nobody to tell; the next one a person sees does.
 	var out bytes.Buffer
 	connectNewAgents(&out)
-	if got := out.String(); strings.Count(got, "updated its instructions for") != 1 || !strings.Contains(got, "Claude Code") || !strings.Contains(got, "Muse") {
-		t.Errorf("want one line naming the agents updated; got %q", got)
+	if got := out.String(); strings.Count(got, "updated its instructions for") != 1 || !strings.Contains(got, "Claude Code") || !strings.Contains(got, "Muse") || !strings.Contains(got, tildePath(kept)) {
+		t.Errorf("want one line naming the agents updated and the files kept; got %q", got)
 	}
 
 	// Once per change of text: a later hand edit is left alone.
@@ -223,6 +228,49 @@ func TestMaybeRefreshAgentText_RunsFromAHook(t *testing.T) {
 	}
 }
 
+// The version holding the user's edits outlives later refreshes.
+func TestRefreshAgentText_KeepsEveryReplacedVersion(t *testing.T) {
+	_, claudeDir, _ := installSandbox(t)
+	runInstallCaptured(t, installOpts{noImport: true})
+	note := filepath.Join(claudeDir, "CLAUDE.md")
+	edited := oldNote + "Mine.\n"
+	for _, text := range []string{edited, oldNote, oldNote} {
+		writeString(t, note, text)
+		forgetTextVersion(t)
+		refreshAgentText(io.Discard)
+	}
+	for _, text := range []string{edited, oldNote} {
+		if got := readString(t, replacedTextPath("claude-code", "CLAUDE.md", []byte(text))); got != text {
+			t.Errorf("kept %q, want %q", got, text)
+		}
+	}
+	f, _ := loadAgentsSeen()
+	if len(f.Notices) != 2 {
+		t.Errorf("want one notice per version replaced; got %q", f.Notices)
+	}
+}
+
+// `shmem upgrade` first asks the new binary for help and drops the output,
+// so a refresh there would lose its notice.
+func TestLookAfterAgents_NotWhenAskedForHelp(t *testing.T) {
+	_, claudeDir, _ := installSandbox(t)
+	runInstallCaptured(t, installOpts{noImport: true})
+	note := filepath.Join(claudeDir, "CLAUDE.md")
+	writeString(t, note, oldNote)
+	forgetTextVersion(t)
+	root := NewRootCmd("test")
+	for _, flag := range []string{"--help", "-h"} {
+		lookAfterAgents(root, []string{"admin", "migrate", flag})
+		if got := readString(t, note); got != oldNote {
+			t.Fatalf("%s refreshed the text", flag)
+		}
+	}
+	lookAfterAgents(root, []string{"admin", "migrate", "--quiet"})
+	if got := readString(t, note); got != claudeMDSnippet {
+		t.Error("the migration's run didn't refresh the text")
+	}
+}
+
 func TestReplaceNote(t *testing.T) {
 	note := "## Memory (shmem)\n<!-- shmem-memory-snippet: v9-mcp -->\n\nNew rules.\n"
 	for name, tc := range map[string]struct{ doc, want string }{
@@ -232,6 +280,10 @@ func TestReplaceNote(t *testing.T) {
 			oldNote + "```sh\n# ask first\nshmem ask\n```\n\n## Style\n", note + "\n## Style\n"},
 		"a heading quoted in a code block isn't the section": {
 			"```\n" + oldNote + "```\n", "```\n" + oldNote + "```\n"},
+		"keeps what follows the last line": {
+			oldNote + "`unshare_facts` to pull something back.\nMine.\n\n### Also mine\n", note + "Mine.\n\n### Also mine\n"},
+		"keeps what follows an older last line": {
+			oldNote + "pulls it back.\n\nMine.\n", note + "\nMine.\n"},
 		"no marker, not shmem's":     {"## Memory (shmem)\n\nMy own.\n", "## Memory (shmem)\n\nMy own.\n"},
 		"same version, with an edit": {note + "Mine too.\n", note + "Mine too.\n"},
 		"no section":                 {"# Me\n", "# Me\n"},
@@ -241,6 +293,10 @@ func TestReplaceNote(t *testing.T) {
 		if got := replaceNote(tc.doc, note); got != tc.want {
 			t.Errorf("%s:\n got %q\nwant %q", name, got, tc.want)
 		}
+	}
+	lines := strings.Split(strings.TrimSpace(claudeMDSnippet), "\n")
+	if last := lines[len(lines)-1]; !slices.Contains(noteClosings, last) {
+		t.Errorf("add claudeMDSnippet's last line to noteClosings: %q", last)
 	}
 	// The marker the refresh compares must be in the note install writes.
 	if !regexp.MustCompile(`v\d+-mcp`).MatchString(snippetMarkerRe.FindString(claudeMDSnippet)) {

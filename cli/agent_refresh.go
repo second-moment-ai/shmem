@@ -128,7 +128,7 @@ func refreshAgentText(out io.Writer) {
 
 	shmemCmd, shmemMCP := resolveBinaryPaths()
 	refreshes := agentRefreshes()
-	var updated []string
+	var updated, kept []string
 	failed := false
 	for _, h := range installHosts() {
 		r, ok := refreshes[h.name]
@@ -137,8 +137,11 @@ func refreshAgentText(out io.Writer) {
 		}
 		changed := false
 		for _, t := range r.texts(shmemCmd, shmemMCP) {
-			did, err := t.refresh(h.name)
-			changed = changed || did
+			backup, err := t.refresh(h.name)
+			if backup != "" {
+				changed = true
+				kept = append(kept, tildePath(backup))
+			}
 			failed = failed || err != nil
 		}
 		if changed {
@@ -149,8 +152,8 @@ func refreshAgentText(out io.Writer) {
 		f.TextVersion = version
 	}
 	if len(updated) > 0 {
-		f.notify(fmt.Sprintf("shmem: updated its instructions for %s. The previous text is in %s.",
-			strings.Join(updated, ", "), tildePath(replacedTextDir())))
+		f.notify(fmt.Sprintf("shmem: updated its instructions for %s. The previous versions are kept: %s",
+			strings.Join(updated, ", "), strings.Join(kept, ", ")))
 	}
 	if !failed || len(updated) > 0 {
 		f.deliverNotices(out)
@@ -158,50 +161,64 @@ func refreshAgentText(out io.Writer) {
 	}
 }
 
-// replacedTextDir keeps the last version of each file a refresh changed:
-// it runs unasked, so anything the user had added to shmem's text must be
-// recoverable.
-func replacedTextDir() string {
-	return filepath.Join(projects.GetShmemRoot(), "replaced")
+// replacedTextPath is where a refresh keeps the version of a file it
+// replaces: it runs unasked, so anything the user had added to shmem's text
+// must be recoverable. The name carries a hash of the content, so a later
+// refresh never overwrites an earlier version, and two builds taking turns
+// on one root don't pile up copies.
+func replacedTextPath(host, path string, old []byte) string {
+	sum := sha256.Sum256(old)
+	ext := filepath.Ext(path)
+	name := strings.TrimSuffix(filepath.Base(path), ext) + "." + hex.EncodeToString(sum[:4]) + ext
+	return filepath.Join(projects.GetShmemRoot(), "replaced", host, name)
 }
 
-// refresh rewrites t if it is installed and out of date, and reports
-// whether it did.
-func (t agentText) refresh(host string) (bool, error) {
+// refresh rewrites t if it is installed and out of date, and returns where
+// it kept the version it replaced, or "" if it changed nothing.
+func (t agentText) refresh(host string) (string, error) {
 	old, err := os.ReadFile(t.path)
 	if os.IsNotExist(err) {
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	body := t.body
 	if t.section {
 		body = replaceNote(string(old), t.body)
 	}
 	if body == string(old) {
-		return false, nil
+		return "", nil
 	}
-	backup := filepath.Join(replacedTextDir(), host, filepath.Base(t.path))
+	backup := replacedTextPath(host, t.path, old)
 	if err := os.MkdirAll(filepath.Dir(backup), 0o700); err != nil {
-		return false, err
+		return "", err
 	}
 	if err := os.WriteFile(backup, old, 0o600); err != nil {
-		return false, err
+		return "", err
 	}
 	if err := replaceFile(t.path, []byte(body)); err != nil {
-		return false, err
+		return "", err
 	}
-	return true, nil
+	return backup, nil
+}
+
+// noteClosings are the last lines of the notes install has written. When
+// claudeMDSnippet gets a new last line, add it here and keep the old ones.
+var noteClosings = []string{
+	"`unshare_facts` to pull something back.",
+	"pulls it back.",
 }
 
 // replaceNote returns doc with shmem's memory section replaced by note, in
 // place, when the section carries a marker from another version of it. A
 // section without a marker isn't one install wrote, and is left alone. The
-// section ends at the next first- or second-level heading.
+// section ends with the last line install wrote, so what the user added
+// below it stays. If that line is gone, it ends at the next first- or
+// second-level heading.
 func replaceNote(doc, note string) string {
 	start, end := -1, len(doc)
-	fenced := false
+	fenced, closed := false, false
 	for pos := 0; pos < len(doc); {
 		next := len(doc)
 		if i := strings.IndexByte(doc[pos:], '\n'); i >= 0 {
@@ -213,6 +230,9 @@ func replaceNote(doc, note string) string {
 		} else if !fenced {
 			if start < 0 && line == "## Memory (shmem)" {
 				start = pos
+			} else if start >= 0 && slices.Contains(noteClosings, line) {
+				end, closed = next, true
+				break
 			} else if start >= 0 && (strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "## ")) {
 				end = pos
 				break
@@ -227,7 +247,7 @@ func replaceNote(doc, note string) string {
 	if marker == "" || marker == snippetMarkerRe.FindString(note) {
 		return doc
 	}
-	if end < len(doc) {
+	if end < len(doc) && !closed {
 		note += "\n"
 	}
 	if strings.Contains(doc, "\r\n") {

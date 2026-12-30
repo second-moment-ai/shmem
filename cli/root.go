@@ -138,12 +138,7 @@ func Execute(version, commit string) {
 	// Connect any agent installed since setup, so a new Claude Code or
 	// Codex captures without the user rerunning install. Before the
 	// command runs, so what it reports (status, say) includes the agent.
-	if target, _, ferr := root.Find(os.Args[1:]); ferr == nil {
-		maybeConnectNewAgents(target)
-		// And bring the text install wrote for them up to date with this
-		// build.
-		maybeRefreshAgentText(target)
-	}
+	lookAfterAgents(root, os.Args[1:])
 
 	_, err := root.ExecuteC()
 

@@ -270,8 +270,9 @@ Servers from releases before v0.3.59 can't do that under Claude Code, which keep
 
 The first `shmem` command also brings the text `shmem install` wrote for your agents up to date, when the new version changed it: the "Memory (shmem)" section in `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` or `copilot-instructions.md`, OpenCode's `shmem.md`, and Muse's connector files. `shmem upgrade` runs that command for you.
 
-- Only text that is already there is updated. A section or file you removed stays removed, and the rest of the file is left as it is.
-- Edits you made inside shmem's section or files are replaced. The previous version of each file is kept in `~/.shmem/replaced/`.
+- Only text that is already there is updated. A section or file you removed stays removed, and the rest of the file is left as it is, including what you added below the section.
+- Edits you made inside shmem's section or files are replaced. If you changed the section's last line, shmem can't tell where its text ends, and replaces everything up to the next `#` or `##` heading.
+- Every version it replaces is kept in `~/.shmem/replaced/`, and shmem names the files when it tells you about the update.
 - Only agents wired to the store the command uses are touched, so a shmem run with another `SHMEM_ROOT` leaves them alone.
 - shmem says which agents it updated the next time you run it yourself. If a file can't be written, as in an agent's sandboxed shell, it tries again on the next run.
 
