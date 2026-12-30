@@ -22,6 +22,8 @@ import (
 	"github.com/second-moment-ai/shmem/internal/usage"
 	"github.com/second-moment-ai/shmem/internal/warn"
 
+	sqlite3 "github.com/mattn/go-sqlite3"
+
 	"github.com/second-moment-ai/shmem/internal/sqlitedrv"
 )
 
@@ -1746,6 +1748,21 @@ func insertFactTx(db *sql.DB, fact types.Fact) error {
 	return err
 }
 
+// ErrDuplicateDedupKey is wrapped into the error of Add and AddWithLog
+// when the store already holds a fact with the same dedup_key. The key
+// says nothing about the rest of the fact: hosted sync derives it from the
+// content, caller and timestamp alone, and a caller may choose its own, so
+// the existing row can belong to another project or session.
+var ErrDuplicateDedupKey = errors.New("a fact with this dedup_key is already stored")
+
+// isDedupKeyConflict reports whether err is the unique index on
+// facts.dedup_key rejecting an insert.
+func isDedupKeyConflict(err error) bool {
+	var se sqlite3.Error
+	return errors.As(err, &se) && se.ExtendedCode == sqlite3.ErrConstraintUnique &&
+		strings.Contains(se.Error(), "facts.dedup_key")
+}
+
 // insertFactRow inserts fact and its initial membership through x.
 func insertFactRow(x interface {
 	Exec(string, ...any) (sql.Result, error)
@@ -1765,6 +1782,9 @@ func insertFactRow(x interface {
 		insertArgs(fact, metaJSON)...,
 	)
 	if err != nil {
+		if isDedupKeyConflict(err) {
+			return fmt.Errorf("insert fact: %w: %w", ErrDuplicateDedupKey, err)
+		}
 		return fmt.Errorf("insert fact: %w", err)
 	}
 	for _, project := range membershipsFor(fact) {
