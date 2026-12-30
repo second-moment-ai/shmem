@@ -41,7 +41,9 @@ test('counts come most used first, the rest summed up', () => {
 
 test('a span needs a time; a missing one is left out', () => {
   assert.equal(timeSpan([{}, { created: '0001-01-01T00:00:00Z' }]), '');
-  assert.match(timeSpan([{ created: '2026-05-04T12:06:00Z' }, { created: '2026-05-04T12:18:00Z' }]), /06.*18/);
+  // Built from local parts: the span is shown in the reader's own zone.
+  const at = min => ({ created: new Date(2026, 4, 4, 12, min).toISOString() });
+  assert.match(timeSpan([at(6), at(18)]), /06.*18/);
 });
 
 // session serves reads of a whole session, counting them.
