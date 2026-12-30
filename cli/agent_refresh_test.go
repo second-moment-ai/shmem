@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -371,5 +373,35 @@ func TestMuseUsesRoot(t *testing.T) {
 		if got := museUsesRoot(); got != tc.want {
 			t.Errorf("%s: %v, want %v", name, got, tc.want)
 		}
+	}
+}
+
+// The refresh may run from a hook with another PATH, or from another
+// binary; the commands install gave Muse stay as they are.
+func TestRefreshAgentText_KeepsMuseCommands(t *testing.T) {
+	root, _, _ := installSandbox(t)
+	t.Setenv("MUSE_WORKSPACE", filepath.Join(t.TempDir(), "workspace"))
+	runInstallCaptured(t, installOpts{host: "muse", noImport: true})
+	doc := filepath.Join(museConnectorDir(), "CONNECTOR.md")
+	const cmd, mcp = "'/opt/my tools/shmem'", "'/opt/my tools/shmem-mcp'"
+	for _, r := range []string{root, filepath.Join(t.TempDir(), "my root")} {
+		t.Setenv("SHMEM_ROOT", r)
+		saveAgentsSeen(agentsSeenFile{TextVersion: "older"})
+		want := museFill(museConnectorDoc, cmd, mcp)
+		writeString(t, doc, want+"\nOld text.\n")
+		refreshAgentText(io.Discard)
+		if got := readString(t, doc); got != want {
+			t.Errorf("root %s: commands changed or text not refreshed:\n%s", r, got)
+		}
+	}
+}
+
+// An installed note is replaced only when its marker differs, so new text
+// under an old marker would never reach anyone.
+func TestSnippetMarkerFollowsItsText(t *testing.T) {
+	const marker, sum = "<!-- shmem-memory-snippet: v9-mcp -->", "4bbceb0ed98208a1"
+	got := fmt.Sprintf("%x", sha256.Sum256([]byte(claudeMDSnippet)))[:16]
+	if m := snippetMarkerRe.FindString(claudeMDSnippet); m != marker || got != sum {
+		t.Errorf("claudeMDSnippet changed: give it a new marker version, then update this test to %q, %q", m, got)
 	}
 }

@@ -165,6 +165,9 @@ func writeAgentTexts(host, shmemCmd, shmemMCP string, install bool) ([]string, e
 	if !ok {
 		return nil, nil
 	}
+	if host == "muse" && !install {
+		shmemCmd, shmemMCP = museDocCommands(shmemCmd, shmemMCP)
+	}
 	var kept []string
 	var errs []error
 	for _, t := range r.texts(shmemCmd, shmemMCP) {
@@ -417,4 +420,34 @@ func museUsesRoot() bool {
 		}
 	}
 	return found
+}
+
+// museDocCommands returns the shmem and shmem-mcp commands Muse's connector
+// doc already shows, or those given where it shows none. The doc is Muse's
+// wiring, which is install's to change: the process that refreshes the text
+// may have another PATH, or be another binary.
+func museDocCommands(shmemCmd, shmemMCP string) (string, string) {
+	doc, err := os.ReadFile(filepath.Join(museConnectorDir(), "CONNECTOR.md"))
+	if err != nil {
+		return shmemCmd, shmemMCP
+	}
+	rootPrefix := ""
+	if root := customRoot(); root != "" {
+		rootPrefix = "SHMEM_ROOT=" + shellQuote(root) + " "
+	}
+	foundCmd, foundMCP := false, false
+	for _, line := range strings.Split(string(doc), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if rest, ok := strings.CutPrefix(line, "SHMEM_CALLER_AGENT=muse "+rootPrefix); ok && !foundCmd {
+			if command, _, ok := strings.Cut(rest, ` ask "`); ok && command != "" {
+				shmemCmd, foundCmd = command, true
+			}
+		}
+		if rest, ok := strings.CutPrefix(line, rootPrefix); ok && !foundMCP {
+			if command, _, ok := strings.Cut(rest, " call ask_memory '"); ok && command != "" {
+				shmemMCP, foundMCP = command, true
+			}
+		}
+	}
+	return shmemCmd, shmemMCP
 }
