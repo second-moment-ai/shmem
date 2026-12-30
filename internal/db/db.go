@@ -1048,6 +1048,11 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			func(c candidate) float64 { return c.score },
 			"greedy",
 		)
+		if len(selected) == len(candidates) {
+			// The budget cut nothing, so it changes nothing: best first,
+			// as without one. Packing orders by score per token.
+			selected = candidates
+		}
 		for _, s := range selected {
 			facts = append(facts, s.fact)
 		}
@@ -1094,11 +1099,21 @@ func isBookkeeping(f types.Fact) bool {
 // head is all memory costs one read. It is the exact exclusion check: the
 // indexes apply exclude before their cuts, but temporal expansion and
 // in-memory vectors add facts none filtered.
+// keepChunk is the fewest ids memoryFacts reads at a time under a keep
+// filter.
+const keepChunk = 256
+
 func (db *MemoryDB) memoryFacts(list []ranked, n int, exclude types.MetaFilter, keep func(types.Fact) bool) ([]types.Fact, []float64, error) {
 	var facts []types.Fact
 	var scores []float64
 	for start := 0; start < len(list) && len(facts) < n; {
-		end := min(start+n-len(facts), len(list))
+		// With keep, most of a chunk may be turned down: read at least
+		// keepChunk ids at a time, not one for each fact still missing.
+		size := n - len(facts)
+		if keep != nil && size < keepChunk {
+			size = keepChunk
+		}
+		end := min(start+size, len(list))
 		ids := make([]types.FactID, 0, end-start)
 		score := make(map[types.FactID]float64, end-start)
 		for _, r := range list[start:end] {
@@ -1110,7 +1125,7 @@ func (db *MemoryDB) memoryFacts(list []ranked, n int, exclude types.MetaFilter, 
 			return nil, nil, err
 		}
 		for _, f := range got {
-			if !isBookkeeping(f) && (exclude.IsZero() || !exclude.Matches(f.Metadata)) && (keep == nil || keep(f)) {
+			if len(facts) < n && !isBookkeeping(f) && (exclude.IsZero() || !exclude.Matches(f.Metadata)) && (keep == nil || keep(f)) {
 				facts = append(facts, f)
 				scores = append(scores, score[f.ID])
 			}

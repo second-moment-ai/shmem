@@ -157,7 +157,7 @@
     ]);
     const data = {
       fact_count: stats.facts,
-      user_count: new Set((stats.authors || []).map(a => a.caller_user)).size,
+      user_count: new Set((stats.authors || []).map(a => a.caller_user).filter(u => u && u !== '(unknown)')).size,
       project_count: projectList.length,
       activity: stats.activity,
       recent: recent.facts,

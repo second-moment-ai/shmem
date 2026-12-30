@@ -124,3 +124,65 @@ func TestRecall_HugeMaxFactsWithoutBudget(t *testing.T) {
 		t.Errorf("got %d facts, want 1..20", len(res.Facts))
 	}
 }
+
+// A budget that cuts nothing changes nothing: the facts come back best
+// first, as they do without one, not in the packing's score-per-token
+// order.
+func TestRecall_LooseBudgetKeepsScoreOrder(t *testing.T) {
+	memDB, err := Open(t.TempDir(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	seedFacts(t, memDB, 400)
+
+	plain, err := memDB.Recall("parquet pushdown deployment", 30, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loose, err := memDB.Recall("parquet pushdown deployment", 30, 10_000_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plain.Facts) == 0 || len(plain.Facts) != len(loose.Facts) {
+		t.Fatalf("no budget: %d facts, loose budget: %d", len(plain.Facts), len(loose.Facts))
+	}
+	for i := range plain.Facts {
+		if plain.Facts[i].ID != loose.Facts[i].ID {
+			t.Fatalf("fact %d differs under a budget that cuts nothing", i)
+		}
+	}
+}
+
+// Keep runs before the count: a recall still fills up when most
+// candidates are turned down.
+func TestRecall_KeepRunsBeforeTheCut(t *testing.T) {
+	memDB, err := Open(t.TempDir(), llm.NewMockLLM(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memDB.Close()
+	seedFacts(t, memDB, 400)
+
+	all, err := memDB.Recall("parquet pushdown deployment", 400, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep every seventh fact of the ranking, from below the top ten.
+	want := map[types.FactID]bool{}
+	for i := 10; i < len(all.Facts); i += 7 {
+		want[all.Facts[i].ID] = true
+	}
+	res, err := memDB.Recall("parquet pushdown deployment", 10, 8000, RecallOptions{Keep: func(f types.Fact) bool { return want[f.ID] }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Facts) == 0 || len(res.Facts) > 10 {
+		t.Fatalf("kept recall returned %d facts, want 1 to 10", len(res.Facts))
+	}
+	for _, f := range res.Facts {
+		if !want[f.ID] {
+			t.Errorf("fact %s was not kept", f.ID)
+		}
+	}
+}

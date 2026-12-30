@@ -601,6 +601,10 @@ func recallFacts(rec *usage.Read, l llm.LLM, scope RequestScope, query string, m
 	// No query is a look at the latest facts, newest first: nothing to
 	// rank, and not a reach for memory, so it isn't logged as a read.
 	browse := strings.TrimSpace(query) == ""
+	if browse {
+		// With no row logged, there is no read for an id to name.
+		rec.ID = ""
+	}
 	defer func() {
 		if browse {
 			return
@@ -675,6 +679,7 @@ func recallFacts(rec *usage.Read, l llm.LLM, scope RequestScope, query string, m
 	}
 
 	var filtered []types.Fact
+	broadenedFrom := ""
 	if browse {
 		// The store cuts by time and, for a project asked for by name, by
 		// membership: the project's own facts and the membership-less ones
@@ -686,21 +691,30 @@ func recallFacts(rec *usage.Read, l llm.LLM, scope RequestScope, query string, m
 			window.Projects = []string{wantProject, projects.DefaultProject}
 		}
 		noReads := readfact.Excluded(scope.Meta)
-		filtered, err = latestFacts(memDB.Store, maxFacts, window, func(in []types.Fact) []types.Fact {
-			kept := make([]types.Fact, 0, len(in))
-			for _, f := range in {
-				// An agent's earlier reads of memory are left out, as
-				// Recall leaves them out, unless the filter asks for them.
-				if !noReads.IsZero() && noReads.Matches(f.Metadata) {
-					continue
+		latest := func(project string) ([]types.Fact, error) {
+			return latestFacts(memDB.Store, maxFacts, window, func(in []types.Fact) []types.Fact {
+				kept := make([]types.Fact, 0, len(in))
+				for _, f := range in {
+					// An agent's earlier reads of memory are left out, as
+					// Recall leaves them out, unless the filter asks for them.
+					if !noReads.IsZero() && noReads.Matches(f.Metadata) {
+						continue
+					}
+					if !scope.Meta.IsZero() && !scope.Meta.Matches(f.Metadata) {
+						continue
+					}
+					kept = append(kept, f)
 				}
-				if !scope.Meta.IsZero() && !scope.Meta.Matches(f.Metadata) {
-					continue
-				}
-				kept = append(kept, f)
-			}
-			return applyFilters(kept, wantProject)
-		})
+				return applyFilters(kept, project)
+			})
+		}
+		filtered, err = latest(wantProject)
+		// As a ranked read does, a project taken from the directory that
+		// has nothing of its own broadens to every project.
+		if err == nil && autoScoped && noProjectHits(filtered, sets, wantProject) {
+			broadenedFrom = wantProject
+			filtered, err = latest("")
+		}
 		rec.RetrievalMs = usage.Ms(time.Since(retrievalStart).Milliseconds())
 		if err != nil {
 			return "", nil, fmt.Errorf("recall failed: %w", err)
@@ -722,7 +736,6 @@ func recallFacts(rec *usage.Read, l llm.LLM, scope RequestScope, query string, m
 	// Auto-broaden: if the cwd-driven auto-scope kept nothing from the
 	// project itself (only account-wide memory, or nothing), retry without the project filter and prepend a one-line note so
 	// the calling agent can tell its user what scope it ended up using.
-	broadenedFrom := ""
 	if !browse && autoScoped && noProjectHits(filtered, sets, wantProject) {
 		broadenedFrom = wantProject
 		filtered = applyFilters(result.Facts, "")

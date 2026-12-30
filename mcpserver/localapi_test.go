@@ -186,6 +186,10 @@ func TestHTTPRecallInProject(t *testing.T) {
 	if facts := recalled(alice, `{"query":"","metadata":{"kind":"read"}}`); len(facts) != 1 || facts[0]["id"] != string(read.ID) {
 		t.Errorf("latest reads = %v; want the one read", facts)
 	}
+	// No query names no logged read.
+	if code, out := apiCall(t, "POST", w.srv+"/v1/recall", alice, `{"query":""}`); code != 200 || out["read_id"] != nil {
+		t.Errorf("latest facts carry a read id: %d %v", code, out["read_id"])
+	}
 	// A count past any store is cut down, not looped on.
 	if facts := recalled(alice, `{"query":"","max_facts":4611686018427387904}`); len(facts) < 14 {
 		t.Errorf("latest with a huge count = %d facts", len(facts))
@@ -297,4 +301,23 @@ func TestLocalAPI(t *testing.T) {
 		}
 	}()
 	LocalAPI(llm.NewMockLLM(), "dashboard", "dashboard", "memories.nonesuch")
+}
+
+// The latest facts, asked for from a directory whose project has none of
+// its own, broaden to every project as a ranked recall does.
+func TestLatestFactsBroaden(t *testing.T) {
+	isolateProjectEnv(t)
+	l := newTestLLM()
+	id := addTestFact(t, RequestScope{}, "the limiter resets at midnight", "dan")
+	if _, err := AddMembershipSrv(l, RequestScope{}, string(id), "elsewhere", nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHMEM_DEFAULT_PROJECT", "empty-here")
+	out, err := RecallMemory(l, RequestScope{}, "", 0, 0, 0, "", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "broadened to all projects") || !strings.Contains(out, "limiter resets") {
+		t.Errorf("latest facts from an empty project:\n%s", out)
+	}
 }

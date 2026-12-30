@@ -102,7 +102,7 @@ func logReadRetrievals(st *store.FactStore, scope RequestScope, kind string, fac
 // activity_log row was written under (askMemory and recallMemory write
 // it, with its total time and status, as they return).
 func finishMCPRead(r *usage.Read) mcp.Meta {
-	if r == nil {
+	if r == nil || r.ID == "" {
 		return nil
 	}
 	return mcp.Meta{MetaKeyReadID: r.ID}

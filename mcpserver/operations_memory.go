@@ -428,6 +428,9 @@ type memoriesStatsIn struct {
 	Project string `query:"project" json:"project,omitempty"`
 	// Days is how far back Activity counts (default 90).
 	Days int `query:"days" json:"days,omitempty"`
+	// TextOnly leaves out the counts, which scan the store: for a caller
+	// that shows the text alone.
+	TextOnly bool `json:"-"`
 }
 
 // StatsResult describes the caller's store: the text the get_stats tool
@@ -466,6 +469,9 @@ var opMemoriesStats = &ops.Op[memoriesStatsIn, StatsResult]{
 			days = 90
 		}
 		out := StatsResult{Result: text, Authors: []store.UserStat{}, Activity: []store.DayCount{}}
+		if in.TextOnly {
+			return out, nil
+		}
 		bySource, err := memDB.Store.Stats(scope.Project)
 		if err != nil {
 			return StatsResult{}, classifyMemory(err)
