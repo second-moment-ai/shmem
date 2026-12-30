@@ -273,3 +273,24 @@ func TestImportMuse_AdvancesWatermark(t *testing.T) {
 		t.Errorf("a failed import moved the watermark to %d", got)
 	}
 }
+
+// CONNECTOR.md shows the agent the line to write for each item when a
+// history page doesn't come back as JSON. The importer must take it.
+func TestImportMuse_ReadsConnectorDocExample(t *testing.T) {
+	_, rest, ok := strings.Cut(museConnectorDoc, "```json\n")
+	line, _, closed := strings.Cut(rest, "\n```")
+	if !ok || !closed {
+		t.Fatal("CONNECTOR.md has no json example")
+	}
+	items, err := readMuseItems(writeMuseItems(t, "example.jsonl", line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, skips, err := museFacts(items, "", false, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts) != 1 || skips != (museSkips{}) {
+		t.Errorf("got %d facts, skips %+v; want the example's one message", len(facts), skips)
+	}
+}

@@ -14,19 +14,26 @@ The installer puts `shmem` and `shmem-mcp` on the machine Muse runs commands on.
 - creates `~/.shmem/muse/`, where the capture job keeps its state
 - prints a setup block for the agent, with the one step install can't do itself: creating the capture job
 
-Re-run it after upgrading shmem; it rewrites both connector files.
+Re-run it after upgrading shmem, and have the agent follow the setup block again: install rewrites both connector files, so edits made to them by hand are lost, and the agent updates its existing capture job to match.
 
 ## Capture
 
-Muse has no hooks and keeps no transcript on disk. Its chat history lives on Muse's side, behind an API only the agent can page, and only the agent can create scheduled jobs. So capture is a job the agent creates, every 5 minutes by default:
+Muse has no hooks and keeps no transcript on disk. Its chat history lives on Muse's side, behind an API only the agent can page, and only the agent can create scheduled jobs. So the agent does the capturing, by running a sync at two times:
+
+- **In the conversation**, after each meaningful exchange. `CONNECTOR.md` tells it to.
+- **On a schedule**, from a job it creates during setup, every hour by default. This catches anything the in-conversation syncs missed.
+
+The job is hourly because Muse's daily budget counts scheduled runs, not the work done in them, and nothing outside an agent run can tell whether there are new messages. Every 5 minutes would be 288 runs a day, most finding nothing; hourly is 24. To change it, ask your Muse agent to reschedule the job.
+
+Each sync does the following:
 
 1. Page the chat's history, newest first, back to the last sequence number shmem recorded for it in `~/.shmem/muse/watermark.json`. If nothing is new, stop.
-2. Save the pages it got, as-is, to `~/.shmem/muse/pending.json`.
+2. Save the pages it got, as-is, to `~/.shmem/muse/pending.json` (`pending-turn.json` for a sync in the conversation, so the two can't overwrite each other). If Muse returns a page in some other form than JSON, the agent rebuilds it as [one item per line](../cli-import/#from-muse).
 3. Run `shmem import --from muse --project muse-<chat name> ~/.shmem/muse/pending.json`, which saves the messages and then advances the watermark.
 
-The importer ([`--from muse`](../cli-import/#from-muse)) reads Muse's history pages directly. It keys each message by chat and sequence number and dates it from the message itself, so overlapping pages or a job that runs twice add nothing, and the memory shows when things were said, not when the job ran. It skips Muse's `developer` items (scheduled-job deliveries, background handoffs, runtime notices), which share the history stream but aren't the conversation. On a signed-in machine, imported messages queue for push to your account, as a hook's capture does.
+The importer ([`--from muse`](../cli-import/#from-muse)) reads Muse's history pages directly. It keys each message by chat and sequence number and dates it from the message itself, so overlapping pages or a sync that runs twice add nothing, and the memory shows when things were said, not when the sync ran. It skips Muse's `developer` items (scheduled-job deliveries, background handoffs, runtime notices), which share the history stream but aren't the conversation. On a signed-in machine, imported messages queue for push to your account, as a hook's capture does.
 
-Each message is one fact, however long, so a fact never holds half a message. A capture job needs no separate `shmem push`: the import pushes its own writes.
+Each message is one fact, however long, so a fact never holds half a message. A sync needs no separate `shmem push`: the import pushes its own writes.
 
 **Moving from an earlier capture script.** Before this importer, capture scripts rendered items to a transcript and imported it with `--from files` (which splits messages into chunks dated at import time) or `--from snapshot`. Those facts aren't keyed the way `--from muse` keys messages, so switching keeps the old copies alongside the new. To switch cleanly, delete the project (`shmem project delete muse-<chat name>`), delete `~/.shmem/muse/watermark.json`, and run the backfill from the setup block. Muse keeps a chat's full history, so nothing is lost.
 

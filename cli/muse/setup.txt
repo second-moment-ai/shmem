@@ -20,8 +20,14 @@ Already done by `shmem install --for muse`:
    sync (step 4) over that range.
 
 3. RECURRING JOB. With your own scheduling capability, create a job
-   that runs every 5 minutes, does step 4, and tells your user only when
-   a sync fails. When step 4a finds nothing new, the job stops there.
+   that runs every hour, does step 4, and tells your user only when a
+   sync fails. When step 4a finds nothing new, the job stops there. If
+   a shmem capture job already exists, update it to this schedule and
+   these steps; don't create a second one. Don't schedule it more often
+   unless your user asks: your daily budget counts scheduled runs, even
+   ones that find nothing. In between, you sync in the conversation
+   itself, after each meaningful exchange (CONNECTOR.md, "Sync after
+   meaningful exchanges").
    If you can't create recurring jobs, tell your user capture runs on
    request instead ("sync my chat to shmem").
 
@@ -33,7 +39,8 @@ Already done by `shmem install --for muse`:
    b. Save each page's JSON exactly as you received it, one after
       another, to {{STATE}}/pending.json. Don't filter or reshape it:
       the importer reads Muse's page format, skips developer items, and
-      drops items it already has.
+      drops items it already has. Only if a page doesn't come back as
+      JSON, rebuild it first (CONNECTOR.md, "When a page isn't JSON").
    c. Run:
         {{SHMEM}} import --from muse --project muse-<chat name> \
           {{PENDING}}
@@ -47,7 +54,8 @@ Already done by `shmem install --for muse`:
      {{SHMEM}} query "<a phrase from the most recent message>" \
        --project muse-<chat name>
    Confirm the newest message comes back. Tell your user: capture is on,
-   how many messages the backfill imported, and that it syncs every 5
-   minutes. Mention that it stays on this machine unless they're signed
-   in (`shmem login`), in which case it syncs with their account.
+   how many messages the backfill imported, and that it syncs after
+   meaningful exchanges and every hour. Mention that it stays on this
+   machine unless they're signed in (`shmem login`), in which case it
+   syncs with their account.
 =====================================================================

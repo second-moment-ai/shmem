@@ -396,7 +396,7 @@ func TestMuseFill_PendingFileIsAShellArgument(t *testing.T) {
 		museConnectorDoc: "shmem import --from muse --project <project> ",
 		museSetupBlock:   "shmem import --from muse --project muse-<chat name> ",
 	}
-	check := func(pending string) {
+	check := func(pending, turn string) {
 		t.Helper()
 		for tmpl, cmd := range commands {
 			// One line, as the shell reads it.
@@ -404,14 +404,20 @@ func TestMuseFill_PendingFileIsAShellArgument(t *testing.T) {
 			if !strings.Contains(got, cmd+pending+" ") {
 				t.Errorf("capture command should read %s%s; got:\n%s", cmd, pending, got)
 			}
+			// The in-conversation sync has its own file, so it can't
+			// overwrite the scheduled job's.
+			if tmpl == museConnectorDoc && !strings.Contains(got, cmd+turn+" ") {
+				t.Errorf("in-conversation sync should read %s%s; got:\n%s", cmd, turn, got)
+			}
 		}
 	}
 
 	t.Setenv("SHMEM_ROOT", "my root")
-	check(shellQuote(filepath.Join(wd, "my root", "muse", "pending.json")))
+	state := filepath.Join(wd, "my root", "muse")
+	check(shellQuote(filepath.Join(state, "pending.json")), shellQuote(filepath.Join(state, "pending-turn.json")))
 
 	t.Setenv("SHMEM_ROOT", "")
-	check("~/.shmem/muse/pending.json")
+	check("~/.shmem/muse/pending.json", "~/.shmem/muse/pending-turn.json")
 }
 
 // A plain install, as a Muse agent runs it, detects the Muse runtime by

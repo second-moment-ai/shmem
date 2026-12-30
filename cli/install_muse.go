@@ -90,9 +90,11 @@ func musePresent() bool {
 // environment, so a custom root is pinned on every command, as hooks and
 // MCP entries pin it for other hosts. A prefix rather than --root, which
 // shmem-mcp call and most shmem commands don't take. For the same reason
-// the state directory is absolute, and the pending file is written as a
+// the state directory is absolute, and the pending files are written as a
 // command's argument: a root given as a relative path, or one with a
 // space in it, still names the file that shell will find.
+// The scheduled job and the agent's own in-conversation syncs can overlap,
+// so each has its own pending file.
 func museFill(s, shmemCmd, shmemMCP string) string {
 	if root := customRoot(); root != "" {
 		prefix := "SHMEM_ROOT=" + shellQuote(root) + " "
@@ -108,6 +110,7 @@ func museFill(s, shmemCmd, shmemMCP string) string {
 		"{{ROOT}}", tildePath(filepath.Dir(state)),
 		"{{STATE}}", tildePath(state),
 		"{{PENDING}}", shellPath(filepath.Join(state, "pending.json")),
+		"{{PENDING_TURN}}", shellPath(filepath.Join(state, "pending-turn.json")),
 		"{{CONNECTOR_DIR}}", tildePath(museConnectorDir()),
 	).Replace(s)
 }

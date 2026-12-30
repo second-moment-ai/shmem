@@ -53,9 +53,10 @@ is the user's today.
 
 ## Saving
 
-Your conversation with the user is captured by the shmem capture job, so
-don't save it again. Only when the user says "remember this" or the like,
-save one self-contained fact per call, carrying its own names and keywords:
+Your conversation with the user is captured by syncing its history (below),
+so don't also save it with `add`. Only when the user says "remember this"
+or the like, save one self-contained fact per call, carrying its own names
+and keywords:
 
 ```bash
 SHMEM_CALLER_AGENT=muse {{SHMEM}} add "The billing retry limit is 5, decided 2026-12-01 with Ana."
@@ -64,16 +65,66 @@ SHMEM_CALLER_AGENT=muse {{SHMEM}} add "The billing retry limit is 5, decided 202
 Never delete memories or share them with other people unless the user asks
 you to in this conversation.
 
+## Sync after meaningful exchanges
+
+After every meaningful back-and-forth with the user (a decision, a result, a
+plan, a preference, new facts about their work), run one sync yourself, in
+the same turn. Skip it for small talk and one-line acknowledgements. Don't
+ask first or report it; mention a sync only when it fails.
+
+A scheduled job also syncs every hour, to catch what you missed. It isn't
+more frequent because Muse's daily budget counts scheduled runs, not the
+work in them: a run that finds nothing new costs as much as one that
+imports fifty messages, and only an agent run can see whether there are new
+messages. A sync inside a conversation uses no scheduled run.
+
+One sync:
+
+1. Read `chats.<this chat's id>.last_seq` from `{{STATE}}/watermark.json`.
+   If this chat isn't there, capture isn't set up for it: don't sync, and
+   offer once to set it up with `{{SHMEM}} install --for muse`.
+2. Page this chat's history with `chat.read_messages`, newest first, back to
+   that seq. If nothing is newer, stop.
+3. Save the pages' JSON to `{{STATE}}/pending-turn.json`. If a page doesn't
+   come back as JSON, rebuild it as described below. The scheduled job uses
+   `pending.json`; keep to your own file so the two can't overwrite each
+   other.
+4. Import it, then delete the file:
+
+```bash
+{{SHMEM}} import --from muse --project <project> {{PENDING_TURN}}
+```
+
+Use the project the scheduled job uses. The import advances the watermark;
+never edit it yourself. Your reply to the current message may not be in the
+history yet; the next sync picks it up.
+
+### When a page isn't JSON
+
+`chat.read_messages` has changed its output format before. If what you get
+isn't JSON with `turns` and `items`, write one JSON object per line instead,
+one for each item on the page, `developer` items included:
+
+```json
+{"chat_id": "<chat id>", "seq": 123, "role": "user", "occurred_at_ms": 1764590400000, "content": "<full message text>"}
+```
+
+Copy every value from the page, with the message text complete and
+unedited, and write the file with a JSON library so quotes and newlines are
+escaped. Never make up a `seq` or a time: `seq` is how a message is told
+apart from the next, and the time becomes its date. If the page doesn't show
+them, don't import it; tell the user capture needs attention.
+
 ## Capture
 
-The capture job pages this chat's history and imports new messages:
+The scheduled job runs the same sync every hour, from its own file:
 
 ```bash
 {{SHMEM}} import --from muse --project <project> {{PENDING}}
 ```
 
-It reads Muse's history pages as they come back from the API. Each message is
-keyed by chat and sequence number, so importing one twice is a no-op. If the user asks whether capture is working, run
-`{{SHMEM}} query "<a phrase from a recent message>" --project <project>`
+Each message is keyed by chat and sequence number, so importing one twice,
+or from both syncs, is a no-op. If the user asks whether capture is working,
+run `{{SHMEM}} query "<a phrase from a recent message>" --project <project>`
 and check the newest message comes back. `{{SHMEM}} install --for muse`
 prints the full setup again.
