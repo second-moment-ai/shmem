@@ -349,7 +349,7 @@ func TestInstall_ForMuseWritesConnectorAndPrintsSetup(t *testing.T) {
 	if strings.Contains(string(doc), "{{") {
 		t.Errorf("CONNECTOR.md has unfilled placeholders:\n%s", doc)
 	}
-	for _, want := range []string{"ask_memory", "call recall_memory", "SHMEM_CALLER_AGENT=muse"} {
+	for _, want := range []string{"ask_memory", "call recall_memory", "SHMEM_CALLER_AGENT=muse", "share fetch-updates --take"} {
 		if !strings.Contains(string(doc), want) {
 			t.Errorf("CONNECTOR.md missing %q", want)
 		}
@@ -367,6 +367,7 @@ func TestInstall_ForMuseWritesConnectorAndPrintsSetup(t *testing.T) {
 		"SHMEM SETUP FOR AI AGENTS",
 		"only because your user asked you",
 		"import --from muse",
+		"share fetch-updates --check 2>/dev/null",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("install output missing %q:\n%s", want, out)

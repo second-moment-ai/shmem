@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -306,9 +307,13 @@ func fetchShareUpdates(ctx context.Context) error {
 }
 
 // newShareFetchUpdatesCmd is the hidden command the Stop hook runs
-// detached to fill the inbox.
+// detached to fill the inbox. An agent whose hooks can't add to its
+// context (Muse) delivers the inbox with it instead: its polling script
+// runs --check, and the agent that wakes runs --take. Both do nothing,
+// quietly, on a machine with no account or with SHMEM_SCAN=off.
 func newShareFetchUpdatesCmd() *cobra.Command {
-	return &cobra.Command{
+	var check, take bool
+	cmd := &cobra.Command{
 		Use:    "fetch-updates",
 		Short:  "Fetch what the server's share scans produced into the local inbox (run by the Stop hook)",
 		Hidden: true,
@@ -316,16 +321,32 @@ func newShareFetchUpdatesCmd() *cobra.Command {
 		// Not requireShareServer: that moves the workspace with notices
 		// to stderr, which is /dev/null here. fetchShareUpdates moves it.
 		PersistentPreRunE: func(*cobra.Command, []string) error {
-			if !hostedEnabled() {
+			if !hostedEnabled() && !check && !take {
 				return staging.ErrNoServer
 			}
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if take {
+				if text := scanDelta(); text != "" {
+					fmt.Fprintln(cmd.OutOrStdout(), text)
+				}
+				return nil
+			}
+			if check && (os.Getenv("SHMEM_SCAN") == "off" || !hostedEnabled()) {
+				return nil
+			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
 			defer cancel()
 			_ = fetchShareUpdates(ctx) // detached: never noisy, never fatal
+			if check && !shareclient.LoadInbox().Empty() {
+				fmt.Fprintln(cmd.OutOrStdout(), "shmem share updates are waiting")
+			}
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&check, "check", false, "Fetch, then print a line if updates are waiting, leaving them there")
+	cmd.Flags().BoolVar(&take, "take", false, "Print the waiting updates, for an agent to tell its user, and clear them")
+	cmd.MarkFlagsMutuallyExclusive("check", "take")
+	return cmd
 }

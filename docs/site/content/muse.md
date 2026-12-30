@@ -12,13 +12,13 @@ The installer puts `shmem` and `shmem-mcp` on the machine Muse runs commands on.
 
 - writes shmem's connector to `~/workspace/custom-connectors/custom.shmem/` (`$MUSE_WORKSPACE/custom-connectors/` if set): `CONNECTOR.md`, which tells the agent when to reach for memory and how, and `connector.yaml`, which registers it with `include_in_prompt: true` so shmem appears in every conversation's connector list, as Gmail or Dropbox do
 - creates `~/.shmem/muse/`, where the capture job keeps its state
-- prints a setup block for the agent, with the one step install can't do itself: creating the capture job
+- prints a setup block for the agent, with the steps install can't do itself: creating the capture job and the [share-notification hook](#share-notifications)
 
 Re-run it after upgrading shmem, and have the agent follow the setup block again: install rewrites both connector files, so edits made to them by hand are lost, and the agent updates an older capture job to follow them.
 
 ## Capture
 
-Muse has no hooks and keeps no transcript on disk. Its chat history lives on Muse's side, behind an API only the agent can page, and only the agent can create scheduled jobs. So the agent does the capturing, by running a sync at two times:
+Muse has no hook that runs when you send a message, and keeps no transcript on disk. Its chat history lives on Muse's side, behind an API only the agent can page, and only the agent can create scheduled jobs. So the agent does the capturing, by running a sync at two times:
 
 - **In the conversation**, after each meaningful exchange. `CONNECTOR.md` tells it to.
 - **On a schedule**, from a job it creates during setup, every hour by default. This catches anything the in-conversation syncs missed.
@@ -36,6 +36,12 @@ The importer ([`--from muse`](../cli-import/#from-muse)) reads Muse's history pa
 Each message is one fact, however long, so a fact never holds half a message. A sync needs no separate `shmem push`: the import pushes its own writes.
 
 **Moving from an earlier capture script.** Before this importer, capture scripts rendered items to a transcript and imported it with `--from files` (which splits messages into chunks dated at import time) or `--from snapshot`. Those facts aren't keyed the way `--from muse` keys messages, so switching keeps the old copies alongside the new. To switch cleanly, delete the project (`shmem project delete muse-<chat name>`), delete `~/.shmem/muse/watermark.json`, and run the backfill from the setup block. Muse keeps a chat's full history, so nothing is lost.
+
+## Share notifications
+
+If you [share memories with teammates](../sharing/), shmem's rules can share things automatically, or propose them for you to approve. Your Muse agent tells you when that happens. During setup it creates a Muse hook, `shmem-share-notifications`, that checks every 5 minutes and wakes the agent only when there is something to tell you: what was shared and how to take it back, and what is waiting for your approval. Checking doesn't use Muse's budget of scheduled runs.
+
+The hook is part of the standard setup, whether or not you share anything yet. It stays quiet until you're signed in and sharing is on.
 
 ## Reading memory
 

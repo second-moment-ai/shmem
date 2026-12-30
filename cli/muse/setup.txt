@@ -48,12 +48,32 @@ Already done by `shmem install --for muse`:
    If you can't create recurring jobs, tell your user capture runs on
    request instead ("sync my chat to shmem").
 
-4. VERIFY. Run one sync now, then:
+4. SHARE NOTIFICATIONS. shmem can share memories with teammates by rules
+   your user sets, and they must hear when it does. With your own hook
+   capability, create a hook named shmem-share-notifications that polls
+   every 5 minutes. Its script runs this, and wakes an agent only if it
+   prints something:
+     {{SHMEM}} share fetch-updates --check 2>/dev/null
+   The woken agent's instruction:
+
+     Read {{CONNECTOR_DIR}}/CONNECTOR.md
+     and follow its "Share notifications" section.
+
+   Dry-run it: it should finish without an error, and print nothing
+   unless an update is waiting. Then enable it. If the hook already
+   exists, update it to this; don't create a second one. Create it even
+   if your user isn't signed in or doesn't share anything yet: until
+   then it stays quiet. A poll uses no scheduled run. If you can't
+   create hooks, run "{{SHMEM}} share fetch-updates --check" after each
+   scheduled sync, then follow that same section.
+
+5. VERIFY. Run one sync now, then:
      {{SHMEM}} query "<a phrase from the most recent message>" \
        --project muse-<chat name>
    Confirm the newest message comes back. Tell your user: capture is on,
    how many messages the backfill imported, and that it syncs after
-   meaningful exchanges and every hour. Mention that it stays on this
+   meaningful exchanges and every hour, and that you'll tell them when
+   shmem shares something. Mention that it stays on this
    machine unless they're signed in (`shmem login`), in which case it
    syncs with their account.
 =====================================================================

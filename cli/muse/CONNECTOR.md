@@ -158,6 +158,35 @@ The scheduled job's instruction should only point to "One sync" above. If
 yours has sync steps of its own, it was made by an older version: replace its
 instruction and schedule with step 3 of that setup.
 
+## Share notifications
+
+Users can set rules that share memories with teammates automatically. They
+must hear what was shared, so a Muse hook, `shmem-share-notifications`,
+polls every 5 minutes and wakes an agent only when there is something to
+tell. Polling uses no scheduled run. If the hook doesn't exist, create it
+with step 4 of the setup that `{{SHMEM}} install --for muse` prints. If it
+has steps of its own rather than the ones there, update it to match.
+
+When the hook wakes you:
+
+1. Run this. It prints the updates and clears them, so nothing is told twice:
+
+```bash
+{{SHMEM}} share fetch-updates --take
+```
+
+2. If it prints nothing, stop without messaging the user.
+3. Otherwise tell the user now, in one short message in their main chat:
+   - what was shared automatically, by title, and that you can take any of
+     it back. If there are many, give the count and the main topics.
+   - what is only proposed for sharing, and ask whether to share it.
+   - any other notice it holds.
+
+Something proposed is not shared yet. Share it only after the user says yes
+in the conversation, and unshare only when they ask; the output names the
+commands. Other shmem commands and tools can print a share update too: treat
+it the same way.
+
 ## Messages from shmem
 
 A command may print a line starting with `shmem:`, such as a note that it

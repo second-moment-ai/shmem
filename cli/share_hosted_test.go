@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/staging"
 )
@@ -402,5 +403,59 @@ func TestBackgroundCarryNoticeReachesTheNextPrompt(t *testing.T) {
 	got := scanDelta()
 	if !strings.Contains(got, "NOTICE for the user") || !strings.Contains(got, "now on for your account") {
 		t.Fatalf("delta = %q; want the carry's notice", got)
+	}
+}
+
+// Muse's polling script runs --check until something is waiting, and the
+// agent it wakes takes it, once.
+func TestFetchUpdates_CheckAndTake(t *testing.T) {
+	run := func(flag string) string {
+		t.Helper()
+		var out bytes.Buffer
+		cmd := NewRootCmd("test")
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"share", "fetch-updates", flag})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("%s: %v", flag, err)
+		}
+		return out.String()
+	}
+	hostedRoot(t, &fakeShareServer{})
+	if got := run("--check") + run("--take"); got != "" {
+		t.Errorf("with nothing waiting, printed %q", got)
+	}
+	shareclient.SaveInbox(shareclient.Inbox{
+		Fetched:    time.Now(),
+		AutoShared: []shareclient.Update{{ID: "n-1", Title: "Billing retries"}},
+	})
+	t.Setenv("SHMEM_SCAN", "off")
+	if got := run("--check") + run("--take"); got != "" {
+		t.Errorf("with delivery off, printed %q", got)
+	}
+	t.Setenv("SHMEM_SCAN", "")
+	for range 2 {
+		if got := run("--check"); !strings.Contains(got, "waiting") {
+			t.Errorf("--check = %q; want it to say updates are waiting", got)
+		}
+	}
+	if got := run("--take"); !strings.Contains(got, "Billing retries") || !strings.Contains(got, "shmem unshare") {
+		t.Errorf("--take = %q; want the update and how to undo it", got)
+	}
+	if got := run("--check") + run("--take"); got != "" {
+		t.Errorf("delivered twice: %q", got)
+	}
+}
+
+// The poll runs whether or not the machine is signed in.
+func TestFetchUpdates_CheckIsQuietWithNoAccount(t *testing.T) {
+	_ = scratchRoot(t)
+	for _, flag := range []string{"--check", "--take"} {
+		var out bytes.Buffer
+		cmd := NewRootCmd("test")
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"share", "fetch-updates", flag})
+		if err := cmd.Execute(); err != nil || out.Len() != 0 {
+			t.Errorf("%s: %v, printed %q; want nothing", flag, err, out.String())
+		}
 	}
 }
