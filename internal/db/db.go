@@ -533,6 +533,13 @@ type RecallOptions struct {
 	// rest of a large store can't take a small project's candidate slots.
 	Projects []string
 
+	// Keep, when non-nil, drops the candidates it returns false for
+	// before the cut to maxFacts and the token budget, so facts the
+	// caller would filter out afterwards don't take the slots of ones it
+	// would keep. Each index also contributes a wider pool, as for a
+	// time window.
+	Keep func(types.Fact) bool
+
 	// Downweight, when non-nil, is a read-time relevance multiplier applied to
 	// each candidate fact's combined score before ranking/truncation. It
 	// returns a factor (1.0 = neutral, <1 = demote). This is where query-aware
@@ -592,14 +599,6 @@ const defaultDownweightPool = 400
 // when each index returned up to 1000 or every match). In-window candidates
 // are cheap, so this takes the deep end.
 const windowCandidatePool = 1000
-
-// DefaultMaxFacts is how many facts Recall returns when asked for none
-// in particular.
-func (db *MemoryDB) DefaultMaxFacts() int {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
-	return db.config.DefaultMaxFacts
-}
 
 // Recall queries all indexes and merges results.
 func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...RecallOptions) (types.RecallResult, error) {
@@ -676,7 +675,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// store so the ranking covers everything; above the threshold each index
 	// contributes a bounded candidate pool.
 	perIndexLimit := indexLimit
-	if filtered && perIndexLimit < windowCandidatePool {
+	if (filtered || recallOpts.Keep != nil) && perIndexLimit < windowCandidatePool {
 		perIndexLimit = windowCandidatePool
 	}
 	if fullScan {
@@ -1033,7 +1032,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		if maxFacts > 0 {
 			limit = maxFacts
 		}
-		pool, scores, err := db.memoryFacts(rankedList, limit, exclude)
+		pool, scores, err := db.memoryFacts(rankedList, limit, exclude, recallOpts.Keep)
 		if err != nil {
 			return types.RecallResult{Query: query}, err
 		}
@@ -1056,7 +1055,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	} else {
 		// Traditional max_facts selection
 		var scores []float64
-		facts, scores, err = db.memoryFacts(rankedList, maxFacts, exclude)
+		facts, scores, err = db.memoryFacts(rankedList, maxFacts, exclude, recallOpts.Keep)
 		if err != nil {
 			return types.RecallResult{Query: query}, err
 		}
@@ -1090,12 +1089,12 @@ func isBookkeeping(f types.Fact) bool {
 }
 
 // memoryFacts returns up to n facts from list, best first, with their
-// scores, skipping bookkeeping, facts exclude matches, and facts no longer
-// stored. It reads in chunks of what is still missing, so a list whose
+// scores, skipping bookkeeping, facts exclude matches, facts keep (when
+// non-nil) turns down, and facts no longer stored. It reads in chunks of what is still missing, so a list whose
 // head is all memory costs one read. It is the exact exclusion check: the
 // indexes apply exclude before their cuts, but temporal expansion and
 // in-memory vectors add facts none filtered.
-func (db *MemoryDB) memoryFacts(list []ranked, n int, exclude types.MetaFilter) ([]types.Fact, []float64, error) {
+func (db *MemoryDB) memoryFacts(list []ranked, n int, exclude types.MetaFilter, keep func(types.Fact) bool) ([]types.Fact, []float64, error) {
 	var facts []types.Fact
 	var scores []float64
 	for start := 0; start < len(list) && len(facts) < n; {
@@ -1111,7 +1110,7 @@ func (db *MemoryDB) memoryFacts(list []ranked, n int, exclude types.MetaFilter) 
 			return nil, nil, err
 		}
 		for _, f := range got {
-			if !isBookkeeping(f) && (exclude.IsZero() || !exclude.Matches(f.Metadata)) {
+			if !isBookkeeping(f) && (exclude.IsZero() || !exclude.Matches(f.Metadata)) && (keep == nil || keep(f)) {
 				facts = append(facts, f)
 				scores = append(scores, score[f.ID])
 			}

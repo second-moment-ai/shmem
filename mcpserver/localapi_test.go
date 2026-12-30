@@ -167,6 +167,10 @@ func TestHTTPRecallInProject(t *testing.T) {
 	if facts := recalled(alice, `{"query":"","project":"team"}`); !has(facts, first) || !has(facts, w.shared) || len(facts) > 3 {
 		t.Errorf("latest in team = %v; want its facts and none of noise's", facts)
 	}
+	// The latest facts stop at the token budget, as ranked ones do.
+	if facts := recalled(alice, `{"query":"","max_facts":50,"token_budget":20}`); len(facts) == 0 || len(facts) > 4 {
+		t.Errorf("latest within 20 tokens = %d facts; want a few", len(facts))
+	}
 	// A count past any store is cut down, not looped on.
 	if facts := recalled(alice, `{"query":"","max_facts":4611686018427387904}`); len(facts) < 14 {
 		t.Errorf("latest with a huge count = %d facts", len(facts))

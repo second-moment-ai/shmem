@@ -623,49 +623,11 @@ func recallFacts(rec *usage.Read, l llm.LLM, scope RequestScope, query string, m
 		status = "failed"
 		return "", nil, fmt.Errorf("before: %w", err)
 	}
-	if !sinceTime.IsZero() || !beforeTime.IsZero() || !scope.Meta.IsZero() {
-		recallOpts = append(recallOpts, db.RecallOptions{Since: sinceTime, Before: beforeTime, Meta: scope.Meta})
-	}
-
 	// Post-retrieval filters. Project filter precedence (mirrors the CLI
 	// in cli/scoping.go): explicit scope.Project → cwd .shmem/project
 	// marker → SHMEM_DEFAULT_PROJECT env → "" (no project filter).
 	// SHMEM_DEFAULT_PROJECT=ALL disables the cwd/env auto-default.
 	wantProject, autoScoped := effectiveProject(scope)
-
-	if maxFacts > maxRecallFacts {
-		maxFacts = maxRecallFacts
-	}
-	retrievalStart := time.Now()
-	result := types.RecallResult{Query: query}
-	// limit caps what is returned once the filters below have run; 0
-	// leaves the count to Recall's own default.
-	limit := 0
-	if !browse {
-		// Recall ranks the whole store. With a project or caller filter
-		// still to come, it is asked for more than will be returned, so a
-		// match ranked below the cut store-wide is still there to keep.
-		fetch := maxFacts
-		if wantProject != "" || callerUser != "" || callerAgent != "" {
-			if limit = maxFacts; limit <= 0 {
-				limit = memDB.DefaultMaxFacts()
-			}
-			fetch = limit * recallOverfetch
-		}
-		result, err = memDB.Recall(query, fetch, tokenBudget, recallOpts...)
-		rec.RetrievalMs = usage.Ms(time.Since(retrievalStart).Milliseconds())
-		if err != nil {
-			status = "failed"
-			return "", nil, fmt.Errorf("recall failed: %w", err)
-		}
-	}
-	capped := func(in []types.Fact) []types.Fact {
-		if limit > 0 && len(in) > limit {
-			return in[:limit]
-		}
-		return in
-	}
-
 	sets := loadProjectSets(memDB.Store, wantProject, autoScoped)
 	inScope := inProjectScope(scope, sets)
 	applyFilters := func(in []types.Fact, project string) []types.Fact {
@@ -684,6 +646,34 @@ func recallFacts(rec *usage.Read, l llm.LLM, scope RequestScope, query string, m
 		}
 		return out
 	}
+
+	opt := db.RecallOptions{Since: sinceTime, Before: beforeTime, Meta: scope.Meta}
+	// A project or caller asked for by name is cut inside Recall, before
+	// its count and token budget, so a match ranked below the cut in the
+	// whole store is still found. A project taken from the directory is
+	// cut afterwards, as it always was: that read ranks the whole store
+	// and can broaden to it.
+	if !autoScoped && (wantProject != "" || callerUser != "" || callerAgent != "") {
+		opt.Keep = func(f types.Fact) bool { return len(applyFilters([]types.Fact{f}, wantProject)) == 1 }
+	}
+	if !sinceTime.IsZero() || !beforeTime.IsZero() || !scope.Meta.IsZero() || opt.Keep != nil {
+		recallOpts = append(recallOpts, opt)
+	}
+
+	if maxFacts > maxRecallFacts {
+		maxFacts = maxRecallFacts
+	}
+	retrievalStart := time.Now()
+	result := types.RecallResult{Query: query}
+	if !browse {
+		result, err = memDB.Recall(query, maxFacts, tokenBudget, recallOpts...)
+		rec.RetrievalMs = usage.Ms(time.Since(retrievalStart).Milliseconds())
+		if err != nil {
+			status = "failed"
+			return "", nil, fmt.Errorf("recall failed: %w", err)
+		}
+	}
+
 	var filtered []types.Fact
 	if browse {
 		// The store cuts by time and, for a project asked for by name, by
@@ -709,8 +699,18 @@ func recallFacts(rec *usage.Read, l llm.LLM, scope RequestScope, query string, m
 		if err != nil {
 			return "", nil, fmt.Errorf("recall failed: %w", err)
 		}
+		// The newest facts that fit the token budget, and always one.
+		result.TokenBudget = tokenBudget
+		for i, f := range filtered {
+			if n := f.TokenCount(); i > 0 && result.TokensUsed+n > tokenBudget {
+				filtered = filtered[:i]
+				break
+			} else {
+				result.TokensUsed += n
+			}
+		}
 	} else {
-		filtered = capped(applyFilters(result.Facts, wantProject))
+		filtered = applyFilters(result.Facts, wantProject)
 	}
 
 	// Auto-broaden: if the cwd-driven auto-scope kept nothing from the
@@ -719,7 +719,7 @@ func recallFacts(rec *usage.Read, l llm.LLM, scope RequestScope, query string, m
 	broadenedFrom := ""
 	if !browse && autoScoped && noProjectHits(filtered, sets, wantProject) {
 		broadenedFrom = wantProject
-		filtered = capped(applyFilters(result.Facts, ""))
+		filtered = applyFilters(result.Facts, "")
 	}
 	result.Facts = filtered
 	rec.Project = wantProject
@@ -795,10 +795,6 @@ func recallFacts(rec *usage.Read, l llm.LLM, scope RequestScope, query string, m
 // maxRecallFacts is the most facts one recall returns, whatever the
 // caller asks for.
 const maxRecallFacts = 10000
-
-// recallOverfetch is how many times the asked-for count a filtered
-// recall takes from the ranking before its filters run.
-const recallOverfetch = 10
 
 // latestScanLimit is the most facts latestFacts reads from the store
 // looking for ones its filter keeps.
