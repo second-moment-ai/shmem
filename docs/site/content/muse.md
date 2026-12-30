@@ -29,7 +29,7 @@ Each sync does the following:
 
 1. Page the chat's history, newest first, back to the last sequence number shmem recorded for it in `~/.shmem/muse/watermark.json`. If nothing is new, stop.
 2. Save the pages it got to `~/.shmem/muse/pending.json` (`pending-turn.json` for a sync in the conversation, so the two can't overwrite each other). Muse may return a page as JSON, which is saved as-is, or only as rendered text, which the agent rebuilds as [one item per line](../cli-import/#from-muse).
-3. Run `shmem import --from muse --project muse-<chat name> ~/.shmem/muse/pending.json`, which saves the messages and then advances the watermark. A sync in the conversation adds `--muse-mid-turn`, which leaves the reply being written for the next sync.
+3. Run `shmem import --from muse --project muse-<chat name> ~/.shmem/muse/pending.json`, which saves the messages and then advances the watermark.
 
 The importer ([`--from muse`](../cli-import/#from-muse)) reads Muse's history pages directly. It keys each message by chat and sequence number and dates it from the message itself, so overlapping pages or a sync that runs twice add nothing, and the memory shows when things were said, not when the sync ran. It skips Muse's `developer` items (scheduled-job deliveries, background handoffs, runtime notices), which share the history stream but aren't the conversation. On a signed-in machine, imported messages queue for push to your account, as a hook's capture does.
 

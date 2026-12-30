@@ -93,15 +93,14 @@ One sync:
 4. Import it, then delete the file:
 
 ```bash
-{{SHMEM}} import --from muse --muse-mid-turn --project <project> {{PENDING_TURN}}
+{{SHMEM}} import --from muse --project <project> {{PENDING_TURN}}
 ```
 
 `<project>` is the one in the chat's entry; if the entry has none yet, use
 the one in the scheduled job's instructions. Never guess it or leave it
 out: a message is stored once, in the project it was first imported to.
-`--muse-mid-turn` leaves out your reply to the current message, which isn't
-finished yet; the next sync picks it up. The import advances the watermark;
-never edit it yourself.
+Your reply to the current message isn't in the history yet; the next sync
+picks it up. The import advances the watermark; never edit it yourself.
 
 ### When a page isn't the expected JSON
 

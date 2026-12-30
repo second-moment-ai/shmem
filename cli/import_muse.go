@@ -39,7 +39,6 @@ type museImportOpts struct {
 	dryRun           bool
 	targetProject    string
 	watermark        string // file to advance after a successful import; "" for none
-	midTurn          bool   // --muse-mid-turn: run by the agent inside a turn, so its reply may be unfinished
 }
 
 // runImportMuse imports Muse chat items. Each item becomes one fact,
@@ -86,10 +85,6 @@ func runImportMuse(o museImportOpts) error {
 		return seqOf(items[i]) < seqOf(items[j])
 	})
 
-	if o.midTurn {
-		items = dropOpenTurn(items)
-	}
-
 	facts, skips, err := museFacts(items, o.chatID, o.includeDeveloper, os.Getenv("SHMEM_CALLER_USER"), matcher)
 	if err != nil {
 		return err
@@ -128,52 +123,6 @@ func runImportMuse(o museImportOpts) error {
 		newCount, plural(newCount, "message", "messages"), dupeCount, shmemProject)
 	printMuseSkips(skips)
 	return advanceMuseWatermark(o.watermark, items, o.chatID, shmemProject)
-}
-
-// dropOpenTurn leaves out what each chat's current turn may still be
-// writing. A sync the agent runs inside a turn can find its own reply in
-// the history, empty or cut short; importing it would store that text for
-// good under the item's key, or pass the watermark over it. So from the
-// turn of the chat's newest user message, only the user messages before
-// the first other item stay, and a later sync picks up the rest. items
-// are sorted by chat and seq.
-func dropOpenTurn(items []museItem) []museItem {
-	var kept []museItem
-	for start := 0; start < len(items); {
-		end := start
-		for end < len(items) && items[end].ChatID == items[start].ChatID {
-			end++
-		}
-		chat := items[start:end]
-		start = end
-
-		open := -1
-		for i := len(chat) - 1; i >= 0; i-- {
-			if strings.EqualFold(strings.TrimSpace(chat[i].Role), "user") {
-				open = i
-				break
-			}
-		}
-		if open < 0 {
-			// Only a turn's later items: the user message that opened it
-			// was imported before, so all of these may be unfinished.
-			continue
-		}
-		// A turn can hold several user messages; go back to its first item.
-		if id := chat[open].TurnID; id != "" {
-			for i := range chat[:open] {
-				if chat[i].TurnID == id {
-					open = i
-					break
-				}
-			}
-		}
-		for open < len(chat) && strings.EqualFold(strings.TrimSpace(chat[open].Role), "user") {
-			open++
-		}
-		kept = append(kept, chat[:open]...)
-	}
-	return kept
 }
 
 // museWatermark is the capture job's paging state, kept by the importer:

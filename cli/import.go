@@ -41,7 +41,6 @@ func newImportCmd() *cobra.Command {
 	var agwIncludeSystem bool
 	var museChat string
 	var museWatermarkPath string
-	var museMidTurn bool
 
 	cmd := &cobra.Command{
 		Use:   "import",
@@ -320,7 +319,7 @@ Examples:
 				if !cmd.Flags().Changed("muse-watermark") {
 					wm = filepath.Join(museStateDir(), "watermark.json")
 				}
-				return runImportMuse(museImportOpts{paths: args, chatID: museChat, includeDeveloper: agwIncludeSystem, dryRun: dryRun, targetProject: targetProject, watermark: wm, midTurn: museMidTurn})
+				return runImportMuse(museImportOpts{paths: args, chatID: museChat, includeDeveloper: agwIncludeSystem, dryRun: dryRun, targetProject: targetProject, watermark: wm})
 			case "github":
 				return runImportGithub(ghRepos, ghOrg, sinceStr, dryRun, targetProject, ghPerRepo)
 			case "":
@@ -349,7 +348,6 @@ Examples:
 	cmd.Flags().IntVar(&agwLimit, "limit", 0, "Stop after this many request-log rows, 0 for all (--from agentgateway)")
 	cmd.Flags().BoolVar(&agwIncludeSystem, "include-system", false, "Import system-role messages too: agentgateway system prompts, which repeat on every call, or Muse developer items (job deliveries, handoffs, runtime notices). Off by default (--from agentgateway, muse)")
 	cmd.Flags().StringVar(&museChat, "muse-chat", "", "Chat id for Muse items that carry no chat_id (--from muse)")
-	cmd.Flags().BoolVar(&museMidTurn, "muse-mid-turn", false, "For a sync the Muse agent runs inside a turn: leave out the turn's own reply, which may be unfinished, for a later sync (--from muse)")
 	cmd.Flags().StringVar(&museWatermarkPath, "muse-watermark", "", "Watermark file the import advances per chat; empty for none (--from muse; default "+config.RootLabel("muse", "watermark.json")+")")
 
 	cmd.Flags().StringArrayVar(&ghRepos, "repo", nil, "Restrict import to repo(s) in OWNER/REPO form; can be repeated (--from github)")
