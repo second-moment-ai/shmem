@@ -140,6 +140,9 @@ func Execute(version, commit string) {
 	// command runs, so what it reports (status, say) includes the agent.
 	if target, _, ferr := root.Find(os.Args[1:]); ferr == nil {
 		maybeConnectNewAgents(target)
+		// And bring the text install wrote for them up to date with this
+		// build.
+		maybeRefreshAgentText(target)
 	}
 
 	_, err := root.ExecuteC()

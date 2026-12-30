@@ -1,0 +1,351 @@
+package cli
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/second-moment-ai/shmem/internal/projects"
+)
+
+// Install gives each agent text to read: a recall note in its instructions
+// file, or a file of shmem's own. A new version may change that text, so
+// the first run of a build whose text differs brings what is installed up
+// to date. That run is usually a capture hook, or, right after `shmem
+// upgrade`, the migration the new binary is started for; it doesn't matter
+// how the new binary got there.
+//
+// Only text that is already there is refreshed. An agent that was never
+// wired, or a note the user removed, stays as the user left it, and hooks
+// and MCP entries are install's alone. A dev build refreshes like a
+// release: when two builds share a root, the last one to run wins.
+
+// agentText is one piece of text install writes for an agent.
+type agentText struct {
+	path string
+	body string
+	// section: body is shmem's section of a file that is otherwise the
+	// user's. False for a file that is all shmem's.
+	section bool
+}
+
+// agentRefresh is what refreshing one agent takes.
+type agentRefresh struct {
+	// wired reports whether install wired the agent to the root this
+	// process uses. A build run under a root of its own can still see the
+	// user's real agent directories, and must leave them alone.
+	wired func() bool
+	texts func(shmemCmd, shmemMCP string) []agentText
+}
+
+// agentRefreshes has an entry for every agent in installHosts.
+func agentRefreshes() map[string]agentRefresh {
+	note := func(dir, file string) func(string, string) []agentText {
+		return func(string, string) []agentText {
+			if dir == "" {
+				return nil
+			}
+			return []agentText{{path: filepath.Join(dir, file), body: claudeMDSnippet, section: true}}
+		}
+	}
+	hooks := func(dir string, file ...string) func() bool {
+		return func() bool {
+			return dir != "" && hooksUseRoot(filepath.Join(append([]string{dir}, file...)...))
+		}
+	}
+	codexDir, _ := codexHomeDir()
+	return map[string]agentRefresh{
+		"claude-code": {hooks(claudeConfigDir(), "settings.json"), note(claudeConfigDir(), "CLAUDE.md")},
+		"codex-cli":   {hooks(codexDir, "hooks.json"), note(codexDir, "AGENTS.md")},
+		"copilot-cli": {hooks(copilotConfigDir(), "hooks", "shmem.json"), note(copilotConfigDir(), "copilot-instructions.md")},
+		"antigravity": {hooks(antigravityConfigDir(), "hooks.json"), note(antigravityGeminiDir(), "AGENTS.md")},
+		"gemini-cli":  {hooks(geminiConfigDir(), "settings.json"), note(geminiConfigDir(), "GEMINI.md")},
+		"opencode": {openCodeUsesRoot, func(string, string) []agentText {
+			return []agentText{{path: filepath.Join(openCodeConfigDir(), openCodePrimerFile), body: claudeMDSnippet}}
+		}},
+		"muse": {museUsesRoot, func(shmemCmd, shmemMCP string) []agentText {
+			return []agentText{
+				{path: filepath.Join(museConnectorDir(), "CONNECTOR.md"), body: museFill(museConnectorDoc, shmemCmd, shmemMCP)},
+				{path: filepath.Join(museConnectorDir(), "connector.yaml"), body: museConnectorYAML},
+			}
+		}},
+	}
+}
+
+// agentTextVersion identifies the text this build installs. It is taken
+// from the text itself, so it changes exactly when there is something to
+// refresh, in a dev build as in a release.
+func agentTextVersion() string {
+	h := sha256.New()
+	for _, s := range []string{claudeMDSnippet, museConnectorDoc, museConnectorYAML} {
+		fmt.Fprintf(h, "%d:%s", len(s), s)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// maybeRefreshAgentText runs refreshAgentText before a command, for the
+// commands that may touch the user's agents (see agentUpkeepAllowed).
+func maybeRefreshAgentText(cmd *cobra.Command) {
+	if !agentUpkeepAllowed(cmd) {
+		return
+	}
+	out := io.Discard
+	if !inHookCmd(cmd) {
+		out = noticeOut()
+	}
+	refreshAgentText(out)
+}
+
+// refreshAgentText brings the text install wrote for each agent up to date
+// with this build, once per change of text. It never fails the command it
+// runs before: a file it can't write, as in an agent's sandboxed shell, is
+// tried again on the next run.
+func refreshAgentText(out io.Writer) {
+	version := agentTextVersion()
+	// A machine with no record yet gets one from connectNewAgents, whose
+	// first look depends on there being none.
+	if f, known := loadAgentsSeen(); !known || f.TextVersion == version {
+		return
+	}
+	unlock := lockAgentsSeen()
+	if unlock == nil {
+		return
+	}
+	defer unlock()
+	f, known := loadAgentsSeen()
+	if !known || f.TextVersion == version {
+		return
+	}
+
+	shmemCmd, shmemMCP := resolveBinaryPaths()
+	refreshes := agentRefreshes()
+	var updated []string
+	failed := false
+	for _, h := range installHosts() {
+		r, ok := refreshes[h.name]
+		if !ok || !r.wired() {
+			continue
+		}
+		changed := false
+		for _, t := range r.texts(shmemCmd, shmemMCP) {
+			did, err := t.refresh(h.name)
+			changed = changed || did
+			failed = failed || err != nil
+		}
+		if changed {
+			updated = append(updated, h.label)
+		}
+	}
+	if !failed {
+		f.TextVersion = version
+	}
+	if len(updated) > 0 {
+		f.notify(fmt.Sprintf("shmem: updated its instructions for %s. The previous text is in %s.",
+			strings.Join(updated, ", "), tildePath(replacedTextDir())))
+	}
+	if !failed || len(updated) > 0 {
+		f.deliverNotices(out)
+		saveAgentsSeen(f)
+	}
+}
+
+// replacedTextDir keeps the last version of each file a refresh changed:
+// it runs unasked, so anything the user had added to shmem's text must be
+// recoverable.
+func replacedTextDir() string {
+	return filepath.Join(projects.GetShmemRoot(), "replaced")
+}
+
+// refresh rewrites t if it is installed and out of date, and reports
+// whether it did.
+func (t agentText) refresh(host string) (bool, error) {
+	old, err := os.ReadFile(t.path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	body := t.body
+	if t.section {
+		body = replaceNote(string(old), t.body)
+	}
+	if body == string(old) {
+		return false, nil
+	}
+	backup := filepath.Join(replacedTextDir(), host, filepath.Base(t.path))
+	if err := os.MkdirAll(filepath.Dir(backup), 0o700); err != nil {
+		return false, err
+	}
+	if err := os.WriteFile(backup, old, 0o600); err != nil {
+		return false, err
+	}
+	if err := replaceFile(t.path, []byte(body)); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// replaceNote returns doc with shmem's memory section replaced by note, in
+// place, when the section carries a marker from another version of it. A
+// section without a marker isn't one install wrote, and is left alone. The
+// section ends at the next first- or second-level heading.
+func replaceNote(doc, note string) string {
+	start, end := -1, len(doc)
+	fenced := false
+	for pos := 0; pos < len(doc); {
+		next := len(doc)
+		if i := strings.IndexByte(doc[pos:], '\n'); i >= 0 {
+			next = pos + i + 1
+		}
+		line := strings.TrimRight(doc[pos:next], " \t\r\n")
+		if t := strings.TrimLeft(line, " "); strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
+			fenced = !fenced
+		} else if !fenced {
+			if start < 0 && line == "## Memory (shmem)" {
+				start = pos
+			} else if start >= 0 && (strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "## ")) {
+				end = pos
+				break
+			}
+		}
+		pos = next
+	}
+	if start < 0 {
+		return doc
+	}
+	marker := snippetMarkerRe.FindString(doc[start:end])
+	if marker == "" || marker == snippetMarkerRe.FindString(note) {
+		return doc
+	}
+	if end < len(doc) {
+		note += "\n"
+	}
+	if strings.Contains(doc, "\r\n") {
+		note = strings.ReplaceAll(note, "\n", "\r\n")
+	}
+	return doc[:start] + note + doc[end:]
+}
+
+// replaceFile writes data to an existing file through a temp file and a
+// rename, so an agent reading it never sees half of it. A link is followed,
+// so a file kept in a dotfiles checkout stays there.
+func replaceFile(path string, data []byte) error {
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, werr := tmp.Write(data)
+	merr := tmp.Chmod(info.Mode().Perm())
+	if cerr := tmp.Close(); werr != nil || merr != nil || cerr != nil {
+		return fmt.Errorf("write %s: %w", path, firstError(werr, merr, cerr))
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+func firstError(errs ...error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// hooksUseRoot reports whether the hooks file at path runs shmem hooks,
+// all of them on this process's root (see hookFlags).
+func hooksUseRoot(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var v any
+	if json.Unmarshal(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), &v) != nil {
+		return false
+	}
+	want := ""
+	if root := customRoot(); root != "" {
+		want = " --root " + shellQuote(root)
+	}
+	found, match := false, true
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			for _, e := range v {
+				walk(e)
+			}
+		case []any:
+			for _, e := range v {
+				walk(e)
+			}
+		case string:
+			if !strings.Contains(v, "shmem hook ") {
+				return
+			}
+			found = true
+			got := ""
+			if i := strings.Index(v, " --root "); i >= 0 {
+				got = v[i:]
+			}
+			if got != want && (want == "" || !strings.HasPrefix(got, want+" ")) {
+				match = false
+			}
+		}
+	}
+	walk(v)
+	return found && match
+}
+
+// openCodeUsesRoot is hooksUseRoot for OpenCode, which has a plugin rather
+// than hooks: it goes by the MCP entry (see mcpRootArgs).
+func openCodeUsesRoot() bool {
+	data, err := os.ReadFile(filepath.Join(openCodeConfigDir(), "opencode.json"))
+	if err != nil {
+		return false
+	}
+	var config struct {
+		MCP map[string]struct {
+			Command []string `json:"command"`
+		} `json:"mcp"`
+	}
+	if json.Unmarshal(data, &config) != nil {
+		return false
+	}
+	command := config.MCP["shmem"].Command
+	if len(command) == 0 {
+		return false
+	}
+	return slices.Equal(command[1:], mcpRootArgs())
+}
+
+// museUsesRoot is hooksUseRoot for Muse, whose connector doc pins a custom
+// root on every command (see museFill).
+func museUsesRoot() bool {
+	doc, err := os.ReadFile(filepath.Join(museConnectorDir(), "CONNECTOR.md"))
+	if err != nil {
+		return false
+	}
+	if root := customRoot(); root != "" {
+		return strings.Contains(string(doc), "SHMEM_ROOT="+shellQuote(root)+" ")
+	}
+	return !strings.Contains(string(doc), "SHMEM_ROOT=")
+}

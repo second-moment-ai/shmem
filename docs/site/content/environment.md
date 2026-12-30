@@ -268,6 +268,15 @@ An agent's `shmem-mcp` keeps running the binary it started with. At its next req
 
 Servers from releases before v0.3.59 can't do that under Claude Code, which keeps a request open for the whole session, and they refuse the store once the new CLI has migrated it. So the first `shmem` command after an upgrade from one of those releases (usually a capture hook) stops the Claude Code `shmem-mcp` servers that started before the new binary was installed. Claude Code starts a fresh one at that session's next shmem call. Servers launched by other agents, and HTTP servers, are left alone. `shmem admin status` reports how many it restarted, for a day afterwards.
 
+The first `shmem` command also brings the text `shmem install` wrote for your agents up to date, when the new version changed it: the "Memory (shmem)" section in `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` or `copilot-instructions.md`, OpenCode's `shmem.md`, and Muse's connector files. `shmem upgrade` runs that command for you.
+
+- Only text that is already there is updated. A section or file you removed stays removed, and the rest of the file is left as it is.
+- Edits you made inside shmem's section or files are replaced. The previous version of each file is kept in `~/.shmem/replaced/`.
+- Only agents wired to the store the command uses are touched, so a shmem run with another `SHMEM_ROOT` leaves them alone.
+- shmem says which agents it updated the next time you run it yourself. If a file can't be written, as in an agent's sandboxed shell, it tries again on the next run.
+
+Hooks and MCP entries don't change; re-run `shmem install` for those.
+
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `SHMEM_NO_STALE_RESTART` | Set to any value to leave old servers running after an upgrade. Restart the agent sessions yourself instead | unset |

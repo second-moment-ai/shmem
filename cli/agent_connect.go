@@ -40,6 +40,9 @@ type agentsSeenFile struct {
 	// Notices are lines for a person that a run with nobody to tell (a
 	// hook's) found; the next run that has someone prints and clears them.
 	Notices []string `json:"notices,omitempty"`
+	// TextVersion is the agentTextVersion the agents' installed text was
+	// last brought up to date with.
+	TextVersion string `json:"text_version,omitempty"`
 }
 
 // notify queues a line for the user. deliverNotices prints the queue.
@@ -334,24 +337,10 @@ func newConnectAgentsCmd() *cobra.Command {
 // the work to a detached process: a first import can outlast the hook's
 // time budget.
 func maybeConnectNewAgents(cmd *cobra.Command) {
-	// Not cmd.Hidden: the top-level `status`, `project` and `group` aliases
-	// are hidden, and people type them.
-	if cmd == nil || strings.HasPrefix(cmd.Name(), "__") ||
-		os.Getenv("SHMEM_INCOGNITO") != "" || projects.DBPathOverride() != "" ||
-		!hasExistingShmemConfig() {
+	if !agentUpkeepAllowed(cmd) {
 		return
 	}
-	switch cmd.Name() {
-	case "install", "init", "uninstall", "upgrade", "help", "completion", "docs", "shmem", connectAgentsCmdName:
-		return
-	}
-	inHook := false
-	for c := cmd; c != nil; c = c.Parent() {
-		if c.Name() == "hook" {
-			inHook = true
-		}
-	}
-	if !inHook {
+	if !inHookCmd(cmd) {
 		connectNewAgents(noticeOut())
 		return
 	}
@@ -369,6 +358,33 @@ func maybeConnectNewAgents(cmd *cobra.Command) {
 		return
 	}
 	spawnConnectAgents()
+}
+
+// agentUpkeepAllowed reports whether a run of cmd may look after the
+// user's agents before it starts: see maybeConnectNewAgents.
+func agentUpkeepAllowed(cmd *cobra.Command) bool {
+	// Not cmd.Hidden: the top-level `status`, `project` and `group` aliases
+	// are hidden, and people type them.
+	if cmd == nil || strings.HasPrefix(cmd.Name(), "__") ||
+		os.Getenv("SHMEM_INCOGNITO") != "" || projects.DBPathOverride() != "" ||
+		!hasExistingShmemConfig() {
+		return false
+	}
+	switch cmd.Name() {
+	case "install", "init", "uninstall", "upgrade", "help", "completion", "docs", "shmem", connectAgentsCmdName:
+		return false
+	}
+	return true
+}
+
+// inHookCmd reports whether cmd is a capture hook.
+func inHookCmd(cmd *cobra.Command) bool {
+	for c := cmd; c != nil; c = c.Parent() {
+		if c.Name() == "hook" {
+			return true
+		}
+	}
+	return false
 }
 
 // spawnConnectAgents starts `shmem admin connect-agents` detached, the
