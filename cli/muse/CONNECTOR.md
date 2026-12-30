@@ -80,33 +80,37 @@ messages. A sync inside a conversation uses no scheduled run.
 
 One sync:
 
-1. Read `chats.<this chat's id>.last_seq` from `{{STATE}}/watermark.json`.
+1. Read this chat's entry, `chats.<this chat's id>`, from
+   `{{STATE}}/watermark.json`: `last_seq`, and the `project` it goes to.
    If this chat isn't there, capture isn't set up for it: don't sync, and
    offer once to set it up with `{{SHMEM}} install --for muse`.
 2. Page this chat's history with `chat.read_messages`, newest first, back to
    that seq. If nothing is newer, stop.
-3. Save the pages' JSON to `{{STATE}}/pending-turn.json`. If a page doesn't
-   come back as JSON, rebuild it as described below. The scheduled job uses
-   `pending.json`; keep to your own file so the two can't overwrite each
-   other.
+3. Save the pages' JSON to `{{STATE}}/pending-turn.json`. If a page isn't
+   JSON with `turns` and `items`, rebuild it as described below. The
+   scheduled job uses `pending.json`; keep to your own file so the two
+   can't overwrite each other.
 4. Import it, then delete the file:
 
 ```bash
-{{SHMEM}} import --from muse --project <project> {{PENDING_TURN}}
+{{SHMEM}} import --from muse --muse-mid-turn --project <project> {{PENDING_TURN}}
 ```
 
-Use the project the scheduled job uses. The import advances the watermark;
-never edit it yourself. Your reply to the current message may not be in the
-history yet; the next sync picks it up.
+`<project>` is the one in the chat's entry; if the entry has none yet, use
+the one in the scheduled job's instructions. Never guess it or leave it
+out: a message is stored once, in the project it was first imported to.
+`--muse-mid-turn` leaves out your reply to the current message, which isn't
+finished yet; the next sync picks it up. The import advances the watermark;
+never edit it yourself.
 
-### When a page isn't JSON
+### When a page isn't the expected JSON
 
-`chat.read_messages` has changed its output format before. If what you get
+`chat.read_messages` may return a page in another form. If what you get
 isn't JSON with `turns` and `items`, write one JSON object per line instead,
 one for each item on the page, `developer` items included:
 
 ```json
-{"chat_id": "<chat id>", "seq": 123, "role": "user", "occurred_at_ms": 1764590400000, "content": "<full message text>"}
+{"chat_id": "<chat id>", "turn_id": "<turn id>", "seq": 123, "role": "user", "occurred_at_ms": 1764590400000, "content": "<full message text>"}
 ```
 
 Copy every value from the page, with the message text complete and

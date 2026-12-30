@@ -406,7 +406,7 @@ func TestMuseFill_PendingFileIsAShellArgument(t *testing.T) {
 			}
 			// The in-conversation sync has its own file, so it can't
 			// overwrite the scheduled job's.
-			if tmpl == museConnectorDoc && !strings.Contains(got, cmd+turn+" ") {
+			if tmpl == museConnectorDoc && !strings.Contains(got, strings.Replace(cmd, "--project", "--muse-mid-turn --project", 1)+turn+" ") {
 				t.Errorf("in-conversation sync should read %s%s; got:\n%s", cmd, turn, got)
 			}
 		}

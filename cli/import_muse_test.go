@@ -294,3 +294,87 @@ func TestImportMuse_ReadsConnectorDocExample(t *testing.T) {
 		t.Errorf("got %d facts, skips %+v; want the example's one message", len(facts), skips)
 	}
 }
+
+// A sync inside a turn can find the agent's own reply half written. It
+// must neither store that text nor move the watermark past it, so the
+// next sync stores the whole reply.
+func TestImportMuse_MidTurnLeavesOpenReply(t *testing.T) {
+	_ = scratchRoot(t)
+	wm := filepath.Join(t.TempDir(), "watermark.json")
+	page := func(reply string) string {
+		return `{"chat_id":"chat-3","turns":[
+ {"id":"t2","items":[
+  {"seq":3,"role":"user","occurred_at_ms":1767225700000,"content":"Ship it on Friday"},
+  {"seq":4,"role":"assistant","occurred_at_ms":1767225701000,"content":"` + reply + `"}]},
+ {"id":"t1","items":[
+  {"seq":1,"role":"user","occurred_at_ms":1767225500000,"content":"First question"},
+  {"seq":2,"role":"assistant","occurred_at_ms":1767225501000,"content":"First answer"}]}]}`
+	}
+	run := func(reply string, midTurn bool) {
+		t.Helper()
+		p := writeMuseItems(t, "p.json", page(reply))
+		withSilencedStderr(t, func() {
+			if err := runImportMuse(museImportOpts{paths: []string{p}, targetProject: "muse-mid", watermark: wm, midTurn: midTurn}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for _, partial := range []string{"", "Friday it"} {
+		run(partial, true)
+		if got := unifiedDBProjectCount(t, "muse-mid"); got != 3 {
+			t.Fatalf("mid-turn sync with reply %q: %d facts, want 3", partial, got)
+		}
+		if got := readMuseWatermark(t, wm).Chats["chat-3"]; got != (museChatMark{LastSeq: 3, Project: "muse-mid"}) {
+			t.Fatalf("mid-turn sync with reply %q: watermark %+v, want seq 3 in muse-mid", partial, got)
+		}
+	}
+	run("Friday it is, after the freeze lifts.", false)
+	found := false
+	for _, f := range museProjectFacts(t, "muse-mid") {
+		found = found || f.Content == "Friday it is, after the freeze lifts."
+	}
+	if !found {
+		t.Error("the finished reply was not stored by the next sync")
+	}
+}
+
+func TestDropOpenTurn(t *testing.T) {
+	item := func(seq int64, turn, role string) museItem {
+		return museItem{ChatID: "c", TurnID: turn, Seq: &seq, Role: role}
+	}
+	for name, tc := range map[string]struct {
+		items []museItem
+		want  int
+	}{
+		"follow-up sent mid-turn": {[]museItem{item(1, "a", "user"), item(2, "b", "user"), item(3, "b", "assistant"), item(4, "b", "user"), item(5, "b", "assistant")}, 2},
+		"rebuilt items, no turn":  {[]museItem{item(1, "", "user"), item(2, "", "assistant"), item(3, "", "user"), item(4, "", "assistant")}, 3},
+		"only the open reply":     {[]museItem{item(5, "b", "assistant")}, 0},
+	} {
+		if got := len(dropOpenTurn(tc.items)); got != tc.want {
+			t.Errorf("%s: kept %d items, want %d", name, got, tc.want)
+		}
+	}
+}
+
+// The scheduled job's import and one in a conversation can finish at the
+// same moment; neither may fail or undo the other's progress.
+func TestAdvanceMuseWatermark_Concurrent(t *testing.T) {
+	wm := filepath.Join(t.TempDir(), "muse", "watermark.json")
+	const n = 20
+	errs := make(chan error, n)
+	withSilencedStderr(t, func() {
+		for i := 1; i <= n; i++ {
+			go func(seq int64) {
+				errs <- advanceMuseWatermark(wm, []museItem{{ChatID: "c", Seq: &seq}}, "", "p")
+			}(int64(i))
+		}
+		for i := 0; i < n; i++ {
+			if err := <-errs; err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	if got := readMuseWatermark(t, wm).Chats["c"].LastSeq; got != n {
+		t.Errorf("last_seq = %d, want %d", got, n)
+	}
+}

@@ -39,8 +39,9 @@ Already done by `shmem install --for muse`:
    b. Save each page's JSON exactly as you received it, one after
       another, to {{STATE}}/pending.json. Don't filter or reshape it:
       the importer reads Muse's page format, skips developer items, and
-      drops items it already has. Only if a page doesn't come back as
-      JSON, rebuild it first (CONNECTOR.md, "When a page isn't JSON").
+      drops items it already has. Only if a page isn't JSON with "turns"
+      and "items", rebuild it first (CONNECTOR.md, "When a page isn't
+      the expected JSON").
    c. Run:
         {{SHMEM}} import --from muse --project muse-<chat name> \
           {{PENDING}}

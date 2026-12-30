@@ -38,6 +38,7 @@ type museImportOpts struct {
 	dryRun           bool
 	targetProject    string
 	watermark        string // file to advance after a successful import; "" for none
+	midTurn          bool   // --muse-mid-turn: run by the agent inside a turn, so its reply may be unfinished
 }
 
 // runImportMuse imports Muse chat items. Each item becomes one fact,
@@ -84,6 +85,10 @@ func runImportMuse(o museImportOpts) error {
 		return seqOf(items[i]) < seqOf(items[j])
 	})
 
+	if o.midTurn {
+		items = dropOpenTurn(items)
+	}
+
 	facts, skips, err := museFacts(items, o.chatID, o.includeDeveloper, os.Getenv("SHMEM_CALLER_USER"), matcher)
 	if err != nil {
 		return err
@@ -94,7 +99,7 @@ func runImportMuse(o museImportOpts) error {
 		if o.dryRun {
 			return nil
 		}
-		return advanceMuseWatermark(o.watermark, items, o.chatID)
+		return advanceMuseWatermark(o.watermark, items, o.chatID, shmemProject)
 	}
 
 	sink, _, err := openKeyedImportSink(o.dryRun, "muse:")
@@ -121,7 +126,53 @@ func runImportMuse(o museImportOpts) error {
 	fmt.Fprintf(os.Stderr, "Done: %d Muse %s imported, %d already stored, into project %q\n",
 		newCount, plural(newCount, "message", "messages"), dupeCount, shmemProject)
 	printMuseSkips(skips)
-	return advanceMuseWatermark(o.watermark, items, o.chatID)
+	return advanceMuseWatermark(o.watermark, items, o.chatID, shmemProject)
+}
+
+// dropOpenTurn leaves out what each chat's current turn may still be
+// writing. A sync the agent runs inside a turn can find its own reply in
+// the history, empty or cut short; importing it would store that text for
+// good under the item's key, or pass the watermark over it. So from the
+// turn of the chat's newest user message, only the user messages before
+// the first other item stay, and a later sync picks up the rest. items
+// are sorted by chat and seq.
+func dropOpenTurn(items []museItem) []museItem {
+	var kept []museItem
+	for start := 0; start < len(items); {
+		end := start
+		for end < len(items) && items[end].ChatID == items[start].ChatID {
+			end++
+		}
+		chat := items[start:end]
+		start = end
+
+		open := -1
+		for i := len(chat) - 1; i >= 0; i-- {
+			if strings.EqualFold(strings.TrimSpace(chat[i].Role), "user") {
+				open = i
+				break
+			}
+		}
+		if open < 0 {
+			// Only a turn's later items: the user message that opened it
+			// was imported before, so all of these may be unfinished.
+			continue
+		}
+		// A turn can hold several user messages; go back to its first item.
+		if id := chat[open].TurnID; id != "" {
+			for i := range chat[:open] {
+				if chat[i].TurnID == id {
+					open = i
+					break
+				}
+			}
+		}
+		for open < len(chat) && strings.EqualFold(strings.TrimSpace(chat[open].Role), "user") {
+			open++
+		}
+		kept = append(kept, chat[:open]...)
+	}
+	return kept
 }
 
 // museWatermark is the capture job's paging state, kept by the importer:
@@ -139,14 +190,40 @@ type museWatermark struct {
 
 type museChatMark struct {
 	LastSeq int64 `json:"last_seq"`
+	// Project is where the chat was last imported, so that a sync in a
+	// later conversation files it in the same place.
+	Project string `json:"project,omitempty"`
+}
+
+// lockMuseWatermark serializes updates to the watermark at path: the
+// scheduled job's import and one the agent runs in a conversation can
+// finish together.
+func lockMuseWatermark(path string) (func(), error) {
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if release := tryLockAgents(path + ".lock"); release != nil {
+			return release, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("lock watermark %s: timed out", path)
+		}
+	}
 }
 
 // advanceMuseWatermark raises each chat's last_seq in path to the highest
-// seq among items, never lowering it, and prints each chat's new value.
-func advanceMuseWatermark(path string, items []museItem, defaultChat string) error {
+// seq among items, never lowering it, records the project they went to,
+// and prints each chat's new value.
+func advanceMuseWatermark(path string, items []museItem, defaultChat, project string) error {
 	if path == "" || len(items) == 0 {
 		return nil
 	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	release, err := lockMuseWatermark(path)
+	if err != nil {
+		return err
+	}
+	defer release()
 	var w museWatermark
 	if data, err := os.ReadFile(path); err == nil {
 		if err := json.Unmarshal(data, &w); err != nil {
@@ -160,7 +237,9 @@ func advanceMuseWatermark(path string, items []museItem, defaultChat string) err
 	}
 	if w.ChatID != "" {
 		if w.LastSeq > w.Chats[w.ChatID].LastSeq {
-			w.Chats[w.ChatID] = museChatMark{LastSeq: w.LastSeq}
+			mark := w.Chats[w.ChatID]
+			mark.LastSeq = w.LastSeq
+			w.Chats[w.ChatID] = mark
 		}
 		w.ChatID, w.LastSeq = "", 0
 	}
@@ -173,8 +252,9 @@ func advanceMuseWatermark(path string, items []museItem, defaultChat string) err
 		if chat == "" || it.Seq == nil {
 			continue
 		}
-		if *it.Seq > w.Chats[chat].LastSeq {
-			w.Chats[chat] = museChatMark{LastSeq: *it.Seq}
+		mark := w.Chats[chat]
+		if *it.Seq > mark.LastSeq || mark.Project != project {
+			w.Chats[chat] = museChatMark{LastSeq: max(*it.Seq, mark.LastSeq), Project: project}
 			moved[chat] = true
 		}
 	}
@@ -183,9 +263,6 @@ func advanceMuseWatermark(path string, items []museItem, defaultChat string) err
 	}
 	data, err := json.MarshalIndent(w, "", "  ")
 	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	tmp := path + ".tmp"
