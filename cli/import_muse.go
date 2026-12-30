@@ -78,6 +78,17 @@ func runImportMuse(o museImportOpts) error {
 		items = append(items, got...)
 	}
 
+	if !o.dryRun {
+		// One import at a time: the keys already stored are read once,
+		// before anything is added, so two could both add the same
+		// message, and both rewrite the watermark.
+		release, err := lockMuseImport()
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+
 	if err := checkMuseProject(o.watermark, items, o.chatID, shmemProject); err != nil {
 		return err
 	}
@@ -151,16 +162,23 @@ type museChatMark struct {
 	Project string `json:"project,omitempty"`
 }
 
-// lockMuseWatermark serializes updates to the watermark at path: the
-// scheduled job's import and one the agent runs in a conversation can
-// finish together.
-func lockMuseWatermark(path string) (func(), error) {
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if release := tryLockAgents(path + ".lock"); release != nil {
+// museImportWait is how long an import waits for another to finish: long
+// enough for a chat's backfill.
+const museImportWait = 5 * time.Minute
+
+// lockMuseImport waits its turn to import: the scheduled job's import and
+// one the agent runs in a conversation can overlap.
+func lockMuseImport() (func(), error) {
+	if err := os.MkdirAll(museStateDir(), 0o700); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(museStateDir(), "import.lock")
+	for deadline := time.Now().Add(museImportWait); ; time.Sleep(20 * time.Millisecond) {
+		if release := tryLockAgents(path); release != nil {
 			return release, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("lock watermark %s: timed out", path)
+			return nil, fmt.Errorf("another Muse import is still running (%s); try again later", tildePath(path))
 		}
 	}
 }
@@ -220,7 +238,8 @@ func checkMuseProject(path string, items []museItem, defaultChat, project string
 
 // advanceMuseWatermark raises each chat's last_seq in path to the highest
 // seq among items, never lowering it, records the project of a chat that
-// has none yet, and prints each chat's new value.
+// has none yet, and prints each chat's new value. The caller holds
+// lockMuseImport.
 func advanceMuseWatermark(path string, items []museItem, defaultChat, project string) error {
 	if path == "" || len(items) == 0 {
 		return nil
@@ -228,11 +247,6 @@ func advanceMuseWatermark(path string, items []museItem, defaultChat, project st
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	release, err := lockMuseWatermark(path)
-	if err != nil {
-		return err
-	}
-	defer release()
 	w, err := loadMuseWatermark(path)
 	if err != nil {
 		return err

@@ -298,29 +298,6 @@ func TestImportMuse_ReadsConnectorDocExample(t *testing.T) {
 	}
 }
 
-// The scheduled job's import and one in a conversation can finish at the
-// same moment; neither may fail or undo the other's progress.
-func TestAdvanceMuseWatermark_Concurrent(t *testing.T) {
-	wm := filepath.Join(t.TempDir(), "muse", "watermark.json")
-	const n = 20
-	errs := make(chan error, n)
-	withSilencedStderr(t, func() {
-		for i := 1; i <= n; i++ {
-			go func(seq int64) {
-				errs <- advanceMuseWatermark(wm, []museItem{{ChatID: "c", Seq: &seq}}, "", "p")
-			}(int64(i))
-		}
-		for i := 0; i < n; i++ {
-			if err := <-errs; err != nil {
-				t.Error(err)
-			}
-		}
-	})
-	if got := readMuseWatermark(t, wm).Chats["c"].LastSeq; got != n {
-		t.Errorf("last_seq = %d, want %d", got, n)
-	}
-}
-
 // A time the agent rebuilt wrongly, or left out, fails the import, leaving the watermark
 // for a corrected retry, rather than skipping the message for good.
 func TestImportMuse_RejectsBadOccurredAt(t *testing.T) {
@@ -366,5 +343,50 @@ func TestImportMuse_RefusesAnotherProject(t *testing.T) {
 	}
 	if err := run("muse-right", false); err != nil {
 		t.Errorf("the right project was refused: %v", err)
+	}
+}
+
+// The scheduled job and a sync in a conversation can import the same new
+// messages at the same moment. The second waits for the first, or both
+// would find the messages missing and store them.
+func TestImportMuse_OneAtATime(t *testing.T) {
+	_ = scratchRoot(t)
+	wm := filepath.Join(t.TempDir(), "watermark.json")
+	p := writeMuseItems(t, "a.jsonl", museLines...)
+	run := func() error {
+		return runImportMuse(museImportOpts{paths: []string{p}, targetProject: "muse-turns", watermark: wm})
+	}
+	release, err := lockMuseImport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 4
+	errs := make(chan error, n)
+	withSilencedStderr(t, func() {
+		for range n {
+			go func() { errs <- run() }()
+		}
+		select {
+		case err := <-errs:
+			t.Errorf("an import didn't wait for the one running: %v", err)
+			errs <- err
+		case <-time.After(300 * time.Millisecond):
+		}
+		if got := unifiedDBProjectCount(t, "muse-turns"); got != 0 {
+			t.Errorf("%d facts stored while another import was running", got)
+		}
+		release()
+		for range n {
+			if err := <-errs; err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	// museLines hold two messages and a developer item, which is skipped.
+	if got := unifiedDBProjectCount(t, "muse-turns"); got != 2 {
+		t.Errorf("%d facts from %d imports of the same file, want 2", got, n)
+	}
+	if got := readMuseWatermark(t, wm).Chats["chat-1"].LastSeq; got != 103 {
+		t.Errorf("last_seq = %d, want 103", got)
 	}
 }

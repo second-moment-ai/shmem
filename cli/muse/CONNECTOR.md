@@ -137,7 +137,9 @@ the next, and the time becomes its date. If the page doesn't show them,
 don't import it; tell the user capture needs attention.
 
 Import the file, then delete it. The scheduled job and a sync in a
-conversation use different files, so the two can't overwrite each other:
+conversation use different files, so the two can't overwrite each other. If
+capture is set up for more than one chat, add this chat's id to the file's
+name, so that two chats can't either:
 
 ```bash
 # in a conversation
