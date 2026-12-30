@@ -280,15 +280,26 @@ func RemoveMembershipSrv(l llm.LLM, scope RequestScope, factID, project string) 
 		defer release()
 		defer markCacheDirty(path)
 
-		removed, err := memDB.Store.RemoveMembership(types.FactID(factID), project)
+		// One unit: the membership and a replica's bytes go together,
+		// so a failure between them can't strand a replica that no
+		// retry would collect (the retry finds no membership).
+		orphaned := false
+		err = memDB.Store.Update(context.Background(), func(tx *store.Tx) error {
+			removed, err := tx.RemoveMembership(types.FactID(factID), project)
+			if err != nil {
+				return err
+			}
+			if !removed {
+				return fmt.Errorf("conflict: fact %s is not in project %q (already retracted?)", factID, project)
+			}
+			orphaned, err = tx.DeleteIfOrphanReplica(types.FactID(factID))
+			return err
+		})
 		if err != nil {
 			return err
 		}
-		if !removed {
-			return fmt.Errorf("conflict: fact %s is not in project %q (already retracted?)", factID, project)
-		}
 		suffix := ""
-		if deleted, derr := memDB.Store.DeleteIfOrphanReplica(types.FactID(factID)); derr == nil && deleted {
+		if orphaned {
 			suffix = " Replica lost its last membership here; bytes deleted."
 		}
 		if err := memDB.Save(); err != nil {

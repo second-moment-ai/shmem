@@ -1993,12 +1993,15 @@ const notShareEvent = `IFNULL(CASE WHEN json_valid(facts.metadata) THEN json_ext
 func (s *FactStore) Delete(id types.FactID) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return deleteFactOn(s.db, id)
+}
 
-	result, err := s.db.Exec(`DELETE FROM facts WHERE id = ?`, string(id))
+func deleteFactOn(q querier, id types.FactID) (bool, error) {
+	result, err := q.Exec(`DELETE FROM facts WHERE id = ?`, string(id))
 	if err != nil {
 		return false, fmt.Errorf("delete fact: %w", err)
 	}
-	if _, err := s.db.Exec(`DELETE FROM memberships WHERE fact_id = ?`, string(id)); err != nil {
+	if _, err := q.Exec(`DELETE FROM memberships WHERE fact_id = ?`, string(id)); err != nil {
 		return false, fmt.Errorf("delete memberships: %w", err)
 	}
 	rows, _ := result.RowsAffected()
@@ -2098,8 +2101,11 @@ func (s *FactStore) Timestamps(ids []types.FactID) (map[types.FactID]time.Time, 
 func (s *FactStore) Get(id types.FactID) (*types.Fact, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return getFactOn(s.db, id)
+}
 
-	row := s.db.QueryRow(
+func getFactOn(q querier, id types.FactID) (*types.Fact, error) {
+	row := q.QueryRow(
 		`SELECT `+factColumns+` FROM facts WHERE id = ?`,
 		string(id),
 	)
@@ -2119,8 +2125,14 @@ func (s *FactStore) FindByDedupKey(key string) (*types.Fact, error) {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return findByDedupKeyOn(s.db, key)
+}
 
-	row := s.db.QueryRow(
+func findByDedupKeyOn(q querier, key string) (*types.Fact, error) {
+	if key == "" {
+		return nil, nil
+	}
+	row := q.QueryRow(
 		`SELECT `+factColumns+` FROM facts WHERE dedup_key = ?`,
 		key,
 	)
@@ -2322,9 +2334,12 @@ func (s *FactStore) FactsReceivedAfter(seq, reReadAfter int64, receivedSince, no
 func (s *FactStore) Len() (int, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return factCountOn(s.db)
+}
 
+func factCountOn(q querier) (int, error) {
 	var count int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM facts`).Scan(&count)
+	err := q.QueryRow(`SELECT COUNT(*) FROM facts`).Scan(&count)
 	return count, err
 }
 
@@ -2565,7 +2580,13 @@ func (s *FactStore) GetMany(ids []types.FactID) ([]types.Fact, error) {
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return getManyOn(s.db, ids)
+}
 
+func getManyOn(q querier, ids []types.FactID) ([]types.Fact, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
 	// Build a map for ordering
 	factMap := make(map[types.FactID]types.Fact)
 
@@ -2589,7 +2610,7 @@ func (s *FactStore) GetMany(ids []types.FactID) ([]types.Fact, error) {
 			`SELECT `+factColumns+` FROM facts WHERE id IN (%s)`,
 			joinStrings(placeholders, ","),
 		)
-		rows, err := s.db.Query(query, args...)
+		rows, err := q.Query(query, args...)
 		if err != nil {
 			return nil, fmt.Errorf("query batch: %w", err)
 		}
@@ -2914,7 +2935,14 @@ func (s *FactStore) SetCallerAgent(id types.FactID, agent string) (bool, error) 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	result, err := s.db.Exec(`UPDATE facts SET caller_agent = ?1,
+	return setCallerAgentOn(s.db, id, agent)
+}
+
+func setCallerAgentOn(q querier, id types.FactID, agent string) (bool, error) {
+	if agent == "" {
+		return false, nil
+	}
+	result, err := q.Exec(`UPDATE facts SET caller_agent = ?1,
 		metadata = CASE WHEN json_valid(metadata) THEN json_set(metadata, '$.caller_agent', ?1)
 			ELSE json_object('caller_agent', ?1) END
 		WHERE id = ?2 AND caller_agent IS NOT ?1`, agent, string(id))
