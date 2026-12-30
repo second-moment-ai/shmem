@@ -87,7 +87,9 @@ The same steps serve a sync in a conversation and the scheduled job.
    If this chat isn't there, capture isn't set up for it: don't sync, and
    offer once to set it up with `{{SHMEM}} install --for muse`.
 2. Page this chat's history with `chat.read_messages`, newest first, back to
-   that seq. If nothing is newer, stop. Import from the files Muse saves
+   that seq. One page may not reach it: pass the cursor a page gives you to
+   get the next older one, and go on until a page holds `last_seq` or the
+   history ends. If nothing is newer, stop. Import from the files Muse saves
    rather than writing messages out yourself:
    - Muse saves a large result (over about 40 KB) to a file and ends what you
      see with a footer naming its `.markdown-….txt` copy. The page as JSON is
@@ -106,7 +108,8 @@ The same steps serve a sync in a conversation and the scheduled job.
 
 `<project>` is the one in the chat's entry; if the entry has none yet, use
 the one in the scheduled job's instructions. Never guess it or leave it
-out: a message is stored once, in the project it was first imported to.
+out: a message is stored once, in the project it was first imported to. The
+import refuses a project other than the chat's own.
 Your reply to the current message isn't in the history yet; the next sync
 picks it up. The import advances the watermark; never edit it yourself.
 
@@ -150,3 +153,13 @@ or from both syncs, is a no-op. If the user asks whether capture is working,
 run `{{SHMEM}} query "<a phrase from a recent message>" --project <project>`
 and check the newest message comes back. `{{SHMEM}} install --for muse`
 prints the full setup again.
+
+The scheduled job's instruction should only point to "One sync" above. If
+yours has sync steps of its own, it was made by an older version: replace its
+instruction and schedule with step 3 of that setup.
+
+## Messages from shmem
+
+A command may print a line starting with `shmem:`, such as a note that it
+updated this file and where it kept the previous version. It is meant for
+the user and is shown once, so pass it on in your reply.

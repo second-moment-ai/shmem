@@ -148,7 +148,7 @@ func TestImportMuse_SkipsUnusableItems(t *testing.T) {
 	_ = scratchRoot(t)
 	p := writeMuseItems(t, "odd.jsonl",
 		`{"chat_id":"c","seq":1,"role":"system","occurred_at_ms":1767225600000,"content":"a role shmem doesn't know"}`,
-		`{"chat_id":"c","seq":2,"role":"user","content":"no date"}`,
+		`{"chat_id":"c","turns":[{"id":"t","items":[{"seq":2,"role":"user","content":"no date"}]}]}`,
 		`{"chat_id":"c","seq":3,"role":"user","occurred_at_ms":1767225600000,"content":"a normal message"}`)
 	withSilencedStderr(t, func() {
 		if err := runImportMuse(museImportOpts{paths: []string{p}, targetProject: "muse-odd"}); err != nil {
@@ -321,16 +321,50 @@ func TestAdvanceMuseWatermark_Concurrent(t *testing.T) {
 	}
 }
 
-// A time the agent rebuilt wrongly fails the import, leaving the watermark
+// A time the agent rebuilt wrongly, or left out, fails the import, leaving the watermark
 // for a corrected retry, rather than skipping the message for good.
 func TestImportMuse_RejectsBadOccurredAt(t *testing.T) {
 	_ = scratchRoot(t)
 	wm := filepath.Join(t.TempDir(), "watermark.json")
-	p := writeMuseItems(t, "bad.jsonl", `{"chat_id":"c","seq":1,"role":"user","occurred_at":"2026-12-01 12:00:00","content":"no offset"}`)
-	if err := runImportMuse(museImportOpts{paths: []string{p}, targetProject: "muse-time", watermark: wm}); err == nil {
-		t.Fatal("want an error for a time without an offset")
+	for name, line := range map[string]string{
+		"no offset": `{"chat_id":"c","seq":1,"role":"user","occurred_at":"2026-12-01 12:00:00","content":"x"}`,
+		"no time":   `{"chat_id":"c","seq":1,"role":"user","content":"x"}`,
+	} {
+		p := writeMuseItems(t, "bad.jsonl", line)
+		if err := runImportMuse(museImportOpts{paths: []string{p}, targetProject: "muse-time", watermark: wm}); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
 	}
 	if _, err := os.Stat(wm); !os.IsNotExist(err) {
 		t.Errorf("a failed import wrote the watermark: %v", err)
+	}
+}
+
+// The agent names the project on every sync. A wrong one is refused, and
+// doesn't change where the chat's later messages go.
+func TestImportMuse_RefusesAnotherProject(t *testing.T) {
+	_ = scratchRoot(t)
+	wm := filepath.Join(t.TempDir(), "watermark.json")
+	p := writeMuseItems(t, "a.jsonl", museLines...)
+	run := func(project string, dry bool) error {
+		var err error
+		withSilencedStderr(t, func() {
+			err = runImportMuse(museImportOpts{paths: []string{p}, targetProject: project, watermark: wm, dryRun: dry})
+		})
+		return err
+	}
+	if err := run("muse-right", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, dry := range []bool{true, false} {
+		if err := run("muse-guess", dry); err == nil || !strings.Contains(err.Error(), "--project muse-right") {
+			t.Errorf("dry run %v: err = %v, want one naming the right project", dry, err)
+		}
+	}
+	if got := readMuseWatermark(t, wm).Chats["chat-1"].Project; got != "muse-right" {
+		t.Errorf("recorded project = %q", got)
+	}
+	if err := run("muse-right", false); err != nil {
+		t.Errorf("the right project was refused: %v", err)
 	}
 }
