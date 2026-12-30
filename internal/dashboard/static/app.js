@@ -4,6 +4,7 @@
   const $ = (sel, ctx) => (ctx || document).querySelector(sel);
   // esc, renderMarkdown and renderShipFact live in markdown.js.
   const { esc, renderMarkdown, renderShipFact } = window.shmemMarkdown;
+  const toolBlocks = window.shmemToolBlocks;
   // The share preview's Pretty switches (prettyprint.js). The page
   // setting lives in this controller, so it survives Refresh.
   const shipPretty = window.shmemPretty.createShipPretty({
@@ -994,6 +995,7 @@
     app.innerHTML = `
       <div class="section">
         <h2>Fact</h2>
+        <button type="button" id="session-tools" class="session-more" hidden></button>
         <div id="session-before"></div>
         <div id="fact-page"></div>
         <div id="session-after"></div>
@@ -1024,62 +1026,121 @@
     window.scrollBy(0, fact.getBoundingClientRect().top - top);
   }
 
+  // Whether runs of tool calls start open. Folded unless the reader asked
+  // otherwise, which this browser remembers.
+  const TOOLS_OPEN_KEY = 'shmem.dashboard.toolCallsOpen';
+  let toolsOpen = false;
+  try { toolsOpen = localStorage.getItem(TOOLS_OPEN_KEY) === '1'; } catch (e) { /* storage blocked */ }
+
   // Put the session's facts before and after the linked one, with a button
-  // on each side while there are more. A fact from no session (or whose
+  // on each side while there are more. Runs of tool calls fold into one
+  // line; a read that brings only those goes on until it finds more. A fact from no session (or whose
   // session stayed with the teammate who shared it) shows nothing.
   async function showSession(id) {
     const boxes = { before: $('#session-before'), after: $('#session-after') };
     const shown = { before: [], after: [] };
-    const read = async (from, query) => {
+    const get = async (from, query) => {
       const v = await api(`/api/facts/${encodeURIComponent(from)}/session${query}`);
       if (v.error) throw new Error(v.error);
       return v;
     };
+    const read = async (from, side, limit) => {
+      const v = await get(from, `?side=${side}${limit ? `&limit=${limit}` : ''}`);
+      return { facts: v[side], more: v[`more_${side}`] };
+    };
+    const blocks = () => ['before', 'after'].flatMap(side => $$('.session-block', boxes[side]));
+    const all = $('#session-tools');
+    // The one control over every block offers whichever change is left.
+    const labelAll = () => {
+      const bs = blocks();
+      all.hidden = !bs.length;
+      all.textContent = bs.every(b => b.open) ? 'Collapse all tool calls' : 'Expand all tool calls';
+    };
+    all.addEventListener('click', () => {
+      toolsOpen = !blocks().every(b => b.open);
+      try { localStorage.setItem(TOOLS_OPEN_KEY, toolsOpen ? '1' : '0'); } catch (e) { /* a convenience only */ }
+      blocks().forEach(b => { b.open = toolsOpen; });
+      labelAll();
+    });
     const render = (side, more) => {
       const label = side === 'before' ? 'Show earlier' : 'Show later';
       const button = more ? `<button type="button" class="session-more">${label}</button>` : '';
-      const list = shown[side].map(sessionFact).join('');
+      // What the reader opened or closed stays so when more facts arrive.
+      const was = new Map($$('details[data-key]', boxes[side]).map(d => [d.dataset.key, d.open]));
+      const list = toolBlocks.group(shown[side], side).map(b => (b.calls ? sessionBlock(b) : sessionFact(b.fact))).join('');
       boxes[side].innerHTML = side === 'before' ? button + list : list + button;
-      const b = $('.session-more', boxes[side]);
+      $$('details[data-key]', boxes[side]).forEach(d => {
+        d.open = was.get(d.dataset.key) ?? (toolsOpen && d.classList.contains('session-block'));
+      });
+      $$('.session-block', boxes[side]).forEach(d => {
+        const line = $('summary', d);
+        line.addEventListener('click', e => {
+          // Closed from partway down, the block would leave the reader
+          // somewhere past it: keep its line where it was clicked.
+          e.preventDefault();
+          const top = line.getBoundingClientRect().top;
+          d.open = !d.open;
+          window.scrollBy(0, line.getBoundingClientRect().top - top);
+          labelAll();
+        });
+      });
+      labelAll();
+      const b = $(':scope > .session-more', boxes[side]);
       if (!b) return;
       b.addEventListener('click', async () => {
         b.disabled = true;
         try {
           // Read on from the outermost fact shown.
           const edge = side === 'before' ? shown.before[0] : shown.after[shown.after.length - 1];
-          const v = await read(edge.id, `?side=${side}`);
+          const v = await toolBlocks.readOn(await read(edge.id, side), side, read);
           if (!boxes[side].isConnected) return;
-          shown[side] = side === 'before' ? v.before.concat(shown.before) : shown.after.concat(v.after);
-          holdingFact(() => render(side, v[`more_${side}`]));
+          shown[side] = side === 'before' ? v.facts.concat(shown.before) : shown.after.concat(v.facts);
+          holdingFact(() => render(side, v.more));
         } catch (e) {
           b.disabled = false;
           b.textContent = `${label} (failed, try again)`;
         }
       });
     };
-    let v;
+    let before, after;
     try {
-      v = await read(id, '');
+      const v = await get(id, '');
+      [before, after] = await Promise.all(['before', 'after'].map(side =>
+        toolBlocks.readOn({ facts: v[side], more: v[`more_${side}`] }, side, read)));
     } catch (e) {
       boxes.after.innerHTML = `<div class="warning">Couldn't load the session around this fact: ${esc(e.message)}</div>`;
       return;
     }
     // The page may have moved on to another fact while this one loaded.
-    if (!boxes.before.isConnected || !(v.before.length || v.after.length)) return;
-    shown.before = v.before;
-    shown.after = v.after;
+    if (!boxes.before.isConnected || !(before.facts.length || after.facts.length)) return;
+    shown.before = before.facts;
+    shown.after = after.facts;
     holdingFact(() => {
       $('#fact-page').classList.add('in-session');
-      render('before', v.more_before);
-      render('after', v.more_after);
+      render('before', before.more);
+      render('after', after.more);
     });
+  }
+
+  // A run of tool calls as one line that opens onto them. The line stays
+  // in reach under the page's header while its calls scroll past.
+  function sessionBlock(b) {
+    const about = [toolBlocks.toolCounts(b.calls), toolBlocks.timeSpan(b.calls)].filter(Boolean);
+    return `
+      <details class="session-block" data-key="block:${esc(b.key)}">
+        <summary>
+          <span class="session-block-count">${b.calls.length} tool calls</span>
+          ${about.map(t => `<span>${esc(t)}</span>`).join('')}
+        </summary>
+        ${b.calls.map(sessionFact).join('')}
+      </details>`;
   }
 
   // One neighbour in the session: its text folded to a few lines, opening
   // in place. Its time links to its own page.
   function sessionFact(f) {
     return `
-      <details class="session-fact session-${esc(f.speaker)}">
+      <details class="session-fact session-${esc(f.speaker)}" data-key="${esc(f.id)}">
         <summary>
           <span class="fact-meta">
             <span class="badge badge-${esc(f.speaker)}">${esc(f.speaker)}</span>
