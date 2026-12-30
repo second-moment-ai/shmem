@@ -20,7 +20,7 @@ import (
 var operations = &ops.Registry{}
 
 func init() {
-	for _, op := range []ops.Handler{opAccountGet, opFactsGet, opNominationsGet, opNominationsDiscard, opSharesLog} {
+	for _, op := range []ops.Handler{opAccountGet, opFactsGet, opFactsSession, opNominationsGet, opNominationsDiscard, opSharesLog} {
 		operations.Add(op)
 	}
 }
@@ -103,6 +103,38 @@ var opFactsGet = &ops.Op[factsGetIn, FactView]{
 			return FactView{}, ops.Wrap(ops.NotFound, errFactNotVisible)
 		}
 		v, err := viewFact(scopeOf(c), c.Agent, id)
+		return v, classify(err)
+	},
+}
+
+// --- facts.session ---
+
+type factsSessionIn struct {
+	ID string `path:"id" json:"id"`
+	// Side reads one side only, before or after; both when empty.
+	Side string `query:"side" json:"side,omitempty"`
+	// Limit is how many facts per side (default 10, max 50).
+	Limit int `query:"limit" json:"limit,omitempty"`
+	// Project keeps a shared view to one project, as an earlier answer
+	// named it, when the fact was shared to the caller in several.
+	Project string `query:"project" json:"project,omitempty"`
+}
+
+// To read further, ask again for the outermost fact, one side only.
+var opFactsSession = &ops.Op[factsSessionIn, sharing.SessionView]{
+	Info: ops.Info{Name: "facts.session", Summary: "The session around one fact: the caller's own in full, a teammate's as far as they shared it.",
+		Kind: ops.Read, HTTP: ops.Route{Method: "GET", Path: "/v1/facts/{id}/session"}},
+	Run: func(_ context.Context, c ops.Caller, in factsSessionIn) (sharing.SessionView, error) {
+		id := types.FactIDFromRef(in.ID)
+		if !types.ValidFactID(id) {
+			return sharing.SessionView{}, ops.Wrap(ops.NotFound, errFactNotVisible)
+		}
+		switch in.Side {
+		case "", sharing.SessionBefore, sharing.SessionAfter:
+		default:
+			return sharing.SessionView{}, ops.Errorf(ops.Invalid, "side is before or after, not %q", in.Side)
+		}
+		v, err := viewSession(scopeOf(c), c.Agent, id, in)
 		return v, classify(err)
 	},
 }
@@ -273,7 +305,7 @@ var opSharesLog = &ops.Op[sharesLogIn, ShareLog]{
 var toolOperations = map[string][]string{
 	"discard_nomination": {"nominations.discard"},
 	"share_log":          {"shares.log"},
-	"share_show":         {"facts.get", "nominations.get"},
+	"share_show":         {"facts.get", "facts.session", "nominations.get"},
 	"whoami":             {"account.get"},
 }
 

@@ -90,8 +90,11 @@ func loadImportDedup(memDB *db.MemoryDB) (*importDedup, error) {
 		d.hashes[dedupHash(f.Content, f.Timestamp)] = f.ID
 		// Only live captures stand for turns. An earlier import's fact is
 		// already caught by its hash; as a stored turn it would also absorb
-		// a real repeat of itself in a later stretch of the session.
-		if sid := f.Metadata["session_id"]; sid != "" && f.Metadata["imported_from"] == "" {
+		// a real repeat of itself in a later stretch of the session. Nor is
+		// what sharing wrote from a session's turns (a redacted or edited
+		// copy, a distillation) one of them.
+		if sid := f.Metadata["session_id"]; sid != "" && f.Metadata["imported_from"] == "" &&
+			f.Metadata["redacted_by"] == "" && f.Metadata["distilled_from"] == "" {
 			d.sessions[sid] = append(d.sessions[sid], &storedTurn{id: f.ID, content: f.Content, source: f.Source, ts: f.Timestamp})
 		}
 	}

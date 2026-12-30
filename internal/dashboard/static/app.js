@@ -987,15 +987,19 @@
     panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
-  // The permalink page: one fact, on its own.
+  // The permalink page: one fact, highlighted among the facts captured
+  // around it in its session.
   async function factPage(id) {
     const app = $('#app');
     app.innerHTML = `
       <div class="section">
         <h2>Fact</h2>
+        <div id="session-before"></div>
         <div id="fact-page"></div>
+        <div id="session-after"></div>
       </div>`;
     const f = await showFact($('#fact-page'), id, '');
+    if (f) showSession(f.id);
     // A distilled fact names its sources in distilled_from. Only its author
     // sees them: for a teammate's fact the server (or, with none, this
     // machine's copy) says who shared it instead.
@@ -1010,6 +1014,82 @@
       const kind = f.metadata.edited_from === from ? 'edited' : 'distilled';
       loadShareSources(box, `shared=${encodeURIComponent(f.id)}`, kind, `sources=${encodeURIComponent(from)}&of=${encodeURIComponent(f.id)}`);
     }
+  }
+
+  // Change the page above the linked fact without moving the fact.
+  function holdingFact(change) {
+    const fact = $('#fact-page');
+    const top = fact.getBoundingClientRect().top;
+    change();
+    window.scrollBy(0, fact.getBoundingClientRect().top - top);
+  }
+
+  // Put the session's facts before and after the linked one, with a button
+  // on each side while there are more. A fact from no session (or whose
+  // session stayed with the teammate who shared it) shows nothing.
+  async function showSession(id) {
+    const boxes = { before: $('#session-before'), after: $('#session-after') };
+    const shown = { before: [], after: [] };
+    const read = async (from, query) => {
+      const v = await api(`/api/facts/${encodeURIComponent(from)}/session${query}`);
+      if (v.error) throw new Error(v.error);
+      return v;
+    };
+    const render = (side, more) => {
+      const label = side === 'before' ? 'Show earlier' : 'Show later';
+      const button = more ? `<button type="button" class="session-more">${label}</button>` : '';
+      const list = shown[side].map(sessionFact).join('');
+      boxes[side].innerHTML = side === 'before' ? button + list : list + button;
+      const b = $('.session-more', boxes[side]);
+      if (!b) return;
+      b.addEventListener('click', async () => {
+        b.disabled = true;
+        try {
+          // Read on from the outermost fact shown.
+          const edge = side === 'before' ? shown.before[0] : shown.after[shown.after.length - 1];
+          const v = await read(edge.id, `?side=${side}`);
+          if (!boxes[side].isConnected) return;
+          shown[side] = side === 'before' ? v.before.concat(shown.before) : shown.after.concat(v.after);
+          holdingFact(() => render(side, v[`more_${side}`]));
+        } catch (e) {
+          b.disabled = false;
+          b.textContent = `${label} (failed, try again)`;
+        }
+      });
+    };
+    let v;
+    try {
+      v = await read(id, '');
+    } catch (e) {
+      boxes.after.innerHTML = `<div class="warning">Couldn't load the session around this fact: ${esc(e.message)}</div>`;
+      return;
+    }
+    // The page may have moved on to another fact while this one loaded.
+    if (!boxes.before.isConnected || !(v.before.length || v.after.length)) return;
+    shown.before = v.before;
+    shown.after = v.after;
+    holdingFact(() => {
+      $('#fact-page').classList.add('in-session');
+      render('before', v.more_before);
+      render('after', v.more_after);
+    });
+  }
+
+  // One neighbour in the session: its text folded to a few lines, opening
+  // in place. Its time links to its own page.
+  function sessionFact(f) {
+    return `
+      <details class="session-fact session-${esc(f.speaker)}">
+        <summary>
+          <span class="fact-meta">
+            <span class="badge badge-${esc(f.speaker)}">${esc(f.speaker)}</span>
+            ${f.distilled ? '<span>distilled</span>' : ''}
+            <a href="${factHref(f.id)}" title="Permalink to this fact">${new Date(f.created).toLocaleString()}</a>
+          </span>
+          <span class="session-text">${esc(f.content)}</span>
+        </summary>
+        ${f.truncated ? `<a href="${factHref(f.id)}">Cut short here: open the whole fact</a>` : ''}
+      </details>`;
   }
 
   // --- Share provenance ---

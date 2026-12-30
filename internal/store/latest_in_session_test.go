@@ -40,10 +40,11 @@ func TestLatestTurnInSession(t *testing.T) {
 	add("reply", types.SourceLLM, "s1", "p1", nil)
 	add("tool", types.SourceTool, "s1", "p1", nil)
 	add("stand-in", types.SourceLLM, "s1", "p1", map[string]string{"redacted_by": "share"})
+	add("edited-copy", types.SourceLLM, "s1", "p1", map[string]string{"distilled_from": "reply"})
 	add("other-project", types.SourceLLM, "s1", "p2", nil)
 	add("other-session", types.SourceLLM, "s2", "p1", nil)
 
-	// Tool facts, share stand-ins, other projects, and other sessions are
+	// Tool facts, share stand-ins and copies, other projects, and other sessions are
 	// not turns of this conversation here.
 	if got := latest("s1", "p1", 100); got != "reply" {
 		t.Errorf("latest turn = %q, want reply", got)

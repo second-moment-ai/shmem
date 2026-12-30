@@ -205,6 +205,28 @@ shared with the caller both answer 404, so a link never reveals that a
 fact exists. Opened in a browser, the link shows the server's page for
 it: by default, a note saying how to open it with shmem.
 
+**The session around it.** A web app that opens links can show the facts
+captured around the linked one, in the same session. What appears depends
+on who is reading:
+
+- **Your own fact** shows your whole session, private facts included, to
+  you alone. A copy a share made (redacted, edited or narrated) appears in
+  its original's place.
+- **A teammate's fact** shows only the facts of that session they shared
+  to the same project. Nothing says whether they kept others back, so
+  what you see may not be the whole story.
+
+So readers of a project can tell which of its facts came from one
+session, and in what order. They never get the session's id. A distilled
+fact belongs to a session when everything it was written from does; a
+distillation can also draw on several sessions, and then, like a fact
+written outside a captured session, it has nothing around it.
+
+Programs read `GET /v1/facts/<id>/session`, and an agent passes `context`
+to `share_show`. The dashboard's fact page shows the session around facts
+you captured; a teammate's session isn't synced to your machine, so for
+theirs, open the link.
+
 ## Reading back what you shared
 
 The dashboard's **History** tab (`shmem dashboard`, `#/history`) reads

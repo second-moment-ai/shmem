@@ -211,6 +211,24 @@ func TestUptake_ReadsExcluded(t *testing.T) {
 	}
 }
 
+// A distillation or a shared copy carries its sources' session, but is not
+// something the agent did in it.
+func TestUptake_SharingCopiesExcluded(t *testing.T) {
+	s, _ := uptakeStore(t)
+	addAsk(t, s, "S", mcpAsk)
+	addUptakeFact(t, s, "gist", types.SourceLLM, "S", 2*time.Second, "watchdog throttle grpcurl backoff ceiling", map[string]string{"distilled_from": "x"})
+	addUptakeFact(t, s, "copy", types.SourceLLM, "S", 3*time.Second, "watchdog throttle grpcurl backoff ceiling", map[string]string{"redacted_by": "x"})
+	addUptakeFact(t, s, "n1", types.SourceTool, "S", 5*time.Second, "[Bash] ls\nREADME.md", nil)
+	addUptakeFact(t, s, "n2", types.SourceTool, "S", 6*time.Second, "[Read] README.md\nhello", nil)
+	addUptakeFact(t, s, "n3", types.SourceLLM, "S", 7*time.Second, "Looked around the repository.", nil)
+	if n := evaluate(t, s, "S"); n != 1 {
+		t.Fatalf("decided %d", n)
+	}
+	if v, _ := uptakeOf(t, s, "S"); v != string(uptake.NotTaken) {
+		t.Errorf("uptake %q: what sharing wrote counted as a next action", v)
+	}
+}
+
 // Captures of shmem's other memory tools and commands repeat stored
 // facts verbatim, so they are not next actions either, and do not count
 // toward the NextActions that close the window.

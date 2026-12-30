@@ -62,7 +62,7 @@ func TestShippedAsEdited(t *testing.T) {
 	p, ids := newTestPublisher(t)
 	src := string(ids[0])
 	copyID, err := p.MintFact("Root cause: the burst clamp used the wrong field", "",
-		map[string]string{"distilled_from": src, MetaEditedFrom: src})
+		map[string]string{"distilled_from": src, MetaEditedFrom: src}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestRedactedEditsKeepTheirOriginal(t *testing.T) {
 	p, ids := newTestPublisher(t)
 	src := string(ids[0])
 	writeProjectIgnore(t, p.Root, "team-memories", "s/tok-[0-9]+/[TOKEN]/g\n")
-	edited, err := p.MintFact("the clamp needs tok-1234", "", map[string]string{"distilled_from": src, MetaEditedFrom: src})
+	edited, err := p.MintFact("the clamp needs tok-1234", "", map[string]string{"distilled_from": src, MetaEditedFrom: src}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestRedactedEditsKeepTheirOriginal(t *testing.T) {
 
 	// A copy the filters redacted from a fact shared as written names
 	// its original through the ledger.
-	other, err := p.MintFact("deploy with tok-5678", "", nil)
+	other, err := p.MintFact("deploy with tok-5678", "", nil, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}

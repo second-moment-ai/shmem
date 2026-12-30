@@ -34,6 +34,10 @@ import (
 // on a server (see sharingWorkspaceFor). A local shmem-mcp relays them to
 // the user's remote (see addSharingTool).
 
+// shareShowSessionChars bounds the text of the session share_show returns,
+// all facts together; the shown fact's own body is paged beside it.
+const shareShowSessionChars = 12000
+
 func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 	factViewLLM.Store(&routingLLM)
 
@@ -295,15 +299,17 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 				"For your own fact, `derived` says what it was made from (kind distilled, redacted or edited, the source fact ids, which get_facts opens, and any since deleted); for a teammate's, including one shared to you from their space, `shared_by` names them. " +
 				"`permalinks` gives one link per target the fact reached, naming the fact that shipped there (a share that redacted, narrated or edited it placed a new fact, so teammates can open only that one's link); hand these out, never a link to the original. " +
 				"Pass a NOMINATION id (n-…, from share_status or a share-update notice) to preview EXACTLY what sharing it would publish — the narrated lines, or every fact of the span as it ships (redacted or as written) — before you decide; `form` words it (\"redacted span of 3 fact(s), ships as 9 (narrated in part)\") and `ships` counts the facts listed, which can differ from `source_count`. This is how you show the user a nomination's content without touching the database. " +
+				"Pass `context` with a fact to also get the session it was captured in, under `session`: that many facts before and after it, oldest first. For your own fact that is your whole private session; for a teammate's, only the facts of it they shared to the same project (scope shared), so don't take a gap as the whole story. Long facts are cut to keep the session short (`truncated`); pass one's id as fact_id to read it whole. " +
 				"Read-only and always safe.\n\n" +
 				"Long content is paged by CHARACTER: the response carries a window of the body plus its total character count. To read further, call again with `offset` set to the returned next_offset.\n\n" +
-				"Args:\n    fact_id: the fact or nomination id, or a fact link, to inspect\n    to: for a nomination, preview sharing it to this target instead of its own (as share_facts' to would); a target the server doesn't know is refused, with the spelling it most likely meant\n    offset: first body character to return (default 0)\n    limit: max body characters to return (default 8000)",
+				"Args:\n    fact_id: the fact or nomination id, or a fact link, to inspect\n    to: for a nomination, preview sharing it to this target instead of its own (as share_facts' to would); a target the server doesn't know is refused, with the spelling it most likely meant\n    offset: first body character to return (default 0)\n    limit: max body characters to return (default 8000)\n    context: for a fact, how many facts of its session to include on each side (default 0, max 50)",
 		},
 		func(ctx context.Context, request *mcp.CallToolRequest, input struct {
-			FactID string `json:"fact_id"`
-			To     string `json:"to,omitempty"`
-			Offset int    `json:"offset,omitempty"`
-			Limit  int    `json:"limit,omitempty"`
+			FactID  string `json:"fact_id"`
+			To      string `json:"to,omitempty"`
+			Offset  int    `json:"offset,omitempty"`
+			Limit   int    `json:"limit,omitempty"`
+			Context int    `json:"context,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
 			// The operations behind it: nominations.get and facts.get,
 			// which the HTTP API serves too.
@@ -311,6 +317,7 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 			input.FactID = types.FactIDFromRef(input.FactID)
 			var view any
 			var body string
+			var session *sharing.SessionView
 			switch {
 			case strings.HasPrefix(input.FactID, "n-"):
 				v, err := opNominationsGet.Run(ctx, c, nominationsGetIn{ID: input.FactID, To: input.To})
@@ -326,10 +333,21 @@ func registerSharingTools(server *mcp.Server, routingLLM llm.LLM) {
 					return nil, nil, err
 				}
 				view, body = v, v.Content
+				if input.Context > 0 {
+					sv, err := opFactsSession.Run(ctx, c, factsSessionIn{ID: input.FactID, Limit: input.Context})
+					if err != nil {
+						return nil, nil, err
+					}
+					sv.Fit(shareShowSessionChars)
+					session = &sv
+				}
 			}
 			out := map[string]any{}
 			b, _ := json.Marshal(view)
 			_ = json.Unmarshal(b, &out)
+			if session != nil {
+				out["session"] = session
+			}
 			window, total, hasMore, next := windowContent(body, input.Offset, input.Limit)
 			out["content"] = window
 			out["content_total_chars"] = total
@@ -424,16 +442,24 @@ func relayedNotice() string {
 // reads it (fenced to the project, audience metadata only). ok is false
 // when no grant reaches it.
 func sharedToCaller(l llm.LLM, scope RequestScope, id string) (f types.Fact, ref string, ok bool) {
+	f, ref, _, ok = sharedToCallerIn(l, scope, id, "")
+	return f, ref, ok
+}
+
+// sharedToCallerIn is sharedToCaller limited to the shared project only
+// (a ref, any when empty). It also returns the scope the fact was read
+// in: the sharer's root, fenced to that project.
+func sharedToCallerIn(l llm.LLM, scope RequestScope, id, only string) (f types.Fact, ref string, in RequestScope, ok bool) {
 	if scope.User == "" || !types.ValidFactID(id) {
-		return types.Fact{}, "", false
+		return types.Fact{}, "", in, false
 	}
 	grants, _, err := sharedProjectGrantsFor(scope.User)
 	if err != nil {
-		return types.Fact{}, "", false
+		return types.Fact{}, "", in, false
 	}
 	seen := map[string]bool{}
 	for _, g := range grants {
-		if seen[g.Ref] {
+		if seen[g.Ref] || (only != "" && g.Ref != only) {
 			continue
 		}
 		seen[g.Ref] = true
@@ -444,10 +470,10 @@ func sharedToCaller(l llm.LLM, scope RequestScope, id string) (f types.Fact, ref
 		}
 		got, err := GetFactsSrv(l, s, []string{id})
 		if err == nil && len(got.Facts) == 1 {
-			return got.Facts[0], g.Ref, true
+			return got.Facts[0], g.Ref, s, true
 		}
 	}
-	return types.Fact{}, "", false
+	return types.Fact{}, "", in, false
 }
 
 // sharedBy names the owner of a fact in account's root that isn't
