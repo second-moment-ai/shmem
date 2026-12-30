@@ -14,7 +14,7 @@ The installer puts `shmem` and `shmem-mcp` on the machine Muse runs commands on.
 - creates `~/.shmem/muse/`, where the capture job keeps its state
 - prints a setup block for the agent, with the one step install can't do itself: creating the capture job
 
-Re-run it after upgrading shmem, and have the agent follow the setup block again: install rewrites both connector files, so edits made to them by hand are lost, and the agent updates its existing capture job to match.
+Re-run it after upgrading shmem, and have the agent follow the setup block again: install rewrites both connector files, so edits made to them by hand are lost, and the agent updates an older capture job to follow them.
 
 ## Capture
 
@@ -23,7 +23,7 @@ Muse has no hooks and keeps no transcript on disk. Its chat history lives on Mus
 - **In the conversation**, after each meaningful exchange. `CONNECTOR.md` tells it to.
 - **On a schedule**, from a job it creates during setup, every hour by default. This catches anything the in-conversation syncs missed.
 
-The job is hourly because Muse's daily budget counts scheduled runs, not the work done in them, and nothing outside an agent run can tell whether there are new messages. Every 5 minutes would be 288 runs a day, most finding nothing; hourly is 24. To change it, ask your Muse agent to reschedule the job.
+The job is hourly because Muse's daily budget counts scheduled runs, not the work done in them, and nothing outside an agent run can tell whether there are new messages. Every 5 minutes would be 288 runs a day, most finding nothing; hourly is 24. To change it, ask your Muse agent to reschedule the job. The job's own instruction only points to `CONNECTOR.md`, so when shmem updates the steps there, the job follows them.
 
 Each sync does the following:
 

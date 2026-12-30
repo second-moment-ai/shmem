@@ -78,7 +78,11 @@ work in them: a run that finds nothing new costs as much as one that
 imports fifty messages, and only an agent run can see whether there are new
 messages. A sync inside a conversation uses no scheduled run.
 
-One sync:
+### One sync
+
+The same steps serve a sync in a conversation and the scheduled job. Only the
+file differs: `pending-turn.json` in a conversation, `pending.json` in the
+scheduled job, so the two can't overwrite each other.
 
 1. Read this chat's entry, `chats.<this chat's id>`, from
    `{{STATE}}/watermark.json`: `last_seq`, and the `project` it goes to.
@@ -86,14 +90,17 @@ One sync:
    offer once to set it up with `{{SHMEM}} install --for muse`.
 2. Page this chat's history with `chat.read_messages`, newest first, back to
    that seq. If nothing is newer, stop.
-3. Save the pages' JSON to `{{STATE}}/pending-turn.json`. If a page isn't
-   JSON with `turns` and `items`, rebuild it as described below. The
-   scheduled job uses `pending.json`; keep to your own file so the two
-   can't overwrite each other.
-4. Import it, then delete the file:
+3. Save the pages to your file in `{{STATE}}/`, one after another. A page
+   you get as JSON with `turns` and `items` goes in exactly as you received
+   it; any other you rebuild as described below. Don't filter: the import
+   skips `developer` items and drops messages it already has.
+4. Import the file, then delete it:
 
 ```bash
+# in a conversation
 {{SHMEM}} import --from muse --project <project> {{PENDING_TURN}}
+# in the scheduled job
+{{SHMEM}} import --from muse --project <project> {{PENDING}}
 ```
 
 `<project>` is the one in the chat's entry; if the entry has none yet, use
@@ -128,13 +135,7 @@ Never make up a `seq` or a time: `seq` is how a message is told apart from
 the next, and the time becomes its date. If the page doesn't show them,
 don't import it; tell the user capture needs attention.
 
-## Capture
-
-The scheduled job runs the same sync every hour, from its own file:
-
-```bash
-{{SHMEM}} import --from muse --project <project> {{PENDING}}
-```
+## Checking capture
 
 Each message is keyed by chat and sequence number, so importing one twice,
 or from both syncs, is a no-op. If the user asks whether capture is working,
