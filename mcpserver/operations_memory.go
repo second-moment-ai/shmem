@@ -426,11 +426,11 @@ type memoryProjectIn struct {
 
 type memoriesStatsIn struct {
 	Project string `query:"project" json:"project,omitempty"`
-	// Days is how far back Activity counts (default 90).
-	Days int `query:"days" json:"days,omitempty"`
-	// TextOnly leaves out the counts, which scan the store: for a caller
-	// that shows the text alone.
-	TextOnly bool `json:"-"`
+	// Authors asks for the facts counted by who stored them, and Days
+	// for the facts counted by day over that many days. Each reads every
+	// fact, so neither is counted unless asked for.
+	Authors bool `query:"authors" json:"authors,omitempty"`
+	Days    int  `query:"days" json:"days,omitempty"`
 }
 
 // StatsResult describes the caller's store: the text the get_stats tool
@@ -439,9 +439,10 @@ type memoriesStatsIn struct {
 type StatsResult struct {
 	Result string `json:"result"`
 	Facts  int    `json:"facts"`
-	// Authors counts facts by who stored them; Activity, by day.
-	Authors  []store.UserStat `json:"authors"`
-	Activity []store.DayCount `json:"activity"`
+	// Authors counts facts by who stored them; Activity, by day. Each is
+	// there when asked for.
+	Authors  []store.UserStat `json:"authors,omitempty"`
+	Activity []store.DayCount `json:"activity,omitempty"`
 }
 
 var opMemoriesStats = &ops.Op[memoriesStatsIn, StatsResult]{
@@ -464,14 +465,10 @@ var opMemoriesStats = &ops.Op[memoriesStatsIn, StatsResult]{
 			return StatsResult{}, classifyMemory(err)
 		}
 		defer release()
-		days := in.Days
-		if days < 1 || days > 3650 {
-			days = 90
+		if in.Days < 0 || in.Days > 3650 {
+			return StatsResult{}, ops.Errorf(ops.Invalid, "days is 1 to 3650")
 		}
-		out := StatsResult{Result: text, Authors: []store.UserStat{}, Activity: []store.DayCount{}}
-		if in.TextOnly {
-			return out, nil
-		}
+		out := StatsResult{Result: text}
 		bySource, err := memDB.Store.Stats(scope.Project)
 		if err != nil {
 			return StatsResult{}, classifyMemory(err)
@@ -479,15 +476,15 @@ var opMemoriesStats = &ops.Op[memoriesStatsIn, StatsResult]{
 		for _, n := range bySource {
 			out.Facts += n
 		}
-		if authors, err := memDB.Store.UserStats(scope.Project); err != nil {
-			return StatsResult{}, classifyMemory(err)
-		} else if authors != nil {
-			out.Authors = authors
+		if in.Authors {
+			if out.Authors, err = memDB.Store.UserStats(scope.Project); err != nil {
+				return StatsResult{}, classifyMemory(err)
+			}
 		}
-		if activity, err := memDB.Store.FactsByDay(days, scope.Project); err != nil {
-			return StatsResult{}, classifyMemory(err)
-		} else if activity != nil {
-			out.Activity = activity
+		if in.Days > 0 {
+			if out.Activity, err = memDB.Store.FactsByDay(in.Days, scope.Project); err != nil {
+				return StatsResult{}, classifyMemory(err)
+			}
 		}
 		return out, nil
 	},

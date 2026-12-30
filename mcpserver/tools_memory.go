@@ -122,7 +122,7 @@ func addMemoryTools(server *mcp.Server, l llm.LLM, version string, hosted bool) 
 			Project string `json:"project,omitempty"`
 		}) (*mcp.CallToolResult, any, error) {
 			caller := callerOf(request)
-			res, err := opMemoriesStats.Run(ctx, caller, memoriesStatsIn{Project: input.Project, TextOnly: true})
+			res, err := opMemoriesStats.Run(ctx, caller, memoriesStatsIn{Project: input.Project})
 			if err != nil {
 				return nil, nil, err
 			}

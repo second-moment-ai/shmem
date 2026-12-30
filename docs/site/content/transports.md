@@ -219,7 +219,7 @@ settings of the machine itself.
 | `POST /v1/recall` | Raw facts ranked by relevance (`recall_memory`); body as its arguments. Answers with the tool's text as `result` and the same facts whole as `facts`. An empty `query` is the latest facts, newest first |
 | `POST /v1/ask` | A grounded answer with citations (`ask_memory`); body as its arguments. `answer_marked` is the answer with its citation markers left in. Both make LLM calls and can take tens of seconds |
 | `POST /v1/memories/delete` | Delete facts, `{"fact_ids": [...]}` (`delete_memory`), or every fact a filter matches in your own store: `{"before", "project"}` for those older than a time, `{"all": true, "project"}` for a whole project. Answers with counts (`deleted`, `not_found`, `kept`, `retracted_from`) beside the tool's text |
-| `GET /v1/stats?project=&days=` | Fact count, index sizes, storage (`get_stats`), with `facts`, `authors` (facts by who stored them) and `activity` (facts per day over `days`, default 90) for the project |
+| `GET /v1/stats?project=&authors=&days=` | Fact count, index sizes, storage (`get_stats`), with `facts` for the project. `authors=true` adds `authors` (facts by who stored them), and `days=N` adds `activity` (facts per day over the last N days) |
 | `GET /v1/sources?project=` | Facts counted by origin (`list_sources`), as text and as `sources` |
 
 

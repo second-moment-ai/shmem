@@ -153,13 +153,13 @@
     const app = $('#app');
     app.innerHTML = '<div class="spinner"></div>';
     const [stats, sources, recent, projectList] = await Promise.all([
-      v1(`/v1/stats${projectQuery({ days: 90 })}`), v1(`/v1/sources${projectQuery()}`), latestFacts(10), loadProjects(),
+      v1(`/v1/stats${projectQuery({ days: 90, authors: true })}`), v1(`/v1/sources${projectQuery()}`), latestFacts(10), loadProjects(),
     ]);
     const data = {
       fact_count: stats.facts,
       user_count: new Set((stats.authors || []).map(a => a.caller_user).filter(u => u && u !== '(unknown)')).size,
       project_count: projectList.length,
-      activity: stats.activity,
+      activity: stats.activity || [],
       recent: recent.facts,
     };
     const src = sources.sources || {};
@@ -193,7 +193,7 @@
     const app = $('#app');
     app.innerHTML = '<div class="spinner"></div>';
     const [stats, recent] = await Promise.all([v1(`/v1/stats${projectQuery({ days: 90 })}`), latestFacts(20)]);
-    const data = { activity: stats.activity, recent: recent.facts };
+    const data = { activity: stats.activity || [], recent: recent.facts };
 
     app.innerHTML = `
       <div class="section">
@@ -445,7 +445,7 @@
   async function users() {
     const app = $('#app');
     app.innerHTML = '<div class="spinner"></div>';
-    const data = await v1(`/v1/stats${projectQuery()}`);
+    const data = await v1(`/v1/stats${projectQuery({ authors: true })}`);
     const userList = data.authors || [];
 
     app.innerHTML = `

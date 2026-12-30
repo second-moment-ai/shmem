@@ -50,7 +50,14 @@ func TestHTTPMemoryStructuredResults(t *testing.T) {
 		t.Errorf("ask: %d %v; want the answer with its markers", code, out)
 	}
 
-	code, out = apiCall(t, "GET", w.srv+"/v1/stats?days=30", alice, "")
+	// Counts by author and by day are there when asked for.
+	if code, out := apiCall(t, "GET", w.srv+"/v1/stats", alice, ""); code != 200 || out["facts"] != float64(2) || out["authors"] != nil || out["activity"] != nil {
+		t.Errorf("plain stats: %d %v; want the fact count alone", code, out)
+	}
+	if code, out := apiCall(t, "GET", w.srv+"/v1/stats?days=-1", alice, ""); code != 400 || errCode(out) != "invalid" {
+		t.Errorf("stats over -1 days: %d %v", code, out)
+	}
+	code, out = apiCall(t, "GET", w.srv+"/v1/stats?days=30&authors=true", alice, "")
 	if code != 200 || out["facts"] != float64(2) || len(list(out, "authors")) == 0 || len(list(out, "activity")) != 1 {
 		t.Errorf("stats: %d %v; want 2 facts, their author, one active day", code, out)
 	}
@@ -58,7 +65,7 @@ func TestHTTPMemoryStructuredResults(t *testing.T) {
 	if code != 200 || out["facts"] != float64(1) {
 		t.Errorf("stats of team: %d %v; want its 1 fact", code, out)
 	}
-	code, out = apiCall(t, "GET", w.srv+"/v1/stats?project=alice/team", alice, "")
+	code, out = apiCall(t, "GET", w.srv+"/v1/stats?project=alice/team&days=30", alice, "")
 	if code != 200 || out["facts"] != float64(1) || len(list(out, "activity")) != 1 {
 		t.Errorf("stats of alice/team, asked by alice: %d %v; want its 1 fact", code, out)
 	}
