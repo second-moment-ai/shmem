@@ -74,10 +74,20 @@ review and its inline comments once
 `.../pulls/<n>/comments`) and respond: fix legitimate findings and push, and
 answer comments you disagree with, giving your reasoning.
 
-To have it review later pushes, post a top-level PR comment whose first line
-is `@claude review`. The review only starts when the comment begins with the
-mention: a comment that opens with the attribution note gets a 👀 reaction and
-no review. Put the note at the end of that comment instead.
+A second review is the exception, not a step in the loop. Ask for one when
+what you pushed after the first is new work the bot never saw: a different
+approach, a new code path, a change to who can read or write what, or a fix
+that grew well past the finding it answers. Don't ask for one to confirm
+small, direct fixes to its own findings, or after a rebase, a rename or a
+docs edit: your tests and the diff already cover those, and each review costs
+the user a wait and another round of comments to answer. If you can't tell,
+say what changed since the review and let the user decide.
+
+To ask, post a top-level PR comment whose first line is `@claude review`, and
+say below it what changed since the last pass. The review only starts when
+the comment begins with the mention: a comment that opens with the
+attribution note gets a 👀 reaction and no review. Put the note at the end of
+that comment instead.
 
 The same comments list holds CodeQL's: each alert the PR introduces is an
 inline comment from `github-advanced-security[bot]`. Read those too, since
