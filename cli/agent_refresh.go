@@ -88,7 +88,7 @@ func agentRefreshes() map[string]agentRefresh {
 // refresh, in a dev build as in a release.
 func agentTextVersion() string {
 	h := sha256.New()
-	for _, s := range []string{claudeMDSnippet, museConnectorDoc, museConnectorYAML} {
+	for _, s := range []string{claudeMDSnippet, museConnectorDoc, museConnectorYAML, museSetupBlock} {
 		fmt.Fprintf(h, "%d:%s", len(s), s)
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
@@ -151,10 +151,27 @@ func refreshAgentText(out io.Writer) {
 		f.notify(fmt.Sprintf("shmem: updated its instructions for %s. The previous versions are kept: %s",
 			strings.Join(updated, ", "), strings.Join(kept, ", ")))
 	}
-	if !failed || len(updated) > 0 {
+	setupChanged := museUsesRoot() && f.MuseSetup != museSetupVersion()
+	if setupChanged {
+		f.MuseSetup = museSetupVersion()
+		f.notify(museSetupNotice)
+	}
+	if !failed || len(updated) > 0 || setupChanged {
 		f.deliverNotices(out)
 		saveAgentsSeen(f)
 	}
+}
+
+// museSetupNotice reports new setup steps for Muse. A refresh can't carry
+// them out: the capture job and the hook are Muse's own, and only its agent
+// can change them. It speaks to that agent too, which may be the only
+// reader of the run that prints it.
+const museSetupNotice = "shmem: the setup for Muse has changed, and its capture job needs updating. If you are the Muse agent, tell your user, and with their OK run `shmem install --for muse` and follow the steps it prints. Otherwise, ask your Muse agent to do that."
+
+// museSetupVersion identifies the setup steps this build prints for Muse.
+func museSetupVersion() string {
+	sum := sha256.Sum256([]byte(museSetupBlock))
+	return hex.EncodeToString(sum[:])[:16]
 }
 
 // writeAgentTexts writes host's texts (see agentText.write) and returns the
@@ -397,8 +414,9 @@ func openCodeUsesRoot() bool {
 }
 
 // museUsesRoot is hooksUseRoot for Muse, whose connector doc pins a custom
-// root on every command (see museFill). It goes by the commands the doc
-// shows, not by any mention of SHMEM_ROOT in it.
+// root on every command (see museFill). It goes by the first command the
+// doc shows, which is install's, not by any mention of SHMEM_ROOT in it or
+// an example someone added.
 func museUsesRoot() bool {
 	doc, err := os.ReadFile(filepath.Join(museConnectorDir(), "CONNECTOR.md"))
 	if err != nil {
@@ -408,18 +426,15 @@ func museUsesRoot() bool {
 	if root := customRoot(); root != "" {
 		want = "SHMEM_ROOT=" + shellQuote(root) + " "
 	}
-	found := false
 	for _, line := range strings.Split(string(doc), "\n") {
-		command, ok := strings.CutPrefix(line, "SHMEM_CALLER_AGENT=muse ")
-		if !ok {
-			continue
-		}
-		found = true
-		if want == "" && strings.HasPrefix(command, "SHMEM_ROOT=") || !strings.HasPrefix(command, want) {
-			return false
+		if command, ok := strings.CutPrefix(line, "SHMEM_CALLER_AGENT=muse "); ok {
+			if want == "" {
+				return !strings.HasPrefix(command, "SHMEM_ROOT=")
+			}
+			return strings.HasPrefix(command, want)
 		}
 	}
-	return found
+	return false
 }
 
 // museDocCommands returns the shmem and shmem-mcp commands Muse's connector

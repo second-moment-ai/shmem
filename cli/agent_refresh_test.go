@@ -366,6 +366,8 @@ func TestMuseUsesRoot(t *testing.T) {
 		"custom":                        {pinned, "/a/store", true},
 		"custom run, default doc":       {plain, "/a/store", false},
 		"another custom":                {pinned, "/a", false},
+		"default, with an example":      {plain + pinned, "", true},
+		"custom, with an example":       {pinned + plain, "/a/store", true},
 		"no commands, so not install's": {"My notes.\n", "", false},
 	} {
 		writeString(t, filepath.Join(museConnectorDir(), "CONNECTOR.md"), tc.doc)
@@ -403,5 +405,44 @@ func TestSnippetMarkerFollowsItsText(t *testing.T) {
 	got := fmt.Sprintf("%x", sha256.Sum256([]byte(claudeMDSnippet)))[:16]
 	if m := snippetMarkerRe.FindString(claudeMDSnippet); m != marker || got != sum {
 		t.Errorf("claudeMDSnippet changed: give it a new marker version, then update this test to %q, %q", m, got)
+	}
+}
+
+// The capture job and the hook are Muse's own, so when the steps that make
+// them change, the refresh can only say so. Once, and not after an install
+// that printed the current steps.
+func TestRefreshAgentText_ReportsNewMuseSetup(t *testing.T) {
+	installSandbox(t)
+	t.Setenv("MUSE_WORKSPACE", filepath.Join(t.TempDir(), "workspace"))
+	refresh := func() string {
+		forgetTextVersion(t)
+		var out bytes.Buffer
+		refreshAgentText(&out)
+		return out.String()
+	}
+	install := func() { runInstallCaptured(t, installOpts{host: "muse", noImport: true}) }
+	install()
+	if got := refresh(); got != "" {
+		t.Errorf("after an install: %q", got)
+	}
+	older := func() {
+		f, _ := loadAgentsSeen()
+		f.MuseSetup = "" // as before this was recorded
+		saveAgentsSeen(f)
+	}
+	older()
+	if got := refresh(); !strings.Contains(got, "shmem install --for muse") {
+		t.Errorf("no word of the new setup: %q", got)
+	}
+	if got := refresh(); got != "" {
+		t.Errorf("reported again: %q", got)
+	}
+	// Queued by a hook's run, then settled by an install.
+	older()
+	forgetTextVersion(t)
+	refreshAgentText(io.Discard)
+	install()
+	if f, _ := loadAgentsSeen(); len(f.Notices) != 0 {
+		t.Errorf("a notice outlived the install it asked for: %q", f.Notices)
 	}
 }

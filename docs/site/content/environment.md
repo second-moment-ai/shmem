@@ -273,6 +273,7 @@ The first `shmem` command also brings the text `shmem install` wrote for your ag
 - Only text that is already there is updated. A section or file you removed stays removed, and the rest of the file is left as it is, including what you added below the section.
 - Edits you made inside shmem's section or files are replaced. If you changed the section's last line, shmem can't tell where its text ends, and replaces everything up to the next `#` or `##` heading.
 - Every version it replaces is kept in `~/.shmem/replaced/`, and shmem names the files when it tells you about the update.
+- Muse's capture job and hook belong to Muse, so shmem can't update them. When their setup steps change, it says so; have your Muse agent run `shmem install --for muse` and follow the steps it prints.
 - Only agents wired to the store the command uses are touched, so a shmem run with another `SHMEM_ROOT` leaves them alone.
 - shmem says which agents it updated the next time you run it yourself. If a file can't be written, as in an agent's sandboxed shell, it tries again on the next run.
 

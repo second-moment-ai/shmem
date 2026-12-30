@@ -410,3 +410,19 @@ func TestNoticeOut_NullStderrQueues(t *testing.T) {
 		t.Error("stderr on a file: want it printed")
 	}
 }
+
+// An agent connected by a run nobody reads is still reported, to the next
+// run someone does.
+func TestConnectNewAgents_ReportWaitsForAReader(t *testing.T) {
+	_, _, binDir := installSandbox(t)
+	runInstallCaptured(t, installOpts{noImport: true})
+	plantBin(t, binDir, "codex")
+	connectNewAgents(io.Discard)
+	for i, want := range []int{1, 0} {
+		var out bytes.Buffer
+		connectNewAgents(&out)
+		if got := strings.Count(out.String(), "connected Codex"); got != want {
+			t.Errorf("run %d: reported %d times, want %d: %q", i+1, got, want, out.String())
+		}
+	}
+}

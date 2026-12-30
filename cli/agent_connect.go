@@ -44,6 +44,9 @@ type agentsSeenFile struct {
 	// TextVersion is the agentTextVersion the agents' installed text was
 	// last brought up to date with.
 	TextVersion string `json:"text_version,omitempty"`
+	// MuseSetup is the museSetupVersion of the setup steps Muse's agent was
+	// last given, or last told about.
+	MuseSetup string `json:"muse_setup,omitempty"`
 }
 
 // notify queues a line for the user. deliverNotices prints the queue.
@@ -151,8 +154,8 @@ func lockAgentsSeen() func() {
 // those in failed, whose wiring install couldn't finish: leaving them
 // unseen lets a later run retry once the user fixes what blocked it.
 // Install calls it after wiring, so later runs only act on agents
-// installed since.
-func recordPresentAgents(noImport bool, failed map[string]bool) {
+// installed since. wired are those it wired now.
+func recordPresentAgents(noImport bool, wired, failed map[string]bool) {
 	unlock := lockAgentsSeen()
 	if unlock == nil {
 		return
@@ -168,6 +171,11 @@ func recordPresentAgents(noImport bool, failed map[string]bool) {
 		if _, ok := f.Seen[h.name]; !ok && h.present() {
 			f.Seen[h.name] = now
 		}
+	}
+	if wired["muse"] {
+		// Install has just printed the current steps.
+		f.MuseSetup = museSetupVersion()
+		f.Notices = slices.DeleteFunc(f.Notices, func(n string) bool { return n == museSetupNotice })
 	}
 	f.CheckedAt = now
 	f.NoImport = noImport
@@ -255,13 +263,20 @@ func connectNewAgents(out io.Writer) {
 			// its own agent takes (Muse: creating the capture job). Wiring
 			// it here would report it connected while nothing is saved.
 			f.Seen[h.name] = time.Now().UTC()
+			f.notify(fmt.Sprintf("shmem: found %s. To save its sessions to memory, have its agent run: shmem install --for %s", h.label, h.name))
+			f.deliverNotices(out)
 			saveAgentsSeen(f)
-			fmt.Fprintf(out, "shmem: found %s. To save its sessions to memory, have its agent run: shmem install --for %s\n", h.label, h.name)
 			continue
 		}
 		kept, err := h.connect(shmemCmd, shmemMCP)
 		if err != nil {
 			fmt.Fprintf(out, "shmem: found %s, but couldn't connect it: %v\nRun `shmem install` to retry.\n", h.label, err)
+			if len(kept) > 0 {
+				// The retry won't find these again, so this waits for a
+				// reader; the failure itself is reported again.
+				f.notify(fmt.Sprintf("shmem: replaced the older instructions for %s, kept in %s", h.label, strings.Join(kept, ", ")))
+				f.deliverNotices(out)
+			}
 			continue
 		}
 		msg := fmt.Sprintf("shmem: connected %s, installed since setup", h.label)
@@ -285,8 +300,9 @@ func connectNewAgents(out io.Writer) {
 			}
 		}
 		f.Seen[h.name] = time.Now().UTC()
+		f.notify(msg + ".")
+		f.deliverNotices(out)
 		saveAgentsSeen(f)
-		fmt.Fprintln(out, msg+".")
 	}
 	saveAgentsSeen(f)
 }
