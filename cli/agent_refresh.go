@@ -394,14 +394,27 @@ func openCodeUsesRoot() bool {
 }
 
 // museUsesRoot is hooksUseRoot for Muse, whose connector doc pins a custom
-// root on every command (see museFill).
+// root on every command (see museFill). It goes by the commands the doc
+// shows, not by any mention of SHMEM_ROOT in it.
 func museUsesRoot() bool {
 	doc, err := os.ReadFile(filepath.Join(museConnectorDir(), "CONNECTOR.md"))
 	if err != nil {
 		return false
 	}
+	want := ""
 	if root := customRoot(); root != "" {
-		return strings.Contains(string(doc), "SHMEM_ROOT="+shellQuote(root)+" ")
+		want = "SHMEM_ROOT=" + shellQuote(root) + " "
 	}
-	return !strings.Contains(string(doc), "SHMEM_ROOT=")
+	found := false
+	for _, line := range strings.Split(string(doc), "\n") {
+		command, ok := strings.CutPrefix(line, "SHMEM_CALLER_AGENT=muse ")
+		if !ok {
+			continue
+		}
+		found = true
+		if want == "" && strings.HasPrefix(command, "SHMEM_ROOT=") || !strings.HasPrefix(command, want) {
+			return false
+		}
+	}
+	return found
 }

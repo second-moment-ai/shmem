@@ -73,7 +73,7 @@ func TestRefreshAgentText_EveryAgent(t *testing.T) {
 				writeString(t, text.path, oldNote)
 				want[text.path] = claudeMDSnippet
 			} else if text.path == filepath.Join(museConnectorDir(), "CONNECTOR.md") {
-				writeString(t, text.path, "SHMEM_ROOT="+shellQuote(customRoot())+" shmem ask, as an old version put it\n")
+				writeString(t, text.path, "Set SHMEM_ROOT=/elsewhere to try another store.\nSHMEM_CALLER_AGENT=muse SHMEM_ROOT="+shellQuote(customRoot())+" shmem ask \"as an old version put it\"\n")
 			} else {
 				writeString(t, text.path, "old text\n")
 			}
@@ -343,5 +343,33 @@ func TestInstall_KeepsWhatItReplaces(t *testing.T) {
 	}
 	if !strings.Contains(out, tildePath(kept)) {
 		t.Errorf("install didn't say where the previous version is:\n%s", out)
+	}
+}
+
+func TestMuseUsesRoot(t *testing.T) {
+	installSandbox(t)
+	t.Setenv("MUSE_WORKSPACE", filepath.Join(t.TempDir(), "workspace"))
+	if err := os.MkdirAll(museConnectorDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const pinned = "SHMEM_CALLER_AGENT=muse SHMEM_ROOT=/a/store shmem ask \"x\"\n"
+	const plain = "SHMEM_CALLER_AGENT=muse shmem ask \"x\"\n"
+	for name, tc := range map[string]struct {
+		doc, root string
+		want      bool
+	}{
+		"default":                       {plain, "", true},
+		"default, mentioning the env":   {plain + "Set SHMEM_ROOT=/b to try one.\n", "", true},
+		"default run, custom doc":       {pinned, "", false},
+		"custom":                        {pinned, "/a/store", true},
+		"custom run, default doc":       {plain, "/a/store", false},
+		"another custom":                {pinned, "/a", false},
+		"no commands, so not install's": {"My notes.\n", "", false},
+	} {
+		writeString(t, filepath.Join(museConnectorDir(), "CONNECTOR.md"), tc.doc)
+		t.Setenv("SHMEM_ROOT", tc.root)
+		if got := museUsesRoot(); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
 	}
 }
