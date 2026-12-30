@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"os/signal"
 	"syscall"
@@ -42,7 +43,7 @@ func newDashboardCmd() *cobra.Command {
 			// mirroring `shmem ask` which queries the unified DB across
 			// every tag. Users can scope to a specific project via the
 			// dropdown, or start scoped via --project.
-			srv := dashboard.NewServer(routingLLM, qaLLM, startProject)
+			srv := dashboard.NewServer(routingLLM, qaLLM)
 			tok, err := dashboard.LoadOrCreateToken()
 			if err != nil {
 				return fmt.Errorf("dashboard token: %w", err)
@@ -75,6 +76,9 @@ func newDashboardCmd() *cobra.Command {
 			// a cookie after that, so later visits (and shmem ask's
 			// citation links) need only the plain URL.
 			openURL := srv.OpenURL(url)
+			if startProject != "" {
+				openURL += "&" + dashboard.ProjectParam + "=" + neturl.QueryEscape(startProject)
+			}
 			fmt.Printf("shmem dashboard: %s (project: %s)\n", openURL, label)
 			// Recorded so shmem ask can link its citations here.
 			defer dashboard.RecordRunning(url)()

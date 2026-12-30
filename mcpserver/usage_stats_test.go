@@ -83,14 +83,14 @@ func TestStatsOperation_SessionLine(t *testing.T) {
 	d.Close()
 
 	const line = "This session: 1 saved"
-	res, err := opMemoriesStats.Run(context.Background(), ops.Caller{Session: "s1"}, memoryProjectIn{})
+	res, err := opMemoriesStats.Run(context.Background(), ops.Caller{Session: "s1"}, memoriesStatsIn{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(res.Result, line) {
 		t.Errorf("stats for session s1 = %q, want the session line", res.Result)
 	}
-	res, err = opMemoriesStats.Run(context.Background(), ops.Caller{}, memoryProjectIn{})
+	res, err = opMemoriesStats.Run(context.Background(), ops.Caller{}, memoriesStatsIn{})
 	if err != nil {
 		t.Fatal(err)
 	}
