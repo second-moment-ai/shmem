@@ -685,9 +685,15 @@ func recallFacts(rec *usage.Read, l llm.LLM, scope RequestScope, query string, m
 		if wantProject != "" && !autoScoped {
 			window.Projects = []string{wantProject, projects.DefaultProject}
 		}
+		noReads := readfact.Excluded(scope.Meta)
 		filtered, err = latestFacts(memDB.Store, maxFacts, window, func(in []types.Fact) []types.Fact {
 			kept := make([]types.Fact, 0, len(in))
 			for _, f := range in {
+				// An agent's earlier reads of memory are left out, as
+				// Recall leaves them out, unless the filter asks for them.
+				if !noReads.IsZero() && noReads.Matches(f.Metadata) {
+					continue
+				}
 				if !scope.Meta.IsZero() && !scope.Meta.Matches(f.Metadata) {
 					continue
 				}

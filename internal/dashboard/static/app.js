@@ -63,7 +63,7 @@
   };
 
   // The latest facts in the picker's scope: a recall with no query.
-  const latestFacts = n => v1('/v1/recall', { query: '', max_facts: n, ...projectScope() });
+  const latestFacts = n => v1('/v1/recall', { query: '', max_facts: n, token_budget: 1000000, ...projectScope() });
 
   // The picker's projects: this store's own, then the shared projects
   // it holds copies of.

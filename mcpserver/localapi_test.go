@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/second-moment-ai/shmem/internal/db"
 	"github.com/second-moment-ai/shmem/internal/llm"
+	"github.com/second-moment-ai/shmem/internal/readfact"
 	"github.com/second-moment-ai/shmem/internal/types"
 )
 
@@ -170,6 +172,19 @@ func TestHTTPRecallInProject(t *testing.T) {
 	// The latest facts stop at the token budget, as ranked ones do.
 	if facts := recalled(alice, `{"query":"","max_facts":50,"token_budget":20}`); len(facts) == 0 || len(facts) > 4 {
 		t.Errorf("latest within 20 tokens = %d facts; want a few", len(facts))
+	}
+	// An agent's earlier reads of memory aren't among the latest facts,
+	// unless the filter asks for them.
+	read := types.Fact{ID: types.NewFactID(), Content: "a read of memory", Source: types.SourceTool, Timestamp: time.Now(),
+		Metadata: readfact.Label(map[string]string{readfact.KeyTool: "ask_memory"})}
+	if res, err := w.alice.BatchInsert(context.Background(), []types.Fact{read}); err != nil || res.Stored != 1 {
+		t.Fatalf("seed read: %+v %v", res, err)
+	}
+	if facts := recalled(alice, `{"query":""}`); has(facts, string(read.ID)) {
+		t.Errorf("latest facts include a read: %v", facts)
+	}
+	if facts := recalled(alice, `{"query":"","metadata":{"kind":"read"}}`); len(facts) != 1 || facts[0]["id"] != string(read.ID) {
+		t.Errorf("latest reads = %v; want the one read", facts)
 	}
 	// A count past any store is cut down, not looped on.
 	if facts := recalled(alice, `{"query":"","max_facts":4611686018427387904}`); len(facts) < 14 {
