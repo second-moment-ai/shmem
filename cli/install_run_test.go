@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -349,7 +351,7 @@ func TestInstall_ForMuseWritesConnectorAndPrintsSetup(t *testing.T) {
 	if strings.Contains(string(doc), "{{") {
 		t.Errorf("CONNECTOR.md has unfilled placeholders:\n%s", doc)
 	}
-	for _, want := range []string{"ask_memory", "call recall_memory", "SHMEM_CALLER_AGENT=muse"} {
+	for _, want := range []string{"ask_memory", "call recall_memory", "SHMEM_CALLER_AGENT=muse", "share fetch-updates --take"} {
 		if !strings.Contains(string(doc), want) {
 			t.Errorf("CONNECTOR.md missing %q", want)
 		}
@@ -367,6 +369,7 @@ func TestInstall_ForMuseWritesConnectorAndPrintsSetup(t *testing.T) {
 		"SHMEM SETUP FOR AI AGENTS",
 		"only because your user asked you",
 		"import --from muse",
+		"share fetch-updates --check 2>/dev/null",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("install output missing %q:\n%s", want, out)
@@ -396,7 +399,7 @@ func TestMuseFill_PendingFileIsAShellArgument(t *testing.T) {
 		museConnectorDoc: "shmem import --from muse --project <project> ",
 		museSetupBlock:   "shmem import --from muse --project muse-<chat name> ",
 	}
-	check := func(pending string) {
+	check := func(pending, turn string) {
 		t.Helper()
 		for tmpl, cmd := range commands {
 			// One line, as the shell reads it.
@@ -404,14 +407,20 @@ func TestMuseFill_PendingFileIsAShellArgument(t *testing.T) {
 			if !strings.Contains(got, cmd+pending+" ") {
 				t.Errorf("capture command should read %s%s; got:\n%s", cmd, pending, got)
 			}
+			// The in-conversation sync has its own file, so it can't
+			// overwrite the scheduled job's.
+			if tmpl == museConnectorDoc && !strings.Contains(got, cmd+turn+" ") {
+				t.Errorf("in-conversation sync should read %s%s; got:\n%s", cmd, turn, got)
+			}
 		}
 	}
 
 	t.Setenv("SHMEM_ROOT", "my root")
-	check(shellQuote(filepath.Join(wd, "my root", "muse", "pending.json")))
+	state := filepath.Join(wd, "my root", "muse")
+	check(shellQuote(filepath.Join(state, "pending.json")), shellQuote(filepath.Join(state, "pending-turn.json")))
 
 	t.Setenv("SHMEM_ROOT", "")
-	check("~/.shmem/muse/pending.json")
+	check("~/.shmem/muse/pending.json", "~/.shmem/muse/pending-turn.json")
 }
 
 // A plain install, as a Muse agent runs it, detects the Muse runtime by
@@ -511,5 +520,50 @@ func TestInstall_ForMusePinsCustomRoot(t *testing.T) {
 	// has the agent write it: that root's state directory.
 	if pending := tildePath(filepath.Join(root, "muse", "pending.json")); !strings.Contains(string(doc), "--project <project> "+pending) {
 		t.Errorf("CONNECTOR.md: capture command should read %s:\n%s", pending, doc)
+	}
+}
+
+// The hook script the setup block has the agent create, run as Muse runs it:
+// it loads wake and silent from $HATCH_HOOK_RUNTIME.
+func TestMuseSetup_HookScript(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs bash")
+	}
+	t.Setenv("SHMEM_ROOT", filepath.Join(t.TempDir(), "my root"))
+	home := t.TempDir()
+	bin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hookRuntime := filepath.Join(home, "runtime.sh")
+	writeFile := func(path, body string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(hookRuntime, "wake() { echo \"wake $2\"; }\nsilent() { echo \"silent $2\"; }\n", 0o644)
+
+	_, rest, ok := strings.Cut(museFill(museSetupBlock, "shmem", "shmem-mcp"), "     #!/usr/bin/env bash\n")
+	script, _, closed := strings.Cut(rest, "\n     fi\n")
+	if !ok || !closed {
+		t.Fatal("setup.txt has no hook script")
+	}
+	script = strings.ReplaceAll("\n"+script+"\n     fi\n", "\n     ", "\n")
+
+	for name, tc := range map[string]struct{ shmem, dryRun, want string }{
+		"waiting":               {`[ "$*" = "share fetch-updates --check" ] && [ -n "$SHMEM_ROOT" ] && echo waiting`, "0", "wake {}\n"},
+		"nothing":               {"exit 0", "1", "silent {}\n"},
+		"an error":              {"echo broken >&2; exit 1", "0", "silent {}\n"},
+		"an error in a dry run": {"exit 1", "1", ""},
+	} {
+		writeFile(filepath.Join(bin, "shmem"), "#!/bin/sh\n"+tc.shmem+"\n", 0o755)
+		cmd := exec.Command(bash, "-c", script)
+		cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "HATCH_HOOK_RUNTIME=" + hookRuntime, "HATCH_HOOK_DRY_RUN=" + tc.dryRun}
+		out, err := cmd.CombinedOutput()
+		if (err != nil) != (tc.want == "") || string(out) != tc.want {
+			t.Errorf("%s: %v, printed %q; want %q", name, err, out, tc.want)
+		}
 	}
 }

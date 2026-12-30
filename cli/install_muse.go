@@ -10,14 +10,15 @@ import (
 	"github.com/second-moment-ai/shmem/internal/projects"
 )
 
-// Muse keeps no transcript on disk and has no hooks: its history lives
+// Muse keeps no transcript on disk and has no hooks on a conversation (its
+// own hooks poll a script on a timer): its history lives
 // server-side, behind an API only the agent itself can page, and its
 // scheduled jobs can only be created by the agent from inside a
 // conversation. What it does have is custom connectors, a directory of
 // instructions plus a registration file under its workspace, that it
 // lists in every conversation. So install writes shmem's connector
-// there and prints the one step it can't do itself, the capture job,
-// as a setup block for the agent that ran it.
+// there and prints the steps it can't do itself, the capture job and the
+// hook that reports shares, as a setup block for the agent that ran it.
 
 //go:embed muse/CONNECTOR.md
 var museConnectorDoc string
@@ -90,9 +91,11 @@ func musePresent() bool {
 // environment, so a custom root is pinned on every command, as hooks and
 // MCP entries pin it for other hosts. A prefix rather than --root, which
 // shmem-mcp call and most shmem commands don't take. For the same reason
-// the state directory is absolute, and the pending file is written as a
+// the state directory is absolute, and the pending files are written as a
 // command's argument: a root given as a relative path, or one with a
 // space in it, still names the file that shell will find.
+// The scheduled job and the agent's own in-conversation syncs can overlap,
+// so each has its own pending file.
 func museFill(s, shmemCmd, shmemMCP string) string {
 	if root := customRoot(); root != "" {
 		prefix := "SHMEM_ROOT=" + shellQuote(root) + " "
@@ -108,6 +111,7 @@ func museFill(s, shmemCmd, shmemMCP string) string {
 		"{{ROOT}}", tildePath(filepath.Dir(state)),
 		"{{STATE}}", tildePath(state),
 		"{{PENDING}}", shellPath(filepath.Join(state, "pending.json")),
+		"{{PENDING_TURN}}", shellPath(filepath.Join(state, "pending-turn.json")),
 		"{{CONNECTOR_DIR}}", tildePath(museConnectorDir()),
 	).Replace(s)
 }
@@ -139,7 +143,8 @@ func wireMuse(shmemCmd, shmemMCP string) error {
 }
 
 // printMuseSetup prints the capture setup block for the agent that ran
-// install: the step install can't do (creating the recurring job).
+// install: the steps install can't do (creating the recurring job and the
+// share-notification hook).
 func printMuseSetup(shmemCmd, shmemMCP string) {
 	fmt.Println()
 	fmt.Print(museFill(museSetupBlock, shmemCmd, shmemMCP))

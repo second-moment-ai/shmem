@@ -147,8 +147,7 @@ func TestImportMuse_RejectsUnkeyableInput(t *testing.T) {
 func TestImportMuse_SkipsUnusableItems(t *testing.T) {
 	_ = scratchRoot(t)
 	p := writeMuseItems(t, "odd.jsonl",
-		`{"chat_id":"c","seq":1,"role":"system","occurred_at_ms":1767225600000,"content":"a role shmem doesn't know"}`,
-		`{"chat_id":"c","seq":2,"role":"user","content":"no date"}`,
+		`{"chat_id":"c","turns":[{"id":"t","items":[{"seq":1,"role":"system","occurred_at_ms":1767225600000,"content":"a role shmem doesn't know"},{"seq":2,"role":"user","content":"no date"}]}]}`,
 		`{"chat_id":"c","seq":3,"role":"user","occurred_at_ms":1767225600000,"content":"a normal message"}`)
 	withSilencedStderr(t, func() {
 		if err := runImportMuse(museImportOpts{paths: []string{p}, targetProject: "muse-odd"}); err != nil {
@@ -271,5 +270,123 @@ func TestImportMuse_AdvancesWatermark(t *testing.T) {
 	}
 	if got := readMuseWatermark(t, wm).Chats["chat-1"].LastSeq; got != 103 {
 		t.Errorf("a failed import moved the watermark to %d", got)
+	}
+}
+
+// CONNECTOR.md shows the agent the line to write for each item when a
+// history page doesn't come back as JSON. The importer must take it.
+func TestImportMuse_ReadsConnectorDocExample(t *testing.T) {
+	_, rest, ok := strings.Cut(museConnectorDoc, "```json\n")
+	line, _, closed := strings.Cut(rest, "\n```")
+	if !ok || !closed {
+		t.Fatal("CONNECTOR.md has no json example")
+	}
+	items, err := readMuseItems(writeMuseItems(t, "example.jsonl", line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, skips, err := museFacts(items, "", false, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(facts) != 1 || skips != (museSkips{}) {
+		t.Fatalf("got %d facts, skips %+v; want the example's one message", len(facts), skips)
+	}
+	if want := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC); !facts[0].Timestamp.Equal(want) {
+		t.Errorf("dated %v, want %v", facts[0].Timestamp, want)
+	}
+}
+
+// A time or role the agent wrote wrongly, or left out, fails the import, leaving the watermark
+// for a corrected retry, rather than skipping the message for good.
+func TestImportMuse_RejectsWhatTheAgentWroteWrong(t *testing.T) {
+	_ = scratchRoot(t)
+	wm := filepath.Join(t.TempDir(), "watermark.json")
+	for name, line := range map[string]string{
+		"no offset": `{"chat_id":"c","seq":1,"role":"user","occurred_at":"2026-12-01 12:00:00","content":"x"}`,
+		"no time":   `{"chat_id":"c","seq":1,"role":"user","content":"x"}`,
+		"bad role":  `{"chat_id":"c","seq":1,"role":"agent","occurred_at":"2026-12-01T12:00:00Z","content":"x"}`,
+	} {
+		p := writeMuseItems(t, "bad.jsonl", line)
+		if err := runImportMuse(museImportOpts{paths: []string{p}, targetProject: "muse-time", watermark: wm}); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+	if _, err := os.Stat(wm); !os.IsNotExist(err) {
+		t.Errorf("a failed import wrote the watermark: %v", err)
+	}
+}
+
+// The agent names the project on every sync. A wrong one is refused, and
+// doesn't change where the chat's later messages go.
+func TestImportMuse_RefusesAnotherProject(t *testing.T) {
+	_ = scratchRoot(t)
+	wm := filepath.Join(t.TempDir(), "watermark.json")
+	p := writeMuseItems(t, "a.jsonl", museLines...)
+	run := func(project string, dry bool) error {
+		var err error
+		withSilencedStderr(t, func() {
+			err = runImportMuse(museImportOpts{paths: []string{p}, targetProject: project, watermark: wm, dryRun: dry})
+		})
+		return err
+	}
+	if err := run("muse-right", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, dry := range []bool{true, false} {
+		if err := run("muse-guess", dry); err == nil || !strings.Contains(err.Error(), "--project muse-right") {
+			t.Errorf("dry run %v: err = %v, want one naming the right project", dry, err)
+		}
+	}
+	if got := readMuseWatermark(t, wm).Chats["chat-1"].Project; got != "muse-right" {
+		t.Errorf("recorded project = %q", got)
+	}
+	if err := run("muse-right", false); err != nil {
+		t.Errorf("the right project was refused: %v", err)
+	}
+}
+
+// The scheduled job and a sync in a conversation can import the same new
+// messages at the same moment. The second waits for the first, or both
+// would find the messages missing and store them.
+func TestImportMuse_OneAtATime(t *testing.T) {
+	_ = scratchRoot(t)
+	wm := filepath.Join(t.TempDir(), "watermark.json")
+	p := writeMuseItems(t, "a.jsonl", museLines...)
+	run := func() error {
+		return runImportMuse(museImportOpts{paths: []string{p}, targetProject: "muse-turns", watermark: wm})
+	}
+	release, err := lockMuseImport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 4
+	errs := make(chan error, n)
+	withSilencedStderr(t, func() {
+		for range n {
+			go func() { errs <- run() }()
+		}
+		select {
+		case err := <-errs:
+			t.Errorf("an import didn't wait for the one running: %v", err)
+			errs <- err
+		case <-time.After(300 * time.Millisecond):
+		}
+		if got := unifiedDBProjectCount(t, "muse-turns"); got != 0 {
+			t.Errorf("%d facts stored while another import was running", got)
+		}
+		release()
+		for range n {
+			if err := <-errs; err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	// museLines hold two messages and a developer item, which is skipped.
+	if got := unifiedDBProjectCount(t, "muse-turns"); got != 2 {
+		t.Errorf("%d facts from %d imports of the same file, want 2", got, n)
+	}
+	if got := readMuseWatermark(t, wm).Chats["chat-1"].LastSeq; got != 103 {
+		t.Errorf("last_seq = %d, want 103", got)
 	}
 }

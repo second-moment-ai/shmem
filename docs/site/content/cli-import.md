@@ -234,7 +234,7 @@ shmem import --from muse --muse-chat <chat-id> --project muse-main items.jsonl  
 Muse keeps its chat history server-side, so the Muse agent pages it and saves what it gets ([Muse](../muse/) covers the capture job). A file holds any mix of JSON values, back to back or in an array:
 
 - **History pages**, exactly as the history API returns them: `{"chat_id": …, "turns": [{"id": …, "items": [...]}]}`. Items take the page's `chat_id` and their turn's `id`.
-- **Single items**, such as one per line.
+- **Single items**, such as one per line. The agent writes these when Muse returns a page too small to save to a file.
 
 Each item has these fields:
 
@@ -244,8 +244,9 @@ Each item has these fields:
 | `seq` | The item's sequence number in the chat |
 | `role` | `user`, `assistant`, or `developer` |
 | `occurred_at_ms` | When it was said, in Unix milliseconds; the fact's date |
+| `occurred_at` | The same as an RFC 3339 time, such as `2026-12-01T12:00:00Z`, for an item without `occurred_at_ms` |
 | `content` | The message text |
 
-Each item becomes one fact, however long, with `imported_from=muse`, `conversation_id`, `seq`, `turn_id`, and an `import_key` of chat and sequence number. So an item imported twice, or in two overlapping pages, is stored once. `developer` items (scheduled-job deliveries, background handoffs, runtime notices) are skipped unless you pass `--include-system`. An item with an unknown role or no `occurred_at_ms` is skipped and counted, so one odd item doesn't stall a capture job. Invalid JSON, or an item with no `seq` or no chat, fails the whole import, since such an item can't be keyed. On a signed-in machine the new facts are pushed to your account, as live captures are.
+Each item becomes one fact, however long, with `imported_from=muse`, `conversation_id`, `seq`, `turn_id`, and an `import_key` of chat and sequence number. So an item imported twice, or in two overlapping pages, is stored once. `developer` items (scheduled-job deliveries, background handoffs, runtime notices) are skipped unless you pass `--include-system`. A page's item with an unknown role or no time is skipped and counted, so one odd item doesn't stall a capture job. Invalid JSON, or an item with no `seq` or no chat, fails the whole import, since such an item can't be keyed. So does a single item with an unknown role, no time, or an `occurred_at` that isn't an RFC 3339 time, so the agent can correct it. On a signed-in machine the new facts are pushed to your account, as live captures are.
 
-After the facts are saved, the import advances a per-chat watermark, `~/.shmem/muse/watermark.json` (`{"chats": {"<chat_id>": {"last_seq": N}}}`), to the highest `seq` it handled, never lowering it. The capture job reads it to know where to stop paging, and never writes it. A failed or `--dry-run` import leaves it alone. `--muse-watermark PATH` uses another file, and `--muse-watermark ""` none.
+After the facts are saved, the import advances a per-chat watermark, `~/.shmem/muse/watermark.json` (`{"chats": {"<chat_id>": {"last_seq": N, "project": "<project>"}}}`), to the highest `seq` it handled, never lowering it, and records the project a chat first went to. Importing that chat into another project then fails, so a wrong `--project` can't split it; to move it, remove `project` from its entry first. The capture job reads it to know where to stop paging, and never writes it. A failed or `--dry-run` import leaves it alone. `--muse-watermark PATH` uses another file, and `--muse-watermark ""` none.

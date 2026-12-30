@@ -27,7 +27,10 @@ type museItem struct {
 	Seq          *int64 `json:"seq"`
 	Role         string `json:"role"`
 	OccurredAtMs int64  `json:"occurred_at_ms"`
+	OccurredAt   string `json:"occurred_at"` // RFC 3339, for an item without occurred_at_ms
 	Content      string `json:"content"`
+
+	paged bool // from a history page, so Muse wrote it, not the agent
 }
 
 // museImportOpts configures runImportMuse.
@@ -75,6 +78,21 @@ func runImportMuse(o museImportOpts) error {
 		items = append(items, got...)
 	}
 
+	if !o.dryRun {
+		// One import at a time: the keys already stored are read once,
+		// before anything is added, so two could both add the same
+		// message, and both rewrite the watermark.
+		release, err := lockMuseImport()
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+
+	if err := checkMuseProject(o.watermark, items, o.chatID, shmemProject); err != nil {
+		return err
+	}
+
 	// Pages come newest first, and exports in parallel segments overlap:
 	// store oldest first, and let the import key drop the overlap.
 	sort.SliceStable(items, func(i, j int) bool {
@@ -94,7 +112,7 @@ func runImportMuse(o museImportOpts) error {
 		if o.dryRun {
 			return nil
 		}
-		return advanceMuseWatermark(o.watermark, items, o.chatID)
+		return advanceMuseWatermark(o.watermark, items, o.chatID, shmemProject)
 	}
 
 	sink, _, err := openKeyedImportSink(o.dryRun, "muse:")
@@ -121,7 +139,7 @@ func runImportMuse(o museImportOpts) error {
 	fmt.Fprintf(os.Stderr, "Done: %d Muse %s imported, %d already stored, into project %q\n",
 		newCount, plural(newCount, "message", "messages"), dupeCount, shmemProject)
 	printMuseSkips(skips)
-	return advanceMuseWatermark(o.watermark, items, o.chatID)
+	return advanceMuseWatermark(o.watermark, items, o.chatID, shmemProject)
 }
 
 // museWatermark is the capture job's paging state, kept by the importer:
@@ -139,42 +157,113 @@ type museWatermark struct {
 
 type museChatMark struct {
 	LastSeq int64 `json:"last_seq"`
+	// Project is where the chat was first imported, so that every later
+	// sync files it in the same place (see checkMuseProject).
+	Project string `json:"project,omitempty"`
 }
 
-// advanceMuseWatermark raises each chat's last_seq in path to the highest
-// seq among items, never lowering it, and prints each chat's new value.
-func advanceMuseWatermark(path string, items []museItem, defaultChat string) error {
-	if path == "" || len(items) == 0 {
-		return nil
+// museImportWait is how long an import waits for another to finish: long
+// enough for a chat's backfill.
+const museImportWait = 5 * time.Minute
+
+// lockMuseImport waits its turn to import: the scheduled job's import and
+// one the agent runs in a conversation can overlap.
+func lockMuseImport() (func(), error) {
+	if err := os.MkdirAll(museStateDir(), 0o700); err != nil {
+		return nil, err
 	}
+	path := filepath.Join(museStateDir(), "import.lock")
+	for deadline := time.Now().Add(museImportWait); ; time.Sleep(20 * time.Millisecond) {
+		if release := tryLockAgents(path); release != nil {
+			return release, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("another Muse import is still running (%s); try again later", tildePath(path))
+		}
+	}
+}
+
+// loadMuseWatermark reads the watermark at path, folding in an agent-kept
+// one. A missing file is an empty watermark.
+func loadMuseWatermark(path string) (museWatermark, error) {
 	var w museWatermark
 	if data, err := os.ReadFile(path); err == nil {
 		if err := json.Unmarshal(data, &w); err != nil {
-			return fmt.Errorf("read watermark %s: %w", path, err)
+			return w, fmt.Errorf("read watermark %s: %w\nIf the file is damaged, move it aside and sync again with the chat's usual --project; messages already saved aren't added twice", path, err)
 		}
 	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("read watermark %s: %w", path, err)
+		return w, fmt.Errorf("read watermark %s: %w", path, err)
 	}
 	if w.Chats == nil {
 		w.Chats = map[string]museChatMark{}
 	}
 	if w.ChatID != "" {
-		if w.LastSeq > w.Chats[w.ChatID].LastSeq {
-			w.Chats[w.ChatID] = museChatMark{LastSeq: w.LastSeq}
-		}
+		mark := w.Chats[w.ChatID]
+		mark.LastSeq = max(mark.LastSeq, w.LastSeq)
+		w.Chats[w.ChatID] = mark
 		w.ChatID, w.LastSeq = "", 0
+	}
+	return w, nil
+}
+
+// chat is the chat it belongs to: its own, or defaultChat, or "".
+func (it museItem) chat(defaultChat string) string {
+	if c := strings.TrimSpace(it.ChatID); c != "" {
+		return c
+	}
+	return strings.TrimSpace(defaultChat)
+}
+
+// checkMuseProject refuses to import a chat into a project other than the
+// one recorded for it. The agent names the project on every sync, and a
+// message is stored once, so a wrong guess would file messages where
+// nobody looks for them.
+func checkMuseProject(path string, items []museItem, defaultChat, project string) error {
+	if path == "" {
+		return nil
+	}
+	w, err := loadMuseWatermark(path)
+	if err != nil {
+		return err
+	}
+	for _, it := range items {
+		chat := it.chat(defaultChat)
+		if want := w.Chats[chat].Project; want != "" && want != project {
+			return fmt.Errorf("chat %s is saved in project %q, not %q: use --project %s. Only if your user wants it in another project from now on, remove \"project\" from its entry in %s first",
+				chat, want, project, want, tildePath(path))
+		}
+	}
+	return nil
+}
+
+// advanceMuseWatermark raises each chat's last_seq in path to the highest
+// seq among items, never lowering it, records the project of a chat that
+// has none yet, and prints each chat's new value. The caller holds
+// lockMuseImport.
+func advanceMuseWatermark(path string, items []museItem, defaultChat, project string) error {
+	if path == "" || len(items) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	w, err := loadMuseWatermark(path)
+	if err != nil {
+		return err
 	}
 	moved := map[string]bool{}
 	for _, it := range items {
-		chat := strings.TrimSpace(it.ChatID)
-		if chat == "" {
-			chat = strings.TrimSpace(defaultChat)
-		}
+		chat := it.chat(defaultChat)
 		if chat == "" || it.Seq == nil {
 			continue
 		}
-		if *it.Seq > w.Chats[chat].LastSeq {
-			w.Chats[chat] = museChatMark{LastSeq: *it.Seq}
+		mark := w.Chats[chat]
+		if *it.Seq > mark.LastSeq || mark.Project == "" {
+			mark.LastSeq = max(*it.Seq, mark.LastSeq)
+			if mark.Project == "" {
+				mark.Project = project
+			}
+			w.Chats[chat] = mark
 			moved[chat] = true
 		}
 	}
@@ -183,9 +272,6 @@ func advanceMuseWatermark(path string, items []museItem, defaultChat string) err
 	}
 	data, err := json.MarshalIndent(w, "", "  ")
 	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	tmp := path + ".tmp"
@@ -213,9 +299,24 @@ func printMuseSkips(s museSkips) {
 			s.developer, plural(s.developer, "item", "items"))
 	}
 	if s.unusable > 0 {
-		fmt.Fprintf(os.Stderr, "  Skipped %d %s with an unknown role or no occurred_at_ms.\n",
+		fmt.Fprintf(os.Stderr, "  Skipped %d %s with an unknown role or no usable time.\n",
 			s.unusable, plural(s.unusable, "item", "items"))
 	}
+}
+
+// when is the time an item was said, or the zero time if it has none.
+// Muse's JSON pages carry occurred_at_ms. An item the agent wrote out
+// from a page as displayed carries the time shown there, as occurred_at, so the agent
+// doesn't have to work out epoch milliseconds.
+func (it museItem) when() time.Time {
+	if it.OccurredAtMs > 0 {
+		return time.UnixMilli(it.OccurredAtMs)
+	}
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(it.OccurredAt))
+	if err != nil || t.Unix() <= 0 {
+		return time.Time{}
+	}
+	return t
 }
 
 // seqOf is an item's seq, or -1 for none (museFacts rejects those).
@@ -289,6 +390,7 @@ func readMuseItems(path string) ([]museItem, error) {
 				if it.TurnID == "" {
 					it.TurnID = turn.ID
 				}
+				it.paged = true
 				items = append(items, it)
 			}
 		}
@@ -311,22 +413,19 @@ func readMuseItems(path string) ([]museItem, error) {
 // museSkips counts items museFacts left out.
 type museSkips struct {
 	developer int // developer items, without includeDeveloper
-	unusable  int // an unknown role or no occurred_at_ms
+	unusable  int // an unknown role or no usable time
 }
 
 // museFacts turns items into facts. defaultChat is the chat for items
 // without a chat_id. An item with no chat or no seq is an error: without
 // both it can't be keyed, so it can't be told apart from the next one.
-// An item that can be keyed but not stored (a role shmem doesn't know, no
-// date) is skipped and counted instead, so one odd item in the history
-// doesn't stop every later capture: the job re-pages from its watermark
-// until an import succeeds.
+// So is one the agent wrote without a usable time or role. A page's item
+// that can be keyed but not stored for want of either is skipped and
+// counted instead, so one odd item in the history doesn't stop every later
+// capture: the job re-pages from its watermark until an import succeeds.
 func museFacts(items []museItem, defaultChat string, includeDeveloper bool, callerUser string, matcher *ignore.Matcher) (facts []types.Fact, skips museSkips, err error) {
 	for i, it := range items {
-		chat := strings.TrimSpace(it.ChatID)
-		if chat == "" {
-			chat = strings.TrimSpace(defaultChat)
-		}
+		chat := it.chat(defaultChat)
 		if it.Seq == nil {
 			return nil, skips, fmt.Errorf("item %d has no seq", i+1)
 		}
@@ -347,10 +446,23 @@ func museFacts(items []museItem, defaultChat string, includeDeveloper bool, call
 			}
 			src = types.SourceTool
 		default:
+			if !it.paged {
+				// The agent wrote this item: see the missing time below.
+				return nil, skips, fmt.Errorf("item %d (seq %s): role %q isn't user, assistant or developer", i+1, seq, it.Role)
+			}
 			skips.unusable++
 			continue
 		}
-		if it.OccurredAtMs <= 0 {
+		when := it.when()
+		if when.IsZero() && (!it.paged || strings.TrimSpace(it.OccurredAt) != "") {
+			// The agent wrote this item, so it can write it again; skipping
+			// it would move the watermark past it for good.
+			if strings.TrimSpace(it.OccurredAt) == "" {
+				return nil, skips, fmt.Errorf("item %d (seq %s) has no time; add the one shown for the message as occurred_at, such as 2026-12-01T12:00:00Z", i+1, seq)
+			}
+			return nil, skips, fmt.Errorf("item %d (seq %s): occurred_at %q isn't an RFC 3339 time such as 2026-12-01T12:00:00Z", i+1, seq, it.OccurredAt)
+		}
+		if when.IsZero() {
 			skips.unusable++
 			continue
 		}
@@ -378,7 +490,7 @@ func museFacts(items []museItem, defaultChat string, includeDeveloper bool, call
 			ID:          types.NewFactID(),
 			Content:     text,
 			Source:      src,
-			Timestamp:   time.UnixMilli(it.OccurredAtMs),
+			Timestamp:   when,
 			CallerUser:  callerUser,
 			CallerAgent: "muse",
 			Metadata:    meta,
