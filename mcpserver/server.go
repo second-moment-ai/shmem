@@ -1724,6 +1724,9 @@ func askMemory(rec *usage.Read, l llm.LLM, scope RequestScope, question string, 
 		// caller's own root nothing is fenced beyond stamps: the caller
 		// already reads every fact there in full.
 		askOpts[0].ForeignMetadata = store.AudienceMetadata
+		// And each is cited as in the project it was read through, not
+		// the owner's oldest project for it.
+		askOpts[0].ReadThrough = scope.Owner + "/" + scope.Project
 	}
 	if !nowOverride.IsZero() {
 		askOpts[0].Now = nowOverride

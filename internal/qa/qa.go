@@ -344,6 +344,13 @@ type AskOptions struct {
 	// removed.
 	ForeignMetadata func(map[string]string) map[string]string
 
+	// ReadThrough, when set, is the project the pipeline's own store is
+	// read through: another account's project the asker was granted.
+	// Every fact from that store is shown as in it. A fact's own project
+	// is its oldest one in its owner's store, which can be a project the
+	// asker was never given. Facts from Also name their own.
+	ReadThrough string
+
 	// Also are further stores the answer draws on beside the pipeline's,
 	// such as projects other accounts shared with the asker. The Ask
 	// filter doesn't apply to their facts; Source.Keep does.
@@ -384,11 +391,13 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	skipTrimWarning := false
 	trustOwner := false
 	var foreignMetadata func(map[string]string) map[string]string
+	var readThrough string
 	var also []Source
 	if len(opts) > 0 {
 		also = opts[0].Also
 		trustOwner = opts[0].TrustOwner
 		foreignMetadata = opts[0].ForeignMetadata
+		readThrough = opts[0].ReadThrough
 		names = opts[0].Names
 		if !opts[0].Now.IsZero() {
 			now = opts[0].Now
@@ -655,6 +664,15 @@ func (p *Pipeline) Ask(question string, maxFacts int, filter FactFilter, opts ..
 	// A teammate's capture provenance never reaches the model.
 	own := newOwnership(asker, trustOwner)
 	recallResult.Facts = fenceForeign(recallResult.Facts, own, foreignMetadata)
+	if readThrough != "" {
+		shown := append([]types.Fact(nil), recallResult.Facts...)
+		for i := range shown {
+			if !recallResult.fromSource[shown[i].ID] {
+				shown[i].Project = readThrough
+			}
+		}
+		recallResult.Facts = shown
+	}
 	context, records := formatContext(recallResult.Facts, 0, asker, names, own, true)
 	today := now.Format("2006/01/02")
 

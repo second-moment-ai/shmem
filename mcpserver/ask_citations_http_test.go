@@ -95,16 +95,26 @@ func TestAskMemoryCrossUserFencesMetadata(t *testing.T) {
 	call(t, alice, "invite_to_group", map[string]any{"group": "alice/crew", "user": "bob"})
 	call(t, bob, "accept_invitation", map[string]any{"group": "alice/crew"})
 	call(t, alice, "share_project", map[string]any{"project": "team", "group": "alice/crew", "permission": "r"})
-	call(t, alice, "replicate_memory", map[string]any{
+	// The fact starts in a project of alice's own, then joins the one bob
+	// reads.
+	call(t, alice, "create_project", map[string]any{"name": "acq-secret"})
+	stored := call(t, alice, "replicate_memory", map[string]any{
 		"content": "billing retry cap is 3 after the runner storm",
-		"project": "team",
+		"project": "acq-secret",
 		"metadata": map[string]string{"title": "Retry cap", "customer": "acme-secret",
 			"source_file": "/home/user/notes.md", types.StampHost: "alice-laptop"},
 	})
 
+	call(t, alice, "add_membership", map[string]any{"fact_id": factIDIn(t, stored), "project": "team"})
+
 	res, err := bob.Ask(context.Background(), "what is the billing retry cap?", remotedb.AskOptions{Project: "alice/team"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The fact's oldest project is alice's own; bob is shown the one he
+	// reads it through.
+	if strings.Contains(prompt, "acq-secret") || strings.Contains(res.Text, "acq-secret") {
+		t.Errorf("alice's other project reached bob:\nprompt: %s\nanswer: %s", prompt, res.Text)
 	}
 	if !strings.Contains(prompt, "title=Retry cap") {
 		t.Errorf("alice's audience metadata should reach bob's prompt:\n%s", prompt)
@@ -114,7 +124,7 @@ func TestAskMemoryCrossUserFencesMetadata(t *testing.T) {
 			t.Errorf("alice's private %q reached bob's prompt:\n%s", leak, prompt)
 		}
 	}
-	if len(res.Citations) == 0 || res.Citations[0].From != "alice" || res.Citations[0].Repo != "" {
+	if len(res.Citations) == 0 || res.Citations[0].From != "alice" || res.Citations[0].Repo != "" || res.Citations[0].Project != "alice/team" {
 		t.Errorf("citations = %+v, want alice's fact cited from alice", res.Citations)
 	}
 }
