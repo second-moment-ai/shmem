@@ -234,7 +234,7 @@ shmem import --from muse --muse-chat <chat-id> --project muse-main items.jsonl  
 Muse keeps its chat history server-side, so the Muse agent pages it and saves what it gets ([Muse](../muse/) covers the capture job). A file holds any mix of JSON values, back to back or in an array:
 
 - **History pages**, exactly as the history API returns them: `{"chat_id": …, "turns": [{"id": …, "items": [...]}]}`. Items take the page's `chat_id` and their turn's `id`.
-- **Single items**, such as one per line. The agent writes these when Muse returns a page only as rendered text.
+- **Single items**, such as one per line. The agent writes these when Muse returns a page too small to save to a file.
 
 Each item has these fields:
 

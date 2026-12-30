@@ -19,7 +19,11 @@ Already done by `shmem install --for muse`:
    chat's full reachable history, or only the last 30 days? Then do one
    sync over that range, following "One sync" in CONNECTOR.md. This chat
    isn't in watermark.json yet, so page back to the agreed depth
-   instead. Save the pages to pending.json, and import them with:
+   instead, and import the pages' .json files with:
+     {{SHMEM}} import --from muse --project muse-<chat name> \
+       <page 1>.json <page 2>.json
+   If the chat is too short for Muse to save a file, write the page to
+   {{STATE}}/pending.json as CONNECTOR.md says, and import that:
      {{SHMEM}} import --from muse --project muse-<chat name> \
        {{PENDING}}
    The import records the chat and its project in watermark.json.

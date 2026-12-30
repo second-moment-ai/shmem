@@ -80,27 +80,28 @@ messages. A sync inside a conversation uses no scheduled run.
 
 ### One sync
 
-The same steps serve a sync in a conversation and the scheduled job. Only the
-file differs: `pending-turn.json` in a conversation, `pending.json` in the
-scheduled job, so the two can't overwrite each other.
+The same steps serve a sync in a conversation and the scheduled job.
 
 1. Read this chat's entry, `chats.<this chat's id>`, from
    `{{STATE}}/watermark.json`: `last_seq`, and the `project` it goes to.
    If this chat isn't there, capture isn't set up for it: don't sync, and
    offer once to set it up with `{{SHMEM}} install --for muse`.
 2. Page this chat's history with `chat.read_messages`, newest first, back to
-   that seq. If nothing is newer, stop.
-3. Save the pages to your file in `{{STATE}}/`, one after another. A page
-   you get as JSON with `turns` and `items` goes in exactly as you received
-   it; any other you rebuild as described below. Don't filter: the import
-   skips `developer` items and drops messages it already has.
-4. Import the file, then delete it:
+   that seq. If nothing is newer, stop. Import from the files Muse saves
+   rather than writing messages out yourself:
+   - Muse saves a large result (over about 40 KB) to a file and ends what you
+     see with a footer naming its `.markdown-….txt` copy. The page as JSON is
+     beside it, with the same call id and the extension `.json`.
+   - A smaller result has no footer and no file. Ask again with a higher
+     `limit` (start at 20, then 50, then 100) until there is one. Going back
+     past `last_seq` is fine: the import drops messages it already has.
+   - What you see of a saved page is cut short, so read the lowest `seq` from
+     the JSON file to tell whether to page further.
+3. Import every page's `.json` file in one command, and leave the files where
+   they are:
 
 ```bash
-# in a conversation
-{{SHMEM}} import --from muse --project <project> {{PENDING_TURN}}
-# in the scheduled job
-{{SHMEM}} import --from muse --project <project> {{PENDING}}
+{{SHMEM}} import --from muse --project <project> <page 1>.json <page 2>.json
 ```
 
 `<project>` is the one in the chat's entry; if the entry has none yet, use
@@ -109,13 +110,10 @@ out: a message is stored once, in the project it was first imported to.
 Your reply to the current message isn't in the history yet; the next sync
 picks it up. The import advances the watermark; never edit it yourself.
 
-### When a page isn't the expected JSON
+### When there is no file
 
-`chat.read_messages` used to name a file holding the page as JSON, which
-could be saved as it was. It may now return only rendered text: exchange
-headings, then each message with its turn ID, speaker, sequence number and
-time, and its content as a blockquote. From a page like that, write one JSON
-object per line, one for each message:
+Only when even a high `limit` gives no file, as in a short chat, write the
+page out yourself, one JSON object per line, one for each message:
 
 ```json
 {"chat_id": "<chat id>", "turn_id": "<turn id>", "seq": 123, "role": "user", "occurred_at": "2026-12-01T12:00:00Z", "content": "<full message text>"}
@@ -134,6 +132,16 @@ object per line, one for each message:
 Never make up a `seq` or a time: `seq` is how a message is told apart from
 the next, and the time becomes its date. If the page doesn't show them,
 don't import it; tell the user capture needs attention.
+
+Import the file, then delete it. The scheduled job and a sync in a
+conversation use different files, so the two can't overwrite each other:
+
+```bash
+# in a conversation
+{{SHMEM}} import --from muse --project <project> {{PENDING_TURN}}
+# in the scheduled job
+{{SHMEM}} import --from muse --project <project> {{PENDING}}
+```
 
 ## Checking capture
 

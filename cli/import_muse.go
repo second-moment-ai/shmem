@@ -246,8 +246,8 @@ func printMuseSkips(s museSkips) {
 }
 
 // when is the time an item was said, or the zero time if it has none.
-// Muse's JSON pages carry occurred_at_ms. An item the agent rebuilt from a
-// rendered page carries the time shown there, as occurred_at, so the agent
+// Muse's JSON pages carry occurred_at_ms. An item the agent wrote out
+// from a page as displayed carries the time shown there, as occurred_at, so the agent
 // doesn't have to work out epoch milliseconds.
 func (it museItem) when() time.Time {
 	if it.OccurredAtMs > 0 {
