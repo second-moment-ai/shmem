@@ -74,6 +74,11 @@ review and its inline comments once
 `.../pulls/<n>/comments`) and respond: fix legitimate findings and push, and
 answer comments you disagree with, giving your reasoning.
 
+To have it review later pushes, post a top-level PR comment whose first line
+is `@claude review`. The review only starts when the comment begins with the
+mention: a comment that opens with the attribution note gets a 👀 reaction and
+no review. Put the note at the end of that comment instead.
+
 The same comments list holds CodeQL's: each alert the PR introduces is an
 inline comment from `github-advanced-security[bot]`. Read those too, since
 the CodeQL check passes with medium-severity alerts open. Fix real ones; for
@@ -121,7 +126,9 @@ naming the agent that wrote it, e.g.:
 > *Comment authored by Claude Code.*
 
 Issue and PR **bodies** are exempt; they carry the agent's attribution line
-at the end. Commits you write end with a `Co-Authored-By:` trailer naming the
+at the end. So is a comment that asks `claude[bot]` for a review: it starts
+with `@claude review` and carries the note last (see
+[After pushing a PR](#after-pushing-a-pr)). Commits you write end with a `Co-Authored-By:` trailer naming the
 agent and model.
 
 ### Public repo hygiene
