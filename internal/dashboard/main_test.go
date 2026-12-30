@@ -25,7 +25,7 @@ func TestMain(m *testing.M) {
 // (see testcleanup.BeforeTempDirs).
 func newTestServer(t testing.TB, routingLLM, qaLLM llm.LLM) *Server {
 	t.Helper()
-	srv := NewServer(routingLLM, qaLLM, "")
+	srv := NewServer(routingLLM, qaLLM)
 	testcleanup.BeforeTempDirs(t, func() {
 		if srv.dbCache != nil {
 			_ = srv.dbCache.Close()

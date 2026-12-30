@@ -60,8 +60,13 @@ func TestAskMemory_AccountAnswers(t *testing.T) {
 		t.Errorf("answer = %q", out)
 	}
 	ask("search")
-	want := []sent{{"what proration do we use?", "", "billing"}, {"what proration do we use?", "search", ""}}
-	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+	// Asked across every project, the directory's project isn't sent as
+	// the one to lean toward.
+	if _, err := AskMemory(l, RequestScope{AllProjects: true}, "what proration do we use?", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	want := []sent{{"what proration do we use?", "", "billing"}, {"what proration do we use?", "search", ""}, {"what proration do we use?", "", ""}}
+	if len(got) != 3 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
 		t.Errorf("server saw %+v, want %+v", got, want)
 	}
 

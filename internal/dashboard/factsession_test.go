@@ -41,7 +41,7 @@ func TestFactSession(t *testing.T) {
 		_ = json.Unmarshal(rec.Body.Bytes(), &v)
 		return rec.Code, v
 	}
-	code, v := fetch("/api/facts/" + ids[1] + "/session?limit=1")
+	code, v := fetch("/v1/facts/" + ids[1] + "/session?limit=1")
 	if code != 200 || len(v.Before) != 1 || v.Before[0].Content != "turn 0" || v.MoreBefore ||
 		len(v.After) != 1 || v.After[0].Content != "turn 2" || !v.MoreAfter {
 		t.Errorf("session: %d %+v", code, v)
@@ -50,9 +50,9 @@ func TestFactSession(t *testing.T) {
 		path string
 		want int
 	}{
-		{"/api/facts/" + ids[1] + "/session?side=up", 400},
-		{"/api/facts/" + ids[1] + "/session?limit=many", 400},
-		{"/api/facts/00000000-0000-4000-8000-000000000000/session", 404},
+		{"/v1/facts/" + ids[1] + "/session?side=up", 400},
+		{"/v1/facts/" + ids[1] + "/session?limit=many", 400},
+		{"/v1/facts/00000000-0000-4000-8000-000000000000/session", 404},
 	} {
 		if code, _ := fetch(c.path); code != c.want {
 			t.Errorf("%s: %d, want %d", c.path, code, c.want)

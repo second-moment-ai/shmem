@@ -533,6 +533,13 @@ type RecallOptions struct {
 	// rest of a large store can't take a small project's candidate slots.
 	Projects []string
 
+	// Keep, when non-nil, drops the candidates it returns false for
+	// before the cut to maxFacts and the token budget, so facts the
+	// caller would filter out afterwards don't take the slots of ones it
+	// would keep. Each index also contributes a wider pool, as for a
+	// time window.
+	Keep func(types.Fact) bool
+
 	// Downweight, when non-nil, is a read-time relevance multiplier applied to
 	// each candidate fact's combined score before ranking/truncation. It
 	// returns a factor (1.0 = neutral, <1 = demote). This is where query-aware
@@ -668,7 +675,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	// store so the ranking covers everything; above the threshold each index
 	// contributes a bounded candidate pool.
 	perIndexLimit := indexLimit
-	if filtered && perIndexLimit < windowCandidatePool {
+	if (filtered || recallOpts.Keep != nil) && perIndexLimit < windowCandidatePool {
 		perIndexLimit = windowCandidatePool
 	}
 	if fullScan {
@@ -1025,7 +1032,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 		if maxFacts > 0 {
 			limit = maxFacts
 		}
-		pool, scores, err := db.memoryFacts(rankedList, limit, exclude)
+		pool, scores, err := db.memoryFacts(rankedList, limit, exclude, recallOpts.Keep)
 		if err != nil {
 			return types.RecallResult{Query: query}, err
 		}
@@ -1041,6 +1048,11 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 			func(c candidate) float64 { return c.score },
 			"greedy",
 		)
+		if len(selected) == len(candidates) {
+			// The budget cut nothing, so it changes nothing: best first,
+			// as without one. Packing orders by score per token.
+			selected = candidates
+		}
 		for _, s := range selected {
 			facts = append(facts, s.fact)
 		}
@@ -1048,7 +1060,7 @@ func (db *MemoryDB) Recall(query string, maxFacts int, tokenBudget int, opts ...
 	} else {
 		// Traditional max_facts selection
 		var scores []float64
-		facts, scores, err = db.memoryFacts(rankedList, maxFacts, exclude)
+		facts, scores, err = db.memoryFacts(rankedList, maxFacts, exclude, recallOpts.Keep)
 		if err != nil {
 			return types.RecallResult{Query: query}, err
 		}
@@ -1082,16 +1094,26 @@ func isBookkeeping(f types.Fact) bool {
 }
 
 // memoryFacts returns up to n facts from list, best first, with their
-// scores, skipping bookkeeping, facts exclude matches, and facts no longer
-// stored. It reads in chunks of what is still missing, so a list whose
+// scores, skipping bookkeeping, facts exclude matches, facts keep (when
+// non-nil) turns down, and facts no longer stored. It reads in chunks of what is still missing, so a list whose
 // head is all memory costs one read. It is the exact exclusion check: the
 // indexes apply exclude before their cuts, but temporal expansion and
 // in-memory vectors add facts none filtered.
-func (db *MemoryDB) memoryFacts(list []ranked, n int, exclude types.MetaFilter) ([]types.Fact, []float64, error) {
+// keepChunk is the fewest ids memoryFacts reads at a time under a keep
+// filter.
+const keepChunk = 256
+
+func (db *MemoryDB) memoryFacts(list []ranked, n int, exclude types.MetaFilter, keep func(types.Fact) bool) ([]types.Fact, []float64, error) {
 	var facts []types.Fact
 	var scores []float64
 	for start := 0; start < len(list) && len(facts) < n; {
-		end := min(start+n-len(facts), len(list))
+		// With keep, most of a chunk may be turned down: read at least
+		// keepChunk ids at a time, not one for each fact still missing.
+		size := n - len(facts)
+		if keep != nil && size < keepChunk {
+			size = keepChunk
+		}
+		end := min(start+size, len(list))
 		ids := make([]types.FactID, 0, end-start)
 		score := make(map[types.FactID]float64, end-start)
 		for _, r := range list[start:end] {
@@ -1103,7 +1125,7 @@ func (db *MemoryDB) memoryFacts(list []ranked, n int, exclude types.MetaFilter) 
 			return nil, nil, err
 		}
 		for _, f := range got {
-			if !isBookkeeping(f) && (exclude.IsZero() || !exclude.Matches(f.Metadata)) {
+			if len(facts) < n && !isBookkeeping(f) && (exclude.IsZero() || !exclude.Matches(f.Metadata)) && (keep == nil || keep(f)) {
 				facts = append(facts, f)
 				scores = append(scores, score[f.ID])
 			}
