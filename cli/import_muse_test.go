@@ -291,7 +291,10 @@ func TestImportMuse_ReadsConnectorDocExample(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(facts) != 1 || skips != (museSkips{}) {
-		t.Errorf("got %d facts, skips %+v; want the example's one message", len(facts), skips)
+		t.Fatalf("got %d facts, skips %+v; want the example's one message", len(facts), skips)
+	}
+	if want := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC); !facts[0].Timestamp.Equal(want) {
+		t.Errorf("dated %v, want %v", facts[0].Timestamp, want)
 	}
 }
 
@@ -376,5 +379,19 @@ func TestAdvanceMuseWatermark_Concurrent(t *testing.T) {
 	})
 	if got := readMuseWatermark(t, wm).Chats["c"].LastSeq; got != n {
 		t.Errorf("last_seq = %d, want %d", got, n)
+	}
+}
+
+// A time the agent rebuilt wrongly fails the import, leaving the watermark
+// for a corrected retry, rather than skipping the message for good.
+func TestImportMuse_RejectsBadOccurredAt(t *testing.T) {
+	_ = scratchRoot(t)
+	wm := filepath.Join(t.TempDir(), "watermark.json")
+	p := writeMuseItems(t, "bad.jsonl", `{"chat_id":"c","seq":1,"role":"user","occurred_at":"2026-12-01 12:00:00","content":"no offset"}`)
+	if err := runImportMuse(museImportOpts{paths: []string{p}, targetProject: "muse-time", watermark: wm}); err == nil {
+		t.Fatal("want an error for a time without an offset")
+	}
+	if _, err := os.Stat(wm); !os.IsNotExist(err) {
+		t.Errorf("a failed import wrote the watermark: %v", err)
 	}
 }

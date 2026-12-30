@@ -105,19 +105,29 @@ never edit it yourself.
 
 ### When a page isn't the expected JSON
 
-`chat.read_messages` may return a page in another form. If what you get
-isn't JSON with `turns` and `items`, write one JSON object per line instead,
-one for each item on the page, `developer` items included:
+`chat.read_messages` used to name a file holding the page as JSON, which
+could be saved as it was. It may now return only rendered text: exchange
+headings, then each message with its turn ID, speaker, sequence number and
+time, and its content as a blockquote. From a page like that, write one JSON
+object per line, one for each message:
 
 ```json
-{"chat_id": "<chat id>", "turn_id": "<turn id>", "seq": 123, "role": "user", "occurred_at_ms": 1764590400000, "content": "<full message text>"}
+{"chat_id": "<chat id>", "turn_id": "<turn id>", "seq": 123, "role": "user", "occurred_at": "2026-12-01T12:00:00Z", "content": "<full message text>"}
 ```
 
-Copy every value from the page, with the message text complete and
-unedited, and write the file with a JSON library so quotes and newlines are
-escaped. Never make up a `seq` or a time: `seq` is how a message is told
-apart from the next, and the time becomes its date. If the page doesn't show
-them, don't import it; tell the user capture needs attention.
+- Include every message newer than `last_seq`, whatever its speaker,
+  `developer` ones too. The import moves the watermark to the highest `seq`
+  in the file, so a message you leave out is never captured.
+- `role` is `user`, `assistant` or `developer`.
+- `occurred_at` is the time shown, with its UTC offset (or `Z` for UTC).
+- `content` is the complete message, word for word. Take one `>` and the
+  space after it off each line, and no more: a message can hold quotes of
+  its own.
+- Write the file with a JSON library, so quotes and newlines are escaped.
+
+Never make up a `seq` or a time: `seq` is how a message is told apart from
+the next, and the time becomes its date. If the page doesn't show them,
+don't import it; tell the user capture needs attention.
 
 ## Capture
 

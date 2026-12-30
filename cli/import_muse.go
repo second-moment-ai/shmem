@@ -27,6 +27,7 @@ type museItem struct {
 	Seq          *int64 `json:"seq"`
 	Role         string `json:"role"`
 	OccurredAtMs int64  `json:"occurred_at_ms"`
+	OccurredAt   string `json:"occurred_at"` // RFC 3339, for an item without occurred_at_ms
 	Content      string `json:"content"`
 }
 
@@ -290,9 +291,24 @@ func printMuseSkips(s museSkips) {
 			s.developer, plural(s.developer, "item", "items"))
 	}
 	if s.unusable > 0 {
-		fmt.Fprintf(os.Stderr, "  Skipped %d %s with an unknown role or no occurred_at_ms.\n",
+		fmt.Fprintf(os.Stderr, "  Skipped %d %s with an unknown role or no usable time.\n",
 			s.unusable, plural(s.unusable, "item", "items"))
 	}
+}
+
+// when is the time an item was said, or the zero time if it has none.
+// Muse's JSON pages carry occurred_at_ms. An item the agent rebuilt from a
+// rendered page carries the time shown there, as occurred_at, so the agent
+// doesn't have to work out epoch milliseconds.
+func (it museItem) when() time.Time {
+	if it.OccurredAtMs > 0 {
+		return time.UnixMilli(it.OccurredAtMs)
+	}
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(it.OccurredAt))
+	if err != nil || t.Unix() <= 0 {
+		return time.Time{}
+	}
+	return t
 }
 
 // seqOf is an item's seq, or -1 for none (museFacts rejects those).
@@ -388,7 +404,7 @@ func readMuseItems(path string) ([]museItem, error) {
 // museSkips counts items museFacts left out.
 type museSkips struct {
 	developer int // developer items, without includeDeveloper
-	unusable  int // an unknown role or no occurred_at_ms
+	unusable  int // an unknown role or no usable time
 }
 
 // museFacts turns items into facts. defaultChat is the chat for items
@@ -427,7 +443,13 @@ func museFacts(items []museItem, defaultChat string, includeDeveloper bool, call
 			skips.unusable++
 			continue
 		}
-		if it.OccurredAtMs <= 0 {
+		when := it.when()
+		if when.IsZero() && strings.TrimSpace(it.OccurredAt) != "" {
+			// The agent wrote this time, so it can write it again; skipping
+			// the item would move the watermark past it for good.
+			return nil, skips, fmt.Errorf("item %d (seq %s): occurred_at %q isn't an RFC 3339 time such as 2026-12-01T12:00:00Z", i+1, seq, it.OccurredAt)
+		}
+		if when.IsZero() {
 			skips.unusable++
 			continue
 		}
@@ -455,7 +477,7 @@ func museFacts(items []museItem, defaultChat string, includeDeveloper bool, call
 			ID:          types.NewFactID(),
 			Content:     text,
 			Source:      src,
-			Timestamp:   time.UnixMilli(it.OccurredAtMs),
+			Timestamp:   when,
 			CallerUser:  callerUser,
 			CallerAgent: "muse",
 			Metadata:    meta,
