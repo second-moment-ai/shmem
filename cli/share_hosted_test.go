@@ -14,6 +14,7 @@ import (
 	"github.com/second-moment-ai/shmem/internal/shareclient"
 	"github.com/second-moment-ai/shmem/internal/shares"
 	"github.com/second-moment-ai/shmem/internal/staging"
+	"github.com/second-moment-ai/shmem/internal/telemetry"
 )
 
 // fakeShareServer answers the CLI's sharing tool calls with an
@@ -470,7 +471,12 @@ func TestFetchUpdates_CheckKeepsNoticesForAReader(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("SHMEM_NO_UPDATE_CHECK", "")
 	t.Setenv("SHMEM_TELEMETRY", "")
-	t.Setenv("CI", "")
+	// Update checks are off in CI, where this test also runs.
+	for _, k := range telemetry.CIEnvVars {
+		t.Setenv(k, "")
+	}
+	telemetry.Invalidate()
+	t.Cleanup(telemetry.Invalidate)
 	state := filepath.Join(home, ".shmem", ".update-check.json")
 	if err := os.MkdirAll(filepath.Dir(state), 0o700); err != nil {
 		t.Fatal(err)
