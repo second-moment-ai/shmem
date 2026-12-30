@@ -183,8 +183,8 @@ When the hook wakes you:
    - any other notice it holds.
 
 Something proposed is not shared yet. Share it only after the user says yes
-in the conversation, and unshare only when they ask; the output names the
-commands. Other shmem commands and tools can print a share update too: treat
+in the conversation, and unshare only when they ask. The output names the
+commands; run each with `{{SHMEM}}` where it says `shmem`. Other shmem commands and tools can print a share update too: treat
 it the same way. If you tell the user about shares without being woken, from
 `share log` say, run the command above as well, or the hook will tell them
 again.
