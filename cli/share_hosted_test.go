@@ -420,6 +420,7 @@ func TestFetchUpdates_CheckAndTake(t *testing.T) {
 		}
 		return out.String()
 	}
+	t.Setenv("SHMEM_NO_UPDATE_CHECK", "1")
 	hostedRoot(t, &fakeShareServer{})
 	if got := run("--check") + run("--take"); got != "" {
 		t.Errorf("with nothing waiting, printed %q", got)
@@ -449,6 +450,7 @@ func TestFetchUpdates_CheckAndTake(t *testing.T) {
 // The poll runs whether or not the machine is signed in.
 func TestFetchUpdates_CheckIsQuietWithNoAccount(t *testing.T) {
 	_ = scratchRoot(t)
+	t.Setenv("SHMEM_NO_UPDATE_CHECK", "1")
 	for _, flag := range []string{"--check", "--take"} {
 		var out bytes.Buffer
 		cmd := NewRootCmd("test")
@@ -457,5 +459,48 @@ func TestFetchUpdates_CheckIsQuietWithNoAccount(t *testing.T) {
 		if err := cmd.Execute(); err != nil || out.Len() != 0 {
 			t.Errorf("%s: %v, printed %q; want nothing", flag, err, out.String())
 		}
+	}
+}
+
+// The poll throws its stderr away, so a notice printed there would be lost.
+func TestFetchUpdates_CheckKeepsNoticesForAReader(t *testing.T) {
+	_ = scratchRoot(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("SHMEM_NO_UPDATE_CHECK", "")
+	t.Setenv("SHMEM_TELEMETRY", "")
+	t.Setenv("CI", "")
+	state := filepath.Join(home, ".shmem", ".update-check.json")
+	if err := os.MkdirAll(filepath.Dir(state), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	before := `{"latest_version":"v99.0.0","last_check":"` + time.Now().UTC().Format(time.RFC3339) + `"}`
+	if err := os.WriteFile(state, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	seen, err := os.Create(filepath.Join(home, "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seen.Close()
+	stderr := os.Stderr
+	defer func() { os.Stderr = stderr }()
+	for _, f := range []*os.File{null, seen} {
+		os.Stderr = f
+		cmd := NewRootCmd("v0.3.0")
+		cmd.SetArgs([]string{"share", "fetch-updates", "--check"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.Stderr = stderr
+	if got, _ := os.ReadFile(seen.Name()); !strings.Contains(string(got), "v99.0.0 available") {
+		t.Errorf("the notice was used up by a run nobody read; the next printed %q", got)
 	}
 }

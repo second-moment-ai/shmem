@@ -49,8 +49,16 @@ func NewRootCmd(version string) *cobra.Command {
 	// setup/hook commands. See internal/update for the full gating
 	// matrix.
 	root.PersistentPostRun = func(cmd *cobra.Command, args []string) {
-		printAccountNotice(cmd)
-		update.MaybeNotify(version, os.Stderr, cmd.Name())
+		name := cmd.Name()
+		if stderrIsNull() {
+			// A run nobody reads (Muse's polling hook, a detached fetch)
+			// must not use up a notice shown once or once a day. With no
+			// name, MaybeNotify checks for a release but shows nothing.
+			name = ""
+		} else {
+			printAccountNotice(cmd)
+		}
+		update.MaybeNotify(version, os.Stderr, name)
 		// The first run after an upgrade (usually a capture hook) restarts
 		// Claude Code's shmem servers still on the old binary. Not after
 		// `shmem upgrade` itself: this process is the build it replaced,
