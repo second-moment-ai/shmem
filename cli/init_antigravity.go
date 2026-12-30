@@ -60,10 +60,7 @@ func wireAntigravity(shmemCmd, shmemMCP string) error {
 	if err := writeAntigravityHooks(shmemCmd); err != nil {
 		return err
 	}
-	if err := wireAntigravityMCP(shmemMCP); err != nil {
-		return err
-	}
-	return appendAgentDocSnippet(filepath.Join(antigravityGeminiDir(), "AGENTS.md"), claudeMDSnippet, "AGENTS.md")
+	return wireAntigravityMCP(shmemMCP)
 }
 
 // writeAntigravityHooks merges shmem's entry into ~/.gemini/config/hooks.json.

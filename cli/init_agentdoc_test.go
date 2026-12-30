@@ -9,7 +9,13 @@ import (
 	"github.com/second-moment-ai/shmem/internal/agentnote"
 )
 
-// appendAgentDocSnippet is the shared helper used to write the
+// installNote writes note the way install does.
+func installNote(path, note string) error {
+	_, err := agentText{path: path, body: note, section: true}.write("test", true)
+	return err
+}
+
+// agentText.write is the shared helper used to write the
 // "## Memory (shmem)" section into Claude Code's CLAUDE.md, Codex's
 // AGENTS.md, and Gemini's GEMINI.md. These tests pin down the
 // invariants the install flow depends on.
@@ -18,11 +24,12 @@ import (
 // pointed agents at the shmem CLI.
 const legacyCLISnippet = "## Memory (shmem)\n<!-- shmem-memory-snippet: v4-cli -->\n\nRun `shmem ask` at session start.\n"
 
-func TestAppendAgentDocSnippet_CreatesFileWhenMissing(t *testing.T) {
+func TestInstallNote_CreatesFileWhenMissing(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir())
 	dir := t.TempDir()
 	path := filepath.Join(dir, "AGENTS.md")
 
-	if err := appendAgentDocSnippet(path, claudeMDSnippet, "AGENTS.md"); err != nil {
+	if err := installNote(path, claudeMDSnippet); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	data, err := os.ReadFile(path)
@@ -37,7 +44,8 @@ func TestAppendAgentDocSnippet_CreatesFileWhenMissing(t *testing.T) {
 	}
 }
 
-func TestAppendAgentDocSnippet_PreservesExistingContent(t *testing.T) {
+func TestInstallNote_PreservesExistingContent(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir())
 	dir := t.TempDir()
 	path := filepath.Join(dir, "AGENTS.md")
 	pre := "# Project notes\n\nSome existing instructions for the agent.\n"
@@ -45,7 +53,7 @@ func TestAppendAgentDocSnippet_PreservesExistingContent(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	if err := appendAgentDocSnippet(path, claudeMDSnippet, "AGENTS.md"); err != nil {
+	if err := installNote(path, claudeMDSnippet); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	data, err := os.ReadFile(path)
@@ -63,12 +71,13 @@ func TestAppendAgentDocSnippet_PreservesExistingContent(t *testing.T) {
 
 // Re-running the install must not stack the snippet — same content,
 // same mode, no duplication.
-func TestAppendAgentDocSnippet_IdempotentSameMode(t *testing.T) {
+func TestInstallNote_IdempotentSameMode(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir())
 	dir := t.TempDir()
 	path := filepath.Join(dir, "GEMINI.md")
 
 	for i := 0; i < 3; i++ {
-		if err := appendAgentDocSnippet(path, claudeMDSnippet, "GEMINI.md"); err != nil {
+		if err := installNote(path, claudeMDSnippet); err != nil {
 			t.Fatalf("append #%d: %v", i, err)
 		}
 	}
@@ -85,14 +94,15 @@ func TestAppendAgentDocSnippet_IdempotentSameMode(t *testing.T) {
 // When the existing snippet was written in one mode (CLI) and the
 // install runs in another mode (MCP), the helper replaces the old
 // section in place rather than appending a second.
-func TestAppendAgentDocSnippet_ReplacesOnModeChange(t *testing.T) {
+func TestInstallNote_ReplacesOnModeChange(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir())
 	dir := t.TempDir()
 	path := filepath.Join(dir, "AGENTS.md")
 
-	if err := appendAgentDocSnippet(path, legacyCLISnippet, "AGENTS.md"); err != nil {
+	if err := installNote(path, legacyCLISnippet); err != nil {
 		t.Fatalf("cli append: %v", err)
 	}
-	if err := appendAgentDocSnippet(path, claudeMDSnippet, "AGENTS.md"); err != nil {
+	if err := installNote(path, claudeMDSnippet); err != nil {
 		t.Fatalf("mcp append: %v", err)
 	}
 	data, err := os.ReadFile(path)
@@ -116,7 +126,8 @@ func TestAppendAgentDocSnippet_ReplacesOnModeChange(t *testing.T) {
 // install should detect the missing version marker and replace the
 // section with the current one. Otherwise existing users would stay
 // on the stale primer indefinitely.
-func TestAppendAgentDocSnippet_UpgradesPreV2Content(t *testing.T) {
+func TestInstallNote_UpgradesPreV2Content(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir())
 	dir := t.TempDir()
 	path := filepath.Join(dir, "CLAUDE.md")
 
@@ -144,7 +155,7 @@ trailing content.
 		t.Fatalf("seed: %v", err)
 	}
 
-	if err := appendAgentDocSnippet(path, claudeMDSnippet, "CLAUDE.md"); err != nil {
+	if err := installNote(path, claudeMDSnippet); err != nil {
 		t.Fatalf("upgrade: %v", err)
 	}
 
@@ -174,9 +185,9 @@ trailing content.
 	}
 }
 
-// Error messages must use the supplied file label so codex / gemini
-// installers don't print "CLAUDE.md" in user-facing errors.
-func TestAppendAgentDocSnippet_ErrorMessageUsesFileLabel(t *testing.T) {
+// An error must name the file it is about.
+func TestInstallNote_ErrorNamesTheFile(t *testing.T) {
+	t.Setenv("SHMEM_ROOT", t.TempDir())
 	// Force a write error by pointing at a directory we can't open as a file.
 	dir := t.TempDir()
 	badPath := filepath.Join(dir, "AGENTS.md")
@@ -184,7 +195,7 @@ func TestAppendAgentDocSnippet_ErrorMessageUsesFileLabel(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	err := appendAgentDocSnippet(badPath, claudeMDSnippet, "AGENTS.md")
+	err := installNote(badPath, claudeMDSnippet)
 	if err == nil {
 		t.Fatalf("expected error when path is a directory")
 	}

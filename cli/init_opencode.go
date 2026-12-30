@@ -69,11 +69,7 @@ func writeOpenCodeMCPConfig(path, shmemMCP string, isGlobal bool) error {
 
 	setOpenCodePlugin(config, openCodePluginSpec(config, trimVersion(binaryVersion)))
 
-	primer, err := writeOpenCodePrimer(dir)
-	if err != nil {
-		return err
-	}
-	addOpenCodeInstruction(config, primer)
+	addOpenCodeInstruction(config, filepath.Join(dir, openCodePrimerFile))
 
 	data, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
@@ -89,23 +85,12 @@ func writeOpenCodeMCPConfig(path, shmemMCP string, isGlobal bool) error {
 // openCodePrimerFile is the memory primer shmem owns in OpenCode's config
 // directory, the counterpart of the section install adds to CLAUDE.md,
 // AGENTS.md and GEMINI.md for the other agents.
-const openCodePrimerFile = "shmem.md"
-
-// writeOpenCodePrimer writes the memory primer into dir and returns its
-// path. The file is shmem's alone, so it is rewritten whole on every run.
 //
 // It is listed under "instructions" rather than added to a global
 // AGENTS.md because instructions files are additive. OpenCode 1.x reads
 // ~/.claude/CLAUDE.md only while no global AGENTS.md exists, so creating
 // one would hide a Claude Code user's own instructions from OpenCode.
-func writeOpenCodePrimer(dir string) (string, error) {
-	path := filepath.Join(dir, openCodePrimerFile)
-	if err := os.WriteFile(path, []byte(claudeMDSnippet), 0644); err != nil {
-		return "", fmt.Errorf("write %s: %w", path, err)
-	}
-	fmt.Printf("  wrote %s\n", path)
-	return path, nil
-}
+const openCodePrimerFile = "shmem.md"
 
 // addOpenCodeInstruction appends path to config's "instructions" list
 // unless it is already there, keeping every other entry.

@@ -112,25 +112,15 @@ func museFill(s, shmemCmd, shmemMCP string) string {
 	).Replace(s)
 }
 
-// wireMuse writes shmem's connector (CONNECTOR.md and connector.yaml)
-// and creates the capture state directory. Both files are shmem's own
-// and are rewritten on every install, so they follow the binary.
-func wireMuse(shmemCmd, shmemMCP string) error {
+// wireMuse creates the directories for shmem's connector and its capture
+// state. The connector's files are among agentRefreshes' texts.
+func wireMuse(_, _ string) error {
 	dir := museConnectorDir()
 	if dir == "" {
 		return fmt.Errorf("resolve the Muse workspace: no home directory")
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)
-	}
-	files := map[string]string{
-		"CONNECTOR.md":   museFill(museConnectorDoc, shmemCmd, shmemMCP),
-		"connector.yaml": museConnectorYAML,
-	}
-	for name, body := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
-			return fmt.Errorf("write %s: %w", filepath.Join(dir, name), err)
-		}
 	}
 	if err := os.MkdirAll(museStateDir(), 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", museStateDir(), err)

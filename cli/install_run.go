@@ -83,14 +83,7 @@ func installHosts() []installHost {
 				if err := writeCodexHooksAndFeature(shmemCmd); err != nil {
 					return err
 				}
-				if err := wireCodexMCP(shmemMCP); err != nil {
-					return err
-				}
-				dir, err := codexHomeDir()
-				if err != nil {
-					return err
-				}
-				return appendAgentDocSnippet(filepath.Join(dir, "AGENTS.md"), claudeMDSnippet, "AGENTS.md")
+				return wireCodexMCP(shmemMCP)
 			},
 		},
 		{
@@ -122,10 +115,7 @@ func installHosts() []installHost {
 				if err := writeGeminiHooks(shmemCmd); err != nil {
 					return err
 				}
-				if err := wireGeminiMCP(shmemMCP); err != nil {
-					return err
-				}
-				return appendAgentDocSnippet(filepath.Join(geminiConfigDir(), "GEMINI.md"), claudeMDSnippet, "GEMINI.md")
+				return wireGeminiMCP(shmemMCP)
 			},
 		},
 		{
@@ -150,9 +140,24 @@ func installHosts() []installHost {
 	}
 }
 
-// wireClaudeCode merges shmem's hooks into Claude Code's user settings,
-// registers the MCP server at user scope, and adds the recall note to its
-// user CLAUDE.md.
+// connect sets h up: its hooks and MCP entry, then the text it reads. It
+// returns the paths of the versions kept of any text it replaced.
+func (h installHost) connect(shmemCmd, shmemMCP string) ([]string, error) {
+	if err := quietly(func() error { return h.wire(shmemCmd, shmemMCP) }); err != nil {
+		return nil, err
+	}
+	return writeAgentTexts(h.name, shmemCmd, shmemMCP, true)
+}
+
+// printKeptTexts says where connect kept the text it replaced, if any.
+func printKeptTexts(kept []string) {
+	if len(kept) > 0 {
+		fmt.Println(dim("    Replaced its older instructions. The previous versions are kept: " + strings.Join(kept, ", ")))
+	}
+}
+
+// wireClaudeCode merges shmem's hooks into Claude Code's user settings and
+// registers the MCP server at user scope.
 func wireClaudeCode(shmemCmd, shmemMCP string) error {
 	dir := claudeConfigDir()
 	if dir == "" {
@@ -170,10 +175,7 @@ func wireClaudeCode(shmemCmd, shmemMCP string) error {
 	if err := os.WriteFile(settingsPath, append(data, '\n'), 0600); err != nil {
 		return fmt.Errorf("write %s: %w", settingsPath, err)
 	}
-	if err := wireClaudeCodeMCP(shmemMCP); err != nil {
-		return err
-	}
-	return appendClaudeMDSnippetStr(filepath.Join(dir, "CLAUDE.md"), claudeMDSnippet)
+	return wireClaudeCodeMCP(shmemMCP)
 }
 
 func runInstall(opts installOpts) error {
@@ -243,8 +245,10 @@ func runInstall(opts installOpts) error {
 		if opts.host == "" && !present {
 			continue
 		}
-		if err := quietly(func() error { return h.wire(shmemCmd, shmemMCP) }); err != nil {
+		kept, err := h.connect(shmemCmd, shmemMCP)
+		if err != nil {
 			fmt.Printf("  %s %s: %v\n", markFail(), bold(h.label), err)
+			printKeptTexts(kept)
 			failed[h.name] = true
 			continue
 		}
@@ -253,6 +257,7 @@ func runInstall(opts installOpts) error {
 			found = "" // named with --for before it's installed
 		}
 		fmt.Printf("  %s %s%s: installed %s\n", markOK(), bold(h.label), found, h.wiring)
+		printKeptTexts(kept)
 		if h.name == "codex-cli" {
 			fmt.Println(dim("    Codex asks once to trust shmem's hooks; choose Trust."))
 		}
@@ -270,7 +275,7 @@ func runInstall(opts installOpts) error {
 	}
 	// Later runs connect agents installed after this one, and retry any
 	// that failed here.
-	recordPresentAgents(askedNoImport, failed)
+	recordPresentAgents(askedNoImport, wiredNames, failed)
 	if wired == 0 && len(failed) == 0 {
 		fmt.Printf("  %s no supported agents found (Claude Code, Codex, GitHub Copilot CLI, Antigravity, OpenCode, Muse).\n", markNote())
 		fmt.Println(dim("    Install one and shmem connects it the next time it runs."))
